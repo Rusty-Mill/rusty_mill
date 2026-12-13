@@ -114,3 +114,82 @@ fn corrupt_ids_are_refused_on_load() {
     let bad = r#"[{"doc":{"Live":"not-an-id"},"title":"x","pinned":false,"last_opened":1}]"#;
     assert!(serde_json::from_str::<Library>(bad).is_err());
 }
+
+#[test]
+fn retitled_keeps_order_and_time_and_never_re_adds() {
+    let lib = Library::default()
+        .opened(&doc(1), "Old", 1)
+        .opened(&doc(2), "Two", 2);
+    let lib = lib.retitled(&doc(1), "New").expect("known");
+    let first_opened = lib
+        .entries()
+        .iter()
+        .find(|e| e.doc == doc(1))
+        .map(|e| e.last_opened);
+    assert_eq!(first_opened, Some(1), "time untouched");
+    assert_eq!(lib.entries()[0].title, "Two", "order untouched");
+    assert_eq!(lib.entries()[1].title, "New");
+    assert_eq!(
+        lib.retitled(&doc(1), "  ").expect("known").entries()[1].title,
+        "New",
+        "blank keeps the title"
+    );
+    let gone = lib.remove(&doc(1)).expect("known");
+    assert!(gone.retitled(&doc(1), "Back").is_err());
+    assert_eq!(gone.entries().len(), 1);
+}
+
+#[test]
+fn open_flag_round_trips_and_old_files_read_as_closed() {
+    let lib = Library::default()
+        .opened(&doc(1), "One", 1)
+        .opened(&doc(2), "Two", 2);
+    assert!(lib.open_docs().is_empty());
+    let lib = lib.set_open(&doc(1), true).expect("known");
+    assert_eq!(lib.open_docs(), vec![doc(1)]);
+    assert_eq!(lib.entries()[0].last_opened, 2, "order and time untouched");
+    let back: Library =
+        serde_json::from_str(&serde_json::to_string(&lib).expect("ser")).expect("de");
+    assert_eq!(back.open_docs(), vec![doc(1)]);
+    assert!(lib.set_open(&doc(9), true).is_err());
+
+    let old = format!(
+        r#"[{{"doc":{{"Live":"{}"}},"title":"x","pinned":false,"last_opened":1}}]"#,
+        doc(3).key()
+    );
+    let old: Library = serde_json::from_str(&old).expect("de");
+    assert!(old.open_docs().is_empty());
+}
+
+#[test]
+fn an_open_window_survives_the_recent_cap_across_a_save() {
+    let old = Library::default()
+        .opened(&doc(0), "Old", 1)
+        .set_open(&doc(0), true)
+        .unwrap();
+    let mut lib = old;
+    for n in 1..=MAX_RECENT + 5 {
+        lib = lib.opened(&doc(n), "N", 10 + n as u64);
+    }
+    let reloaded: Library = serde_json::from_str(&serde_json::to_string(&lib).unwrap()).unwrap();
+    assert_eq!(reloaded.open_docs(), vec![doc(0)]);
+    let closed = reloaded
+        .entries()
+        .iter()
+        .filter(|e| !e.open && !e.pinned)
+        .count();
+    assert_eq!(closed, MAX_RECENT, "closed cap still applies");
+    let after = reloaded
+        .set_open(&doc(0), false)
+        .unwrap()
+        .opened(&doc(999), "X", 999);
+    assert!(
+        after.entries().iter().all(|e| e.doc != doc(0)),
+        "closed old entry is evicted"
+    );
+    let removed = reloaded.remove(&doc(0)).unwrap();
+    assert!(
+        removed.open_docs().is_empty(),
+        "explicit removal still works"
+    );
+}

@@ -460,6 +460,30 @@ struct MilestoneAddArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct HomeSetArgs {
+    #[serde(flatten)]
+    who: Who,
+    /// The project it belongs to (see `board_projects`).
+    project: String,
+    /// What people call the document, 1 to 200 characters; with the project it names the entry.
+    title: String,
+    /// Its home, with no pin: `file:owner/repo/path` (on the default branch), `artifact:<slug>` or
+    /// `doc:<id>`. Leave out to record it as unhomed.
+    home: Option<String>,
+    /// Other places it was seen, at most 8 (`/mnt/project-files/...` is scratch: a copy, never a home).
+    copies: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ReconcileArgs {}
+
+#[derive(Deserialize, JsonSchema)]
+struct WhereArgs {
+    /// A title (or part of one), a ref, or a copy's path.
+    query: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct MilestoneUpdateArgs {
     #[serde(flatten)]
     who: Who,
@@ -1201,6 +1225,51 @@ pub fn ops() -> Vec<Op> {
             },
         ),
         op(
+            "doc_home_set",
+            "Name where a document's latest version lives (needs Project): its `title`, `project` and `home` (`file:owner/repo/path`, `artifact:<slug>` or `doc:<id>`, no pin), plus `copies` seen elsewhere. The same project and title replaces the entry; without `home` it is recorded as unhomed. `/mnt/project-files` is scratch and cannot be a home. {home}.",
+            |b, i, a: HomeSetArgs| {
+                let who = acting(b, i, &a.who)?;
+                checked_project(b, scope(i), Some(&a.project))?;
+                let home = a
+                    .home
+                    .as_deref()
+                    .map(crate::refs::Ref::parse)
+                    .transpose()
+                    .map_err(BoardError::InvalidOwned)?;
+                let entry = b.set_home(
+                    &who,
+                    &a.project,
+                    &a.title,
+                    home,
+                    a.copies.unwrap_or_default(),
+                )?;
+                to_json(json!({ "home": entry }))
+            },
+        ),
+        op(
+            "board_reconcile",
+            "Where the board disagrees with its owners, over the open cards you may read: a merged pull request while the card is open, a superseded decision a card cites, a document pinned at an old revision, a pointer that cannot be found. Returns {findings: [{card, number, project, title, kind, subject, text}], coverage: {complete, gaps}, report}: at most 100 findings, and `coverage` says what was not checked (a source not configured, the merge watch not run or failed, cards not examined at the run's limit), so an incomplete run never reads as clean. A read: it writes nothing, because each finding rests on a fact resolved outside the card (a merge, a log state, a document version) and must not be stored where a later reader may not see it. It never closes a card (only a `Closes card #N` marker or a person does).",
+            |b, i, _: ReconcileArgs| {
+                let run = b.reconcile(
+                    |c| in_scope(scope(i), &c.project),
+                    crate::reconcile::Limits::default(),
+                )?;
+                to_json(json!({
+                    "findings": run.findings,
+                    "coverage": run.coverage,
+                    "report": crate::reconcile::report(&run),
+                }))
+            },
+        ),
+        op(
+            "board_where",
+            "Where the current version of a document lives: pass a title (or part of one), a ref or a copy's path. Returns {documents: [{title, project, home, kind, unhomed, version, copies_seen}]}: one home each, with no link (the board does not know a repo's default branch), and the copies seen so they can be retired, never trusted. `unhomed: true` means no home is named yet. Documents of projects you cannot read are left out.",
+            |b, i, a: WhereArgs| {
+                let found = b.where_is(&a.query, |p| in_scope(scope(i), p))?;
+                to_json(json!({ "documents": found }))
+            },
+        ),
+        op(
             "milestone_update",
             "Change a milestone (needs Triage): its `title`, its `target_ms`, or `done` (true closes it, false reopens it). Fields left out are unchanged. {milestone}.",
             |b, i, a: MilestoneUpdateArgs| {
@@ -1317,7 +1386,7 @@ pub fn ops() -> Vec<Op> {
         ),
         op(
             "card_get",
-            "Fetch one card with its comments, its `log` (each `log_refs` pointer with the current text and status from remind-me's decision and question log: live, superseded, open, answered, unknown or unreachable), and its `text_digest` (of the title and body), which `card_approve` needs. `history: \"recent\"` returns only the last 5 comments, the latest handoff and every open blocker or question, with `comments_omitted`; it is the default for a credential with the `agent` view profile, and `history: \"all\"` returns every comment.",
+            "Fetch one card with its comments, its `log` (each `log_refs` pointer with the current text and status from remind-me's decision and question log: live, superseded, open, answered, unknown or unreachable), its `refs` (every pointer the card holds, as one list of typed refs: parent, deps, related, evidence, executions and log refs, each with its relation, status and the owner's state; linked cards are listed without a lookup, so a card read costs no extra reads; `board_reconcile` looks them up), and its `text_digest` (of the title and body), which `card_approve` needs. `history: \"recent\"` returns only the last 5 comments, the latest handoff and every open blocker or question, with `comments_omitted`; it is the default for a credential with the `agent` view profile, and `history: \"all\"` returns every comment.",
             |b, i, a: GetCardArgs| {
                 let c = b.get(card_ref(b, &a.id)?)?;
                 if !in_scope(scope(i), &c.project) {
@@ -1337,6 +1406,17 @@ pub fn ops() -> Vec<Op> {
                     }
                     _ => return Err(BoardError::Invalid("history is `all` or `recent`")),
                 };
+                let refs = crate::refs::view(
+                    &c,
+                    &crate::refs::Lookup {
+                        card: None,
+                        logs: &log,
+                        versions: None,
+                    },
+                );
+                if !refs.is_empty() {
+                    out["refs"] = json!(refs);
+                }
                 if !log.is_empty() {
                     out["log"] = json!(log);
                 }
@@ -4180,6 +4260,448 @@ mod tests {
         );
         call("card_plan", json!({"id": "#2", "milestone": null})).expect("unlink");
         assert_eq!(progress(0)["ready_to_close"], true);
+    }
+
+    #[test]
+    fn board_where_finds_homes_flags_unhomed_and_hides_unreadable_projects() {
+        use crate::projects::Projects;
+        let projects = Projects::parse(r#"{"rl": ["a"], "orch": ["b"]}"#).expect("projects");
+        let board: Shared = Board::new(
+            Box::new(MemStore::default()) as Box<dyn Store>,
+            Roles::default(),
+        )
+        .with_projects(projects);
+        let human = ident("nano", "human");
+        let set = |project: &str, title: &str, home: Value| {
+            call_as(
+                &board,
+                Some(&human),
+                "doc_home_set",
+                json!({"project": project, "title": title, "home": home,
+                       "copies": ["/mnt/project-files/x.md"]}),
+            )
+        };
+        set(
+            "rl",
+            "Design",
+            json!("file:Rusty-Mill/rusty_mill/docs/x.md"),
+        )
+        .expect("set");
+        set("rl", "Draft", Value::Null).expect("unhomed");
+        set("orch", "Orch plan", json!("doc:abc")).expect("set");
+        assert!(
+            set("rl", "Bad", json!("doc:abc@v2")).is_err(),
+            "a pinned home"
+        );
+        assert!(set("nope", "X", Value::Null).is_err(), "unknown project");
+
+        let ask = |who: &Identity, q: &str| {
+            call_as(&board, Some(who), "board_where", json!({"query": q})).expect("where")
+                ["documents"]
+                .clone()
+        };
+        let found = ask(&human, "design");
+        assert_eq!(found[0]["home"], "file:Rusty-Mill/rusty_mill/docs/x.md");
+        assert_eq!(found[0]["unhomed"], false);
+        assert_eq!(found[0]["copies_seen"], json!(["/mnt/project-files/x.md"]));
+        assert_eq!(ask(&human, "draft")[0]["unhomed"], true);
+
+        let scoped = Identity {
+            projects: Some(vec!["rl".into()]),
+            ..ident("dev", "human")
+        };
+        assert_eq!(ask(&human, "orch plan").as_array().map(Vec::len), Some(1));
+        assert_eq!(ask(&scoped, "orch plan").as_array().map(Vec::len), Some(0));
+        assert_eq!(ask(&scoped, "doc:abc").as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn a_home_is_written_only_within_the_acting_agents_own_projects() {
+        use crate::domain::{Actor, Capability};
+        use crate::projects::Projects;
+        let projects = Projects::parse(r#"{"rl": ["a"], "orch": ["b"]}"#).expect("projects");
+        let board: Shared = Board::new(
+            Box::new(MemStore::default()) as Box<dyn Store>,
+            Roles::default(),
+        )
+        .with_projects(projects);
+        let agent = Actor {
+            name: "agent".into(),
+            caps: [Capability::Project].into(),
+            projects: Some(["rl".to_owned()].into()),
+            provider: None,
+        };
+        assert!(board.set_home(&agent, "rl", "Doc", None, vec![]).is_ok());
+        assert!(matches!(
+            board.set_home(&agent, "orch", "Doc", None, vec![]),
+            Err(BoardError::OutOfScope(_))
+        ));
+        assert_eq!(board.where_is("Doc", |_| true).expect("where").len(), 1);
+    }
+
+    #[test]
+    fn card_get_lists_refs_without_looking_linked_cards_up() {
+        use crate::projects::Projects;
+        let projects = Projects::parse(r#"{"rl": ["a"], "orch": ["b"]}"#).expect("projects");
+        let board: Shared = Board::new(
+            Box::new(MemStore::default()) as Box<dyn Store>,
+            Roles::default(),
+        )
+        .with_projects(projects);
+        let human = ident("nano", "human");
+        let add = |project: &str| {
+            call_as(
+                &board,
+                Some(&human),
+                "card_add",
+                json!({"title": "t", "project": project}),
+            )
+            .expect("add")["card"]["id"]
+                .clone()
+        };
+        let (mine, other) = (add("rl"), add("orch"));
+        call_as(
+            &board,
+            Some(&human),
+            "card_plan",
+            json!({"id": mine, "related": [other]}),
+        )
+        .expect("plan");
+        call_as(
+            &board,
+            Some(&human),
+            "card_evidence",
+            json!({"id": mine, "links": ["https://github.com/Rusty-Mill/rusty_mill/pull/9"]}),
+        )
+        .expect("evidence");
+        let scoped = Identity {
+            projects: Some(vec!["rl".into()]),
+            ..ident("dev", "human")
+        };
+        let got = call_as(&board, Some(&scoped), "card_get", json!({"id": mine})).expect("get");
+        let refs = got["refs"].as_array().expect("refs");
+        let related = refs
+            .iter()
+            .find(|r| r["relation"] == "related")
+            .expect("related");
+        assert_eq!(related["status"], "listed");
+        assert!(related.get("state").is_none() && related.get("url").is_none());
+        assert!(
+            refs.iter()
+                .any(|r| r["relation"] == "evidence" && r["ref"] == "pr:Rusty-Mill/rusty_mill#9")
+        );
+    }
+
+    #[test]
+    fn board_reconcile_is_a_scoped_read_that_stores_nothing_on_any_card() {
+        use crate::logref::{DecisionLog, LogEntry, LogRef, Unreachable};
+        use crate::projects::Projects;
+        struct Old;
+        impl DecisionLog for Old {
+            fn lookup(&self, _: &LogRef) -> Result<Option<LogEntry>, Unreachable> {
+                Ok(Some(LogEntry {
+                    text: "t".into(),
+                    live: false,
+                    superseded_by: Some("D2000".into()),
+                    answered_by: None,
+                    blocking: false,
+                    url: None,
+                }))
+            }
+        }
+        let projects = Projects::parse(r#"{"rl": ["a"], "orch": ["b"]}"#).expect("projects");
+        let board: Shared = Board::new(
+            Box::new(MemStore::default()) as Box<dyn Store>,
+            Roles::default(),
+        )
+        .with_projects(projects)
+        .with_log(std::sync::Arc::new(Old));
+        let human = ident("nano", "human");
+        let add = |project: &str| {
+            call_as(
+                &board,
+                Some(&human),
+                "card_add",
+                json!({"title": "t", "project": project}),
+            )
+            .expect("add")["card"]["id"]
+                .clone()
+        };
+        let (mine, other) = (add("rl"), add("orch"));
+        call_as(
+            &board,
+            Some(&human),
+            "card_plan",
+            json!({"id": mine, "related": [other]}),
+        )
+        .expect("plan");
+        call_as(
+            &board,
+            Some(&human),
+            "card_update",
+            json!({"id": mine, "log_refs": ["D1004"]}),
+        )
+        .expect("log ref");
+        let run = |who: &Identity| call_as(&board, Some(who), "board_reconcile", json!({}));
+        let card_json = |id: &Value| {
+            call_as(&board, Some(&human), "card_get", json!({"id": id})).expect("get")["card"]
+                .clone()
+        };
+        let before = (card_json(&mine), card_json(&other));
+        let scoped = Identity {
+            projects: Some(vec!["rl".into()]),
+            ..ident("dev", "human")
+        };
+        let read = run(&scoped).expect("report");
+        let kinds: Vec<_> = read["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .map(|f| f["kind"].as_str().expect("kind"))
+            .collect();
+        assert_eq!(kinds, ["superseded_decision", "unresolved_ref"]);
+        assert!(
+            read["report"]
+                .as_str()
+                .expect("report")
+                .contains("superseded")
+        );
+        // Unscoped, the related card resolves: only the superseded decision is left.
+        assert_eq!(
+            run(&human).expect("all")["findings"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+
+        // Whatever hidden evidence or scope a run saw, no card holds a trace of it: the
+        // findings are for the caller alone, so a project move or an association change
+        // cannot expose them later.
+        run(&human).expect("again");
+        assert_eq!(before, (card_json(&mine), card_json(&other)));
+        assert!(before.0["comments"].as_array().is_none_or(Vec::is_empty));
+        assert!(before.0["column"] != "done", "it never closes a card");
+    }
+
+    /// Two repositories, one project each; one decision log that counts its lookups.
+    fn reconcile_board() -> (Shared, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use crate::logref::{DecisionLog, LogEntry, LogRef, Unreachable};
+        use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering};
+        struct Counted(Arc<AtomicUsize>);
+        impl DecisionLog for Counted {
+            fn lookup(&self, _: &LogRef) -> Result<Option<LogEntry>, Unreachable> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(None)
+            }
+        }
+        let projects = crate::projects::Projects::parse(
+            r#"{"version": 2, "repos": {"r": {"github": "o/r"}, "s": {"github": "o/s"}},
+                "projects": {"rl": {"repos": {"r": ["a"]}}, "orch": {"repos": {"s": ["b"]}}}}"#,
+        )
+        .expect("projects");
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let board: Shared = Board::new(
+            Box::new(MemStore::default()) as Box<dyn Store>,
+            Roles::default(),
+        )
+        .with_projects(projects)
+        .with_log(Arc::new(Counted(lookups.clone())));
+        (board, lookups)
+    }
+
+    fn reconcile_run(
+        board: &Shared,
+        limits: crate::reconcile::Limits,
+    ) -> crate::reconcile::Reconciled {
+        board.reconcile(|_| true, limits).expect("reconcile")
+    }
+
+    #[test]
+    fn a_merge_match_follows_the_card_snapshot_not_the_project_it_was_found_in() {
+        use crate::mergewatch::{MergedOpen, PrLink, Why};
+        let (board, _) = reconcile_board();
+        let human = ident("nano", "human");
+        let card = |b: &Shared| {
+            call_as(
+                b,
+                Some(&human),
+                "card_add",
+                json!({"title": "t", "project": "rl"}),
+            )
+            .expect("add")["card"]["id"]
+                .as_str()
+                .expect("id")
+                .parse::<uuid::Uuid>()
+                .expect("uuid")
+        };
+        let id = card(&board);
+        let found = |project: &str| MergedOpen {
+            id,
+            number: None,
+            project: project.into(),
+            title: "t".into(),
+            column: board.get(id).expect("card").column,
+            why: Why::Marker,
+            prs: vec![PrLink {
+                repo: "o/r".into(),
+                url: "https://github.com/o/r/pull/9".into(),
+                why: Why::Marker,
+            }],
+        };
+        board.set_merged_open(vec![found("rl")], false, false);
+        let kinds = |b: &Shared| -> Vec<_> {
+            reconcile_run(b, crate::reconcile::Limits::default())
+                .findings
+                .iter()
+                .map(|f| (f.kind, f.project.clone()))
+                .collect()
+        };
+        assert_eq!(
+            kinds(&board),
+            [(crate::reconcile::Kind::MergedOpen, "rl".to_owned())]
+        );
+        // Moved to the project of another repository: the link was checked for `rl`, so it
+        // is dropped, never reported under `orch`.
+        call_as(
+            &board,
+            Some(&human),
+            "card_assign",
+            json!({"id": id, "project": "orch"}),
+        )
+        .expect("move");
+        assert!(kinds(&board).is_empty());
+        assert!(board.get(id).expect("card").project == "orch");
+    }
+
+    #[test]
+    fn the_budget_is_checked_before_each_uncached_lookup_not_once_per_card() {
+        use crate::logref::{DecisionLog, LogEntry, LogRef, Unreachable};
+        use crate::reconcile::Limits;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicI64, AtomicUsize, Ordering},
+        };
+        static NOW: AtomicI64 = AtomicI64::new(0);
+        struct Slow(Arc<AtomicUsize>);
+        impl DecisionLog for Slow {
+            fn lookup(&self, _: &LogRef) -> Result<Option<LogEntry>, Unreachable> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                NOW.fetch_add(1_000, Ordering::SeqCst); // each lookup takes a second
+                Ok(None)
+            }
+        }
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let board: Shared = Board::with_clock(
+            Box::new(MemStore::default()) as Box<dyn Store>,
+            Roles::default(),
+            || NOW.load(Ordering::SeqCst),
+        )
+        .with_log(Arc::new(Slow(lookups.clone())));
+        let human = ident("nano", "human");
+        let card =
+            call_as(&board, Some(&human), "card_add", json!({"title": "t"})).expect("add")["card"]
+                ["id"]
+                .clone();
+        let refs: Vec<_> = (1..=8).map(|n| format!("D{}", 1000 + n)).collect();
+        call_as(
+            &board,
+            Some(&human),
+            "card_update",
+            json!({"id": card, "log_refs": refs}),
+        )
+        .expect("refs");
+        let run = reconcile_run(
+            &board,
+            Limits {
+                findings: 100,
+                budget_ms: 2_500,
+            },
+        );
+        assert!(
+            lookups.load(Ordering::SeqCst) <= 4,
+            "stopped at the deadline, not after all eight: {}",
+            lookups.load(Ordering::SeqCst)
+        );
+        assert!(run.findings.is_empty(), "a cut card is left unexamined");
+        assert!(run.coverage.gaps.iter().any(|g| g.contains("not examined")));
+    }
+
+    #[test]
+    fn a_run_looks_each_decision_up_once_skips_closed_cards_and_says_what_it_missed() {
+        use crate::reconcile::Limits;
+        use std::sync::atomic::Ordering;
+        let (board, lookups) = reconcile_board();
+        let human = ident("nano", "human");
+        let add = |done: bool| {
+            call_as(
+                &board,
+                Some(&human),
+                "card_add",
+                json!({"title": "t", "project": "rl", "done": done}),
+            )
+            .expect("add")["card"]["id"]
+                .clone()
+        };
+        let ids = [add(false), add(false), add(false), add(true)];
+        for id in &ids {
+            call_as(
+                &board,
+                Some(&human),
+                "card_update",
+                json!({"id": id, "log_refs": ["D1004"]}),
+            )
+            .expect("log ref");
+        }
+        // The same decision on four cards, one lookup; the done card's refs are not read.
+        let run = reconcile_run(&board, Limits::default());
+        let open = ids
+            .iter()
+            .filter(|id| {
+                let id = id.as_str().expect("id").parse().expect("uuid");
+                board.get(id).expect("card").column != crate::domain::Column::DONE
+            })
+            .count();
+        assert_eq!(open, 3, "one card was closed");
+        assert_eq!(lookups.load(Ordering::SeqCst), 1);
+        assert_eq!(run.findings.len(), open, "one unresolved ref per open card");
+
+        // Not run, no sources configured: an empty-looking report is not a clean one.
+        assert!(!run.coverage.complete);
+        assert!(
+            run.coverage
+                .gaps
+                .iter()
+                .any(|g| g.contains("merge watch has not run"))
+        );
+        assert!(crate::reconcile::report(&run).contains("Not checked:"));
+
+        // A findings limit stops the run and says how many cards were left.
+        let capped = reconcile_run(
+            &board,
+            Limits {
+                findings: 1,
+                budget_ms: i64::MAX,
+            },
+        );
+        assert_eq!(capped.findings.len(), 1);
+        assert!(
+            capped
+                .coverage
+                .gaps
+                .iter()
+                .any(|g| g.contains("not examined"))
+        );
+
+        // A source that is down is a gap, not silence.
+        board.set_merged_open(Vec::new(), false, false);
+        let lone = reconcile_run(
+            &board,
+            Limits {
+                findings: 1000,
+                budget_ms: i64::MAX,
+            },
+        );
+        assert!(!lone.coverage.gaps.iter().any(|g| g.contains("merge watch")));
     }
 
     #[test]

@@ -136,6 +136,23 @@ pub struct GithubFile {
     /// Off by default: the watch then only lists them in `board_metrics`.
     #[serde(default)]
     pub auto_close: bool,
+    /// Mirror cards and issues both ways in `repo`: an issue is made for every card that has
+    /// none, and open issues become cards. Off, only the merge watch runs. On by default, and
+    /// written only when off, so a file with it on still loads in a board that predates it.
+    #[serde(default = "default_issue_sync", skip_serializing_if = "is_true")]
+    pub issue_sync: bool,
+}
+
+fn default_issue_sync() -> bool {
+    true
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 /// Where the repository list is read from. The token is a secret (read-only: Metadata read is
@@ -545,6 +562,8 @@ struct GithubSet {
     interval_secs: Option<u64>,
     /// Absent: keep the stored choice (off at first).
     auto_close: Option<bool>,
+    /// Absent: keep the stored choice (on at first).
+    issue_sync: Option<bool>,
     /// Absent or blank: keep the stored token, if the API base stays on its host.
     token: Option<String>,
 }
@@ -1271,7 +1290,7 @@ impl Settings {
                 .collect()
         });
         let github = self.github.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|g| {
-            json!({ "repo": g.repo, "api": g.api, "interval_secs": g.interval_secs, "auto_close": g.auto_close, "has_token": !g.token.is_empty(),
+            json!({ "repo": g.repo, "api": g.api, "interval_secs": g.interval_secs, "auto_close": g.auto_close, "issue_sync": g.issue_sync, "has_token": !g.token.is_empty(),
                     "running": self.syncer.repo().is_some() })
         });
         let list = self.board.repo_list();
@@ -1847,6 +1866,10 @@ impl Settings {
                 .auto_close
                 .or_else(|| current.as_ref().map(|c| c.auto_close))
                 .unwrap_or(false),
+            issue_sync: a
+                .issue_sync
+                .or_else(|| current.as_ref().map(|c| c.issue_sync))
+                .unwrap_or_else(default_issue_sync),
         };
         let config = file.config().map_err(refused)?;
         let json = serde_json::to_string_pretty(&file).map_err(|e| refused(e.to_string()))?;
@@ -1858,6 +1881,7 @@ impl Settings {
                 &file.repo,
                 Duration::from_secs(file.interval_secs),
                 file.auto_close,
+                file.issue_sync,
             )
             .map_err(|e| refused(format!("saved, but the sync did not start: {e}")))?;
         *self.github.lock().unwrap_or_else(PoisonError::into_inner) = Some(file);
