@@ -81,6 +81,7 @@ fn mapped(key: TabKey) -> Option<Key> {
         TabKey::Right => Key::Right,
         TabKey::Refresh => Key::Refresh,
         TabKey::Cycle => Key::Cycle,
+        TabKey::Enter => Key::Enter,
         _ => return None,
     })
 }
@@ -198,7 +199,7 @@ mod tests {
         assert_eq!(mapped(TabKey::Left), Some(Key::Left));
         assert_eq!(mapped(TabKey::Cycle), Some(Key::Cycle));
         assert_eq!(mapped(TabKey::Approve), None);
-        assert_eq!(mapped(TabKey::Enter), None);
+        assert_eq!(mapped(TabKey::Enter), Some(Key::Enter));
         assert_eq!(mapped(TabKey::Pick(1)), None);
     }
 
