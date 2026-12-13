@@ -267,39 +267,57 @@ fn entry(
 /// The longest cause shown in the notice, in characters.
 const CAUSE_MAX: usize = 240;
 
-/// The cause out of wgpu's validation text: the headline ("Validation
-/// Error", "Caused by:") and the quoted source lines go; the location
-/// (`┌─ :12:3`), the labels under the source (`│ ^^^ why`) and the plain
-/// lines stay, joined and cut to [`CAUSE_MAX`].
+/// Lines the built-in code takes ahead of the user's first line.
+fn prelude_lines() -> usize {
+    PRELUDE.matches('\n').count() + 2
+}
+
+/// The cause out of wgpu's validation text, message first, then where:
+/// `no definition in scope for identifier: 'nope' (line 1, col 64)`. The
+/// message is what the compiler wrote under the quoted source (`│ ^^^ why`),
+/// else its plain lines minus context headers. Lines are the user's own, not
+/// counting the built-in code; a location inside that code says so.
 fn cause(msg: &str) -> String {
-    let parts: Vec<String> = msg
-        .lines()
-        .map(str::trim)
-        .filter_map(|l| {
-            if l.is_empty() || l == "Validation Error" || l == "Caused by:" {
-                return None;
+    let (mut labels, mut plain, mut at) = (Vec::new(), Vec::new(), None);
+    for l in msg.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some(loc) = l.strip_prefix('┌') {
+            at = at.or_else(|| location(loc));
+        } else if let Some((_, rest)) = l.split_once('│') {
+            let label = rest.trim();
+            if label.starts_with(['^', '-']) {
+                labels.push(label.trim_start_matches(['^', '-', ' ']).to_owned());
             }
-            if let Some(at) = l.strip_prefix('┌') {
-                return Some(format!(
-                    "at {}",
-                    at.trim_start_matches(['─', ' ']).trim_start_matches(':')
-                ));
-            }
-            if let Some((_, rest)) = l.split_once('│') {
-                let label = rest.trim();
-                return label
-                    .starts_with(['^', '-'])
-                    .then(|| label.trim_start_matches(['^', '-', ' ']).to_owned())
-                    .filter(|t| !t.is_empty());
-            }
-            (!l.contains('└')).then(|| l.to_owned())
-        })
-        .collect();
-    let joined = parts.join("; ");
-    if joined.is_empty() {
-        return "invalid shader".to_owned();
+        } else if !(l == "Validation Error"
+            || l == "Caused by:"
+            || l.starts_with("In ")
+            || l.starts_with("Shader '")
+            || l.ends_with("error:")
+            || l.contains('└'))
+        {
+            plain.push(l.to_owned());
+        }
     }
-    joined.chars().take(CAUSE_MAX).collect()
+    labels.retain(|l| !l.is_empty());
+    let mut text = if labels.is_empty() { plain } else { labels }.join("; ");
+    if text.is_empty() {
+        text = "invalid shader".to_owned();
+    }
+    match at {
+        Some((line, col)) if line > prelude_lines() => {
+            text.push_str(&format!(" (line {}, col {col})", line - prelude_lines()))
+        }
+        Some(_) => text.push_str(" (in the built-in code)"),
+        None => {}
+    }
+    text.chars().take(CAUSE_MAX).collect()
+}
+
+/// `(line, col)` out of the text after `┌`, as in `─ wgsl:28:64`.
+fn location(loc: &str) -> Option<(usize, usize)> {
+    let mut nums = loc.rsplit(':');
+    let col = nums.next()?.trim().parse().ok()?;
+    let line = nums.next()?.trim().parse().ok()?;
+    Some((line, col))
 }
 
 #[cfg(test)]
@@ -331,15 +349,28 @@ mod tests {
     }
 
     #[test]
-    fn cause_keeps_the_location_and_the_label_not_the_boilerplate() {
-        let msg = "Validation Error\n\nCaused by:\n  In Device::create_shader_module, label = 'user shader'\n    Shader validation error:\n   ┌─ :12:3\n   │\n12 │ return nope;\n   │        ^^^^ unknown identifier: `nope`\n";
-        let c = cause(msg);
-        assert!(c.contains("at 12:3"), "{c}");
-        assert!(c.contains("unknown identifier: `nope`"), "{c}");
-        assert!(
-            !c.contains("return nope") && !c.contains("Caused by"),
-            "{c}"
+    fn prelude_lines_matches_compose() {
+        let src = compose("MARK").unwrap();
+        let at = src.lines().position(|l| l == "MARK").unwrap();
+        assert_eq!(at, prelude_lines());
+    }
+
+    #[test]
+    fn cause_is_the_message_first_then_the_users_line() {
+        let line = prelude_lines() + 1;
+        let msg = format!(
+            "Validation Error\n\nCaused by:\n  In Device::create_shader_module, label = 'user shader'\n    Shader 'user shader' parsing error:\n   ┌─ wgsl:{line}:64\n   │\n{line} │ return nope;\n   │        ^^^^ no definition in scope for identifier: 'nope'\n"
         );
+        assert_eq!(
+            cause(&msg),
+            "no definition in scope for identifier: 'nope' (line 1, col 64)"
+        );
+    }
+
+    #[test]
+    fn cause_in_the_built_in_code_says_so() {
+        let msg = "   ┌─ wgsl:3:1\n   │\n3  │ x\n   │ ^ bad\n";
+        assert_eq!(cause(msg), "bad (in the built-in code)");
     }
 
     #[test]
