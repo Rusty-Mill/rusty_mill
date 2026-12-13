@@ -327,9 +327,7 @@ impl Tab {
             .collect();
         let mut out: Vec<Card> = Vec::new();
         for c in found {
-            let dup = out
-                .iter()
-                .any(|o| o.number.is_some() && o.number == c.number && o.title == c.title);
+            let dup = out.iter().any(|o| !o.id.is_empty() && o.id == c.id);
             if !dup && !done.contains(&c.column.as_str()) {
                 out.push(c);
             }
@@ -446,11 +444,11 @@ mod tests {
         {"number":3,"title":"Three","project":"mill_board","column":"done","tags":[]}]}"#;
 
     const NEEDS_A: &str = r#"{"cards":[
-        {"number":2,"title":"Two","project":"mill_board","column":"ready","tags":["needs-nano"]},
-        {"number":3,"title":"Three","project":"mill_board","column":"done","tags":["needs-nano"]}]}"#;
+        {"id":"b2","number":2,"title":"Two","project":"mill_board","column":"ready","tags":["needs-nano"]},
+        {"id":"b3","number":3,"title":"Three","project":"mill_board","column":"done","tags":["needs-nano"]}]}"#;
     const NEEDS_B: &str = r#"{"cards":[
-        {"number":2,"title":"Two","project":"mill_board","column":"ready","tags":["gate:owner"]},
-        {"number":1,"title":"One","project":"mill_board","column":"ready","tags":["gate:owner"]}]}"#;
+        {"id":"b2","number":2,"title":"Two (renamed)","project":"mill_board","column":"ready","tags":["gate:owner"]},
+        {"id":"b1","number":1,"title":"One","project":"mill_board","column":"ready","tags":["gate:owner"]}]}"#;
     const STONES: &str = r#"{"milestones":[
         {"title":"M1","done_ms":null,"progress":{"total":4,"done":1,"blocked":1,"ready_to_close":false}},
         {"title":"Old","done_ms":9,"progress":{"total":2,"done":2,"blocked":0,"ready_to_close":false}}]}"#;
@@ -543,6 +541,7 @@ mod tests {
         let mut t = loaded();
         t.needs = (1..=5)
             .map(|n| Card {
+                id: format!("id{n}"),
                 number: Some(n),
                 title: format!("c{n}"),
                 project: "p".into(),

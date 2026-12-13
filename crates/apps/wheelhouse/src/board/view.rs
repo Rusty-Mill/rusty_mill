@@ -36,6 +36,8 @@ pub(crate) struct Column {
 /// A card as a list row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Card {
+    /// The board's stable id; empty if the reply had none.
+    pub id: String,
     pub number: Option<u64>,
     pub title: String,
     pub project: String,
@@ -141,6 +143,11 @@ pub(crate) fn cards(text: &str) -> Res<Page> {
         .iter()
         .map(|c| {
             Ok(Card {
+                id: c
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
                 number: c.get("number").and_then(Value::as_u64),
                 title: str_of(c, "title")?,
                 project: str_of(c, "project")?,
