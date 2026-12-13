@@ -1482,6 +1482,8 @@ impl Events {
     /// Follows the session until the connection or the session ends, or
     /// `out` says `false`.
     fn follow_session(&mut self, out: &mut impl FnMut(Out) -> bool) -> Stop {
+        // Lists sent for a new block, by request, with the blocks they cover.
+        let mut relists: HashMap<u64, Vec<BlockId>> = HashMap::new();
         while let Ok(message) = self.conn.recv() {
             if !self.headed(&message, out) {
                 return Stop::Closed;
@@ -1518,6 +1520,16 @@ impl Events {
             {
                 return Stop::Closed;
             }
+            // The entries of a List come before its Done: every block it
+            // covered has had its `Entry::Agent`, if any (D97).
+            if let Message::Done { req, .. } = &message
+                && let Some(ids) = relists.remove(req)
+                && self.model.settle_listed(&ids)
+                && !out(Out::Session(self.session()))
+            {
+                // The strip's tiles drop their agent flag.
+                return Stop::Closed;
+            }
             let change = match &message {
                 Message::Event { event, .. } => self.model.apply(event),
                 Message::Entry { entry, .. } => self.model.take(entry),
@@ -1537,7 +1549,9 @@ impl Events {
             {
                 // Its name, what a client can do, or who works a new block
                 // (the overview's `Entry::Agent`, D97) comes with its entry.
-                self.state.send(|req| Message::List { req });
+                let ids = self.model.block_ids();
+                let req = self.state.send(|req| Message::List { req });
+                relists.insert(req, ids);
             }
             if matches!(change, Change::Layout | Change::Shown) {
                 self.state.shown().window = Some(self.model.shown());
