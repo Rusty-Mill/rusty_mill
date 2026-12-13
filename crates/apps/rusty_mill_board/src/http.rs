@@ -36,7 +36,7 @@ impl Http {
     ///
     /// # Errors
     /// If the private runtime cannot start.
-    pub fn with_max_body(timeout: Duration, max_body: u64) -> Result<Self, String> {
+    pub(crate) fn with_max_body(timeout: Duration, max_body: u64) -> Result<Self, String> {
         Self::with(timeout, false, Some(max_body))
     }
 
