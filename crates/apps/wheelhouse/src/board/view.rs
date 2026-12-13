@@ -38,6 +38,8 @@ pub(crate) struct Column {
 pub(crate) struct Card {
     /// The board's stable id; empty if the reply had none.
     pub id: String,
+    /// The card's revision on the board; higher is newer.
+    pub rev: Option<u64>,
     pub number: Option<u64>,
     pub title: String,
     pub project: String,
@@ -148,6 +150,7 @@ pub(crate) fn cards(text: &str) -> Res<Page> {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
+                rev: c.get("rev").and_then(Value::as_u64),
                 number: c.get("number").and_then(Value::as_u64),
                 title: str_of(c, "title")?,
                 project: str_of(c, "project")?,
