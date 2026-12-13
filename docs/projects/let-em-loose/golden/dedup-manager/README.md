@@ -16,7 +16,7 @@ normalised JSON (paths relative to the scanned root, no ids or sizes) that
 | 07 similar-photos-different-pixels | not a duplicate |
 | 08 resized-reencode-no-group | v0.2, no group in stage 1 |
 | 09 mkv-vs-mp4-no-group | v0.2, no group in stage 1 |
-| 10 no-move-before-confirm | quarantine without `--confirm` moves nothing |
+| 10 no-move-before-confirm | the scan finds the three-file group, then quarantine without `--confirm` moves nothing |
 | 11 last-copy-kept | keeper-survival evidence: confirming a group leaves exactly one copy, the keeper. Not a refusal test (the seam takes only group ids); explicit refusal is tracked at the selection interface |
 | 12 quarantine-restorable | exactly the non-keepers leave the root and sit in quarantine with their bytes; the rest of the root is unchanged; purge empties quarantine and leaves the whole root path-to-hash map and an outside sentinel identical |
 | 13 keeper-untouched | the keeper's bytes and mtime are unchanged |

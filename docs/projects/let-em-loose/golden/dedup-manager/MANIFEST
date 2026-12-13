@@ -1,4 +1,4 @@
-8b73de7e5080c3418c4092bac34ddb7caa4a4ebf2367aad388fc8920af32d560  README.md
+89d8c88a873db5cc67c03560e099ac2d8e817be82a14ce744498ad492a66a3bc  README.md
 eb0283dada43600822044cd5536f59c831ddd644c879d0334ddd87460324ace1  cases/01-exact-three-videos/case.toml
 c3e0daf8626c62808034a27f8b3e8f1832a5bb444a8c16bcf87cab7860ff85ee  cases/01-exact-three-videos/want.json
 610a67463f04dd42f9f4f1f1b3f51f32ae813244e5a571b35473af24ab36a8e9  cases/02-exact-renamed/case.toml
@@ -18,7 +18,7 @@ bf2dd5c8e3eddbd151e783b438c403387cb1330c87f41a0e8e8bf07ec23b5484  cases/07-simil
 f98aec8d6d613484d2b1c9cf316973c46ae920e054a89332c500f7472d294407  cases/09-mkv-vs-mp4-no-group/case.toml
 37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570  cases/09-mkv-vs-mp4-no-group/want.json
 281ae01c31877dd752caf21d5213e2a3b9a5223091d21b594f87d73724168c4d  cases/10-no-move-before-confirm/case.toml
-ca83afaa8c7cf4b797bc0af79c7b1385f5f21c01b31ca06ba85e98446a7d5a9f  cases/10-no-move-before-confirm/want.json
+6ac1a4b6e7955266c9676f99ded03757b734d008528a75277ec5393fb033af42  cases/10-no-move-before-confirm/want.json
 fcc922fe914dde3d5514ce1f843545d8fc8bc37250dac12bb7d30ad32a834058  cases/11-last-copy-kept/case.toml
 179a39d23fb06b677d3092317d0c296265e14b65e4b6bf50b9a9154bfd242c62  cases/11-last-copy-kept/want.json
 b4a89cbecf0401bd199e50574353430b1c0f5a805ec8aeeea857536778e6089f  cases/12-quarantine-restorable/case.toml
@@ -37,5 +37,5 @@ c79c376343a32f696612a22e37d79a044e88158ccd4df81f965bdb35dae5ba5f  cases/18-png-v
 37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570  cases/18-png-vs-bmp-no-group/want.json
 a7da28e730fe9b6336b84b38e4593567985a223cf543994a90568f193c1edc47  cases/19-junction-outside-root-not-followed/case.toml
 37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570  cases/19-junction-outside-root-not-followed/want.json
-2a1644a3b10b380d4b5ba03387f25e931d82fd8d64013d0615e387dec814d54f  driver.py
-set 43a1b4d87656d5624f6b56b7420584ce09e45e655d223590879cbae99b1576c9
+aca0feee34643b6806d626bc29a8ce515696010314e2f7b849d5142a5d842259  driver.py
+set 70a2dd42422c98aec9dbc3dd3b6391115a89eb7cdc2be35d31aac18003fb393b

@@ -81,7 +81,7 @@ class Env:
 
     def rel(self, p: str) -> str:
         q = Path(p) if os.path.isabs(p) else Path.cwd() / p
-        return os.path.relpath(os.path.realpath(q), self.root)
+        return Path(os.path.relpath(os.path.realpath(q), self.root)).as_posix()
 
     def shape(self, groups: list[dict]) -> list[dict]:
         out = []
@@ -198,8 +198,10 @@ def no_move_before_confirm(e: Env):
     for d in "abc":
         e.put(f"{d}/x.bin", v)
     before, g = e.tree(), e.scan()
+    found = [sorted(e.rel(f["path"]) for f in x["files"]) for x in g]
     e.quarantine(g, confirm=False)
-    return {"tree_unchanged": e.tree() == before, "quarantine_empty": not e.q_files()}
+    return {"initial_group_found": found == [["a/x.bin", "b/x.bin", "c/x.bin"]],
+            "tree_unchanged": e.tree() == before, "quarantine_empty": not e.q_files()}
 
 
 def last_copy_kept(e: Env):
