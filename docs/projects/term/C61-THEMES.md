@@ -16,7 +16,7 @@ Already in `rusty_term`: `theme` presets and `theme_auto/dark/light`, `minimum_c
 | T5a (#1539) | Frames: theme picker with preview, light/dark pairing, contrast row | yes (artifact canvas, D121) | n/a | nothing |
 | T5b (#1540) | Theme settings UI built from T5a | yes | CPU + GPU | T1, T3, T5a |
 | T6 (#1541) | Materials: opacity plus blur, visible fallback. Scope per Q75 | yes | GPU only, OS-dependent | T5b, frames |
-| T7 (#1542) | Custom post-process shaders, WGSL, safe failure to unshaded | minimal | GPU only | Nano's answer to Q76 |
+| T7 (#1542) | Custom post-process shaders, WGSL, safe failure to unshaded | minimal | GPU only | Q76 answered (D1085), in PR #2300 |
 
 ## T7 as built
 
@@ -36,4 +36,4 @@ T1, with T3 and T4a beside it, then T2 and T4b, then T5a and T5b, then T6, then 
 
 - Q74: in-app colour customizer, or pick, preview and pair only? [pick only; edit the file by hand]
 - Q75: materials as opacity plus blur only, or named pane styles? [opacity plus blur]
-- Q76: ship shaders at all, WGSL only or GLSL? [not started; WGSL, no new dependency]
+- Q76: ship shaders at all, WGSL only or GLSL? Answered: WGSL only, ship (D1085, Nano 2026-12-13). GLSL is not planned.
