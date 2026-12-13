@@ -21,6 +21,8 @@ pub enum TabKey {
     /// Enter: open, or go back. Never an approval: a tab that has nothing to
     /// open ignores it.
     Enter,
+    /// Plain R: read the tab's data again. Tabs with nothing to reload ignore it.
+    Refresh,
     /// Button `n` of [`TabConfirm::buttons`] was pressed; `0` is Cancel
     /// (also Esc or a click off the panel).
     Pick(usize),

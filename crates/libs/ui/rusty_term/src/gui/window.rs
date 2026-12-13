@@ -9583,6 +9583,9 @@ fn tab_key_for(key: &Key, plain: bool, repeat: bool) -> Option<TabKey> {
         Key::Named(NamedKey::ArrowDown) => Some(TabKey::Down),
         Key::Named(NamedKey::Enter) if plain && !repeat => Some(TabKey::Enter),
         Key::Character(c) if plain && c.eq_ignore_ascii_case("a") => Some(TabKey::Approve),
+        Key::Character(c) if plain && !repeat && c.eq_ignore_ascii_case("r") => {
+            Some(TabKey::Refresh)
+        }
         _ => None,
     }
 }
@@ -9631,6 +9634,15 @@ mod tests {
         assert_eq!(tab_key_for(&a, true, false), Some(TabKey::Approve));
         assert_ne!(tab_key_for(&enter, true, false), Some(TabKey::Approve));
         assert_eq!(tab_key_for(&Key::Character("A".into()), false, false), None);
+        // R refreshes once per press; Ctrl/Alt/Cmd + R is another key.
+        let r = Key::Character("r".into());
+        assert_eq!(tab_key_for(&r, true, false), Some(TabKey::Refresh));
+        assert_eq!(
+            tab_key_for(&Key::Character("R".into()), true, false),
+            Some(TabKey::Refresh)
+        );
+        assert_eq!(tab_key_for(&r, true, true), None);
+        assert_eq!(tab_key_for(&r, false, false), None);
         assert_eq!(
             tab_key_for(&Key::Named(NamedKey::Escape), true, false),
             None

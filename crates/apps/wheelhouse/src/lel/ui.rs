@@ -344,6 +344,8 @@ impl ExternalTab for LelHost {
             TabKey::Approve => return,
             // Enter opens things in other tabs; here it must never approve.
             TabKey::Enter => return,
+            // Nothing to reload by hand: the board is pushed.
+            TabKey::Refresh => return,
             TabKey::Pick(n) => match self.ui.pick(n) {
                 Some(key) => key,
                 None => return,
