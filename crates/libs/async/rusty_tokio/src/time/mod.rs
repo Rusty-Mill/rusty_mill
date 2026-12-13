@@ -109,6 +109,9 @@ impl TimerDriver {
     /// chance to actually run whatever got woken before the next
     /// deadline (if any) is processed, rather than firing everything
     /// and only letting any of it run once `advance` itself returns.
+    ///
+    /// A `resume()` that lands during one of those yields ends the
+    /// advance early: time is real again, so there is nothing to move.
     pub(crate) async fn advance(self: &Arc<Self>, duration: Duration) {
         assert!(
             self.is_paused(),
@@ -122,7 +125,9 @@ impl TimerDriver {
             };
             match next_due {
                 Some(deadline) if deadline <= target => {
-                    self.clock.set(deadline);
+                    if !self.clock.set(deadline) {
+                        return;
+                    }
                     let guard = self.inner.lock().unwrap();
                     self.fire_due(guard, deadline);
                     crate::task::yield_now().await;
