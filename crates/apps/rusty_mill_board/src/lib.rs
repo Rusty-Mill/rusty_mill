@@ -62,6 +62,7 @@ pub mod roadmap;
 pub mod settings;
 pub mod spellings;
 pub mod sqlite;
+pub mod stale;
 pub mod store;
 pub mod sync;
 pub mod syncer;

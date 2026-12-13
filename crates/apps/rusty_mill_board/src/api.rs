@@ -478,6 +478,12 @@ struct HomeSetArgs {
 struct ReconcileArgs {}
 
 #[derive(Deserialize, JsonSchema)]
+struct StaleArgs {
+    #[serde(flatten)]
+    who: Who,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct WhereArgs {
     /// A title (or part of one), a ref, or a copy's path.
     query: String,
@@ -1259,6 +1265,15 @@ pub fn ops() -> Vec<Op> {
                     "coverage": run.coverage,
                     "report": crate::reconcile::report(&run),
                 }))
+            },
+        ),
+        op(
+            "board_stale",
+            "Posts one comment on each open card you may work in that has sat in a work or Blocked column for 7 days with no change, unless its newest comment is already such a note (needs Triage). The note says only what the card itself shows: its column, claim, state line and idle days. Nothing from another project, a merge, a decision or a document goes into it, so a later project move exposes nothing. Returns {commented}. It never moves or closes a card.",
+            |b, i, a: StaleArgs| {
+                let by = acting(b, i, &a.who)?;
+                let n = b.comment_stale(&by, |c| in_scope(scope(i), &c.project))?;
+                to_json(json!({ "commented": n }))
             },
         ),
         op(
@@ -4390,6 +4405,75 @@ mod tests {
             refs.iter()
                 .any(|r| r["relation"] == "evidence" && r["ref"] == "pr:Rusty-Mill/rusty_mill#9")
         );
+    }
+
+    #[test]
+    fn board_stale_comments_only_card_own_fields_once_and_in_scope() {
+        use crate::projects::Projects;
+        use std::sync::atomic::{AtomicI64, Ordering};
+        static NOW: AtomicI64 = AtomicI64::new(0);
+        let projects = Projects::parse(r#"{"rl": ["a"], "orch": ["b"]}"#).expect("projects");
+        let board: Shared = Board::with_clock(
+            Box::new(MemStore::default()) as Box<dyn Store>,
+            Roles::default(),
+            || NOW.load(Ordering::SeqCst),
+        )
+        .with_projects(projects);
+        let human = ident("nano", "human");
+        let mut ids = Vec::new();
+        for project in ["rl", "orch"] {
+            let id = call_as(
+                &board,
+                Some(&human),
+                "card_add",
+                json!({"title": "t", "project": project}),
+            )
+            .expect("add")["card"]["id"]
+                .clone();
+            call_as(
+                &board,
+                Some(&human),
+                "card_move",
+                json!({"id": id, "to": "blocked"}),
+            )
+            .expect("block");
+            ids.push(id);
+        }
+        let run = |who: &Identity| call_as(&board, Some(who), "board_stale", json!({}));
+        let comments = |id: &Value| {
+            call_as(&board, Some(&human), "card_get", json!({"id": id})).expect("get")["card"]
+                ["comments"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        };
+        assert_eq!(run(&human).expect("fresh")["commented"], 0, "not idle yet");
+
+        NOW.store(8 * 86_400_000, Ordering::SeqCst);
+        let scoped = Identity {
+            projects: Some(vec!["rl".into()]),
+            ..ident("dev", "human")
+        };
+        assert_eq!(run(&scoped).expect("scoped")["commented"], 1);
+        assert!(comments(&ids[1]).is_empty(), "out of scope: untouched");
+        assert_eq!(
+            run(&scoped).expect("again")["commented"],
+            0,
+            "never repeated"
+        );
+        let note = comments(&ids[0])[0]["text"]
+            .as_str()
+            .expect("text")
+            .to_owned();
+        assert!(note.starts_with("Stale: no change for 8 days. In blocked"));
+
+        // A project move cannot expose anything: the note names no project or outside fact.
+        assert!(!note.contains("rl") && !note.contains("orch"));
+        let reader = Identity {
+            role: "nobody".into(),
+            ..ident("r", "nobody")
+        };
+        assert!(run(&reader).is_err(), "posting needs Triage");
     }
 
     #[test]
