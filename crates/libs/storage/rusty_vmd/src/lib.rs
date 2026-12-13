@@ -21,6 +21,7 @@ mod path;
 mod store;
 mod view;
 mod vmd;
+mod watch;
 
 pub use error::Error;
 pub use mem::MemStore;
@@ -28,6 +29,7 @@ pub use path::{conflicts, DocPath, ReportPath, REPORTS_PREFIX};
 pub use store::{DocStore, Document, ReportStore, Rev, RevId};
 pub use view::{render, Query, Report, Snapshot, Source, ViewDef};
 pub use vmd::{Described, Entry, QueryState, Vmd};
+pub use watch::{Change, ChangeKind, Differ};
 
 /// Milliseconds since the Unix epoch, supplied by the caller.
 pub type Ts = u64;
