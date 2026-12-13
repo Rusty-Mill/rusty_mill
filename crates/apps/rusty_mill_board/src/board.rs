@@ -17,6 +17,7 @@ use crate::domain::{
     import_id, is_pull_link, text_hash,
 };
 use crate::external::Observation;
+use crate::homes::{Home, HomeStore, MemHomes, Where};
 use crate::inbox::{
     Acted, Action, Diffstat, DryRun, Escalation, Escalations, InboxError, Outcome, plan,
 };
@@ -146,6 +147,10 @@ pub struct Board<S> {
     log: Option<Arc<dyn DecisionLog>>,
     /// The projects' milestones, drawn on the roadmap.
     milestones: Box<dyn MilestoneStore>,
+    /// Each document's home (#1782).
+    homes: Box<dyn HomeStore>,
+    /// Current versions of documents; `None` when no source is configured.
+    versions: Option<Arc<dyn crate::refs::Versions>>,
     /// Agents registered on shared connectors.
     agents: Mutex<crate::agents::Registry>,
     /// Held by every writer of a parent link or of dependencies (`add_card`, `plan`), by the
@@ -256,6 +261,8 @@ impl<S: Store> Board<S> {
             escalations: None,
             log: None,
             milestones: Box::new(MemMilestones::default()),
+            homes: Box::new(MemHomes::default()),
+            versions: None,
             agents: Mutex::default(),
             links: Mutex::new(()),
             merged_open: Mutex::default(),
@@ -475,6 +482,65 @@ impl<S: Store> Board<S> {
     pub fn with_milestones(mut self, store: Box<dyn MilestoneStore>) -> Self {
         self.milestones = store;
         self
+    }
+
+    /// Keep document homes in `store` instead of in memory.
+    #[must_use]
+    pub fn with_homes(mut self, store: Box<dyn HomeStore>) -> Self {
+        self.homes = store;
+        self
+    }
+
+    /// Look document versions up in `versions`.
+    #[must_use]
+    pub fn with_versions(mut self, versions: Arc<dyn crate::refs::Versions>) -> Self {
+        self.versions = Some(versions);
+        self
+    }
+
+    /// Name a document's home, or replace what the same project and title had. Needs `Project`.
+    ///
+    /// # Errors
+    /// A missing capability, an unknown project, or see [`Home::new`].
+    pub fn set_home(
+        &self,
+        by: &Actor,
+        project: &str,
+        title: &str,
+        home: Option<crate::refs::Ref>,
+        copies: Vec<String>,
+    ) -> Result<Home, BoardError> {
+        if !by.caps.contains(&Capability::Project) {
+            return Err(BoardError::Forbidden(Capability::Project));
+        }
+        // The acting agent's own grant, which may be narrower than its connector's.
+        if !by.may_work_in(project) {
+            return Err(BoardError::OutOfScope(project.to_owned()));
+        }
+        if !self.projects().contains(project) {
+            return Err(BoardError::Invalid("unknown project"));
+        }
+        let entry = Home::new(project, title, home, copies)?;
+        self.homes.put(&entry)?;
+        Ok(entry)
+    }
+
+    /// Where the documents `query` names live now; `visible` says which projects the caller
+    /// may read, and the rest are left out as if they did not exist.
+    ///
+    /// # Errors
+    /// If the store fails.
+    pub fn where_is(
+        &self,
+        query: &str,
+        visible: impl Fn(&str) -> bool,
+    ) -> Result<Vec<Where>, BoardError> {
+        Ok(crate::homes::answer(
+            self.homes.homes()?,
+            query,
+            visible,
+            self.versions.as_deref(),
+        ))
     }
 
     /// Keep registered agents in `registry`.
@@ -757,16 +823,15 @@ impl<S: Store> Board<S> {
     /// With no log configured every ref is `unreachable`.
     #[must_use]
     pub fn resolve_logs(&self, card: &Card) -> Vec<serde_json::Value> {
-        card.log_refs
-            .iter()
-            .map(|r| {
-                let found = match &self.log {
-                    Some(log) => log.lookup(r),
-                    None => Err("remind-me is not configured".to_owned()),
-                };
-                crate::logref::resolved(r, &found)
-            })
-            .collect()
+        card.log_refs.iter().map(|r| self.resolve_log(r)).collect()
+    }
+
+    fn resolve_log(&self, r: &crate::logref::LogRef) -> serde_json::Value {
+        let found = match &self.log {
+            Some(log) => log.lookup(r),
+            None => Err("remind-me is not configured".to_owned()),
+        };
+        crate::logref::resolved(r, &found)
     }
 
     /// Whether `card` points at an open, blocking question, from the lookup cache only.
@@ -1574,45 +1639,7 @@ impl<S: Store> Board<S> {
         let mut cards = self.cards()?;
         cards.retain(|c| keep(c));
         let mut m = metrics(&self.workflow(), &cards, (self.clock)());
-        let live: HashMap<Uuid, &Card> = cards.iter().map(|c| (c.id, c)).collect();
-        let projects = self.projects();
-        let seen = self
-            .merged_open
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        // Re-check every cached match against the card and registry as they are now: the card
-        // is open, unarchived and in scope, and each link's repository is one of its project's.
-        m.merged_open = seen
-            .0
-            .iter()
-            .filter_map(|o| {
-                let c = live.get(&o.id)?;
-                if c.column == Column::DONE || c.archived_ms.is_some() {
-                    return None;
-                }
-                let mut prs: Vec<_> = o
-                    .prs
-                    .iter()
-                    .filter(|l| {
-                        projects
-                            .repos_of(&c.project)
-                            .any(|r| projects.github_of(r) == Some(l.repo.as_str()))
-                    })
-                    .cloned()
-                    .collect();
-                prs.sort_by_key(|l| l.why);
-                Some(crate::mergewatch::MergedOpen {
-                    number: c.number,
-                    project: c.project.clone(),
-                    title: c.title.clone(),
-                    column: c.column.clone(),
-                    why: prs.first()?.why,
-                    prs,
-                    ..o.clone()
-                })
-            })
-            .collect();
-        m.merged_watch = seen.1.clone();
+        (m.merged_open, m.merged_watch) = self.merged_for(&cards);
         Ok(m)
     }
 
@@ -1645,6 +1672,129 @@ impl<S: Store> Board<S> {
             .unwrap_or_else(PoisonError::into_inner)
             .1
             .error = true;
+    }
+
+    /// The merge watch's cached matches, re-checked against exactly `cards` (one snapshot) and
+    /// the project registry as they are now: the card is open, unarchived and in that snapshot,
+    /// and each link's repository is one of its project's. Also the watch's own status.
+    fn merged_for(
+        &self,
+        cards: &[Card],
+    ) -> (
+        Vec<crate::mergewatch::MergedOpen>,
+        crate::mergewatch::WatchStatus,
+    ) {
+        let live: HashMap<Uuid, &Card> = cards.iter().map(|c| (c.id, c)).collect();
+        let projects = self.projects();
+        let seen = self
+            .merged_open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let found = seen
+            .0
+            .iter()
+            .filter_map(|o| {
+                let c = live.get(&o.id)?;
+                if c.column == Column::DONE || c.archived_ms.is_some() {
+                    return None;
+                }
+                let mut prs: Vec<_> = o
+                    .prs
+                    .iter()
+                    .filter(|l| {
+                        projects
+                            .repos_of(&c.project)
+                            .any(|r| projects.github_of(r) == Some(l.repo.as_str()))
+                    })
+                    .cloned()
+                    .collect();
+                prs.sort_by_key(|l| l.why);
+                Some(crate::mergewatch::MergedOpen {
+                    number: c.number,
+                    project: c.project.clone(),
+                    title: c.title.clone(),
+                    column: c.column.clone(),
+                    why: prs.first()?.why,
+                    prs,
+                    ..o.clone()
+                })
+            })
+            .collect();
+        (found, seen.1.clone())
+    }
+
+    /// The disagreements on the open cards `keep` selects (see [`crate::reconcile`]), and what
+    /// was and was not checked. A read: each finding rests on a fact resolved outside the card,
+    /// so none is written back. It works from one snapshot of the cards (the merge matches, the
+    /// linked-card lookups and the findings all see the same project of each card), looks each
+    /// decision up once, skips closed cards, and stops at [`crate::reconcile::Limits`], saying so.
+    ///
+    /// # Errors
+    /// On a store failure.
+    pub fn reconcile(
+        &self,
+        keep: impl Fn(&Card) -> bool,
+        limits: crate::reconcile::Limits,
+    ) -> Result<crate::reconcile::Reconciled, BoardError> {
+        use crate::reconcile::{Coverage, Reconciled, findings};
+        let mut snap = self.cards()?;
+        snap.retain(|c| keep(c));
+        let (merged, watch) = self.merged_for(&snap);
+        let by_id: HashMap<Uuid, &Card> = snap.iter().map(|c| (c.id, c)).collect();
+        let seen = |id| by_id.get(&id).map(|c| (*c).clone());
+        let started = (self.clock)();
+        let mut cov = Coverage::new(&watch, self.log.is_some(), self.versions.is_some());
+        let mut logs: HashMap<String, serde_json::Value> = HashMap::new();
+        let mut all = Vec::new();
+        let mut skipped = 0_usize;
+        for card in snap
+            .iter()
+            .filter(|c| c.column != Column::DONE && c.archived_ms.is_none())
+        {
+            if all.len() >= limits.findings || (self.clock)() - started > limits.budget_ms {
+                skipped += 1;
+                continue;
+            }
+            // Checked before every uncached lookup, not once per card: a slow log must not
+            // carry a card past the deadline. A card cut short is left unexamined and counted.
+            let mut card_logs = Vec::with_capacity(card.log_refs.len());
+            for r in &card.log_refs {
+                let key = r.to_string();
+                if !logs.contains_key(&key) {
+                    if (self.clock)() - started > limits.budget_ms {
+                        break;
+                    }
+                    logs.insert(key.clone(), self.resolve_log(r));
+                }
+                card_logs.push(logs[&key].clone());
+            }
+            if card_logs.len() < card.log_refs.len() {
+                skipped += 1;
+                continue;
+            }
+            let look = crate::refs::Lookup {
+                card: Some(&seen),
+                logs: &card_logs,
+                versions: self.versions.as_deref(),
+            };
+            let refs = crate::refs::view(card, &look);
+            cov.note(&refs);
+            all.extend(findings(
+                card,
+                &refs,
+                merged.iter().find(|m| m.id == card.id),
+            ));
+        }
+        if all.len() > limits.findings {
+            // One card's findings can pass the limit; the report never hides the cut.
+            skipped += 1;
+            all.truncate(limits.findings);
+        }
+        cov.skipped(skipped);
+        Ok(Reconciled {
+            findings: all,
+            coverage: cov,
+        })
     }
 
     /// One card.

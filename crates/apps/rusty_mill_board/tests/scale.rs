@@ -58,15 +58,16 @@ struct Cost {
 
 /// Upper bounds per operation at 1x scale: (tick requests, tick bytes, payload bytes).
 /// Measured on main f06584c0: requests exact, bytes plus 5%. Lower a row when a slice bounds that operation;
-/// never raise one without saying why in the PR.
+/// never raise one without saying why in the PR. card_get payload 2130 -> 2170 (+39 bytes): the
+/// `refs` list of card #1781 (typed pointers the card already holds); requests and tick bytes unchanged.
 const CEILINGS: &[(&str, usize, usize, usize)] = &[
     ("board_list", 7, 3_878_000, 2_059_000),
     ("board_list project", 7, 3_878_000, 169_000),
     ("board_list summary", 3, 1_303_000, 218_000),
     ("board_list summary project", 3, 1_303_000, 13_000),
     ("board_list first page", 7, 3_878_000, 231_000),
-    ("card_get id", 5, 4_900, 2_130),
-    ("card_get number", 11, 10_270, 2_130),
+    ("card_get id", 5, 4_900, 2_170),
+    ("card_get number", 11, 10_270, 2_170),
     ("card_take", 29, 47_400, 3_200),
     ("card_add", 3, 2_300, 500),
     ("board_events", 2, 1_500, 100),

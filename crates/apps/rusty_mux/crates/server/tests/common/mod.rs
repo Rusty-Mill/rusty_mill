@@ -3,6 +3,9 @@
 
 #![allow(dead_code)]
 
+#[cfg(target_os = "linux")]
+pub mod wss;
+
 use std::collections::HashMap;
 use std::io::{Read, Write};
 #[cfg(unix)]

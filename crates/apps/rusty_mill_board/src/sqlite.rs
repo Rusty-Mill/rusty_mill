@@ -18,15 +18,17 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::domain::{BoardError, Card, Column, Event, Span, next_event_id};
+use crate::homes::{Home, HomeStore};
 use crate::milestones::{Milestone, MilestoneStore};
 use crate::store::Store;
 
 /// The schema, by `PRAGMA user_version`. Add a step; never edit one that has shipped.
 fn migrations() -> Migrations {
-    Migrations::new().add(
-        1,
-        "cards, events, moves, numbers, milestones",
-        "CREATE TABLE cards (
+    Migrations::new()
+        .add(
+            1,
+            "cards, events, moves, numbers, milestones",
+            "CREATE TABLE cards (
             id TEXT PRIMARY KEY,
             number INTEGER,
             rev INTEGER NOT NULL,
@@ -66,7 +68,17 @@ fn migrations() -> Migrations {
             done_ms INTEGER,
             rev INTEGER NOT NULL
         );",
-    )
+        )
+        .add(
+            2,
+            "document homes",
+            "CREATE TABLE homes (
+            project TEXT NOT NULL,
+            title TEXT NOT NULL,
+            doc TEXT NOT NULL,
+            PRIMARY KEY (project, title)
+        );",
+        )
 }
 
 /// Every card in the board file at `path`, read without changing anything: the file is opened
@@ -820,6 +832,37 @@ impl MilestoneStore for SqliteStore {
             Some(()) => BoardError::Conflict,
             None => BoardError::NotFound(current.id),
         })
+    }
+}
+
+impl HomeStore for SqliteStore {
+    fn homes(&self) -> Result<Vec<Home>, BoardError> {
+        let db = self.db()?;
+        let mut stmt = db
+            .as_raw()
+            .prepare_cached("SELECT doc FROM homes ORDER BY project, title")
+            .map_err(storage)?;
+        let docs = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(storage)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage)?;
+        docs.iter()
+            .map(|d| serde_json::from_str(d).map_err(storage))
+            .collect()
+    }
+
+    fn put(&self, home: &Home) -> Result<(), BoardError> {
+        let doc = serde_json::to_string(home).map_err(storage)?;
+        self.db()?
+            .as_raw()
+            .execute(
+                "INSERT INTO homes (project, title, doc) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (project, title) DO UPDATE SET doc = excluded.doc",
+                params![home.project, home.title, doc],
+            )
+            .map_err(storage)?;
+        Ok(())
     }
 }
 

@@ -1098,6 +1098,44 @@ fn auto_close_is_off_unless_set_and_survives_a_save_that_omits_it() {
 }
 
 #[test]
+fn issue_sync_is_on_unless_turned_off_and_survives_a_save_that_omits_it() {
+    let f = start("issuesync");
+    let set = |extra: Value| {
+        let mut body = json!({"repo": "owner/name", "token": "tok", "api": "http://127.0.0.1:9"});
+        body.as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().expect("object").clone());
+        f.admin("settings_github_set", &body)
+    };
+    let stored = || {
+        load_github(&f.file("github.json"))
+            .expect("file")
+            .expect("some")
+            .issue_sync
+    };
+    let raw = || std::fs::read_to_string(f.file("github.json")).expect("read");
+    // Missing means on, and the file does not carry it.
+    assert_eq!(set(json!({})).0, 200);
+    assert!(stored());
+    assert!(!raw().contains("issue_sync"));
+    // A wrong type is refused and changes nothing.
+    assert_eq!(set(json!({"issue_sync": "no"})).0, 422);
+    assert!(stored());
+    // Off, and kept by a later save that says nothing about it.
+    let (status, out, text) = set(json!({"issue_sync": false}));
+    assert_eq!(
+        (status, out["issue_sync"].as_bool()),
+        (200, Some(false)),
+        "{text}"
+    );
+    assert!(!stored());
+    assert_eq!(set(json!({"interval_secs": 60})).0, 200);
+    assert!(!stored());
+    assert_eq!(set(json!({"issue_sync": true})).0, 200);
+    assert!(stored());
+}
+
+#[test]
 fn without_files_settings_can_be_read_but_not_changed() {
     let board: Arc<Shared> = Arc::new(Board::new(Box::new(MemStore::default()), Roles::default()));
     let settings = Settings::read_only(board);
