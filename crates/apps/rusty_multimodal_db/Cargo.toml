@@ -260,6 +260,11 @@ name = "restore_backup"
 [[example]]
 name = "paged_gate_memory_open"
 
+# Paged-records phase M: RAM and timing of one store as a markdown row
+# (docs/design/paged-records/phase-m.md). Linux only; no required-features.
+[[example]]
+name = "footprint"
+
 [[example]]
 name = "replica_refresh"
 required-features = ["client"]

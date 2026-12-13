@@ -16,6 +16,7 @@
 //! - [`source`] — the session-source port: where a pane's terminal comes
 //!   from (a local shell, or a mux block from `wheelhouse`).
 //! - [`gpu`] — wgpu glyph-atlas renderer (behind `gui-gpu`).
+//! - `postfx` — the user WGSL post-process pass over the GPU frame (C61 T7).
 //! - [`input`] — native key encoding (winit key → terminal bytes).
 //! - [`window`] — the `winit` event loop + window tying it together.
 
@@ -49,6 +50,8 @@ mod paint;
 mod palette;
 mod palette_view;
 mod popover;
+#[cfg(feature = "gui-gpu")]
+mod postfx;
 mod prefix;
 mod render;
 mod ribbon;
@@ -67,4 +70,4 @@ pub use chrome::Chrome;
 pub use paint::{Pixmap, Rect, icons};
 pub use tab::{Badge, ExternalTab, Poster, TabConfirm, TabKey};
 pub use text::{UiText, Weight};
-pub use window::run_attached;
+pub use window::{run_attached, run_attached_tabs};

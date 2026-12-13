@@ -82,7 +82,9 @@ PACKAGE_JOB_NAMES = {
     # ts-engine, ts-magicsock, ts-derp, ts-control and ts-dial all end in one of these.
     "mesh_nat": frozenset({"ts-net", "ts-hub", "ts-daemon"}),
     # The web client core builds for wasm32 (C15, D440); no other job targets it.
-    "mux_web": frozenset({"rusty_mux_web"}),
+    # The job also runs the browser-against-server test (C15 W5), so a change to
+    # the server it runs against selects it too.
+    "mux_web": frozenset({"rusty_mux_web", "rusty_mux_server"}),
 }
 
 SPECIALIZED_JOB_NAMES = tuple(

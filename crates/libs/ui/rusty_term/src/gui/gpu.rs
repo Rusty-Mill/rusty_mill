@@ -41,6 +41,7 @@ use crate::core::{
 use super::damage::{self, RowState};
 use super::font::{FontCache, Glyph, GlyphSource, Style};
 use super::paint::Pixmap;
+use super::postfx::PostFx;
 use super::render::{
     PaneFrame, Renderer, Scene, SearchColors, concealed, drawn, glyph_char, is_overlay_mark,
 };
@@ -1976,6 +1977,8 @@ pub(crate) struct GpuRenderer {
     core: GpuCore,
     surface: wgpu::Surface<'static>,
     configured: (u32, u32),
+    /// The user's post-process shader, when one is set and compiled.
+    post: Option<PostFx>,
 }
 
 impl GpuRenderer {
@@ -1990,6 +1993,7 @@ impl GpuRenderer {
             core,
             surface,
             configured: (0, 0),
+            post: None,
         })
     }
 }
@@ -2044,10 +2048,27 @@ impl Renderer for GpuRenderer {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        // With a shader the frame goes to an offscreen texture first.
+        let target = match &mut self.post {
+            Some(post) => post.target(&self.core.device, (width, height)),
+            None => &view,
+        };
         self.core.render_panes(
-            &view, width, height, panes, chrome, scene, status, font, ui, divider, bg, bar_bg, pad,
+            target, width, height, panes, chrome, scene, status, font, ui, divider, bg, bar_bg, pad,
         );
+        if let Some(post) = &self.post {
+            post.present(&self.core.device, &self.core.queue, &view);
+        }
         frame.present();
+    }
+
+    fn set_shader(&mut self, source: Option<&str>) -> Result<(), String> {
+        self.post = None;
+        let Some(source) = source else {
+            return Ok(());
+        };
+        self.post = Some(PostFx::new(&self.core.device, self.core.format, source)?);
+        Ok(())
     }
 
     fn set_opacity(&mut self, opacity: f32) {

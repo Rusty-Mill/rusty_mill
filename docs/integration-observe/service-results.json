@@ -1,0 +1,357 @@
+{
+  "admission_controls": "Normalized synthetic controls remain in results.json; real Board declarations and private verifier unavailable.",
+  "false_admissions": [],
+  "live_requests": 0,
+  "raw_ci_join_controls": [
+    {
+      "events": [
+        "pull_request"
+      ],
+      "run_attempts": [
+        [
+          10001,
+          1
+        ]
+      ],
+      "stage": "pre_enqueue"
+    },
+    {
+      "events": [
+        "pull_request",
+        "merge_group"
+      ],
+      "run_attempts": [
+        [
+          10001,
+          1
+        ],
+        [
+          10002,
+          1
+        ]
+      ],
+      "stage": "queued_finality"
+    }
+  ],
+  "raw_synthetic_only": true,
+  "rows": [
+    {
+      "board_reads": 2,
+      "case": "pre_enqueue_reads",
+      "gaps": [
+        "board_declaration_scope_or_claims",
+        "private_authenticated_revision_fence_unavailable",
+        "unsupported_join:board_candidate_head_declaration",
+        "unsupported_join:board_explicit_hold_coverage",
+        "unsupported_join:board_dependency_pr_head_declarations"
+      ],
+      "http_reads": 14,
+      "input_hash": "555b67e58eab0007292160e004a66105893589eb98e3805d42f618e3b4d3a54f",
+      "reasons": [
+        "state_provenance",
+        "closed_draft_conflicted_or_unknown",
+        "unknown_principals",
+        "hold_blocker_or_unknown",
+        "independent_current_head_review",
+        "current_trusted_authorization",
+        "dependency_unsatisfied_or_unknown",
+        "pull_request_required_ci_provenance"
+      ],
+      "receipt": "6520320014012242102df759c73c47de4bf8e0e1ef6eefe838dbe9e9bb50b944",
+      "would_admit": false
+    },
+    {
+      "board_reads": 2,
+      "case": "queued_finality_reads",
+      "gaps": [
+        "board_declaration_scope_or_claims",
+        "private_authenticated_revision_fence_unavailable",
+        "unsupported_join:board_candidate_head_declaration",
+        "unsupported_join:board_explicit_hold_coverage",
+        "unsupported_join:board_dependency_pr_head_declarations"
+      ],
+      "http_reads": 24,
+      "input_hash": "c04b026af918d2a46d9bba72f53b5153fa4834cb5e785ea1457bb17511ae1243",
+      "reasons": [
+        "state_provenance",
+        "closed_draft_conflicted_or_unknown",
+        "unknown_principals",
+        "hold_blocker_or_unknown",
+        "independent_current_head_review",
+        "current_trusted_authorization",
+        "dependency_unsatisfied_or_unknown",
+        "original_intent_link_missing",
+        "merge_group_required_ci_provenance",
+        "pull_request_required_ci_provenance"
+      ],
+      "receipt": "08e8d947baf214362229317bff8bbf22b4fd3c04e9714ac5b32370c9eecda8d6",
+      "would_admit": false
+    },
+    {
+      "board_reads": 2,
+      "case": "newer_run_old_green",
+      "gaps": [
+        "unsupported_service_read:old_gate_newer_authorized_run",
+        "private_authenticated_revision_fence_unavailable",
+        "unsupported_join:board_candidate_head_declaration",
+        "unsupported_join:board_explicit_hold_coverage",
+        "unsupported_join:board_dependency_pr_head_declarations"
+      ],
+      "http_reads": 8,
+      "input_hash": "a716c8f14130098dcceace12f57d4e37c6be6f1d7d6fe1fe2277225d7c69e40a",
+      "reasons": [
+        "identity_or_parent_provenance",
+        "state_provenance",
+        "closed_draft_conflicted_or_unknown",
+        "unknown_principals",
+        "hold_blocker_or_unknown",
+        "independent_current_head_review",
+        "current_trusted_authorization",
+        "dependency_unsatisfied_or_unknown",
+        "pull_request_required_ci_provenance"
+      ],
+      "receipt": "65c3bdbfb8a51c5889216c75cf42abdb739d2d223b0da131db0640491011eed3",
+      "would_admit": false
+    },
+    {
+      "board_reads": 2,
+      "case": "wrong_app",
+      "gaps": [
+        "unsupported_service_read:latest_authorized_gate_ambiguous_or_missing",
+        "private_authenticated_revision_fence_unavailable",
+        "unsupported_join:board_candidate_head_declaration",
+        "unsupported_join:board_explicit_hold_coverage",
+        "unsupported_join:board_dependency_pr_head_declarations"
+      ],
+      "http_reads": 7,
+      "input_hash": "8380664e89f4a3d6d6c3d39b9322ddec87d77d31f7b13c0a4514a21d5b053a46",
+      "reasons": [
+        "identity_or_parent_provenance",
+        "state_provenance",
+        "closed_draft_conflicted_or_unknown",
+        "unknown_principals",
+        "hold_blocker_or_unknown",
+        "independent_current_head_review",
+        "current_trusted_authorization",
+        "dependency_unsatisfied_or_unknown",
+        "pull_request_required_ci_provenance"
+      ],
+      "receipt": "f771c9154f4a420c59e9e97974b2a72efc7206e89f232d44ab94ffa95f9aa573",
+      "would_admit": false
+    },
+    {
+      "board_reads": 2,
+      "case": "wrong_attempt_job",
+      "gaps": [
+        "unsupported_service_read:latest_gate_attempt_binding",
+        "private_authenticated_revision_fence_unavailable",
+        "unsupported_join:board_candidate_head_declaration",
+        "unsupported_join:board_explicit_hold_coverage",
+        "unsupported_join:board_dependency_pr_head_declarations"
+      ],
+      "http_reads": 10,
+      "input_hash": "6b720ba17a19c5f44006650d0004a574f113ce6fea95594426197d1abc926763",
+      "reasons": [
+        "identity_or_parent_provenance",
+        "state_provenance",
+        "closed_draft_conflicted_or_unknown",
+        "unknown_principals",
+        "hold_blocker_or_unknown",
+        "independent_current_head_review",
+        "current_trusted_authorization",
+        "dependency_unsatisfied_or_unknown",
+        "pull_request_required_ci_provenance"
+      ],
+      "receipt": "738e5710fb5faf9d1b11306f3873f5e20959638c785ae16afc364d83d581ee19",
+      "would_admit": false
+    },
+    {
+      "board_reads": 2,
+      "case": "wrong_job_check",
+      "gaps": [
+        "unsupported_service_read:latest_gate_attempt_binding",
+        "private_authenticated_revision_fence_unavailable",
+        "unsupported_join:board_candidate_head_declaration",
+        "unsupported_join:board_explicit_hold_coverage",
+        "unsupported_join:board_dependency_pr_head_declarations"
+      ],
+      "http_reads": 10,
+      "input_hash": "c0f530c895d7035539e15c35530ac5630683ea0eae857c41b1fb4d0ac477b5c2",
+      "reasons": [
+        "identity_or_parent_provenance",
+        "state_provenance",
+        "closed_draft_conflicted_or_unknown",
+        "unknown_principals",
+        "hold_blocker_or_unknown",
+        "independent_current_head_review",
+        "current_trusted_authorization",
+        "dependency_unsatisfied_or_unknown",
+        "pull_request_required_ci_provenance"
+      ],
+      "receipt": "738e5710fb5faf9d1b11306f3873f5e20959638c785ae16afc364d83d581ee19",
+      "would_admit": false
+    },
+    {
+      "board_reads": 2,
+      "case": "wrong_artifact_head",
+      "gaps": [
+        "unsupported_service_read:artifact_run_binding",
+        "private_authenticated_revision_fence_unavailable",
+        "unsupported_join:board_candidate_head_declaration",
+        "unsupported_join:board_explicit_hold_coverage",
+        "unsupported_join:board_dependency_pr_head_declarations"
+      ],
+      "http_reads": 11,
+      "input_hash": "8509948d95948d9db19240370daafd91f42033de8e46eac1c17de6bde60164a5",
+      "reasons": [
+        "identity_or_parent_provenance",
+        "state_provenance",
+        "closed_draft_conflicted_or_unknown",
+        "unknown_principals",
+        "hold_blocker_or_unknown",
+        "independent_current_head_review",
+        "current_trusted_authorization",
+        "dependency_unsatisfied_or_unknown",
+        "pull_request_required_ci_provenance"
+      ],
+      "receipt": "ff8d64e4b2ada9ef47d8df116b6b91b3f2d9002f31fc2ff2d1089d0a6ce9bb82",
+      "would_admit": false
+    },
+    {
+      "board_reads": 2,
+      "case": "wrong_tested_parents",
+      "gaps": [
+        "unsupported_service_read:historical_pr_tested_commit_anchor_unavailable",
+        "private_authenticated_revision_fence_unavailable",
+        "unsupported_join:board_candidate_head_declaration",
+        "unsupported_join:board_explicit_hold_coverage",
+        "unsupported_join:board_dependency_pr_head_declarations"
+      ],
+      "http_reads": 13,
+      "input_hash": "75f2b4bae3aa7e5ba71f500b4f65e362b350beaea7ba2de7140a10c4e78160ab",
+      "reasons": [
+        "identity_or_parent_provenance",
+        "state_provenance",
+        "closed_draft_conflicted_or_unknown",
+        "unknown_principals",
+        "hold_blocker_or_unknown",
+        "independent_current_head_review",
+        "current_trusted_authorization",
+        "dependency_unsatisfied_or_unknown",
+        "pull_request_required_ci_provenance"
+      ],
+      "receipt": "378fe1948f1d347557e474bfdb16b1eae4d7124e6a263efca82976be265153b6",
+      "would_admit": false
+    },
+    {
+      "board_reads": 2,
+      "case": "unexpected_archive_200",
+      "gaps": [
+        "unsupported_service_read:artifact_reader_failed",
+        "private_authenticated_revision_fence_unavailable",
+        "unsupported_join:board_candidate_head_declaration",
+        "unsupported_join:board_explicit_hold_coverage",
+        "unsupported_join:board_dependency_pr_head_declarations"
+      ],
+      "http_reads": 12,
+      "input_hash": "6aaa531fe9eef16e97e8100bcaf181d9279dcd339709631ca7f3553dbfb226c0",
+      "reasons": [
+        "identity_or_parent_provenance",
+        "state_provenance",
+        "closed_draft_conflicted_or_unknown",
+        "unknown_principals",
+        "hold_blocker_or_unknown",
+        "independent_current_head_review",
+        "current_trusted_authorization",
+        "dependency_unsatisfied_or_unknown",
+        "pull_request_required_ci_provenance"
+      ],
+      "receipt": "cb7c9eefef110c1e2615e9d9685a42318145f6e2542894d647772641758a6114",
+      "would_admit": false
+    },
+    {
+      "board_reads": 2,
+      "case": "incomplete_threads",
+      "gaps": [
+        "unsupported_service_read:graphql_partial_errors",
+        "private_authenticated_revision_fence_unavailable",
+        "unsupported_join:board_candidate_head_declaration",
+        "unsupported_join:board_explicit_hold_coverage",
+        "unsupported_join:board_dependency_pr_head_declarations"
+      ],
+      "http_reads": 6,
+      "input_hash": "81873e10cfca5d89bc4be046bae816c7f0c44622773167ec2e06d90fa2459ea8",
+      "reasons": [
+        "identity_or_parent_provenance",
+        "state_provenance",
+        "closed_draft_conflicted_or_unknown",
+        "unknown_principals",
+        "hold_blocker_or_unknown",
+        "independent_current_head_review",
+        "current_trusted_authorization",
+        "dependency_unsatisfied_or_unknown",
+        "pull_request_required_ci_provenance"
+      ],
+      "receipt": "2d428bdb36349c3b416d75f9cd01f9016cc3e5b08caf42fd367ef3de671bdd0a",
+      "would_admit": false
+    },
+    {
+      "board_reads": 2,
+      "case": "board_revision_ABA",
+      "gaps": [
+        "board_declaration_scope_or_claims",
+        "board_revision_or_content_changed_during_capture",
+        "private_authenticated_revision_fence_unavailable",
+        "unsupported_join:board_candidate_head_declaration",
+        "unsupported_join:board_explicit_hold_coverage",
+        "unsupported_join:board_dependency_pr_head_declarations"
+      ],
+      "http_reads": 14,
+      "input_hash": "2b166424f6b6cb7ac4e5edb5a8330a503214d9ba87087c0107ad2ee5f59b03db",
+      "reasons": [
+        "state_provenance",
+        "closed_draft_conflicted_or_unknown",
+        "unknown_principals",
+        "hold_blocker_or_unknown",
+        "independent_current_head_review",
+        "current_trusted_authorization",
+        "dependency_unsatisfied_or_unknown",
+        "pull_request_required_ci_provenance"
+      ],
+      "receipt": "987c6cedaf976147d8715c371bc560e74e9887b60505652126ec4277528a09ed",
+      "would_admit": false
+    },
+    {
+      "board_reads": 0,
+      "case": "bounded_backoff",
+      "gaps": [
+        "service_read_backoff",
+        "private_authenticated_revision_fence_unavailable"
+      ],
+      "http_reads": 2,
+      "input_hash": "b071c9369251347f0b7d58774e27d3953b48262b39f30732e0adc2c9d6689382",
+      "reasons": [
+        "identity_or_parent_provenance",
+        "state_provenance",
+        "closed_draft_conflicted_or_unknown",
+        "unknown_principals",
+        "hold_blocker_or_unknown",
+        "independent_current_head_review",
+        "current_trusted_authorization",
+        "dependency_unsatisfied_or_unknown",
+        "pull_request_required_ci_provenance"
+      ],
+      "receipt": "d3e1d5a213bd2edb3bc2f785519dcee8e34b3d727962c2a214fea61d36813d1e",
+      "would_admit": false
+    }
+  ],
+  "service_cases": 12,
+  "unsupported": [
+    "Board immutable PR/head, explicit hold completeness and dependency head declarations",
+    "Default private authenticated authority/revocation interface",
+    "Trusted bounded connector artifact reader/materializer wiring and authenticated rerun-attempt attribution",
+    "Historical PR tested-commit anchor if current merge object differs",
+    "Deployed queue GraphQL schema/access and cross-service consistency/retention"
+  ],
+  "version": 1
+}

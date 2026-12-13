@@ -200,7 +200,21 @@ rusty_mill_board --http 127.0.0.1:8787                         # in memory, gone
   board's own `--store` file and `--backup-dir` were removed once that migration had run.
 
 - **GitHub sync** (`--github-repo owner/name`, token in `GITHUB_TOKEN`, every
-  `--github-secs`, default 60): stateless reconcile between cards and issues.
+  `--github-secs`, default 60): stateless reconcile between cards and issues. For the merge watch alone
+  (ADR-0008: which open cards a merged pull request points at), turn off **Mirror cards to GitHub issues** in
+  Settings > GitHub (`issue_sync: false`): no issue is read, made or changed, and the token only needs pull
+  requests read on the registered repositories. A save that turns the mirror off returns only once no earlier
+  run is mirroring.
+
+  **Rolling back** to a board without `issue_sync`: it refuses to start on a `github.json` with the key, and
+  it cannot watch without mirroring. Stop the board and keep the file as a private backup rather than deleting
+  it (`mv github.json github.json.watch-only`; it holds the token, so leave it mode 600). Before starting the
+  older binary, remove `MILL_BOARD_GITHUB_REPO` from its environment file and `--github-repo` from its
+  command line: with no `github.json`, either one starts the two-way issue mirror. It then runs with the
+  GitHub integration off. Mirroring on the older binary is a separate, deliberate step: restoring the file
+  without the `issue_sync` line (or setting up the sync again) makes an issue for every card without one.
+  The same flags mirror on this binary too when there is no `github.json` (as after **Turn sync off** and a
+  restart), so leave them unset on a watch-only board.
   The board owns state: the column is one `board:<column>` label and a Done card
   closes its issue; other labels are kept. Title and body are merged three ways against the text both sides last agreed on (a hash on the card),
   not by timestamps: one side changed it, that side wins; both did, the board wins and it is reported. An issue
