@@ -1,4 +1,4 @@
-use rusty_vmd::{DocPath, DocStore, Error, MemStore, RevId, Vmd};
+use rusty_vmd::{ChangeKind, Differ, DocPath, DocStore, Error, MemStore, RevId, Vmd};
 use rusty_vmd_sqlite::SqliteStore;
 
 fn p(s: &str) -> DocPath {
@@ -294,4 +294,25 @@ fn a_settled_copy_is_a_consistent_snapshot_and_a_new_lineage() {
         .unwrap();
     assert_eq!(fork.id, r3.id);
     assert_ne!(fork.hash, r3.hash);
+}
+
+#[test]
+fn differ_sees_a_second_connection_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("vmd.db");
+    let mut a = SqliteStore::open(&db).unwrap();
+    let mut b = SqliteStore::open(&db).unwrap();
+    let mut d = Differ::primed(&a).unwrap();
+    let r1 = b.write(&p("n.md"), "one", None, 1).unwrap();
+    let got = d.poll(&a).unwrap();
+    assert_eq!(
+        (got[0].path.as_str(), got[0].kind),
+        ("n.md", ChangeKind::Created)
+    );
+    assert!(d.poll(&a).unwrap().is_empty());
+    b.write(&p("n.md"), "two", Some(r1.id), 2).unwrap();
+    assert_eq!(d.poll(&a).unwrap()[0].kind, ChangeKind::Updated);
+    // The writer's own store is not special: `a` can write and be seen too.
+    a.write(&p("m.md"), "x", None, 3).unwrap();
+    assert_eq!(d.poll(&b).unwrap()[0].kind, ChangeKind::Created);
 }

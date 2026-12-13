@@ -1,4 +1,4 @@
-use rusty_vmd::{DocPath, DocStore, Error, Vmd};
+use rusty_vmd::{ChangeKind, Differ, DocPath, DocStore, Error, Vmd};
 use rusty_vmd_files::FileStore;
 use std::fs;
 use std::path::PathBuf;
@@ -227,4 +227,25 @@ fn a_symlinked_directory_is_refused_by_write_and_listing_without_touching_outsid
     s.write(&p("real/ok.md"), "ok", None, 2).unwrap();
     let listed: Vec<_> = s.list("").unwrap().iter().map(|d| d.to_string()).collect();
     assert_eq!(listed, vec!["real/ok.md".to_string()]);
+}
+
+#[test]
+fn differ_sees_a_second_writer_and_a_deleted_file() {
+    let dir = Dir::new();
+    let mut a = FileStore::new(&dir.0).unwrap();
+    let mut b = FileStore::new(&dir.0).unwrap();
+    let mut d = Differ::primed(&a).unwrap();
+    b.write(&p("n.md"), "one", None, 1).unwrap();
+    let got = d.poll(&a).unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        (got[0].path.as_str(), got[0].kind),
+        ("n.md", ChangeKind::Created)
+    );
+    let base = Some(a.read(&p("n.md"), None).unwrap().rev.id);
+    b.write(&p("n.md"), "two", base, 2).unwrap();
+    assert_eq!(d.poll(&a).unwrap()[0].kind, ChangeKind::Updated);
+    fs::remove_file(dir.0.join("n.md")).unwrap();
+    assert_eq!(d.poll(&a).unwrap()[0].kind, ChangeKind::Removed);
+    assert!(d.poll(&a).unwrap().is_empty());
 }
