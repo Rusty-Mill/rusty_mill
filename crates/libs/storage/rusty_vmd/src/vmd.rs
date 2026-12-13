@@ -81,13 +81,13 @@ impl<D: DocStore, R: ReportStore> Vmd<D, R> {
         let rp = ReportPath::parse(path)?;
         let report = self
             .reports
-            .report(&rp)
+            .report(&rp)?
             .ok_or_else(|| Error::NotFound(path.to_owned()))?;
         let mut rows = BTreeMap::new();
         for (name, q) in &report.def.queries {
             let snap = self
                 .reports
-                .snapshot(&q.key())
+                .snapshot(&q.key())?
                 .ok_or_else(|| Error::MissingSnapshot {
                     report: path.to_owned(),
                     query: name.clone(),
@@ -114,7 +114,7 @@ impl<D: DocStore, R: ReportStore> Vmd<D, R> {
             .map(|p| (p.to_string(), false));
         let reports = self
             .reports
-            .reports()
+            .reports()?
             .into_iter()
             .map(|p| (p.to_string(), true));
         let mut all: Vec<Entry> = docs
@@ -134,14 +134,11 @@ impl<D: DocStore, R: ReportStore> Vmd<D, R> {
         let rp = ReportPath::parse(path)?;
         let report = self
             .reports
-            .report(&rp)
+            .report(&rp)?
             .ok_or_else(|| Error::NotFound(path.to_owned()))?;
-        let queries = report
-            .def
-            .queries
-            .iter()
-            .map(|(n, q)| (n.clone(), self.state(q)))
-            .collect();
+        let queries = (report.def.queries.iter())
+            .map(|(n, q)| Ok((n.clone(), self.state(q)?)))
+            .collect::<Result<_, Error>>()?;
         Ok(Described::Report { queries })
     }
 
@@ -156,15 +153,14 @@ impl<D: DocStore, R: ReportStore> Vmd<D, R> {
         }
         let rows = source.query(&query.op, &query.args)?;
         self.reports
-            .put_snapshot(&query.key(), Snapshot { at: now, rows });
-        Ok(())
+            .put_snapshot(&query.key(), Snapshot { at: now, rows })
     }
 
-    fn state(&self, q: &Query) -> QueryState {
-        match self.reports.snapshot(&q.key()) {
+    fn state(&self, q: &Query) -> Result<QueryState, Error> {
+        Ok(match self.reports.snapshot(&q.key())? {
             None => QueryState::Missing,
             Some(s) if s.rows.is_empty() => QueryState::Empty { observed_at: s.at },
             Some(s) => QueryState::Ready { observed_at: s.at },
-        }
+        })
     }
 }

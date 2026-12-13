@@ -62,17 +62,18 @@ pub trait DocStore {
 }
 
 /// Reports and their pushed snapshots. Separate from documents on purpose.
-/// Reports render from here, never from live calls.
+/// Reports render from here, never from live calls. Every method is fallible so
+/// a durable adapter can surface I/O errors ([`Error::Io`]) instead of hiding them.
 pub trait ReportStore {
     /// Registers or replaces a report; [`Error::PathConflict`] under the same
     /// file/directory rule as documents.
     fn put_report(&mut self, report: Report) -> Result<(), Error>;
     /// A report by path.
-    fn report(&self, path: &ReportPath) -> Option<Report>;
+    fn report(&self, path: &ReportPath) -> Result<Option<Report>, Error>;
     /// Every report path, sorted.
-    fn reports(&self) -> Vec<ReportPath>;
+    fn reports(&self) -> Result<Vec<ReportPath>, Error>;
     /// The stored snapshot for a query key, if any.
-    fn snapshot(&self, key: &str) -> Option<Snapshot>;
+    fn snapshot(&self, key: &str) -> Result<Option<Snapshot>, Error>;
     /// Replaces the snapshot for a query key.
-    fn put_snapshot(&mut self, key: &str, snap: Snapshot);
+    fn put_snapshot(&mut self, key: &str, snap: Snapshot) -> Result<(), Error>;
 }

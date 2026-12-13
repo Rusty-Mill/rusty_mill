@@ -40,7 +40,14 @@
 //!   token for the old file and reopen the restored one before writing.
 //!
 //! Timestamps are stored as `i64`; a `Ts` above `i64::MAX` is refused on write.
-//! Documents only: reports stay behind `ReportStore`.
+//!
+//! Reports live in their own database, [`SqliteReports`] (a [`rusty_vmd::ReportStore`]),
+//! with its own `application_id` and the same ownership rules: documents and
+//! reports stay separate stores, as in the port.
+
+mod reports;
+
+pub use reports::SqliteReports;
 
 use rusty_sqlite::rusqlite::config::DbConfig;
 use rusty_sqlite::rusqlite::OpenFlags;
@@ -51,7 +58,18 @@ use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 
-const SCHEMA: &str = "CREATE TABLE doc_rev (
+/// What a database this crate owns looks like: its `application_id` and the
+/// exact `CREATE TABLE` text of every table (name, SQL). `user_version` is 1.
+pub(crate) struct Schema {
+    pub(crate) app_id: u32,
+    pub(crate) tables: &'static [(&'static str, &'static str)],
+}
+
+const DOCS: Schema = Schema {
+    app_id: 0x564D_4453, // "VMDS"
+    tables: &[(
+        "doc_rev",
+        "CREATE TABLE doc_rev (
     path   TEXT    NOT NULL,
     rev    INTEGER NOT NULL,
     parent INTEGER,
@@ -59,10 +77,9 @@ const SCHEMA: &str = "CREATE TABLE doc_rev (
     at     INTEGER NOT NULL,
     body   TEXT    NOT NULL,
     PRIMARY KEY (path, rev)
-) WITHOUT ROWID;";
-
-/// `application_id` stamped on every database this crate creates ("VMDS").
-const APP_ID: u32 = 0x564D_4453;
+) WITHOUT ROWID;",
+    )],
+};
 
 const COLS: &str = "rev, parent, hash, at, body";
 
@@ -71,15 +88,15 @@ pub struct SqliteStore {
     conn: Connection,
 }
 
-fn io(e: impl std::fmt::Display) -> Error {
+pub(crate) fn io(e: impl std::fmt::Display) -> Error {
     Error::Io(e.to_string())
 }
 
-fn int(n: u64) -> Result<i64, Error> {
+pub(crate) fn int(n: u64) -> Result<i64, Error> {
     i64::try_from(n).map_err(|_| Error::Io(format!("{n} is out of range")))
 }
 
-fn uint(n: i64) -> Result<u64, Error> {
+pub(crate) fn uint(n: i64) -> Result<u64, Error> {
     u64::try_from(n).map_err(|_| Error::Io(format!("corrupt row: {n} is negative")))
 }
 
@@ -113,13 +130,18 @@ fn document(
     })
 }
 
-/// The first existing path that is an ancestor or descendant of `path`.
-fn conflicting(conn: &rusqlite::Connection, path: &DocPath) -> Result<Option<String>, Error> {
-    let p = path.as_str();
+/// The first path in `table` (keyed by `col`) that is an ancestor or
+/// descendant of `p`. `table` and `col` are this crate's own constants.
+pub(crate) fn conflicting(
+    conn: &rusqlite::Connection,
+    table: &str,
+    col: &str,
+    p: &str,
+) -> Result<Option<String>, Error> {
     let ancestors = p.match_indices('/').map(|(i, _)| &p[..i]);
     for a in ancestors {
         let hit = conn.query_row(
-            "SELECT path FROM doc_rev WHERE path = ?1 LIMIT 1",
+            &format!("SELECT {col} FROM {table} WHERE {col} = ?1 LIMIT 1"),
             [a],
             |r| r.get(0),
         );
@@ -128,9 +150,9 @@ fn conflicting(conn: &rusqlite::Connection, path: &DocPath) -> Result<Option<Str
         }
     }
     // Descendants sort in [`p/`, `p0`): '0' is the byte after '/'.
-    let sql = "SELECT path FROM doc_rev WHERE path >= ?1 AND path < ?2 LIMIT 1";
+    let sql = format!("SELECT {col} FROM {table} WHERE {col} >= ?1 AND {col} < ?2 LIMIT 1");
     let (lo, hi) = (format!("{p}/"), format!("{p}0"));
-    conn.query_row(sql, [lo, hi], |r| r.get(0))
+    conn.query_row(&sql, [lo, hi], |r| r.get(0))
         .optional()
         .map_err(io)
 }
@@ -150,7 +172,7 @@ fn be32(h: &[u8; 100], at: usize) -> u32 {
 
 /// Decides whether `path` may be opened for writing, touching nothing on disk.
 /// An early, cheap refusal; [`SqliteStore::init`] is the authoritative check.
-fn vet(path: &Path) -> Result<(), Error> {
+pub(crate) fn vet(path: &Path, schema: &Schema) -> Result<(), Error> {
     let refuse = |why: &str| Error::Io(format!("{}: not a vmd database: {why}", path.display()));
     let mut header = [0u8; 100];
     let len = match File::open(path) {
@@ -172,7 +194,7 @@ fn vet(path: &Path) -> Result<(), Error> {
         return Err(refuse("not a SQLite file"));
     }
     let (app_id, version) = (be32(&header, 68), be32(&header, 60));
-    if app_id == APP_ID && version == 1 {
+    if app_id == schema.app_id && version == 1 {
         return Ok(());
     }
     // Only a SQLite file with no tables at all may be adopted. A WAL-mode file
@@ -199,12 +221,7 @@ impl SqliteStore {
     /// to it (see the module docs).
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref();
-        vet(path)?;
-        let opts = OpenOptions {
-            wal: false,
-            ..OpenOptions::default()
-        };
-        Self::init(Connection::open_with(path, opts).map_err(io)?)
+        Self::init(connect(path, &DOCS)?)
     }
 
     /// A private in-memory database; nothing persists.
@@ -218,7 +235,26 @@ impl SqliteStore {
     /// verified empty or already ours, and a mismatch fails closed. This binds
     /// the check to the database actually opened, so [`vet`]'s earlier look at
     /// the path cannot be raced.
-    fn init(mut conn: Connection) -> Result<Self, Error> {
+    fn init(conn: Connection) -> Result<Self, Error> {
+        Ok(Self {
+            conn: init(conn, &DOCS)?,
+        })
+    }
+}
+
+/// Early-vets `path` against `schema`, then opens it in rollback-journal mode.
+pub(crate) fn connect(path: &Path, schema: &Schema) -> Result<Connection, Error> {
+    vet(path, schema)?;
+    let opts = OpenOptions {
+        wal: false,
+        ..OpenOptions::default()
+    };
+    Connection::open_with(path, opts).map_err(io)
+}
+
+/// The authoritative ownership check and schema creation for `schema`.
+pub(crate) fn init(mut conn: Connection, schema: &Schema) -> Result<Connection, Error> {
+    {
         let raw = conn.as_raw_mut();
         // A foreign WAL database must not be checkpointed (and so rewritten) by
         // closing this connection if it is refused.
@@ -232,11 +268,13 @@ impl SqliteStore {
                 .map_err(io)
         };
         let (app_id, version) = (pragma("application_id")?, pragma("user_version")?);
-        if app_id == i64::from(APP_ID) && version == 1 {
-            check_schema(&tx)?;
+        if app_id == i64::from(schema.app_id) && version == 1 {
+            check_schema(&tx, schema)?;
         } else if app_id == 0 && version == 0 && is_empty(&tx)? {
-            tx.execute_batch(SCHEMA).map_err(io)?;
-            tx.pragma_update(None, "application_id", APP_ID)
+            for (_, sql) in schema.tables {
+                tx.execute_batch(sql).map_err(io)?;
+            }
+            tx.pragma_update(None, "application_id", schema.app_id)
                 .map_err(io)?;
             tx.pragma_update(None, "user_version", 1).map_err(io)?;
         } else {
@@ -245,8 +283,8 @@ impl SqliteStore {
             ));
         }
         tx.commit().map_err(io)?;
-        Ok(Self { conn })
     }
+    Ok(conn)
 }
 
 /// No tables, views, indexes or triggers.
@@ -257,11 +295,11 @@ fn is_empty(conn: &rusqlite::Connection) -> Result<bool, Error> {
     Ok(n == 0)
 }
 
-/// `doc_rev` must be exactly the table this crate creates: its stored
-/// `CREATE TABLE` text equals [`SCHEMA`], so columns, types, constraints,
-/// collations, the `(path, rev)` key and `WITHOUT ROWID` all match, and nothing
-/// else (other tables, triggers, views) is in the database.
-fn check_schema(conn: &rusqlite::Connection) -> Result<(), Error> {
+/// Every table must be exactly the one this crate creates: its stored
+/// `CREATE TABLE` text equals the schema's, so columns, types, constraints,
+/// collations, keys and `WITHOUT ROWID` all match, and nothing else (other
+/// tables, triggers, views) is in the database.
+fn check_schema(conn: &rusqlite::Connection, schema: &Schema) -> Result<(), Error> {
     let sql = "SELECT name, sql FROM sqlite_master";
     let mut stmt = conn.prepare(sql).map_err(io)?;
     let rows = stmt.query_map([], |r| {
@@ -271,11 +309,22 @@ fn check_schema(conn: &rusqlite::Connection) -> Result<(), Error> {
         .map_err(io)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(io)?;
-    let ours = |(name, sql): &(String, Option<String>)| match name.as_str() {
-        "doc_rev" => sql.as_deref() == Some(SCHEMA.trim_end_matches(';')),
-        n => n.starts_with("sqlite_autoindex_doc_rev_") && sql.is_none(),
+    let table = |n: &str| schema.tables.iter().find(|t| t.0 == n);
+    let ours = |(name, sql): &(String, Option<String>)| match table(name) {
+        Some((_, want)) => sql.as_deref() == Some(want.trim_end_matches(';')),
+        None => {
+            sql.is_none()
+                && schema
+                    .tables
+                    .iter()
+                    .any(|t| name.starts_with(&format!("sqlite_autoindex_{}_", t.0)))
+        }
     };
-    if !objects.iter().any(|o| o.0 == "doc_rev") || !objects.iter().all(ours) {
+    let all_present = schema
+        .tables
+        .iter()
+        .all(|t| objects.iter().any(|o| o.0 == t.0));
+    if !all_present || !objects.iter().all(ours) {
         return Err(Error::Io("not a vmd database: unexpected schema".into()));
     }
     Ok(())
@@ -318,7 +367,7 @@ impl DocStore for SqliteStore {
             .as_raw_mut()
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(io)?;
-        if let Some(with) = conflicting(&tx, path)? {
+        if let Some(with) = conflicting(&tx, "doc_rev", "path", path.as_str())? {
             return Err(Error::PathConflict {
                 path: path.to_string(),
                 with,
