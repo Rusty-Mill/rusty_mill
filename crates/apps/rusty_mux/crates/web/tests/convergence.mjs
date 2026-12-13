@@ -5,7 +5,10 @@
 //   refused        -> {client}   wait for "Refused" and name this client
 //   retry          -> {}         press Retry attach (after the owner shared)
 //   wait NEEDLE    -> {screen}   wait until the engine's screen shows NEEDLE
-//   drop           -> {}         close the socket and wait for the view to go
+//   drop           -> {}         go offline and close the socket: the page's
+//                                retries (D44) cannot connect until `release`
+//   opened         -> {n}        how many sockets have opened since the start
+//   release        -> {}         come back online; the next retry connects
 //   quit           -> {}
 // The screen is the cell buffer the page paints from (read through the wasm
 // exports, which an init script wraps), as text, trailing blanks trimmed.
@@ -28,17 +31,20 @@ const http = createServer((q, r) => {
 
 // The server's certificate is a throwaway one.
 const browser = await chromium.launch({ args: ["--ignore-certificate-errors"] });
-const page = await browser.newPage();
+const context = await browser.newContext();
+const page = await context.newPage();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 page.on("console", (m) => process.stderr.write("[page] " + m.text() + "\n"));
 await page.addInitScript(() => {
   window.__sockets = [];
+  window.__opened = 0;
   const Socket = window.WebSocket;
   window.WebSocket = class extends Socket {
     constructor(...a) {
       super(...a);
       window.__sockets.push(this);
+      this.addEventListener("open", () => window.__opened++);
     }
   };
   window.__views = new Set(); // the page's live views, by wasm handle
@@ -94,8 +100,16 @@ const commands = {
     return { screen: await until(`${needle} on screen`, async () => ((await screen()) ?? "").includes(needle) && (await screen())) };
   },
   async drop() {
+    await context.setOffline(true); // the page's retries fail until release
     await page.evaluate(() => window.__sockets.at(-1).close());
-    await until("the view to go", () => page.evaluate(() => window.__views.size === 0));
+    await until("the socket to close", () => page.evaluate(() => window.__sockets.at(-1).readyState === 3));
+    return {};
+  },
+  async opened() {
+    return { n: String(await page.evaluate(() => window.__opened)) };
+  },
+  async release() {
+    await context.setOffline(false);
     return {};
   },
   async quit() {

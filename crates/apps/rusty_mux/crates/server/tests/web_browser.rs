@@ -179,16 +179,27 @@ fn the_page_shows_what_a_native_client_shows() {
         "same screen after output"
     );
 
-    // The socket drops (D44 grace): the page reconnects as the same client
-    // and catches up with what it missed.
+    // The socket drops (D44 grace) and the browser is held offline, so its
+    // retries cannot connect. The output the page misses is written, and the
+    // native client has shown it, before the page may come back: what it then
+    // shows was recovered, not delivered live.
     page.ask("drop", "");
     let third = run_and_wait(&mut owner, block, 3);
+    assert!(
+        owner.text(block).contains(&third),
+        "the native client shows the output the page missed"
+    );
+    // The page retries every second; give it two tries to prove the gate.
+    std::thread::sleep(Duration::from_millis(2100));
+    assert_eq!(page.ask("opened", "n"), "1", "the page has not reattached");
+    page.ask("release", "");
     let seen = page.ask(&format!("wait {third}"), "screen");
     assert_eq!(
         trimmed(&seen),
         trimmed(&owner.text(block)),
         "same screen after the reconnect"
     );
+    assert_eq!(page.ask("opened", "n"), "2", "it reconnected once");
 
     page.ask("quit", "");
     server.finish(&dir);
