@@ -123,7 +123,9 @@ pub(crate) struct Tab {
     /// The board moved on since the snapshot: read it again until that works.
     stale: bool,
     /// The card open in the detail view, if any.
-    open: Option<Detail>,
+    open: Option<(String, Detail)>,
+    /// The id of the card whose detail is being read.
+    asking: Option<String>,
 }
 
 impl Tab {
@@ -206,6 +208,7 @@ impl Tab {
             (true, None) => return None,
         };
         self.failed = None;
+        self.asking = Some(id.clone());
         self.step = Some(Step::Detail);
         Some(Read::Card { id })
     }
@@ -213,7 +216,8 @@ impl Tab {
     fn got_detail(&mut self, body: &str) -> Option<Read> {
         match view::detail(body) {
             Ok(d) => {
-                self.open = Some(d);
+                let id = self.asking.take().unwrap_or_default();
+                self.open = Some((id, d));
                 self.step = None;
                 None
             }
@@ -324,6 +328,11 @@ impl Tab {
     }
 
     fn fail(&mut self, why: String) -> Option<Read> {
+        // A failed reread of the open card leaves its old text up: read it
+        // all again at the next check.
+        if matches!(self.step, Some(Step::Detail)) && self.open.is_some() {
+            self.stale = true;
+        }
         self.step = None;
         self.drop_fresh();
         self.failed = Some(why);
@@ -436,7 +445,12 @@ impl Tab {
         self.step = None;
         self.col = self.col.min(self.columns.len().saturating_sub(1));
         self.row = self.row.min(self.in_column().saturating_sub(1));
-        None
+        // The open card is part of what a refresh brings up to date.
+        let (id, _) = self.open.as_ref()?;
+        let id = id.clone();
+        self.asking = Some(id.clone());
+        self.step = Some(Step::Detail);
+        Some(Read::Card { id })
     }
 
     /// Cards carrying either tag, once each by card id, as the board last
@@ -527,7 +541,7 @@ impl Tab {
             heads,
             lines,
             status,
-            detail: self.open.as_ref().map(detail_lines),
+            detail: self.open.as_ref().map(|(_, d)| detail_lines(d)),
         }
     }
 }
@@ -1051,6 +1065,42 @@ mod tests {
         t.reply(Ok(CARD));
         t.key(Key::Enter);
         assert_eq!(t.shown().detail, None, "Enter closes too");
+    }
+
+    #[test]
+    fn a_refresh_reads_the_open_card_again_and_retries_it_if_that_fails() {
+        let mut t = loaded();
+        t.key(Key::Enter);
+        t.reply(Ok(CARD));
+        let first = t.key(Key::Refresh);
+        assert_eq!(first, Some(Read::Projects));
+        t.reply(Ok(PROJECTS));
+        t.reply(Ok(COLUMNS));
+        t.reply(Ok(PAGE1));
+        t.reply(Ok(PAGE2));
+        t.reply(Ok(NEEDS_A));
+        t.reply(Ok(NEEDS_B));
+        let again = t.reply(Ok(STONES));
+        assert!(matches!(&again, Some(Read::Card { .. })), "the open card");
+        let newer = CARD.replace("going", "done");
+        assert_eq!(t.reply(Ok(&newer)), None);
+        let lines = t.shown().detail.expect("still open");
+        assert!(lines.contains(&"State: done".to_string()));
+        t.key(Key::Refresh);
+        t.reply(Ok(PROJECTS));
+        t.reply(Ok(COLUMNS));
+        t.reply(Ok(PAGE1));
+        t.reply(Ok(PAGE2));
+        t.reply(Ok(NEEDS_A));
+        t.reply(Ok(NEEDS_B));
+        t.reply(Ok(STONES));
+        assert_eq!(t.reply(Err("down")), None, "the card read fails");
+        assert!(t.shown().detail.is_some(), "the old text stays up");
+        assert_eq!(
+            t.poll(),
+            Some(Read::Projects),
+            "and the next poll tries all again"
+        );
     }
 
     #[test]
