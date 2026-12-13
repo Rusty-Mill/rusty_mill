@@ -69,6 +69,9 @@ pub(crate) enum Spot {
     Inbox,
     /// The hosted app tab `n` (D103); the hosting app supplies them.
     Hosted(usize),
+    /// The "{n} more" chip: the popover of hosted tabs that don't fit
+    /// (D1087, D1088).
+    More,
     Minimize,
     Maximize,
     Close,
@@ -83,6 +86,9 @@ pub(crate) struct Look {
     pub pressed: Option<Spot>,
     /// Whether the detached popover is open (D61: raised, accent border).
     pub detached_open: bool,
+    /// Whether the "{n} more" popover is open (D1088: raised, accent
+    /// border).
+    pub more_open: bool,
     /// Each hosted tab's label and whether it is the one shown (D103), in
     /// order; empty: none.
     pub tabs: Vec<(&'static str, bool)>,
@@ -99,6 +105,8 @@ pub(crate) struct Look {
 pub(crate) struct Strip {
     pub pixmap: Pixmap,
     pub spots: Vec<(Rect, Spot)>,
+    /// The hosted tabs that didn't fit, in strip order (D1087).
+    pub hidden: Vec<usize>,
 }
 
 impl Strip {
@@ -205,44 +213,68 @@ pub(crate) fn paint(
         h: CHIP_H * s,
     };
 
+    // What the session chip and its divider take.
+    let host = format!("on {}", session.host);
+    let name_w = font.width(&session.name, Weight::Medium, TEXT_PX * s);
+    let host_w = font.width(&host, Weight::Regular, TEXT_PX * s);
+    let chip_w = (GAP + ICON + GAP) * s + name_w + GAP * s + host_w + (GAP + ICON + GAP) * s;
+    let tabs_x = LEFT * s + chip_w + DIVIDER_SPACE * 2.0 * s + 1.0;
+    // "+" keeps its room; the terminal tabs keep up to `KEEP_TAB` of theirs.
+    let plus = (TAB_GAP + ADD_BOX + TAB_GAP) * s;
+    let all = hosted_width(&look.tabs, font, s);
+    let windows = plan_tabs(&session.windows, font, s, f32::MAX);
+    let terminal = (windows.iter().map(|t| t.w + TAB_GAP * s).sum::<f32>() - TAB_GAP * s)
+        .clamp(0.0, KEEP_TAB * s);
+
     // The right group first: what the tabs must leave room for.
     let caption_x = width as f32 - 3.0 * CAPTION_W * s;
     caption(&mut p, &mut spots, look, caption_x);
     let clients = clients_label(session.clients);
     let clients_w = font.width(&clients, Weight::Regular, SMALL_PX * s);
     let text_x = caption_x - CAPTION_SPACE * s - clients_w;
-    let small_base = mid + font.centre_drop(SMALL_PX * s);
-    p.text(
-        font,
-        &clients,
-        Weight::Regular,
-        SMALL_PX * s,
-        text_x,
-        small_base,
-        c.muted,
-    );
     let icon_x = text_x - (GAP + ICON) * s;
-    p.icon(
-        icons::CLIENTS,
-        icon_x,
-        mid - ICON * s / 2.0,
-        ICON * s,
-        ICON_STROKE * s,
-        c.muted,
-    );
-    let mut right = icon_x - CAPTION_SPACE * s;
-    if !session.detached.is_empty() {
-        let r = detached_chip(&mut p, look, font, session.detached.len(), right);
+    // The clients line is the first to yield to the hosted tabs (D1088).
+    let detached = session.detached.len();
+    let others = if detached == 0 {
+        0.0
+    } else {
+        detached_width(font, detached, s) + CAPTION_SPACE * s
+    } + look
+        .badge
+        .as_ref()
+        .map_or(0.0, |b| inbox_width(font, &b.label, s) + CAPTION_SPACE * s);
+    let crowded = !look.tabs.is_empty()
+        && icon_x - CAPTION_SPACE * s - others < tabs_x + terminal + plus + all;
+    let mut right = caption_x - CAPTION_SPACE * s;
+    if !crowded {
+        let small_base = mid + font.centre_drop(SMALL_PX * s);
+        p.text(
+            font,
+            &clients,
+            Weight::Regular,
+            SMALL_PX * s,
+            text_x,
+            small_base,
+            c.muted,
+        );
+        p.icon(
+            icons::CLIENTS,
+            icon_x,
+            mid - ICON * s / 2.0,
+            ICON * s,
+            ICON_STROKE * s,
+            c.muted,
+        );
+        right = icon_x - CAPTION_SPACE * s;
+    }
+    if detached != 0 {
+        let r = detached_chip(&mut p, look, font, detached, right);
         spots.push((r, Spot::Detached));
         right = r.x - CAPTION_SPACE * s;
     }
 
     // The session chip.
     let mut x = LEFT * s;
-    let host = format!("on {}", session.host);
-    let name_w = font.width(&session.name, Weight::Medium, TEXT_PX * s);
-    let host_w = font.width(&host, Weight::Regular, TEXT_PX * s);
-    let chip_w = (GAP + ICON + GAP) * s + name_w + GAP * s + host_w + (GAP + ICON + GAP) * s;
     let r = chip(x, chip_w);
     surface(&mut p, look, Spot::Session, r, None);
     spots.push((r, Spot::Session));
@@ -284,10 +316,8 @@ pub(crate) fn paint(
     x += DIVIDER_SPACE * s + 1.0;
 
     // "+" and the hosted tab keep their room: the hosted tab is the only way in.
-    let plus = (TAB_GAP + ADD_BOX + TAB_GAP) * s;
-    // Hosted tabs yield from the end before the terminal tab does.
-    let all = hosted_width(&look.tabs, font, s);
-    let reserve = plus + all;
+    // With several hosted tabs the chip yields before one overflows (D1088).
+    let reserve = plus + all + if look.tabs.len() > 1 { terminal } else { 0.0 };
     // The inbox chip yields first: its count alone, then nothing (D129).
     if let Some(badge) = &look.badge {
         let count = badge.count.to_string();
@@ -302,10 +332,23 @@ pub(crate) fn paint(
     }
 
     // The tabs, then "+".
-    // The first hosted tab keeps its room (the only way in); later ones yield
-    // so a terminal tab stays to go back to.
-    let first = hosted_width(&look.tabs[..look.tabs.len().min(1)], font, s);
-    let reserve = plus + all.min((right - x - plus - KEEP_TAB * s).max(first));
+    // The open hosted tab, else the first, keeps its room (the way in),
+    // with the "more" chip if it isn't the only one; the rest yield so a
+    // terminal tab stays to go back to.
+    let open = look.tabs.iter().position(|&(_, open)| open);
+    let widths: Vec<f32> = look
+        .tabs
+        .iter()
+        .map(|&(label, open)| hosted_tab_width(font, label, open, s))
+        .collect();
+    let least = match open {
+        Some(n) if widths.len() > 1 => {
+            widths[n] + TAB_GAP * s + more_width(font, widths.len() - 1, s)
+        }
+        Some(n) => widths[n],
+        None => widths.first().copied().unwrap_or(0.0),
+    };
+    let reserve = plus + all.min((right - x - plus - KEEP_TAB * s).max(least));
     let room = right - x - reserve;
     for plan in plan_tabs(&session.windows, font, s, room) {
         if x + plan.w > right - reserve {
@@ -365,25 +408,142 @@ pub(crate) fn paint(
         spots.push((r, Spot::NewWindow));
         x += r.w + TAB_GAP * s;
     }
-    for (i, &(label, open)) in look.tabs.iter().enumerate() {
-        let Some(next) = hosted_tab(
-            &mut p,
-            &mut spots,
-            look,
-            (i, label, open),
-            font,
-            x,
-            right,
-            (mid, base),
-        ) else {
-            break;
-        };
-        x = next + TAB_GAP * s;
+    let fit = fit_hosted(
+        &widths,
+        open,
+        |n| more_width(font, n, s),
+        right - x,
+        TAB_GAP * s,
+    );
+    // Where the last tab must end: before the captions, or before the chip.
+    let end = if fit.chip {
+        right - TAB_GAP * s - more_width(font, fit.hidden.len(), s)
+    } else {
+        right
+    };
+    for &i in &fit.shown {
+        let (label, open) = look.tabs[i];
+        let tab = (i, label, open);
+        if let Some(next) = hosted_tab(&mut p, &mut spots, look, tab, font, x, end, (mid, base)) {
+            x = next + TAB_GAP * s;
+        }
+    }
+    if fit.chip {
+        let r = chip(x, more_width(font, fit.hidden.len(), s));
+        more_chip(&mut p, look, font, fit.hidden.len(), r, base);
+        spots.push((r, Spot::More));
     }
     if look.offline {
         disable_server_spots(&mut p, &mut spots, c.frame);
     }
-    Strip { pixmap: p, spots }
+    Strip {
+        pixmap: p,
+        spots,
+        hidden: fit.hidden,
+    }
+}
+
+/// Which hosted tabs the strip draws, which go in the "more" popover, and
+/// whether its chip is drawn.
+#[derive(Debug, PartialEq, Eq)]
+struct Fit {
+    shown: Vec<usize>,
+    hidden: Vec<usize>,
+    chip: bool,
+}
+
+/// Fit tabs `widths` wide into `room` px with `gap` between them (D1087,
+/// D1088): all of them if they fit, else as many from the start as fit
+/// beside the chip (`more(n)` wide for `n` hidden), the `open` one always
+/// among them. The open tab stays even when it must be cut short.
+fn fit_hosted(
+    widths: &[f32],
+    open: Option<usize>,
+    more: impl Fn(usize) -> f32,
+    room: f32,
+    gap: f32,
+) -> Fit {
+    let n = widths.len();
+    let total = widths.iter().sum::<f32>() + gap * n.saturating_sub(1) as f32;
+    if total <= room {
+        return Fit {
+            shown: (0..n).collect(),
+            hidden: Vec::new(),
+            chip: false,
+        };
+    }
+    let rest: Vec<usize> = (0..n).filter(|&i| Some(i) != open).collect();
+    // `lead` of the other tabs, then the open one.
+    let take = |lead: usize| {
+        let mut shown: Vec<usize> = rest[..lead].iter().copied().chain(open).collect();
+        shown.sort_unstable();
+        let hidden: Vec<usize> = (0..n).filter(|i| !shown.contains(i)).collect();
+        (shown, hidden)
+    };
+    for lead in (0..=rest.len()).rev() {
+        let (shown, hidden) = take(lead);
+        if hidden.is_empty() {
+            continue;
+        }
+        let used: f32 = shown.iter().map(|&i| widths[i] + gap).sum();
+        if used + more(hidden.len()) <= room {
+            return Fit {
+                shown,
+                hidden,
+                chip: true,
+            };
+        }
+    }
+    // No room beside the chip: the open tab, cut short, else nothing.
+    let (shown, hidden) = take(0);
+    Fit {
+        chip: !hidden.is_empty() && open.is_some() && more(hidden.len()) + gap < room,
+        shown,
+        hidden,
+    }
+}
+
+/// A hosted tab's width at `s`; the open one's label is medium.
+fn hosted_tab_width(font: &UiText, label: &str, open: bool, s: f32) -> f32 {
+    let weight = if open {
+        Weight::Medium
+    } else {
+        Weight::Regular
+    };
+    (TAB_PAD.0 + TAB_PAD.1) * s + font.width(label, weight, TEXT_PX * s)
+}
+
+/// The "{n} more" chip's width: padding, text, gap, chevron, padding.
+fn more_width(font: &UiText, n: usize, s: f32) -> f32 {
+    (TAB_PAD.0 + GAP + ICON + TAB_PAD.0) * s
+        + font.width(&format!("{n} more"), Weight::Regular, TEXT_PX * s)
+}
+
+/// The "{n} more" chip in `r` (D1088): an unselected hosted tab with a
+/// chevron; raised with an accent border while its popover is open.
+fn more_chip(p: &mut Pixmap, look: &Look, font: &mut UiText, n: usize, r: Rect, base: f32) {
+    let (s, c) = (look.scale, &look.chrome);
+    surface(p, look, Spot::More, r, look.more_open.then_some(c.raised));
+    if look.more_open {
+        p.border(r, CHIP_R * s, s.max(1.0).round(), c.accent);
+    }
+    let lit = look.more_open || look.hover == Some(Spot::More);
+    let fg = if lit || look.pressed == Some(Spot::More) {
+        c.text
+    } else {
+        c.muted
+    };
+    let label = format!("{n} more");
+    let x = r.x + TAB_PAD.0 * s;
+    let w = p.text(font, &label, Weight::Regular, TEXT_PX * s, x, base, fg);
+    p.icon(
+        icons::CHEVRON_DOWN,
+        x + w + GAP * s,
+        r.y + (r.h - ICON * s) / 2.0,
+        ICON * s,
+        ICON_STROKE * s,
+        fg,
+    );
 }
 
 /// The hosted tabs' widest size in px (selected, medium weight, with the gaps
@@ -400,8 +560,9 @@ fn hosted_width(tabs: &[(&str, bool)], font: &UiText, s: f32) -> f32 {
 }
 
 /// Hosted tab `n` (`label`, open) at `x` (D103), if it fits before `right`:
-/// the x where it ends, or `None` when it does not fit. It keeps working
-/// offline: it is the client's own, not the server's.
+/// the x where it ends, or `None` when it does not fit. The open tab is cut
+/// short rather than left out (D1088). It keeps working offline: it is the
+/// client's own, not the server's.
 #[expect(clippy::too_many_arguments)]
 fn hosted_tab(
     p: &mut Pixmap,
@@ -419,9 +580,15 @@ fn hosted_tab(
     } else {
         Weight::Regular
     };
-    let w = (TAB_PAD.0 + TAB_PAD.1) * s + font.width(label, weight, TEXT_PX * s);
+    let mut w = hosted_tab_width(font, label, open, s);
+    let mut label = std::borrow::Cow::Borrowed(label);
     if x + w > right {
-        return None;
+        let room = right - x - (TAB_PAD.0 + TAB_PAD.1) * s;
+        if !open || room < font.width("…", weight, TEXT_PX * s) {
+            return None;
+        }
+        label = font.fit(&label, weight, TEXT_PX * s, room).into();
+        w = (TAB_PAD.0 + TAB_PAD.1) * s + font.width(&label, weight, TEXT_PX * s);
     }
     let r = Rect {
         x,
@@ -437,7 +604,7 @@ fn hosted_tab(
     let fg = if lit { c.text } else { c.muted };
     p.text(
         font,
-        label,
+        &label,
         weight,
         TEXT_PX * s,
         x + TAB_PAD.0 * s,
@@ -467,8 +634,7 @@ fn detached_chip(p: &mut Pixmap, look: &Look, font: &mut UiText, n: usize, right
     let c = &look.chrome;
     let mid = HEIGHT * s / 2.0;
     let label = format!("{n} detached");
-    let text_w = font.width(&label, Weight::Medium, SMALL_PX * s);
-    let w = (DETACHED_PAD + ICON + GAP) * s + text_w + (GAP + ICON + DETACHED_PAD) * s;
+    let w = detached_width(font, n, s);
     let r = Rect {
         x: right - w,
         y: mid - DETACHED_H * s / 2.0,
@@ -496,6 +662,12 @@ fn detached_chip(p: &mut Pixmap, look: &Look, font: &mut UiText, n: usize, right
         c.muted,
     );
     r
+}
+
+/// The detached chip's width for `n` blocks: icon, gap, text, chevron.
+fn detached_width(font: &UiText, n: usize, s: f32) -> f32 {
+    (DETACHED_PAD + ICON + GAP + GAP + ICON + DETACHED_PAD) * s
+        + font.width(&format!("{n} detached"), Weight::Medium, SMALL_PX * s)
 }
 
 /// The inbox chip's width for `label`: icon, gap, text.
@@ -742,6 +914,7 @@ mod tests {
             hover: None,
             pressed: None,
             detached_open: false,
+            more_open: false,
             tabs: vec![("let em loose", false)],
             badge: None,
             offline: false,
@@ -1097,6 +1270,96 @@ mod tests {
         }
     }
 
+    /// Three hosted tabs, `open` one of them shown.
+    fn three(open: Option<usize>) -> Look {
+        Look {
+            tabs: ["let em loose", "mill board", "portfolio"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, label)| (label, open == Some(i)))
+                .collect(),
+            ..look(1.0)
+        }
+    }
+
+    #[test]
+    fn every_hosted_tab_is_drawn_or_listed_and_the_open_one_stays() {
+        let mut f = font();
+        for width in (300..1400).step_by(4) {
+            for open in [None, Some(0), Some(1), Some(2)] {
+                for windows in [1, 3, 12] {
+                    let strip = paint(&session(windows), &[], &three(open), width, &mut f);
+                    let drawn: Vec<usize> = strip
+                        .spots
+                        .iter()
+                        .filter_map(|&(_, k)| match k {
+                            Spot::Hosted(n) => Some(n),
+                            _ => None,
+                        })
+                        .collect();
+                    let chip = spot_rect(&strip, Spot::More);
+                    let at = format!("{width}px, {windows} windows, open {open:?}");
+                    let mut every: Vec<usize> =
+                        drawn.iter().chain(&strip.hidden).copied().collect();
+                    every.sort_unstable();
+                    if width < 700 {
+                        continue; // below this even the chip may not fit
+                    }
+                    assert_eq!(every, [0, 1, 2], "{at}");
+                    assert_eq!(chip.is_some(), !strip.hidden.is_empty(), "{at}");
+                    if let Some(n) = open {
+                        assert!(drawn.contains(&n), "{at}: the open tab");
+                    }
+                    let caption = spot_rect(&strip, Spot::Minimize).expect("minimize");
+                    for &(r, k) in &strip.spots {
+                        if matches!(k, Spot::Hosted(_) | Spot::More) {
+                            assert!(r.x + r.w <= caption.x, "{at}: {k:?} under captions");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_clients_line_yields_before_a_hosted_tab() {
+        let mut f = font();
+        // Nano's window: all three fit at 816 px once the line is gone.
+        let mut nano = Session {
+            name: "cosy-oak".into(),
+            host: "BEAST".into(),
+            clients: 1,
+            ..session(1)
+        };
+        nano.windows[0].name = "main".into();
+        let strip = paint(&nano, &[], &three(None), 816, &mut f);
+        assert_eq!(strip.hidden, Vec::<usize>::new());
+        assert!(spot_rect(&strip, Spot::More).is_none());
+    }
+
+    #[test]
+    fn an_opened_tab_takes_the_last_slot_and_the_rest_keep_their_order() {
+        let more = |_: usize| 60.0;
+        let fit = |open, room| super::fit_hosted(&[90.0, 90.0, 90.0], open, more, room, 6.0);
+        assert_eq!(
+            fit(None, 300.0),
+            super::Fit {
+                shown: vec![0, 1, 2],
+                hidden: vec![],
+                chip: false
+            }
+        );
+        assert_eq!(fit(None, 270.0).shown, [0, 1]);
+        assert_eq!(fit(Some(2), 270.0).shown, [0, 2]);
+        assert_eq!(fit(Some(2), 270.0).hidden, [1]);
+        // Room for one thing only: the chip, or the open tab and the chip.
+        assert_eq!(fit(None, 100.0).shown, Vec::<usize>::new());
+        assert!(fit(None, 100.0).chip);
+        assert_eq!(fit(Some(1), 100.0).shown, [1]);
+        assert!(fit(Some(1), 100.0).chip);
+        assert!(!fit(Some(1), 50.0).chip);
+    }
+
     #[test]
     fn without_a_hosted_tab_the_strip_has_no_spot_for_one() {
         let mut f = font();
@@ -1183,10 +1446,17 @@ mod tests {
                 }
             }
         }
-        let widest = |w| shown.iter().find(|s| s.0 == w && s.1 == 1).map(|s| s.2);
-        let full = widest(1400).expect("roomy: the words");
-        let narrow = widest(760).expect("tighter: the count alone");
-        assert!(narrow < full);
-        assert_eq!(widest(700), None, "tightest: the chip goes first");
+        // As the window narrows: the words, then the count alone, then
+        // nothing.
+        let mut widths = Vec::new();
+        for width in (400..=1400).rev().step_by(10) {
+            let strip = paint(&session(1), &[], &waiting(12), width, &mut f);
+            widths.push(spot_rect(&strip, Spot::Inbox).map(|r| r.w));
+        }
+        widths.dedup();
+        let [Some(full), Some(count), None] = widths[..] else {
+            panic!("chip widths as the window narrows: {widths:?}");
+        };
+        assert!(count < full);
     }
 }
