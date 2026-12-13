@@ -28,7 +28,16 @@ impl Http {
     /// # Errors
     /// If the private runtime cannot start.
     pub fn new(timeout: Duration) -> Result<Self, String> {
-        Self::with(timeout, false)
+        Self::with(timeout, false, None)
+    }
+
+    /// Like [`Http::new`], but reads a response body of up to `max_body` bytes, for an API
+    /// whose pages outgrow the client's default of 1 MiB.
+    ///
+    /// # Errors
+    /// If the private runtime cannot start.
+    pub fn with_max_body(timeout: Duration, max_body: u64) -> Result<Self, String> {
+        Self::with(timeout, false, Some(max_body))
     }
 
     /// Like [`Http::new`], but a 3xx comes back as the response and is never
@@ -37,10 +46,10 @@ impl Http {
     /// # Errors
     /// If the private runtime cannot start.
     pub fn without_redirects(timeout: Duration) -> Result<Self, String> {
-        Self::with(timeout, true)
+        Self::with(timeout, true, None)
     }
 
-    fn with(timeout: Duration, no_redirects: bool) -> Result<Self, String> {
+    fn with(timeout: Duration, no_redirects: bool, max_body: Option<u64>) -> Result<Self, String> {
         let rt = Builder::new_current_thread()
             .enable_all()
             .build()
@@ -48,6 +57,9 @@ impl Http {
         let mut client = Client::builder().timeout(timeout).no_pool();
         if no_redirects {
             client = client.no_redirects();
+        }
+        if let Some(max) = max_body {
+            client = client.max_response_body_len(max);
         }
         Ok(Self {
             client: client.build(),

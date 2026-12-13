@@ -15,6 +15,9 @@ use crate::repos::{Observed, Owner, RepoSource, SourceError};
 use crate::sync::{Draft, Forge, Issue, SyncError};
 
 const PAGE: usize = 100;
+/// Most bytes read of one response. A page of [`PAGE`] pull requests or issues with their
+/// bodies runs to several MiB.
+const MAX_BODY: u64 = 32 * 1024 * 1024;
 /// Longest slice of an error body kept in a message.
 const BODY_SNIPPET: usize = 200;
 
@@ -133,7 +136,7 @@ impl GithubMerged {
         Ok(Self {
             api,
             token,
-            http: Http::new(Duration::from_secs(30))?,
+            http: Http::with_max_body(Duration::from_secs(30), MAX_BODY)?,
         })
     }
 }
@@ -324,7 +327,7 @@ impl GithubForge {
     pub fn new(config: GithubConfig) -> Result<Self, SyncError> {
         Ok(Self {
             config,
-            http: Http::new(Duration::from_secs(30)).map_err(forge)?,
+            http: Http::with_max_body(Duration::from_secs(30), MAX_BODY).map_err(forge)?,
         })
     }
 
@@ -438,7 +441,7 @@ impl GithubRepos {
         Ok(Self {
             api,
             token,
-            http: Http::new(Duration::from_secs(30))?,
+            http: Http::with_max_body(Duration::from_secs(30), MAX_BODY)?,
         })
     }
 
