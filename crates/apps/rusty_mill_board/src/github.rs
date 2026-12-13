@@ -179,17 +179,53 @@ fn query_value(s: &str) -> String {
     })
 }
 
-/// A repo path for a URL path: each segment encoded, the `/` between them kept.
-fn path_value(path: &str) -> String {
-    path.split('/')
-        .map(query_value)
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
 #[derive(Deserialize)]
 struct RawCommit {
     sha: String,
+    commit: Option<RawCommitBody>,
+}
+
+#[derive(Deserialize)]
+struct RawCommitBody {
+    tree: RawObject,
+}
+
+#[derive(Deserialize)]
+struct RawObject {
+    sha: String,
+}
+
+#[derive(Deserialize)]
+struct RawTree {
+    tree: Vec<RawEntry>,
+    #[serde(default)]
+    truncated: bool,
+}
+
+#[derive(Deserialize)]
+struct RawEntry {
+    path: String,
+    mode: String,
+    #[serde(rename = "type")]
+    kind: String,
+    sha: String,
+}
+
+/// Deepest path read, in directories: one tree read each.
+const MAX_DEPTH: usize = 16;
+
+/// Git modes of a regular file: normal and executable. A symlink is `120000`, a submodule
+/// (gitlink) `160000`, a directory `040000`.
+fn regular(e: &RawEntry) -> bool {
+    e.kind == "blob" && matches!(e.mode.as_str(), "100644" | "100755")
+}
+
+/// A sha is hex: nothing else goes into a request path.
+fn sha_ok(s: &str) -> Result<&str, String> {
+    if s.is_empty() || s.len() > 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("`{s}` is not a commit or tree sha"));
+    }
+    Ok(s)
 }
 
 impl GithubVersions {
@@ -206,28 +242,57 @@ impl GithubVersions {
     }
 
     /// The first commit of a commit list.
-    fn first_sha(&self, url: &str) -> Result<Option<String>, String> {
+    fn first(&self, url: &str) -> Result<Option<RawCommit>, String> {
         let Some(text) = self.get(url)? else {
             return Ok(None);
         };
         let commits: Vec<RawCommit> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-        Ok(commits.into_iter().next().map(|c| c.sha))
+        Ok(commits.into_iter().next())
+    }
+
+    /// Whether `path` is a regular file in the tree `root`, walked one directory per read and
+    /// never through a link: every directory on the way must be a tree, and the last entry a
+    /// regular blob. Git's own modes decide, not the Contents API, which follows symlinks and
+    /// reports some submodules as files. Incomplete evidence (a truncated listing) is an error.
+    fn is_regular_file(&self, base: &str, root: &str, path: &str) -> Result<bool, String> {
+        let names: Vec<&str> = path.split('/').collect();
+        if names.len() > MAX_DEPTH
+            || names
+                .iter()
+                .any(|n| n.is_empty() || matches!(*n, "." | ".."))
+        {
+            return Err(format!("{path}: not a readable path"));
+        }
+        let mut tree = root.to_owned();
+        for (i, name) in names.iter().enumerate() {
+            let Some(text) = self.get(&format!("{base}/git/trees/{}", sha_ok(&tree)?))? else {
+                return Ok(false);
+            };
+            let listing: RawTree = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            if listing.truncated {
+                return Err(format!("{path}: a directory listing was truncated"));
+            }
+            let Some(entry) = listing.tree.iter().find(|e| e.path == *name) else {
+                return Ok(false);
+            };
+            if i + 1 == names.len() {
+                return Ok(regular(entry));
+            }
+            if entry.kind != "tree" || entry.mode != "040000" {
+                return Ok(false);
+            }
+            tree.clone_from(&entry.sha);
+        }
+        Ok(false)
     }
 }
 
-/// Whether a `contents` answer describes one file (a directory is an array; a symlink or
-/// submodule has another `type`).
-fn is_file(text: &str) -> Result<bool, String> {
-    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    Ok(v.get("type").and_then(|t| t.as_str()) == Some("file"))
-}
-
 impl Versions for GithubVersions {
-    /// Three bounded reads, all at one commit of the default branch, so a push between them
-    /// cannot mix two states: that commit (the snapshot), the path's `contents` there (it must
-    /// be a file, since history still holds the commit that deleted or renamed a path), and the
-    /// last commit touching the path as of the snapshot. `Ok(None)` is absence; a failed read
-    /// is an error.
+    /// Bounded reads, all at one commit of the default branch (the snapshot), so a push between
+    /// them cannot mix two states: that commit and its root tree, one tree read per directory
+    /// down to the path (which must be a regular file there; history still holds the commit
+    /// that deleted, renamed or turned a path into a link), and the last commit touching the
+    /// path as of the snapshot. `Ok(None)` is absence; a failed or incomplete read is an error.
     fn current(&self, r: &Ref) -> Result<Option<String>, String> {
         let Ref::File { repo, path, .. } = r else {
             return Ok(None);
@@ -236,23 +301,23 @@ impl Versions for GithubVersions {
             return Err(format!("{repo}: not a repository"));
         };
         let base = format!("{}/repos/{owner}/{name}", self.0.api);
-        let Some(snapshot) = self.first_sha(&format!("{base}/commits?per_page=1"))? else {
+        let Some(head) = self.first(&format!("{base}/commits?per_page=1"))? else {
             return Ok(None);
         };
-        let Some(entry) = self.get(&format!(
-            "{base}/contents/{}?ref={snapshot}",
-            path_value(path)
-        ))?
-        else {
-            return Ok(None);
-        };
-        if !is_file(&entry)? {
+        let snapshot = sha_ok(&head.sha)?;
+        let root = head
+            .commit
+            .ok_or_else(|| "the head commit has no tree".to_owned())?
+            .tree
+            .sha;
+        if !self.is_regular_file(&base, &root, path)? {
             return Ok(None);
         }
-        self.first_sha(&format!(
+        let url = format!(
             "{base}/commits?sha={snapshot}&path={}&per_page=1",
             query_value(path)
-        ))
+        );
+        Ok(self.first(&url)?.map(|c| c.sha))
     }
 }
 
@@ -694,9 +759,15 @@ mod tests {
         assert!(!shown.contains("hunter2"));
     }
 
-    const HEAD: &str = r#"[{"sha":"5aa9"}]"#;
-    const FILE: &str = r#"{"type":"file","name":"d.md"}"#;
+    const HEAD: &str = r#"[{"sha":"5aa9","commit":{"tree":{"sha":"a001"}}}]"#;
     const DENIED: &str = r#"{"message":"API rate limit exceeded"}"#;
+
+    /// A git tree listing as GitHub shapes it.
+    fn tree(name: &str, mode: &str, kind: &str, sha: &str) -> String {
+        format!(
+            r#"{{"sha":"x","truncated":false,"tree":[{{"path":"other","mode":"100644","type":"blob","sha":"0"}},{{"path":"{name}","mode":"{mode}","type":"{kind}","sha":"{sha}"}}]}}"#
+        )
+    }
 
     /// `current()` of `file:o/r/docs/a&b.md` against canned replies, with the request lines seen.
     fn lookup(replies: &[(u16, &str)]) -> (Result<Option<String>, String>, Vec<String>) {
@@ -707,57 +778,115 @@ mod tests {
         (got, server.join().expect("server"))
     }
 
-    #[test]
-    fn all_three_reads_are_bound_to_one_snapshot_of_the_default_branch() {
-        let (got, seen) = lookup(&[(200, HEAD), (200, FILE), (200, r#"[{"sha":"c0ffee"}]"#)]);
-        assert_eq!(got, Ok(Some("c0ffee".into())));
-        // A push after the first read cannot change what the next two see: both name the
-        // commit the first returned, not the moving branch.
-        assert_eq!(
-            seen,
-            [
-                "GET /repos/o/r/commits?per_page=1 HTTP/1.1",
-                "GET /repos/o/r/contents/docs/a%26b.md?ref=5aa9 HTTP/1.1",
-                "GET /repos/o/r/commits?sha=5aa9&path=docs%2Fa%26b.md&per_page=1 HTTP/1.1",
-            ]
-        );
+    /// Replies for a path whose `docs` directory is a tree and whose last entry is `last`.
+    fn walk(last: &str) -> Vec<(u16, String)> {
+        vec![
+            (200, HEAD.to_owned()),
+            (200, tree("docs", "040000", "tree", "b002")),
+            (200, last.to_owned()),
+        ]
+    }
+
+    fn run(replies: &[(u16, String)]) -> (Result<Option<String>, String>, Vec<String>) {
+        let borrowed: Vec<(u16, &str)> = replies.iter().map(|(c, b)| (*c, b.as_str())).collect();
+        lookup(&borrowed)
     }
 
     #[test]
-    fn a_removed_renamed_or_non_file_path_has_no_version() {
-        // Deleted or renamed: history holds a commit, but nothing is there at the snapshot.
-        let (got, seen) = lookup(&[(200, HEAD), (404, r#"{"message":"Not Found"}"#)]);
-        assert_eq!((got, seen.len()), (Ok(None), 2), "no history read");
-        // A directory answers with an array, a symlink or submodule with another type.
-        for body in [
-            r#"[{"type":"file"}]"#,
-            r#"{"type":"dir"}"#,
-            r#"{"type":"symlink"}"#,
-        ] {
-            let (got, seen) = lookup(&[(200, HEAD), (200, body)]);
-            assert_eq!((got, seen.len()), (Ok(None), 2), "{body}");
+    fn every_read_is_bound_to_one_snapshot_and_the_entry_is_a_regular_file() {
+        for mode in ["100644", "100755"] {
+            let mut replies = walk(&tree("a&b.md", mode, "blob", "c003"));
+            replies.push((200, r#"[{"sha":"c0ffee"}]"#.to_owned()));
+            let (got, seen) = run(&replies);
+            assert_eq!(got, Ok(Some("c0ffee".into())), "{mode}");
+            // A push after the first read cannot change what the others see: the tree reads
+            // name trees of the first commit, and the history read names that commit.
+            assert_eq!(
+                seen,
+                [
+                    "GET /repos/o/r/commits?per_page=1 HTTP/1.1",
+                    "GET /repos/o/r/git/trees/a001 HTTP/1.1",
+                    "GET /repos/o/r/git/trees/b002 HTTP/1.1",
+                    "GET /repos/o/r/commits?sha=5aa9&path=docs%2Fa%26b.md&per_page=1 HTTP/1.1",
+                ]
+            );
         }
-        // A file nothing touched at the snapshot, and a repository with no commits.
-        assert_eq!(lookup(&[(200, HEAD), (200, FILE), (200, "[]")]).0, Ok(None));
-        assert_eq!(lookup(&[(200, "[]")]).0, Ok(None));
     }
 
     #[test]
-    fn a_failed_read_is_an_error_not_absence() {
-        for (replies, last) in [
-            (vec![(403, DENIED)], 1),
-            (vec![(200, HEAD), (403, DENIED)], 2),
-            (vec![(200, HEAD), (200, FILE), (500, DENIED)], 3),
-            (vec![(200, HEAD), (200, "not json")], 2),
+    fn a_link_a_gitlink_a_directory_or_a_missing_entry_has_no_version() {
+        // A symlink the Contents API would answer for with the target's file; a gitlink some
+        // Contents shapes call a file; a directory; an entry that is not there at all.
+        for (mode, kind) in [
+            ("120000", "blob"),
+            ("160000", "commit"),
+            ("040000", "tree"),
+            ("100644", "tree"),
+            ("100644", "commit"),
         ] {
-            let (got, seen) = lookup(&replies);
+            let (got, seen) = run(&walk(&tree("a&b.md", mode, kind, "c003")));
+            assert_eq!(
+                (got, seen.len()),
+                (Ok(None), 3),
+                "{mode} {kind}: no history read"
+            );
+        }
+        let (got, seen) = run(&walk(&tree("elsewhere.md", "100644", "blob", "c003")));
+        assert_eq!((got, seen.len()), (Ok(None), 3), "not in the listing");
+    }
+
+    #[test]
+    fn a_directory_on_the_way_must_be_a_plain_tree() {
+        // `docs` is itself a symlink or a submodule: never followed.
+        for (mode, kind) in [("120000", "blob"), ("160000", "commit")] {
+            let r = vec![
+                (200, HEAD.to_owned()),
+                (200, tree("docs", mode, kind, "b002")),
+            ];
+            let (got, seen) = run(&r);
+            assert_eq!((got, seen.len()), (Ok(None), 2), "{mode}");
+        }
+        assert_eq!(run(&[(200, HEAD.into()), (404, "{}".into())]).0, Ok(None));
+    }
+
+    #[test]
+    fn nothing_to_read_is_absence_and_a_file_nothing_touched_has_no_version() {
+        assert_eq!(lookup(&[(200, "[]")]).0, Ok(None), "no commits");
+        let mut replies = walk(&tree("a&b.md", "100644", "blob", "c003"));
+        replies.push((200, "[]".to_owned()));
+        assert_eq!(run(&replies).0, Ok(None));
+    }
+
+    #[test]
+    fn incomplete_or_failed_evidence_is_an_error_not_absence() {
+        let file = tree("a&b.md", "100644", "blob", "c003");
+        let cut = file.replace("\"truncated\":false", "\"truncated\":true");
+        let mut cases: Vec<Vec<(u16, String)>> = vec![
+            vec![(403, DENIED.into())],
+            vec![(200, HEAD.into()), (403, DENIED.into())],
+            walk(&cut),
+            vec![(200, HEAD.into()), (200, "not json".into())],
+            vec![(200, r#"[{"sha":"5aa9"}]"#.into())], // no tree on the head commit
+            vec![(
+                200,
+                r#"[{"sha":"../x","commit":{"tree":{"sha":"a001"}}}]"#.into(),
+            )],
+            vec![(
+                200,
+                r#"[{"sha":"5aa9","commit":{"tree":{"sha":"a/../b"}}}]"#.into(),
+            )],
+        ];
+        let mut history = walk(&file);
+        history.push((500, DENIED.into()));
+        cases.push(history);
+        for replies in cases {
+            let (got, _) = run(&replies);
             assert!(got.is_err(), "{replies:?}: {got:?}");
-            assert_eq!(seen.len(), last, "stops at the failure: {replies:?}");
         }
     }
 
     #[test]
-    fn only_files_are_looked_up_and_only_in_a_plain_repository() {
+    fn only_plain_files_are_looked_up_in_a_plain_repository_at_a_bounded_depth() {
         let v = GithubVersions::new("http://127.0.0.1:9", "hunter2").expect("client");
         let doc = Ref::parse("doc:abc").expect("ref");
         assert_eq!(v.current(&doc), Ok(None), "no source for a Doc: no call");
@@ -767,6 +896,12 @@ mod tests {
             pin: crate::refs::Pin::Latest,
         };
         assert!(v.current(&bad).is_err());
+        let (base, server) = serve(&[(200, HEAD)]);
+        let v = GithubVersions::new(&base, "hunter2").expect("client");
+        let deep = vec!["d"; MAX_DEPTH + 1].join("/");
+        let r = Ref::parse(&format!("file:o/r/{deep}")).expect("ref");
+        assert!(v.current(&r).is_err(), "too deep: no tree read");
+        assert_eq!(server.join().expect("server").len(), 1);
     }
 
     #[test]
