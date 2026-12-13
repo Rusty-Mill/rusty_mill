@@ -353,22 +353,34 @@ impl Tab {
         None
     }
 
-    /// Cards carrying either tag once each, leaving out the ones in a done
-    /// column: those no longer wait on anyone.
+    /// Cards carrying either tag, once each by card id, as the board last
+    /// had them, minus the ones in a done column: those no longer wait on
+    /// anyone. The two tag reads may catch a card at different revisions, so
+    /// the highest revision wins before anything is filtered. A tie or a
+    /// missing revision counts against the card if any copy is done. Order
+    /// is that of first sight.
     fn waiting(&self, found: Vec<Card>) -> Vec<Card> {
-        let done: Vec<&str> = self
-            .columns
-            .iter()
-            .filter(|c| c.kind == "done")
-            .map(|c| c.id.as_str())
-            .collect();
+        let done = |c: &Card| {
+            self.columns
+                .iter()
+                .any(|k| k.kind == "done" && k.id == c.column)
+        };
         let mut out: Vec<Card> = Vec::new();
         for c in found {
-            let dup = out.iter().any(|o| !o.id.is_empty() && o.id == c.id);
-            if !dup && !done.contains(&c.column.as_str()) {
+            let Some(at) = out.iter().position(|o| !o.id.is_empty() && o.id == c.id) else {
                 out.push(c);
+                continue;
+            };
+            let old = &out[at];
+            let newer = match (old.rev, c.rev) {
+                (Some(a), Some(b)) if a != b => b > a,
+                _ => done(&c) && !done(old),
+            };
+            if newer {
+                out[at] = c;
             }
         }
+        out.retain(|c| !done(c));
         out
     }
 
@@ -543,6 +555,61 @@ mod tests {
         assert_eq!(s.needs_total, 2);
     }
 
+    /// Needs replies for the two tags, then the milestones, after a loaded tab's refresh.
+    fn needs_from(a: &str, b: &str) -> Vec<Card> {
+        let mut t = loaded();
+        t.key(Key::Refresh);
+        t.reply(Ok(PROJECTS));
+        t.reply(Ok(COLUMNS));
+        t.reply(Ok(PAGE1));
+        t.reply(Ok(PAGE2));
+        t.reply(Ok(a));
+        t.reply(Ok(b));
+        assert_eq!(t.reply(Ok(STONES)), None);
+        t.needs
+    }
+
+    fn row(id: &str, rev: u64, title: &str, column: &str) -> String {
+        format!(
+            r#"{{"id":"{id}","rev":{rev},"number":5,"title":"{title}","project":"mill_board","column":"{column}","tags":[]}}"#
+        )
+    }
+
+    fn cards(rows: &[String]) -> String {
+        format!(r#"{{"cards":[{}]}}"#, rows.join(","))
+    }
+
+    #[test]
+    fn a_newer_done_row_beats_an_older_ready_one_in_either_order() {
+        let ready = cards(&[row("x", 1, "Five", "ready")]);
+        let done = cards(&[row("x", 2, "Five", "done")]);
+        assert!(needs_from(&ready, &done).is_empty(), "done seen second");
+        assert!(needs_from(&done, &ready).is_empty(), "done seen first");
+    }
+
+    #[test]
+    fn the_newest_row_gives_the_title_and_a_tie_with_a_done_copy_drops_the_card() {
+        let old = cards(&[row("x", 1, "Old", "ready")]);
+        let new = cards(&[row("x", 2, "New", "ready")]);
+        let n = needs_from(&old, &new);
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].title, "New");
+        let n = needs_from(&new, &old);
+        assert_eq!(n[0].title, "New", "whatever the order");
+        let a = cards(&[row("x", 3, "Five", "ready")]);
+        let b = cards(&[row("x", 3, "Five", "done")]);
+        assert!(needs_from(&a, &b).is_empty(), "a tie leans to done");
+        assert!(needs_from(&b, &a).is_empty());
+    }
+
+    #[test]
+    fn needs_keep_the_order_they_were_first_seen_in() {
+        let a = cards(&[row("a", 1, "A", "ready"), row("b", 1, "B", "ready")]);
+        let b = cards(&[row("c", 1, "C", "ready"), row("a", 2, "A2", "ready")]);
+        let titles: Vec<_> = needs_from(&a, &b).into_iter().map(|c| c.title).collect();
+        assert_eq!(titles, ["A2", "B", "C"]);
+    }
+
     #[test]
     fn progress_shows_open_milestones_only() {
         let s = loaded().shown();
@@ -579,6 +646,7 @@ mod tests {
         t.needs = (1..=5)
             .map(|n| Card {
                 id: format!("id{n}"),
+                rev: Some(1),
                 number: Some(n),
                 title: format!("c{n}"),
                 project: "p".into(),
