@@ -56,8 +56,13 @@ The tab depends only on the `rusty_vmd` port (#1589), never on an adapter:
 - Reports (compiled views) are `Vmd::open`; the tab shows them read-only. Only authored
   `Document`s are editable.
 
-Because the mount (#1795) and MCP surface use the same port, an edit in the tab and an edit
-through the mounted filesystem meet at the same compare-and-set. Write gating (who may save
+The port's contract is compare-and-set, but the files adapter does not enforce it across
+writers: `FileStore::write` checks the head and then publishes as separate steps, so two
+writers can both pass and the last one wins (`rusty_vmd_files` module docs). The tab and the
+mount (#1795) are two such writers. So a **shared writer is a prerequisite for writable
+operation**: either one process owns all writes (the mount or a daemon serialises them), or
+a store with durable revisions and a real atomic check (the SQLite adapter) is the one the
+tab saves to. Conflict protection is not claimed until then (Q-ME5). Write gating (who may save
 which path, confirms) follows #1798, the same gates; this note adds none. Until #1798
 lands the tab is read-only, as the Mill Board tab was.
 
@@ -77,7 +82,10 @@ New module in Wheelhouse (not in `rusty_term::gui`, which holds no app code). It
    copy/cut/paste, undo/redo, mouse click and drag select, wheel scroll.
 4. **Preview.** Parse the buffer with `MarkdownParser` (debounced, off the paint path) and
    draw blocks in pixel chrome: headings, paragraphs, lists, code, quotes, rules. Scroll
-   sync by block-to-source-line map. Status is never colour alone (D7, D26).
+   sync is deferred: the parser returns a `BlockTree` with no source positions (comrak
+   positions are dropped, frontmatter is stripped, lists expand to several blocks), so there
+   is no block-to-line map. S4 ships preview with independent scroll; sync needs a mapping
+   strategy or an owner-approved Nexus change (Q-ME6). Status is never colour alone (D7, D26).
 5. **Chrome.** Document picker, dirty and conflict states, save key. Fixed surface and text
    tokens, accent from the terminal theme, per the pixel-tabs decision (Nano, 2026-12-07,
    card #1706).
@@ -87,7 +95,10 @@ enum (Up, Down, Enter, ...). It carries no text, no modifiers, no mouse, no clip
 IME. An editor cannot be built on it. The window already receives winit `Ime` events
 (`window.rs`), so the data exists. The tab needs a second input path: `text(&str)`,
 `ime(preedit | commit)`, `key_event(named key + modifiers)` and `mouse(pos, button, drag)`,
-all default no-ops, plus `ime_cursor_rect()` so the OS candidate window sits at the caret.
+all default no-ops, plus `ime_cursor_rect()` so the OS candidate window sits at the caret. It also needs wheel deltas
+and clipboard read/write: today `WindowEvent::MouseWheel` returns early when the tab owns the
+body, and the clipboard is private to the window. S0 therefore includes `wheel(dx, dy)`,
+`clipboard_get/set` and the window-side routing for each, not only new trait methods.
 That is an `rusty_term::gui` change and belongs to `rusty-term-expert` before code.
 
 ## Build slices
@@ -97,12 +108,12 @@ note.
 
 | Slice | Content | Needs |
 | --- | --- | --- |
-| S0 | Tab input seam: text, IME, modifiers, mouse as default no-ops on `ExternalTab`. | Expert review; independent |
+| S0 | Tab input seam: text, IME, modifiers, mouse, wheel and clipboard, with window routing. | Expert review; independent |
 | S1 | Buffer, edit log, undo, cursor and selection as pure code with tests (multibyte, CRLF, empty, boundaries). | Independent of Nexus |
 | S2 | Read-only tab: document picker via `DocStore`, source view with wrap and scroll. | S0, a store wired in |
 | S3 | Editing in the tab: typing, selection, IME, clipboard. In-memory until save. | S0, S1, S2 |
-| S4 | Preview pane over `nexus-editor` `MarkdownParser`, scroll sync. | #1800 (partial unfreeze) |
-| S5 | Save with compare-and-set and conflict UI. | #1798 gates |
+| S4 | Preview pane over `nexus-editor` `MarkdownParser`, independent scroll. | #1800 (partial unfreeze) |
+| S5 | Save with compare-and-set and conflict UI. | #1798 gates and a shared writer (Q-ME5) |
 | Later | WYSIWYG on `BlockTree` and `Transaction`; history view; reports read-only. | Separate card, own go-ahead |
 
 S1 and S0 can start first and do not wait on Nexus.
@@ -136,3 +147,8 @@ Recommendations in bold. To be logged in remind-me when Nano answers.
    for the first adapter.
 4. **Q-ME4. Editing before #1798.** Should the tab ship read-only until the write gates
    land? **Yes.**
+5. **Q-ME5. Shared writer.** Who serialises writes so the tab and the mount cannot silently
+   overwrite each other? **Save to the SQLite adapter, or route all writes through one
+   owning process, before S5.** Owner-gated.
+6. **Q-ME6. Preview scroll sync.** Defer it, or approve source positions in `nexus-editor`?
+   **Defer.**
