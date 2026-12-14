@@ -1,12 +1,13 @@
 //! WinFsp adapter for `rusty_fuse` (Windows; Tier A under ADR-0014).
 //!
 //! `mount_ro` serves a read-only [`rusty_fuse::Filesystem`] on a drive letter or
-//! directory. The volume is flagged read-only and no callback that could change
-//! anything is provided. Paths are case-sensitive, as the port's names are (the
-//! owner's decision, 2026-12-13). Symlinks
-//! and names Windows cannot spell are not shown; `Mount::skipped` lists what a listing
-//! left out. Where the mount differs from NTFS or the port is recorded in
-//! `docs/projects/rusty_fuse/divergences.md`. There is no read-write mount yet.
+//! directory. The volume is flagged read-only and nothing on it can change.
+//! `mount_rw` serves a [`rusty_fuse::Writable`] one, whose files can be edited and
+//! created; deleting and renaming are not supported yet (D1110, D1112).
+//! Paths are case-sensitive, as the port's names are (the owner's decision,
+//! 2026-12-13). Symlinks and names Windows cannot spell are not shown;
+//! `Mount::skipped` lists what a listing left out. Where the mount differs from NTFS
+//! or the port is recorded in `docs/projects/rusty_fuse/divergences.md`.
 //!
 //! The pure parts (status mapping, DLL naming, the licence notice, the callback logic)
 //! build and test on every OS; all `unsafe` lives in the Windows-only `sys` module.
@@ -102,9 +103,9 @@ impl std::fmt::Display for MountError {
 
 impl std::error::Error for MountError {}
 
-/// A loaded WinFsp DLL (dropping it unloads the library), and a read-only mount.
+/// A loaded WinFsp DLL (dropping it unloads the library), and the two mounts.
 #[cfg(all(windows, feature = "winfsp"))]
-pub use sys::{mount_ro, Driver, Mount};
+pub use sys::{mount_ro, mount_rw, Driver, Mount};
 
 /// Checks that the WinFsp DLL loads, without mounting anything.
 ///

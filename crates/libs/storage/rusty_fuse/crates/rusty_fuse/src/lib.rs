@@ -96,10 +96,10 @@ pub trait Filesystem: Send + Sync {
     }
 }
 
-/// A backend that takes changes to existing files (design.md § Port).
+/// A backend that takes changes (design.md § Port).
 ///
-/// Every call names a handle from [`Filesystem::open`] with
-/// [`OpenFlags::WRITE`]. A method added here later has a default body, so
+/// The calls on a file name a handle from [`Filesystem::open`] with
+/// [`OpenFlags::WRITE`], or from [`Writable::create`]. A method added here later has a default body, so
 /// adding it breaks no backend.
 pub trait Writable: Filesystem {
     /// Writes all of `data` at `offset`, extending the file with zeros if
@@ -124,4 +124,36 @@ pub trait Writable: Filesystem {
     /// `Conflict` when the file changed elsewhere since it was opened, `Inval`
     /// when the backend cannot hold the content, `BadHandle`, `Io`.
     fn flush(&self, id: NodeId, fh: Handle) -> Result<(), Errno>;
+
+    /// The program closed the file: commit, though the handle stays open and may
+    /// still write until [`Filesystem::release`]. An adapter calls this where the
+    /// platform separates the two (WinFsp's `Cleanup`), so that a refused change
+    /// is dealt with at once. The default is [`Writable::flush`].
+    ///
+    /// # Errors
+    /// As [`Writable::flush`].
+    fn finish(&self, id: NodeId, fh: Handle) -> Result<(), Errno> {
+        self.flush(id, fh)
+    }
+
+    /// The file's size as this handle sees it, which can differ from
+    /// [`Filesystem::getattr`] while the file changes elsewhere.
+    ///
+    /// # Errors
+    /// `BadHandle`, `Stale`.
+    fn len(&self, id: NodeId, fh: Handle) -> Result<u64, Errno> {
+        let _ = fh;
+        Ok(self.getattr(id)?.size)
+    }
+
+    /// Creates the empty file `name` in `parent` and opens it for writing,
+    /// taking one lookup reference as [`Filesystem::lookup`] does.
+    ///
+    /// # Errors
+    /// `Exists`, `NotDir`, `ReadOnly`, `Inval`, `NotSupported` (the default),
+    /// `Io`.
+    fn create(&self, parent: NodeId, name: Name<'_>) -> Result<(Entry, Handle), Errno> {
+        let _ = (parent, name);
+        Err(Errno::NotSupported)
+    }
 }

@@ -6,10 +6,10 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use rusty_fuse::{Errno, Filesystem};
+use rusty_fuse::{Errno, Filesystem, Writable};
 
 use super::ffi::{self, FileSystem, Interface, Status};
-use super::Driver;
+use super::{security, Driver};
 use crate::abi::{self, DirInfo, FileInfo, VolumeInfo, VolumeParams};
 use crate::volume::{filetime, Volume};
 use crate::{ntstatus, MountError, Ntstatus, Skipped};
@@ -20,67 +20,18 @@ const BUFFER_OVERFLOW: Ntstatus = 0x8000_0005;
 /// `FSP_FSCTL_DISK_DEVICE_NAME`.
 const DISK_DEVICE: &str = "WinFsp.Disk";
 const FILE_SYSTEM_NAME: &str = "rusty_fuse";
-/// Owner and group Administrators; everyone may read and traverse, nothing more. The
-/// read-only volume flag alone is not enough: with a full-access ACL Windows grants write
-/// and delete opens, and reports a delete as done although nothing was deleted.
-const SDDL: &str = "O:BAG:BAD:P(A;;FRFX;;;WD)";
-const SDDL_REVISION_1: u32 = 1;
-
-#[link(name = "advapi32")]
-unsafe extern "system" {
-    fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        string: *const u16,
-        revision: u32,
-        descriptor: *mut *mut c_void,
-        size: *mut u32,
-    ) -> i32;
-}
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn LocalFree(memory: *mut c_void) -> *mut c_void;
-    fn GetLastError() -> u32;
-}
+/// The capacity a writable volume reports. The port knows none; with zero free
+/// space Windows programs refuse to save (divergences.md).
+const NOMINAL_CAPACITY: u64 = 1 << 30;
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-/// A self-relative security descriptor built from [`SDDL`].
-fn security_descriptor() -> Result<Vec<u8>, MountError> {
-    let sddl = wide(SDDL);
-    let mut descriptor = core::ptr::null_mut();
-    let mut size = 0;
-    // SAFETY: `sddl` is NUL-terminated and both out pointers are valid for this call.
-    let ok = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &mut descriptor,
-            &mut size,
-        )
-    };
-    if ok == 0 {
-        // SAFETY: reads the calling thread's last error; no preconditions.
-        let status = unsafe { GetLastError() };
-        return Err(MountError::Winfsp {
-            call: "ConvertStringSecurityDescriptorToSecurityDescriptorW",
-            status,
-        });
-    }
-    // SAFETY: on success `descriptor` points at `size` initialized bytes.
-    let bytes = unsafe { std::slice::from_raw_parts(descriptor.cast::<u8>(), size as usize) };
-    let owned = bytes.to_vec();
-    // SAFETY: `descriptor` was allocated by the conversion with LocalAlloc and is not
-    // used again.
-    unsafe { LocalFree(descriptor) };
-    Ok(owned)
-}
-
 /// What the callbacks reach through `FSP_FILE_SYSTEM::UserContext`.
 struct Context {
     volume: Volume,
-    security: Vec<u8>,
+    security: security::Descriptors,
     add_dir_info: ffi::AddDirInfo,
     created: u64,
 }
@@ -154,7 +105,11 @@ unsafe fn give_security(
 unsafe extern "C" fn get_volume_info(fs: *mut FileSystem, out: *mut VolumeInfo) -> Status {
     // SAFETY: WinFsp passes its own live file system, and `context` stays in this call.
     let context = unsafe { context(fs) };
-    run(context, |_| {
+    run(context, |context| {
+        let capacity = match context.volume.takes_changes() {
+            true => NOMINAL_CAPACITY,
+            false => 0,
+        };
         let mut label = [0; 32];
         let name = FILE_SYSTEM_NAME.encode_utf16();
         let mut bytes = 0;
@@ -162,12 +117,11 @@ unsafe extern "C" fn get_volume_info(fs: *mut FileSystem, out: *mut VolumeInfo) 
             *slot = unit;
             bytes += 2;
         }
-        // SAFETY: `out` is WinFsp's buffer for one VolumeInfo. The port reports no
-        // capacity, so total and free are zero.
+        // SAFETY: `out` is WinFsp's buffer for one VolumeInfo.
         unsafe {
             out.write(VolumeInfo {
-                total_size: 0,
-                free_size: 0,
+                total_size: capacity,
+                free_size: capacity,
                 volume_label_length: bytes,
                 volume_label: label,
             });
@@ -187,15 +141,42 @@ unsafe extern "C" fn get_security_by_name(
     let context = unsafe { context(fs) };
     run(context, |context| {
         // SAFETY: WinFsp passes a NUL-terminated path valid for this call.
-        let info = context.volume.stat(unsafe { units(name) })?;
+        let (info, may_change) = context.volume.stat(unsafe { units(name) })?;
         // SAFETY: `attributes` is null or valid for one u32.
         if let Some(out) = unsafe { attributes.as_mut() } {
             *out = info.file_attributes;
         }
         // SAFETY: WinFsp passes `security_size` null or holding the capacity of
         // `security`.
-        unsafe { give_security(&context.security, security, security_size) }
+        unsafe { give_security(context.security.of(may_change), security, security_size) }
     })
+}
+
+/// Hands WinFsp an opened node.
+///
+/// # Safety
+/// `file_context` and `info` must be valid out pointers.
+unsafe fn give_open(
+    (handle, opened): (u64, FileInfo),
+    file_context: *mut *mut c_void,
+    info: *mut FileInfo,
+) {
+    // SAFETY: both are valid out pointers. The context value is an id, never
+    // dereferenced; ids are small and sequential, so they fit a pointer.
+    unsafe {
+        file_context.write(handle as usize as *mut c_void);
+        info.write(opened);
+    }
+}
+
+/// Writes the information a callback answers with.
+///
+/// # Safety
+/// `out` must be valid for one `FileInfo`.
+unsafe fn give_info(info: FileInfo, out: *mut FileInfo) -> Result<(), Ntstatus> {
+    // SAFETY: `out` is valid per this function's contract.
+    unsafe { out.write(info) };
+    Ok(())
 }
 
 unsafe extern "C" fn open(
@@ -211,44 +192,183 @@ unsafe extern "C" fn open(
     run(context, |context| {
         // SAFETY: WinFsp passes a NUL-terminated path valid for this call.
         let path = unsafe { units(name) };
-        let (handle, opened) = context.volume.open(path, create_options, granted_access)?;
-        // SAFETY: both are valid out pointers. The context value is an id, never
-        // dereferenced; ids are small and sequential, so they fit a pointer.
-        unsafe {
-            file_context.write(handle as usize as *mut c_void);
-            info.write(opened);
-        }
+        let opened = context.volume.open(path, create_options, granted_access)?;
+        // SAFETY: WinFsp passes valid out pointers.
+        unsafe { give_open(opened, file_context, info) };
         Ok(())
     })
 }
 
-// The read-only ACL stops an ordinary caller before these. They refuse whoever gets past
-// it (backup or restore privilege). WinFsp also refuses every open unless `Create`, `Open`
-// and `Overwrite` are all present.
+// On a read-only mount the ACL stops an ordinary caller before these; the volume
+// refuses whoever gets past it (backup or restore privilege). WinFsp also refuses every
+// open unless `Create`, `Open` and `Overwrite` are all present.
 
 unsafe extern "C" fn create(
-    _fs: *mut FileSystem,
-    _name: *mut u16,
-    _create_options: u32,
+    fs: *mut FileSystem,
+    name: *mut u16,
+    create_options: u32,
     _granted_access: u32,
     _file_attributes: u32,
     _security: *mut c_void,
     _allocation_size: u64,
-    _file_context: *mut *mut c_void,
-    _info: *mut FileInfo,
+    file_context: *mut *mut c_void,
+    info: *mut FileInfo,
 ) -> Status {
-    ntstatus(Errno::ReadOnly) as Status
+    // SAFETY: WinFsp passes its own live file system, and `context` stays in this call.
+    let context = unsafe { context(fs) };
+    run(context, |context| {
+        // SAFETY: WinFsp passes a NUL-terminated path valid for this call.
+        let path = unsafe { units(name) };
+        let opened = context.volume.create(path, create_options)?;
+        // SAFETY: WinFsp passes valid out pointers.
+        unsafe { give_open(opened, file_context, info) };
+        Ok(())
+    })
 }
 
 unsafe extern "C" fn overwrite(
-    _fs: *mut FileSystem,
-    _file_context: *mut c_void,
+    fs: *mut FileSystem,
+    file_context: *mut c_void,
     _file_attributes: u32,
     _replace_attributes: u8,
     _allocation_size: u64,
-    _info: *mut FileInfo,
+    out: *mut FileInfo,
 ) -> Status {
-    ntstatus(Errno::ReadOnly) as Status
+    // SAFETY: WinFsp passes its own live file system, and `context` stays in this call.
+    let context = unsafe { context(fs) };
+    run(context, |context| {
+        let info = context.volume.overwrite(file_context as usize as u64)?;
+        // SAFETY: `out` is a valid out pointer for one FileInfo.
+        unsafe { give_info(info, out) }
+    })
+}
+
+unsafe extern "C" fn write(
+    fs: *mut FileSystem,
+    file_context: *mut c_void,
+    buffer: *mut c_void,
+    offset: u64,
+    length: u32,
+    to_end: u8,
+    constrained: u8,
+    transferred: *mut u32,
+    out: *mut FileInfo,
+) -> Status {
+    // SAFETY: WinFsp passes its own live file system, and `context` stays in this call.
+    let context = unsafe { context(fs) };
+    run(context, |context| {
+        let data: &[u8] = if length == 0 {
+            &[]
+        } else {
+            // SAFETY: `buffer` holds `length` initialized bytes for this call.
+            unsafe { std::slice::from_raw_parts(buffer.cast::<u8>(), length as usize) }
+        };
+        let (written, info) = context.volume.write(
+            file_context as usize as u64,
+            offset,
+            data,
+            to_end != 0,
+            constrained != 0,
+        )?;
+        let written = u32::try_from(written).map_err(|_| ntstatus(Errno::Io))?;
+        // SAFETY: both are valid out pointers.
+        unsafe {
+            transferred.write(written);
+            give_info(info, out)
+        }
+    })
+}
+
+unsafe extern "C" fn flush(
+    fs: *mut FileSystem,
+    file_context: *mut c_void,
+    out: *mut FileInfo,
+) -> Status {
+    // SAFETY: WinFsp passes its own live file system, and `context` stays in this call.
+    let context = unsafe { context(fs) };
+    run(context, |context| {
+        // A null context flushes the whole volume: nothing is held back for that.
+        if file_context.is_null() {
+            return Ok(());
+        }
+        let info = context.volume.flush(file_context as usize as u64)?;
+        // SAFETY: `out` is a valid out pointer for one FileInfo.
+        unsafe { give_info(info, out) }
+    })
+}
+
+unsafe extern "C" fn cleanup(
+    fs: *mut FileSystem,
+    file_context: *mut c_void,
+    _name: *mut u16,
+    _flags: u32,
+) {
+    // SAFETY: WinFsp passes its own live file system, and `context` stays in this call.
+    let context = unsafe { context(fs) };
+    // `Cleanup` returns nothing: a refused commit is recorded by the backend, which
+    // keeps the content (D1109).
+    run(context, |context| {
+        context.volume.finish(file_context as usize as u64)
+    });
+}
+
+/// Times and attributes are not stored; the call succeeds so saving programs that set
+/// them carry on (divergences.md).
+unsafe extern "C" fn set_basic_info(
+    fs: *mut FileSystem,
+    file_context: *mut c_void,
+    _file_attributes: u32,
+    _creation_time: u64,
+    _last_access_time: u64,
+    _last_write_time: u64,
+    _change_time: u64,
+    out: *mut FileInfo,
+) -> Status {
+    // SAFETY: WinFsp passes its own live file system, and `context` stays in this call.
+    let context = unsafe { context(fs) };
+    run(context, |context| {
+        let info = context.volume.info(file_context as usize as u64)?;
+        // SAFETY: `out` is a valid out pointer for one FileInfo.
+        unsafe { give_info(info, out) }
+    })
+}
+
+unsafe extern "C" fn set_file_size(
+    fs: *mut FileSystem,
+    file_context: *mut c_void,
+    new_size: u64,
+    allocation: u8,
+    out: *mut FileInfo,
+) -> Status {
+    // SAFETY: WinFsp passes its own live file system, and `context` stays in this call.
+    let context = unsafe { context(fs) };
+    run(context, |context| {
+        let handle = file_context as usize as u64;
+        let info = context.volume.set_size(handle, new_size, allocation != 0)?;
+        // SAFETY: `out` is a valid out pointer for one FileInfo.
+        unsafe { give_info(info, out) }
+    })
+}
+
+/// Security is not stored. The call succeeds because `ReplaceFileW`, which editors save
+/// with, copies the replaced file's ACL onto the new one (divergences.md).
+unsafe extern "C" fn set_security(
+    fs: *mut FileSystem,
+    file_context: *mut c_void,
+    _security_information: u32,
+    _descriptor: *mut c_void,
+) -> Status {
+    // SAFETY: WinFsp passes its own live file system, and `context` stays in this call.
+    let context = unsafe { context(fs) };
+    run(context, |context| {
+        match context
+            .volume
+            .may_change_open(file_context as usize as u64)?
+        {
+            true => Ok(()),
+            false => Err(ntstatus(Errno::ReadOnly)),
+        }
+    })
 }
 
 // Without this one WinFsp reports a delete as done, though nothing is deleted.
@@ -318,16 +438,19 @@ unsafe extern "C" fn get_file_info(
 
 unsafe extern "C" fn get_security(
     fs: *mut FileSystem,
-    _file_context: *mut c_void,
+    file_context: *mut c_void,
     security: *mut c_void,
     security_size: *mut usize,
 ) -> Status {
     // SAFETY: WinFsp passes its own live file system, and `context` stays in this call.
     let context = unsafe { context(fs) };
     run(context, |context| {
+        let may_change = context
+            .volume
+            .may_change_open(file_context as usize as u64)?;
         // SAFETY: WinFsp passes `security_size` null or holding the capacity of
         // `security`.
-        unsafe { give_security(&context.security, security, security_size) }
+        unsafe { give_security(context.security.of(may_change), security, security_size) }
     })
 }
 
@@ -365,7 +488,7 @@ unsafe extern "C" fn read_directory(
     })
 }
 
-static INTERFACE: Interface = Interface {
+const READING: Interface = Interface {
     get_volume_info: Some(get_volume_info),
     get_security_by_name: Some(get_security_by_name),
     create: Some(create),
@@ -380,7 +503,25 @@ static INTERFACE: Interface = Interface {
     ..Interface::EMPTY
 };
 
-fn volume_params(created: u64) -> VolumeParams {
+static READ_ONLY: Interface = READING;
+
+static READ_WRITE: Interface = Interface {
+    cleanup: Some(cleanup),
+    write: Some(write),
+    flush: Some(flush),
+    set_basic_info: Some(set_basic_info),
+    set_file_size: Some(set_file_size),
+    set_security: Some(set_security),
+    ..READING
+};
+
+fn volume_params(created: u64, read_only: bool) -> VolumeParams {
+    // A read-only volume needs no `Cleanup`. A writable one needs every one: a new,
+    // empty file is committed there, and WinFsp sends `Close` only later.
+    let flags = match read_only {
+        true => abi::FLAG_READ_ONLY_VOLUME | abi::FLAG_POST_CLEANUP_WHEN_MODIFIED_ONLY,
+        false => 0,
+    };
     let mut file_system_name = [0; 16];
     // Leaves the last unit zero as the terminator.
     for (slot, unit) in file_system_name[..15]
@@ -406,9 +547,8 @@ fn volume_params(created: u64) -> VolumeParams {
             | abi::FLAG_CASE_PRESERVED_NAMES
             | abi::FLAG_UNICODE_ON_DISK
             | abi::FLAG_PERSISTENT_ACLS
-            | abi::FLAG_READ_ONLY_VOLUME
-            | abi::FLAG_POST_CLEANUP_WHEN_MODIFIED_ONLY
-            | abi::FLAG_UM_FILE_CONTEXT_IS_USER_CONTEXT2,
+            | abi::FLAG_UM_FILE_CONTEXT_IS_USER_CONTEXT2
+            | flags,
         prefix: [0; 192],
         file_system_name,
         timeout_flags: 0,
@@ -513,6 +653,30 @@ impl Drop for Mount {
 /// empty path or one holding NUL, [`MountError::Winfsp`] when WinFsp refuses (for
 /// example the mount point is taken).
 pub fn mount_ro(fs: Arc<dyn Filesystem>, mount_point: &str) -> Result<Mount, MountError> {
+    let security = security::Descriptors::read_only()?;
+    mount(Volume::new(fs), security, &READ_ONLY, mount_point)
+}
+
+/// Mounts `fs` with changes at `mount_point`, as [`mount_ro`] otherwise. Only the user
+/// running this process may write; everyone may read.
+///
+/// Files can be edited and created. Deleting and renaming are refused. `Close` and
+/// `Cleanup` cannot report an error to the program that saved, so the backend must keep
+/// what it cannot store.
+///
+/// # Errors
+/// As [`mount_ro`].
+pub fn mount_rw(fs: Arc<dyn Writable>, mount_point: &str) -> Result<Mount, MountError> {
+    let security = security::Descriptors::owned_by_this_user()?;
+    mount(Volume::writable(fs), security, &READ_WRITE, mount_point)
+}
+
+fn mount(
+    volume: Volume,
+    security: security::Descriptors,
+    interface: &'static Interface,
+    mount_point: &str,
+) -> Result<Mount, MountError> {
     if mount_point.is_empty() || mount_point.contains('\0') {
         return Err(MountError::InvalidMountPoint);
     }
@@ -520,18 +684,18 @@ pub fn mount_ro(fs: Arc<dyn Filesystem>, mount_point: &str) -> Result<Mount, Mou
     let api = Api::resolve(&driver)?;
     let created = filetime(SystemTime::now());
     let context = Box::new(Context {
-        volume: Volume::new(fs),
-        security: security_descriptor()?,
+        volume,
+        security,
         add_dir_info: api.add_dir_info,
         created,
     });
     let device = wide(DISK_DEVICE);
-    let params = volume_params(context.created);
+    let params = volume_params(context.created, !context.volume.takes_changes());
     let mut file_system = core::ptr::null_mut();
-    // SAFETY: `device` is NUL-terminated, `params` and the static `INTERFACE` match the C
-    // layouts, and `file_system` is a valid out pointer. `INTERFACE` lives forever, as
+    // SAFETY: `device` is NUL-terminated, `params` and the static `interface` match the C
+    // layouts, and `file_system` is a valid out pointer. `interface` lives forever, as
     // WinFsp keeps the pointer.
-    let status = unsafe { (api.create)(device.as_ptr(), &params, &INTERFACE, &mut file_system) };
+    let status = unsafe { (api.create)(device.as_ptr(), &params, interface, &mut file_system) };
     check("FspFileSystemCreate", status)?;
     let mut mount = Mount {
         file_system,

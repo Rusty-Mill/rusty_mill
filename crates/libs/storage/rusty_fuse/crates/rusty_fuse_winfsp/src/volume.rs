@@ -1,5 +1,6 @@
 //! What the WinFsp callbacks do, in safe code over the [`Filesystem`] port: resolve a
-//! path, open and close, read, list. The `sys` module only moves pointers in and out of
+//! path, open and close, read, list; and over [`Writable`], when the mount takes
+//! changes (see `write`). The `sys` module only moves pointers in and out of
 //! this; it builds and tests on every OS.
 
 use std::collections::{BTreeSet, HashMap};
@@ -9,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusty_fuse::{
     Attr, Cookie, DirEntry, DirSink, Errno, Filesystem, Handle, Name, NodeId, NodeKind, OpenFlags,
-    Verifier,
+    Verifier, Writable,
 };
 
 use crate::abi::{DirInfo, FileInfo};
@@ -31,6 +32,14 @@ pub(crate) const DATA_ACCESS: u32 = 0x1 | 0x20;
 /// How many left-out entries a mount remembers.
 const SKIPPED_MAX: usize = 1000;
 
+/// The access rights that let a handle change content: `FILE_WRITE_DATA` and
+/// `FILE_APPEND_DATA`.
+pub(crate) const WRITE_ACCESS: u32 = 0x2 | 0x4;
+
+/// The create option asking for a directory.
+pub(crate) const FILE_DIRECTORY_FILE: u32 = 0x1;
+
+const ATTRIBUTE_READONLY: u32 = 0x1;
 const ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const ATTRIBUTE_ARCHIVE: u32 = 0x20;
 const ALLOCATION_UNIT: u64 = 4096;
@@ -132,6 +141,13 @@ fn order_key(name: &[u16]) -> (u8, &[u16]) {
     }
 }
 
+/// A handle the backend gave, and whether it was opened for writing.
+#[derive(Clone, Copy)]
+struct Held {
+    fh: Handle,
+    write: bool,
+}
+
 struct OpenNode {
     found: Found,
     /// A directory's parent, for `..`; `None` for the root and for files. Its lookup
@@ -139,8 +155,9 @@ struct OpenNode {
     /// drop it.
     parent: Option<Found>,
     /// The backend's handle; `None` for a directory, or a file opened for its
-    /// information only, where the backend was never asked to open it.
-    fh: Option<Handle>,
+    /// information only, where the backend was never asked to open it. A change to
+    /// a file opened without write access replaces it with a write handle.
+    held: Mutex<Option<Held>>,
     /// The snapshot a paged listing walks, taken when the listing starts.
     listing: Mutex<Option<Arc<Vec<Listed>>>>,
 }
@@ -148,6 +165,10 @@ struct OpenNode {
 /// The adapter's state for one mount.
 pub(crate) struct Volume {
     fs: Arc<dyn Filesystem>,
+    /// The same backend, when the mount takes changes.
+    writer: Option<Arc<dyn Writable>>,
+    /// Holds an append together: the size read and the write at it.
+    appending: Mutex<()>,
     /// Open files by the context value handed to WinFsp. A map, not raw pointers, so a
     /// stale or unknown context is an error instead of a memory fault.
     open: RwLock<HashMap<u64, Arc<OpenNode>>>,
@@ -160,10 +181,49 @@ impl Volume {
     pub(crate) fn new(fs: Arc<dyn Filesystem>) -> Self {
         Self {
             fs,
+            writer: None,
+            appending: Mutex::new(()),
             open: RwLock::new(HashMap::new()),
             next: AtomicU64::new(1),
             skipped: Mutex::new(BTreeSet::new()),
         }
+    }
+
+    /// A volume that takes changes.
+    pub(crate) fn writable(writer: Arc<dyn Writable>) -> Self {
+        let fs: Arc<dyn Filesystem> = writer.clone();
+        Self {
+            writer: Some(writer),
+            ..Self::new(fs)
+        }
+    }
+
+    pub(crate) fn takes_changes(&self) -> bool {
+        self.writer.is_some()
+    }
+
+    /// Whether the backend allows changing this node on a writable volume.
+    fn may_change(&self, attr: &Attr) -> bool {
+        self.takes_changes() && attr.perm & 0o200 != 0
+    }
+
+    fn file_info(&self, id: NodeId, attr: &Attr) -> FileInfo {
+        let mut info = file_info(id, attr);
+        if self.takes_changes() && attr.kind != NodeKind::Dir && !self.may_change(attr) {
+            info.file_attributes |= ATTRIBUTE_READONLY;
+        }
+        info
+    }
+
+    /// The information for an open node: its size is the one its write handle sees.
+    fn info_of(&self, node: &OpenNode) -> Result<FileInfo, Ntstatus> {
+        let id = node.found.id;
+        let mut attr = self.fs.getattr(id).map_err(ntstatus)?;
+        let held = *node.held.lock().map_err(|_| ntstatus(Errno::Io))?;
+        if let (Some(writer), Some(held)) = (&self.writer, held.filter(|h| h.write)) {
+            attr.size = writer.len(id, held.fh).map_err(ntstatus)?;
+        }
+        Ok(self.file_info(id, &attr))
     }
 
     /// The entries listings have left out so far.
@@ -265,14 +325,25 @@ impl Volume {
         Ok((at, parent))
     }
 
-    /// The information for `path`, holding nothing open.
-    pub(crate) fn stat(&self, path: &[u16]) -> Result<FileInfo, Ntstatus> {
+    /// The information for `path`, holding nothing open, and whether it may be
+    /// changed.
+    pub(crate) fn stat(&self, path: &[u16]) -> Result<(FileInfo, bool), Ntstatus> {
         let (found, parent) = self.resolve(path)?;
         self.forget_both(&found, parent.as_ref());
-        Ok(file_info(found.id, &found.attr))
+        Ok((
+            self.file_info(found.id, &found.attr),
+            self.may_change(&found.attr),
+        ))
     }
 
-    /// Opens `path` for reading, returning the context value and the node's information.
+    /// Whether the node behind `context` may be changed.
+    pub(crate) fn may_change_open(&self, context: u64) -> Result<bool, Ntstatus> {
+        let node = self.node(context)?;
+        let attr = self.fs.getattr(node.found.id).map_err(ntstatus)?;
+        Ok(self.may_change(&attr))
+    }
+
+    /// Opens `path`, returning the context value and the node's information.
     /// `options` are the NT create options of the request and `access` the rights granted.
     /// The backend opens a file only when those rights can read it, so a file whose
     /// content cannot be had can still be queried.
@@ -293,21 +364,44 @@ impl Volume {
                 self.forget(&parent);
             }
         }
-        let fh = if file && access & DATA_ACCESS != 0 {
-            self.fs.open(found.id, OpenFlags::READ).map(Some)
+        let write = self.takes_changes() && access & WRITE_ACCESS != 0;
+        let flags = match write {
+            true => OpenFlags::WRITE,
+            false => OpenFlags::READ,
+        };
+        let held = if file && (write || access & DATA_ACCESS != 0) {
+            self.fs
+                .open(found.id, flags)
+                .map(|fh| Some(Held { fh, write }))
         } else {
             Ok(None)
         };
-        let fh = fh.map_err(|e| {
+        let held = held.map_err(|e| {
             self.forget_both(&found, parent.as_ref());
             ntstatus(e)
         })?;
-        let info = file_info(found.id, &found.attr);
+        self.keep(found, parent, held)
+    }
+
+    /// Records an open node and gives it a context value.
+    fn keep(
+        &self,
+        found: Found,
+        parent: Option<Found>,
+        held: Option<Held>,
+    ) -> Result<(u64, FileInfo), Ntstatus> {
         let node = OpenNode {
             found,
             parent,
-            fh,
+            held: Mutex::new(held),
             listing: Mutex::new(None),
+        };
+        let info = match self.info_of(&node) {
+            Ok(info) => info,
+            Err(status) => {
+                self.release(&node);
+                return Err(status);
+            }
         };
         let context = self.next.fetch_add(1, Ordering::Relaxed);
         let Ok(mut open) = self.open.write() else {
@@ -325,9 +419,15 @@ impl Volume {
             .ok_or_else(|| ntstatus(Errno::BadHandle))
     }
 
+    /// The handle of an open node, whatever thread panicked while holding it:
+    /// the handle must still be released.
+    fn held(node: &OpenNode) -> Option<Held> {
+        *node.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn release(&self, node: &OpenNode) {
-        if let Some(fh) = node.fh {
-            self.fs.release(node.found.id, fh);
+        if let Some(held) = Self::held(node) {
+            self.fs.release(node.found.id, held.fh);
         }
         self.forget_both(&node.found, node.parent.as_ref());
     }
@@ -357,9 +457,7 @@ impl Volume {
 
     pub(crate) fn info(&self, context: u64) -> Result<FileInfo, Ntstatus> {
         let node = self.node(context)?;
-        let id = node.found.id;
-        let attr = self.fs.getattr(id).map_err(ntstatus)?;
-        Ok(file_info(id, &attr))
+        self.info_of(&node)
     }
 
     /// Reads from `offset`; [`STATUS_END_OF_FILE`] when there is nothing there.
@@ -370,9 +468,10 @@ impl Volume {
         buf: &mut [u8],
     ) -> Result<usize, Ntstatus> {
         let node = self.node(context)?;
+        let fh = Self::held(&node).map_or(Handle::NONE, |h| h.fh);
         let read = self
             .fs
-            .read(node.found.id, node.fh.unwrap_or(Handle::NONE), offset, buf)
+            .read(node.found.id, fh, offset, buf)
             .map_err(ntstatus)?;
         if read == 0 && !buf.is_empty() {
             return Err(STATUS_END_OF_FILE);
@@ -391,7 +490,7 @@ impl Volume {
                 let attr = self.fs.getattr(id).map_err(ntstatus)?;
                 entries.push(Listed {
                     name: name.encode_utf16().collect(),
-                    info: file_info(id, &attr),
+                    info: self.file_info(id, &attr),
                 });
             }
         }
@@ -417,7 +516,7 @@ impl Volume {
             self.forget(&found);
             entries.push(Listed {
                 name,
-                info: file_info(found.id, &found.attr),
+                info: self.file_info(found.id, &found.attr),
             });
         }
         entries.sort_by(|a, b| order_key(&a.name).cmp(&order_key(&b.name)));
@@ -474,6 +573,8 @@ impl DirSink for Collect {
         true
     }
 }
+
+mod write;
 
 #[cfg(test)]
 mod tests;

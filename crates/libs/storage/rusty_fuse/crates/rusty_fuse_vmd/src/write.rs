@@ -1,18 +1,20 @@
-//! Writes to existing documents: one in-memory draft per document, shared by the
+//! Writes through the port: one in-memory draft per document, shared by the
 //! handles open for writing it and committed by compare-and-set.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusty_fuse::{
     Attr, Cookie, DirSink, Entry, Errno, Filesystem, Handle, Name, NodeId, NodeKind, OpenFlags,
-    Verifier, Writable,
+    Ttl, Verifier, Writable,
 };
-use rusty_vmd::{DocPath, DocStore, Error, ReportStore, RevId, Ts, Vmd, REPORTS_PREFIX};
+use rusty_vmd::{DocPath, DocStore, Error, ReportStore, Ts, Vmd, REPORTS_PREFIX};
 
-use crate::tree::Node;
-use crate::{copy_at, time, VmdFs};
+use crate::save::{Draft, Rejected};
+use crate::tree::{self, Node};
+use crate::{attr, copy_at, time, VmdFs};
 
 /// The largest draft, so a wild offset cannot take all memory.
 const DRAFT_MAX: usize = 64 * 1024 * 1024;
@@ -20,87 +22,92 @@ const DRAFT_MAX: usize = 64 * 1024 * 1024;
 /// Unsaved content and when it changed.
 type Unsaved = (Arc<[u8]>, Ts);
 
-/// A save the store did not take, kept so that nothing is lost.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Rejected {
-    /// The document's path.
-    pub path: String,
-    /// What would have been saved.
-    pub body: Vec<u8>,
-    /// Why not: `Conflict` (the document changed elsewhere), `Inval` (not
-    /// UTF-8 text) or `Io` (the store failed).
-    pub reason: Errno,
-}
-
-/// A document being written.
-struct Draft {
-    /// The revision the next commit compares against.
-    base: RevId,
-    /// The content of `base`.
-    saved: Vec<u8>,
-    body: Vec<u8>,
-    /// When `body` last changed.
-    modified: Ts,
-    /// Handles open for writing.
-    writers: usize,
-}
-
-impl Draft {
-    fn changed(&self) -> bool {
-        self.body != self.saved
-    }
+/// A draft and the path it was opened at.
+struct Open {
+    path: String,
+    draft: Draft,
 }
 
 #[derive(Default)]
 struct Writes {
-    drafts: HashMap<String, Draft>,
-    /// Write handles: the node and the path of its draft.
-    handles: HashMap<u64, (NodeId, String)>,
+    drafts: HashMap<u64, Open>,
+    /// The draft that a path shows and that a new writer joins. A draft whose
+    /// content was refused and kept elsewhere is no longer the path's: its
+    /// handles go on with it, and the path shows the store again.
+    current: HashMap<String, u64>,
+    /// Write handles: the node and the draft.
+    handles: HashMap<u64, (NodeId, u64)>,
     rejected: Vec<Rejected>,
 }
 
 impl Writes {
-    /// The path behind write handle `fh`, which must belong to `id`.
-    fn path_of(&self, id: NodeId, fh: Handle) -> Result<&str, Errno> {
+    /// The draft behind write handle `fh`, which must belong to `id`.
+    fn key(&self, id: NodeId, fh: Handle) -> Result<u64, Errno> {
         match self.handles.get(&fh.0) {
-            Some((owner, path)) if *owner == id => Ok(path),
+            Some((owner, key)) if *owner == id => Ok(*key),
             _ => Err(Errno::BadHandle),
         }
     }
 
     fn draft(&mut self, id: NodeId, fh: Handle) -> Result<&mut Draft, Errno> {
-        let path = self.path_of(id, fh)?.to_owned();
-        self.drafts.get_mut(&path).ok_or(Errno::BadHandle)
+        let key = self.key(id, fh)?;
+        let open = self.drafts.get_mut(&key).ok_or(Errno::BadHandle)?;
+        Ok(&mut open.draft)
+    }
+
+    /// The draft `path` shows, if it has one.
+    fn at(&self, path: &str) -> Option<&Draft> {
+        let open = self.drafts.get(self.current.get(path)?)?;
+        Some(&open.draft)
     }
 }
 
-/// A [`VmdFs`] that also takes writes to existing documents
-/// ([`rusty_fuse::Writable`]). Made by [`VmdFs::writable`].
+/// Whether `path` is the reports directory or inside it.
+fn is_report(path: &str) -> bool {
+    path.starts_with(REPORTS_PREFIX) || REPORTS_PREFIX.strip_suffix('/') == Some(path)
+}
+
+/// A [`VmdFs`] that also takes writes ([`rusty_fuse::Writable`]). Made by
+/// [`VmdFs::writable`].
 ///
 /// # Behaviour
 /// - **One draft per document.** The first open for writing takes the head
 ///   revision as its base; every handle open for writing that document shares
-///   the draft until the last of them is released.
-/// - **Commit.** `flush` writes one revision by compare-and-set on the base.
-///   Releasing the last handle commits too, but cannot report. Content equal to
+///   the draft until the last of them is released. A draft with no unsaved
+///   change takes the head again when another writer joins it. A draft whose
+///   refused content has been kept elsewhere leaves its path: its handles go on
+///   with it, and the next open starts from the store.
+/// - **Commit.** `flush` and `finish` write one revision by compare-and-set on
+///   the base. Releasing the last handle commits too, but cannot report. Content equal to
 ///   the base or to the head makes no revision.
+/// - **New files** are held in memory until they are committed the same way.
+///   Editors' scratch names (`~$*`, `.~*`, `*.tmp`, `*~`, `.*.swp`, `4913`)
+///   are never stored; [`WritableVmdFs::save_leftovers`] puts what is left of
+///   them in the recovery folder.
 /// - **Seeing a draft.** While it holds unsaved changes, `lookup`, `getattr` and
 ///   new opens show it; other writers of the store are not affected.
-/// - **Refused saves.** A stale base is `Conflict`, content that is not UTF-8 is
-///   `Inval`. The draft stays while a handle is open; when the last one is
-///   released it moves to [`WritableVmdFs::rejected`], held in memory only, and
-///   the path shows the store's head again.
+/// - **Refused saves** (D1109). A stale base makes a conflict copy beside the
+///   document, `name (conflict, time).ext`, and answers `Conflict`. Content the
+///   store cannot hold (not UTF-8, or the store failed) goes to the recovery
+///   folder at `finish` or at the last release. Both are listed by
+///   [`WritableVmdFs::rejected`].
 /// - **The guarantee covers open to commit.** A writer that read earlier and
 ///   opened for writing after the document changed takes the new head as its
 ///   base; the other version stays in the store's history. It also depends on
 ///   the store's `write` being an atomic compare-and-set, which
 ///   `rusty_vmd_files` does not promise.
 /// - **Refused outright.** Reports are `ReadOnly`; a draft over 64 MiB is
-///   `FileTooLarge`. There is no create, remove or rename.
-pub struct WritableVmdFs<D, R> {
-    fs: VmdFs<D, R>,
+///   `FileTooLarge`.
+pub struct WritableVmdFs<D, R>
+where
+    D: DocStore + Send,
+    R: ReportStore + Send,
+{
+    pub(crate) fs: VmdFs<D, R>,
     writes: Mutex<Writes>,
-    clock: Box<dyn Fn() -> Ts + Send + Sync>,
+    pub(crate) clock: Box<dyn Fn() -> Ts + Send + Sync>,
+    /// Where content the store cannot hold is written.
+    pub(crate) recovery: PathBuf,
 }
 
 impl<D, R> VmdFs<D, R>
@@ -108,17 +115,21 @@ where
     D: DocStore + Send,
     R: ReportStore + Send,
 {
-    /// Serves `vmd` with writes to existing documents. `clock` gives the time,
-    /// in milliseconds since the Unix epoch, stamped on each new revision.
+    /// Serves `vmd` with writes. `clock` gives the time, in milliseconds since
+    /// the Unix epoch, stamped on each new revision. `recovery` is a host
+    /// directory, created when first needed, for saves the store cannot hold;
+    /// it must not be inside the mount point.
     #[must_use]
     pub fn writable(
         vmd: Vmd<D, R>,
         clock: impl Fn() -> Ts + Send + Sync + 'static,
+        recovery: impl Into<PathBuf>,
     ) -> WritableVmdFs<D, R> {
         WritableVmdFs {
             fs: VmdFs::new(vmd),
             writes: Mutex::new(Writes::default()),
             clock: Box::new(clock),
+            recovery: recovery.into(),
         }
     }
 }
@@ -136,11 +147,30 @@ where
     D: DocStore + Send,
     R: ReportStore + Send,
 {
-    /// Every save the store did not take, oldest first. None is ever dropped
-    /// while this value lives; nothing is written anywhere.
+    /// Every save the store did not take under its own name, oldest first.
     #[must_use]
     pub fn rejected(&self) -> Vec<Rejected> {
         self.writes_even_if_poisoned().rejected.clone()
+    }
+
+    /// Saves every draft still in memory, as at unmount: documents are
+    /// committed, and non-empty scratch files go to the recovery folder in case
+    /// the name was matched wrongly. Also run when this value is dropped.
+    pub fn save_leftovers(&self) {
+        let mut writes = self.writes_even_if_poisoned();
+        let drafts = std::mem::take(&mut writes.drafts);
+        writes.current.clear();
+        writes.handles.clear();
+        for Open { path, mut draft } in drafts.into_values() {
+            if !draft.is_scratch(&path) {
+                self.settle(&mut writes.rejected, &path, &mut draft);
+                continue;
+            }
+            self.fs.overlay().files.remove(&path);
+            if !draft.body.is_empty() {
+                self.recover(&mut writes.rejected, &path, draft.body, Errno::NotSupported);
+            }
+        }
     }
 
     /// As [`VmdFs::failures`].
@@ -164,37 +194,15 @@ where
         self.writes.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Saves `draft` as one revision, if there is anything to save.
-    fn commit(&self, path: &str, draft: &mut Draft) -> Result<(), Errno> {
-        if !draft.changed() {
-            return Ok(());
-        }
-        let text = std::str::from_utf8(&draft.body).map_err(|_| Errno::Inval)?;
-        let doc = DocPath::parse(path).map_err(|e| self.fs.fail(path, e))?;
-        let mut vmd = self.fs.vmd()?;
-        let head = vmd.read(&doc, None).map_err(|e| self.fs.fail(path, e))?;
-        if head.body == text {
-            draft.base = head.rev.id;
-        } else {
-            let written = vmd.write(&doc, text, Some(draft.base), (self.clock)());
-            draft.base = match written {
-                Ok(rev) => rev.id,
-                Err(e @ Error::Conflict { .. }) => {
-                    self.fs.note(path, e);
-                    return Err(Errno::Conflict);
-                }
-                Err(e) => return Err(self.fs.fail(path, e)),
-            };
-        }
-        draft.saved.clone_from(&draft.body);
-        Ok(())
+    fn handle(&self) -> u64 {
+        self.fs.next_handle.fetch_add(1, Ordering::Relaxed)
     }
 
     /// A new draft of the document at `path`, based on its head.
     fn draft_of_head(&self, path: &str) -> Result<Draft, Errno> {
         match self.fs.resolve(path)? {
             Node::Dir => return Err(Errno::IsDir),
-            _ if path.starts_with(REPORTS_PREFIX) => return Err(Errno::ReadOnly),
+            _ if is_report(path) => return Err(Errno::ReadOnly),
             _ => {}
         }
         let doc = DocPath::parse(path).map_err(|e| self.fs.fail(path, e))?;
@@ -202,40 +210,97 @@ where
         let head = read.map_err(|e| self.fs.fail(path, e))?;
         let body = head.body.into_bytes();
         Ok(Draft {
-            base: head.rev.id,
+            base: Some(head.rev.id),
             saved: body.clone(),
             body,
             modified: head.rev.at,
             writers: 0,
+            copy: None,
+            recovered: None,
         })
     }
 
     fn open_to_write(&self, id: NodeId) -> Result<Handle, Errno> {
         let path = self.fs.path(id)?;
         let mut writes = self.writes()?;
-        if !writes.drafts.contains_key(&path) {
-            let draft = self.draft_of_head(&path)?;
-            writes.drafts.insert(path.clone(), draft);
-        }
-        if let Some(draft) = writes.drafts.get_mut(&path) {
-            draft.writers += 1;
-        }
-        let fh = self.fs.next_handle.fetch_add(1, Ordering::Relaxed);
-        writes.handles.insert(fh, (id, path));
+        let key = match writes.current.get(&path) {
+            Some(&key) => {
+                if !writes.at(&path).is_some_and(Draft::changed) {
+                    let mut draft = self.draft_of_head(&path)?;
+                    let open = writes.drafts.get_mut(&key).ok_or(Errno::Io)?;
+                    draft.writers = open.draft.writers;
+                    open.draft = draft;
+                }
+                key
+            }
+            None => {
+                let draft = self.draft_of_head(&path)?;
+                self.attach(&mut writes, path, draft)
+            }
+        };
+        let open = writes.drafts.get_mut(&key).ok_or(Errno::Io)?;
+        open.draft.writers += 1;
+        let fh = self.handle();
+        writes.handles.insert(fh, (id, key));
         Ok(Handle(fh))
+    }
+
+    /// Makes `draft` the one `path` shows.
+    fn attach(&self, writes: &mut Writes, path: String, draft: Draft) -> u64 {
+        let key = self.handle();
+        writes.current.insert(path.clone(), key);
+        writes.drafts.insert(key, Open { path, draft });
+        key
+    }
+
+    /// Takes the draft `key` off its path once its content is kept elsewhere.
+    fn detach(&self, writes: &mut Writes, key: u64) {
+        let Some(open) = writes.drafts.get(&key) else {
+            return;
+        };
+        if writes.current.get(&open.path) == Some(&key) {
+            writes.current.remove(&open.path);
+            if open.draft.base.is_none() {
+                self.fs.overlay().files.remove(&open.path);
+            }
+        }
+    }
+
+    /// Commits the draft behind `fh`. With `last_word`, nothing more is expected
+    /// from the writer, so a refused save is put aside now.
+    fn save(&self, id: NodeId, fh: Handle, last_word: bool) -> Result<(), Errno> {
+        let mut writes = self.writes()?;
+        let key = writes.key(id, fh)?;
+        let Writes {
+            drafts, rejected, ..
+        } = &mut *writes;
+        let open = drafts.get_mut(&key).ok_or(Errno::BadHandle)?;
+        let result = self.commit(rejected, &open.path, &mut open.draft);
+        if last_word && result.is_err() {
+            self.settle(rejected, &open.path, &mut open.draft);
+        }
+        if result.is_err() && open.draft.kept_elsewhere() {
+            self.detach(&mut writes, key);
+        }
+        result
     }
 
     /// The unsaved content of `id` and when it changed, if it has any.
     fn unsaved(&self, id: NodeId) -> Result<Option<Unsaved>, Errno> {
         let path = self.fs.path(id)?;
         let writes = self.writes()?;
-        let draft = writes.drafts.get(&path).filter(|d| d.changed());
+        let draft = writes.at(&path).filter(|d| d.changed());
         Ok(draft.map(|d| (Arc::from(d.body.as_slice()), d.modified)))
     }
 
-    /// `attr` as this filesystem shows it: documents writable, drafts in place.
+    /// `attr` as this filesystem shows it: writable outside the reports, with
+    /// drafts in place.
     fn shown(&self, id: NodeId, mut attr: Attr) -> Result<Attr, Errno> {
-        if attr.kind != NodeKind::File || self.fs.path(id)?.starts_with(REPORTS_PREFIX) {
+        if is_report(&self.fs.path(id)?) {
+            return Ok(attr);
+        }
+        if attr.kind == NodeKind::Dir {
+            attr.perm = 0o755;
             return Ok(attr);
         }
         attr.perm = 0o644;
@@ -245,6 +310,43 @@ where
             attr.ctime = attr.mtime;
         }
         Ok(attr)
+    }
+
+    /// The path of `name` in directory `parent`, for a change there.
+    fn child(&self, parent: NodeId, name: Name<'_>) -> Result<String, Errno> {
+        let parent = self.fs.path(parent)?;
+        if !matches!(self.fs.resolve(&parent)?, Node::Dir) {
+            return Err(Errno::NotDir);
+        }
+        let name = std::str::from_utf8(name.as_bytes()).map_err(|_| Errno::Inval)?;
+        let path = tree::join(&parent, name);
+        if is_report(&path) {
+            return Err(Errno::ReadOnly);
+        }
+        DocPath::parse(&path).map_err(|_| Errno::Inval)?;
+        Ok(path)
+    }
+
+    /// Whether nothing is at `path`.
+    fn vacant(&self, writes: &Writes, path: &str) -> Result<bool, Errno> {
+        if writes.current.contains_key(path) {
+            return Ok(false);
+        }
+        match self.fs.resolve(path) {
+            Ok(_) => Ok(false),
+            Err(Errno::NoEnt) => Ok(true),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl<D, R> Drop for WritableVmdFs<D, R>
+where
+    D: DocStore + Send,
+    R: ReportStore + Send,
+{
+    fn drop(&mut self) {
+        self.save_leftovers();
     }
 }
 
@@ -286,7 +388,7 @@ where
         let Some((body, _)) = self.unsaved(id)? else {
             return self.fs.open(id, flags);
         };
-        let fh = self.fs.next_handle.fetch_add(1, Ordering::Relaxed);
+        let fh = self.handle();
         self.fs.handles()?.insert(fh, (id, body));
         Ok(Handle(fh))
     }
@@ -308,30 +410,29 @@ where
 
     fn release(&self, id: NodeId, fh: Handle) {
         let mut writes = self.writes_even_if_poisoned();
-        let Some((_, path)) = writes.handles.remove(&fh.0) else {
+        let Some((_, key)) = writes.handles.remove(&fh.0) else {
             drop(writes);
             self.fs.release(id, fh);
             return;
         };
-        let Some(mut draft) = writes.drafts.remove(&path) else {
+        let Writes {
+            drafts, rejected, ..
+        } = &mut *writes;
+        let Some(open) = drafts.get_mut(&key) else {
             return;
         };
-        draft.writers = draft.writers.saturating_sub(1);
-        if draft.writers > 0 {
-            writes.drafts.insert(path, draft);
+        open.draft.writers = open.draft.writers.saturating_sub(1);
+        if open.draft.writers > 0 {
+            return;
+        }
+        // A scratch file lives in its draft until unmount.
+        if open.draft.is_scratch(&open.path) {
             return;
         }
         // The lock is still held, so no new writer takes a base before this lands.
-        if let Err(reason) = self.commit(&path, &mut draft) {
-            if writes.rejected.is_empty() {
-                eprintln!("rusty_fuse_vmd: a save was refused; see WritableVmdFs::rejected");
-            }
-            writes.rejected.push(Rejected {
-                path,
-                body: draft.body,
-                reason,
-            });
-        }
+        self.settle(rejected, &open.path, &mut open.draft);
+        self.detach(&mut writes, key);
+        writes.drafts.remove(&key);
     }
 
     fn forget(&self, id: NodeId, nlookup: u64) {
@@ -369,9 +470,49 @@ where
     }
 
     fn flush(&self, id: NodeId, fh: Handle) -> Result<(), Errno> {
+        self.save(id, fh, false)
+    }
+
+    fn finish(&self, id: NodeId, fh: Handle) -> Result<(), Errno> {
+        self.save(id, fh, true)
+    }
+
+    fn len(&self, id: NodeId, fh: Handle) -> Result<u64, Errno> {
+        Ok(self.writes()?.draft(id, fh)?.body.len() as u64)
+    }
+
+    fn create(&self, parent: NodeId, name: Name<'_>) -> Result<(Entry, Handle), Errno> {
         let mut writes = self.writes()?;
-        let path = writes.path_of(id, fh)?.to_owned();
-        let draft = writes.drafts.get_mut(&path).ok_or(Errno::BadHandle)?;
-        self.commit(&path, draft)
+        let path = self.child(parent, name)?;
+        if !self.vacant(&writes, &path)? {
+            return Err(Errno::Exists);
+        }
+        let now = (self.clock)();
+        let draft = Draft {
+            base: None,
+            saved: Vec::new(),
+            body: Vec::new(),
+            modified: now,
+            writers: 1,
+            copy: None,
+            recovered: None,
+        };
+        let key = self.attach(&mut writes, path.clone(), draft);
+        self.fs.overlay().files.insert(path.clone());
+        let id = self.fs.nodes()?.lookup(path);
+        let fh = self.handle();
+        writes.handles.insert(fh, (id, key));
+        let mut new = attr(&Node::File {
+            content: Arc::from([]),
+            at: now,
+        });
+        new.perm = 0o644;
+        let entry = Entry {
+            id,
+            generation: 0,
+            attr: new,
+            ttl: Ttl::ZERO,
+        };
+        Ok((entry, Handle(fh)))
     }
 }

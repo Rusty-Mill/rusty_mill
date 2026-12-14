@@ -4,7 +4,7 @@
 //! [`VmdFs`] implements [`rusty_fuse::Filesystem`], so any adapter can mount a
 //! virtualized markdown store. `rusty_vmd` knows nothing about mounts. It is
 //! read-only; [`VmdFs::writable`] makes a [`WritableVmdFs`], which also takes
-//! writes to existing documents (card #1795).
+//! writes (card #1795).
 //!
 //! # Behaviour
 //! - **Directories are implied by path prefixes.** A directory exists while at
@@ -37,11 +37,15 @@
 
 #![forbid(unsafe_code)]
 
+mod names;
+mod overlay;
+mod save;
 mod table;
 mod tree;
 mod write;
 
-pub use write::{Rejected, WritableVmdFs};
+pub use save::{Kept, Rejected};
+pub use write::WritableVmdFs;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -54,6 +58,7 @@ use rusty_fuse::{
 };
 use rusty_vmd::{DocStore, ReportStore, Vmd};
 
+use overlay::Overlay;
 use table::NodeTable;
 use tree::Node;
 
@@ -79,6 +84,8 @@ pub struct VmdFs<D, R> {
     handles: Mutex<HandleMap>,
     next_handle: AtomicU64,
     record: Mutex<Record>,
+    /// What exists only in memory; empty unless this serves a writable mount.
+    overlay: Mutex<Overlay>,
 }
 
 /// Milliseconds since the epoch as a system time; the epoch if out of range.
@@ -132,6 +139,7 @@ where
             handles: Mutex::new(HashMap::new()),
             next_handle: AtomicU64::new(1),
             record: Mutex::new(Record::default()),
+            overlay: Mutex::new(Overlay::default()),
         }
     }
 
@@ -154,6 +162,11 @@ where
     // A poisoned record only means a panic elsewhere; the data is still usable.
     fn record(&self) -> MutexGuard<'_, Record> {
         self.record.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // A leaf lock: nothing else is taken while it is held.
+    fn overlay(&self) -> MutexGuard<'_, Overlay> {
+        self.overlay.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Records the cause, says so once without naming the path, and answers `Io`.
@@ -213,6 +226,7 @@ where
                 self.leave_out(&entry.path);
             }
         }
+        self.overlay().add_to(&mut paths);
         Ok(paths)
     }
 
@@ -220,6 +234,13 @@ where
     fn resolve(&self, path: &str) -> Result<Node, Errno> {
         if path.is_empty() {
             return Ok(Node::Dir);
+        }
+        if self.overlay().files.contains(path) {
+            // Its content is the writer's draft; here it only exists.
+            return Ok(Node::File {
+                content: Arc::from([]),
+                at: 0,
+            });
         }
         let vmd = self.vmd()?;
         // A file is read directly. Anything else is a directory if something

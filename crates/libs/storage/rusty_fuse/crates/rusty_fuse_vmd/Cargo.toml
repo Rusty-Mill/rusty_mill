@@ -17,6 +17,7 @@ workspace = true
 
 [dependencies]
 rusty_fuse = { path = "../rusty_fuse" }
+rusty_time = { path = "../../../../../foundation/rusty_time" }
 rusty_vmd = { path = "../../../rusty_vmd" }
 
 [dev-dependencies]

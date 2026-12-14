@@ -10412,6 +10412,7 @@ dependencies = [
  "rusty_fuse",
  "rusty_fuse_conformance",
  "rusty_json",
+ "rusty_time",
  "rusty_vmd",
  "rusty_vmd_files",
  "rusty_vmd_sqlite",

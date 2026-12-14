@@ -33,6 +33,8 @@ pub enum Errno {
     Conflict,
     /// The file would be larger than the backend holds.
     FileTooLarge,
+    /// The name is already taken.
+    Exists,
     /// An I/O error the backend could not classify.
     Io,
 }
@@ -53,6 +55,7 @@ impl fmt::Display for Errno {
             Self::NotSupported => "operation not supported",
             Self::Conflict => "changed elsewhere since it was opened",
             Self::FileTooLarge => "file too large",
+            Self::Exists => "file exists",
             Self::Io => "input/output error",
         };
         f.write_str(text)

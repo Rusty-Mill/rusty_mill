@@ -1,6 +1,6 @@
 [package]
 name = "rusty_fuse_winfsp"
-description = "rusty_fuse read-only Windows adapter for the WinFsp driver (Tier A, ADR-0014). Binds winfsp-x64.dll at run time; no external crates."
+description = "rusty_fuse Windows adapter for the WinFsp driver (Tier A, ADR-0014). Binds winfsp-x64.dll at run time; no external crates."
 version.workspace = true
 edition.workspace = true
 rust-version = "1.88"
