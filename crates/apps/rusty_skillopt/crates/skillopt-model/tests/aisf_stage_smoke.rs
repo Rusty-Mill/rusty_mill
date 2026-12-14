@@ -18,7 +18,7 @@
 use skillopt_core::{prompts::executor_system_prompt, ChatBackend, Message, Skill};
 use skillopt_model::AisfStageBackend;
 
-#[tokio::test]
+#[rusty_tokio::test]
 #[ignore]
 async fn reaches_a_real_eval_stage_binary_and_surfaces_its_error() {
     let binary_path = std::env::var("AISF_BINARY_PATH")

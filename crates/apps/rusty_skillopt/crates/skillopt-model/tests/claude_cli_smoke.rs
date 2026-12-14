@@ -16,7 +16,7 @@
 use skillopt_core::{ChatBackend, Message};
 use skillopt_model::ClaudeCliBackend;
 
-#[tokio::test]
+#[rusty_tokio::test]
 #[ignore]
 async fn reaches_a_real_claude_session_and_gets_back_the_requested_reply() {
     let backend = ClaudeCliBackend::new("sonnet".to_string());

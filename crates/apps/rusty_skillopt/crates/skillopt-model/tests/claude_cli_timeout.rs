@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use skillopt_core::{ChatBackend, Message};
 use skillopt_model::ClaudeCliBackend;
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn chat_times_out_instead_of_hanging_forever_on_a_wedged_claude_process() {
     let scratch = tempfile::tempdir().expect("tempdir for the fake `claude` binary");
     let target_name = if cfg!(windows) {
@@ -48,6 +48,8 @@ async fn chat_times_out_instead_of_hanging_forever_on_a_wedged_claude_process() 
         new_path.push(existing);
     }
     std::env::set_var("PATH", &new_path);
+    let pid_file = std::env::temp_dir().join(format!("hang-claude-{}", std::process::id()));
+    std::env::set_var("HANG_PID_FILE", &pid_file);
 
     let backend =
         ClaudeCliBackend::new("sonnet".to_string()).with_timeout(Duration::from_millis(200));
@@ -71,4 +73,18 @@ async fn chat_times_out_instead_of_hanging_forever_on_a_wedged_claude_process() 
         elapsed < Duration::from_secs(10),
         "chat() took {elapsed:?} -- the 200ms timeout should have fired well under 10s"
     );
+
+    #[cfg(target_os = "linux")]
+    {
+        let pid = std::fs::read_to_string(&pid_file).expect("hang_forever wrote its pid");
+        let proc_dir = std::path::PathBuf::from(format!("/proc/{}", pid.trim()));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while proc_dir.exists() && Instant::now() < deadline {
+            rusty_tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !proc_dir.exists(),
+            "timed-out child {pid} was not killed and reaped"
+        );
+    }
 }

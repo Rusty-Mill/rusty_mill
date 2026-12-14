@@ -1,6 +1,7 @@
 pub mod aisf_stage;
 pub mod anthropic;
 pub mod azure_openai;
+mod child;
 pub mod claude_cli;
 pub mod factory;
 mod http;

@@ -42,7 +42,7 @@ fn capture_one_request(
     })
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn sends_no_authorization_header_when_api_key_is_none() {
     let (addr_tx, addr_rx) = std::sync::mpsc::channel();
     let server = capture_one_request(addr_tx);
@@ -64,7 +64,7 @@ async fn sends_no_authorization_header_when_api_key_is_none() {
     );
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn sends_authorization_header_when_api_key_is_set() {
     let (addr_tx, addr_rx) = std::sync::mpsc::channel();
     let server = capture_one_request(addr_tx);
