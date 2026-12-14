@@ -63,19 +63,26 @@ impl Reply {
     }
 
     /// Whether this failure leaves a write's outcome unknown: the board may
-    /// have applied it before the client gave up. The text of a refusal, or
-    /// of a client that never started, means nothing was written.
+    /// have applied it before the client gave up. Only the board's own 4xx
+    /// refusal (`OP: HTTP 4xx: why`) and a client that never started prove
+    /// nothing was written; a timeout, lost pipe, transport error or 5xx does
+    /// not, so anything else counts as unknown (a re-read is harmless).
     pub(crate) fn outcome_unknown(&self) -> bool {
-        !self.ok && UNKNOWN.iter().any(|p| self.body.starts_with(p))
+        !self.ok && !(self.body.starts_with(NOT_STARTED) || refused_by_board(&self.body))
     }
 }
 
-/// The starts of the failures [`finish`] reports after the call went out.
-const UNKNOWN: [&str; 3] = [
-    "The board did not answer",
-    "The board client left its output open",
-    "The board's reply is over",
-];
+/// What [`Board::exec`] says when the client program could not be run.
+const NOT_STARTED: &str = "Could not start the board client";
+
+/// `OP: HTTP 4xx: why`, the client's text for a board refusal.
+fn refused_by_board(text: &str) -> bool {
+    let Some((_, rest)) = text.split_once(": HTTP 4") else {
+        return false;
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    digits == 2 && rest[digits..].starts_with(": ")
+}
 
 impl Board {
     /// The board the config names, if it names one (`[lel]`).
@@ -155,10 +162,7 @@ impl Board {
         hide_console(&mut cmd);
         match cmd.spawn() {
             Ok(child) => finish(child, limit),
-            Err(e) => Reply::failed(format!(
-                "Could not start the board client `{}`: {e}",
-                self.client.display()
-            )),
+            Err(e) => Reply::failed(format!("{NOT_STARTED} `{}`: {e}", self.client.display())),
         }
     }
 }
@@ -731,18 +735,24 @@ mod tests {
     }
 
     #[test]
-    fn only_a_failure_after_the_call_went_out_leaves_the_outcome_unknown() {
+    fn only_a_board_refusal_or_a_client_that_never_started_proves_nothing_was_written() {
         for why in [
             "The board did not answer in time",
             "The board did not answer within 40 s",
             "The board client left its output open",
             "The board's reply is over 4 MiB",
+            "request timed out",
+            "card_move: HTTP 502: bad gateway",
+            "card_move: HTTP 4xx: odd",
+            "card_move: HTTP 4000: odd",
+            "",
         ] {
-            assert!(Reply::failed(why).outcome_unknown(), "{why}");
+            assert!(Reply::failed(why).outcome_unknown(), "{why:?}");
         }
         for why in [
             "Could not start the board client `x`: not found",
             "card_move: HTTP 403: requires capability Admin",
+            "card_approve: HTTP 400: a merge approval needs pr_head",
         ] {
             assert!(!Reply::failed(why).outcome_unknown(), "{why}");
         }

@@ -461,7 +461,9 @@ mod tests {
             );
             assert_eq!(w.after(&settled), card, "{reply:?}");
         }
-        let refused = w.settle(&Reply::failed("requires capability Admin"));
+        let refused = w.settle(&Reply::failed(
+            "card_move: HTTP 403: requires capability Admin",
+        ));
         assert_eq!(w.after(&refused), None, "a refusal changed nothing");
         assert_eq!(w.after(&Settled::Done), card, "re-read after every write");
     }

@@ -1,7 +1,7 @@
 [
-  {"text": "requires capability Admin", "stale": false},
-  {"text": "only the claim holder may move this card", "stale": false},
-  {"text": "a merge approval needs pr_head", "stale": false},
-  {"text": "separation of duties: claude may not approve this card, which claude authored (same actor or provider)", "stale": false},
-  {"text": "the card's title or body changed since it was read back: read it back again", "stale": true}
+  {"text": "card_move: HTTP 403: requires capability Admin", "stale": false},
+  {"text": "card_move: HTTP 403: only the claim holder may move this card", "stale": false},
+  {"text": "card_approve: HTTP 400: a merge approval needs pr_head", "stale": false},
+  {"text": "card_approve: HTTP 403: separation of duties: claude may not approve this card, which claude authored (same actor or provider)", "stale": false},
+  {"text": "card_approve: HTTP 400: the card's title or body changed since it was read back: read it back again", "stale": true}
 ]
