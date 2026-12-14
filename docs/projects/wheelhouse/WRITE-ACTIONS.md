@@ -69,7 +69,7 @@ The acceptance asks for proof, so each guarantee has a test in the first slice.
 | G1 Same op. A write is one op call; no composed or fallback calls. | `Write::op()` returns one name per variant. A refused `card_approve` never falls back to `card_move`; the tab never retries a refusal. | Unit: every variant's op name, and that the client argv is exactly `--call OP --call-args JSON`. |
 | G2 Same arguments. | The tab builds the board's own argument names, nothing extra. | Drift test in `rusty_mill_board/tests/` (like `lel_fixture_drift.rs`): each variant's args validate against the schema of `rusty_mill_board::api::ops()`, the op exists, no unknown or missing required field. A board rename fails CI. |
 | G3 Same gates. | The tab computes none. `board_columns` `gate` flags only pick which verb the tab shows; they never decide an outcome. | Parser tests on golden board refusals (gate without admin, stale digest, merge without `pr_head`, approver authored the card, claim missing): the tab shows each text unchanged. A grep test that no op-name string appears in `board/` outside the `Read` and `Write` tables. |
-| G4 Fence on what Nano saw. | Approve passes the `text_digest` of the `card_get` read taken when the readback was drawn. If the card changed, the board answers `expired` and the tab re-reads and shows it again; it does not resend. | Unit: stale digest becomes a re-read, not a retry. |
+| G4 Fence on what Nano saw. | Approve passes the `text_digest` of the `card_get` read taken when the readback was drawn. Two board answers mean the readback is stale, and the tab handles both the same way: a refusal "title or body changed since it was read back" (the ordinary case, an error from `duties::approve_in`), and a successful reply with `outcome: expired` (pending filings made on other text). Either one voids the confirmation; the tab re-reads, draws a fresh readback and never resends. Move has no such fence today; see "Move needs a board fence". | Unit: each of the two answers voids the confirmation and leads to a re-read, never a second write. |
 | G5 No guessing after a timeout. | A write that times out (40 s) or loses its pipe has an unknown outcome. The tab says so, re-reads the card, and never resends on its own. | Unit: timeout leads to "outcome unknown" and one `card_get`, no second write. |
 | G6 No back door. | `board/` gets no store handle and no HTTP client; writes exist only as `Write`. | Compile-time (closed enum, no other sender) plus the grep test above. |
 
@@ -95,10 +95,23 @@ otherwise the board refuses ("a merge approval needs pr_head") and the tab shows
 never guesses a head. Whether a screen press counts as the explicit approval AGENTS.md and
 the op description require is Nano's call (Q1012).
 
+## Move needs a board fence
+
+Raised in review of this note. A client-side re-read cannot close the race between Nano's
+confirm and the board applying the move; only an atomic check inside the board can. So Move
+is not offered until the board has one. Proposal (Q1014): `card_move` gains an optional
+`if_rev` (the card `rev` Nano saw) and the board refuses the move, with its reason, when the
+stored `rev` differs. That is a Mill Board API change: its own card and approval, not part of
+this note. W3 waits for it. Comment and Approve do not need it (a comment is additive;
+Approve carries the digest fence). The `Move` variant and its drift test then include
+`if_rev`, and the tab always sends it.
+
 ## Move and Comment in detail
 
 - **Move.** Select a card, pick a column from `board_columns`, one confirm line ("Move #1798
-  to Building?"). The board runs its normal checks. Moves that cross a gate by an admin are
+  to Building?"). The board runs its normal checks. Today `card_move` takes only `id`, `to`
+  and `state`, and acts on the latest stored card, so a card another actor changed after the
+  confirm can still be moved (see "Move needs a board fence"). Moves that cross a gate by an admin are
   recorded by the board as a plain admin move; the tab does not turn them into approvals.
   Nano uses Approve for a gate he wants on the ledger with a readback.
 - **Comment.** A compose box in the card detail pane (S5). Enter sends, Esc discards. No
@@ -131,7 +144,7 @@ Each slice is one PR, after Nano approves this note. All are in project `wheelho
 | --- | --- |
 | W1 | `Write` enum, `Call::Write` path through the shared client, reply and outcome parsing, `board_whoami` read-only mode, the drift and refusal tests. Pure; no UI. |
 | W2 | Comment from the card detail pane. |
-| W3 | Move, with its confirm. |
+| W3 | Move, with its confirm. Waits for the board's `if_rev` fence (Q1014). |
 | W4 | Approve, with readback and digest. |
 | W5 | LEL's `inbox_act` moves onto the W1 path (no behaviour change). |
 
@@ -148,4 +161,6 @@ are marked.
   approval for `card_approve`? Recommend yes: it is Nano acting directly, not an agent
   relaying, and the readback is on screen. If no, Approve stays in the board UI and W4 is
   dropped.
+- **Q1014.** Add an optional `if_rev` fence to `card_move` in the board, and hold Move (W3)
+  until it exists? Recommend yes (blocking for W3 only).
 - **Q1013.** Close from the tab: in v1, or later? Recommend later, with a required reason.
