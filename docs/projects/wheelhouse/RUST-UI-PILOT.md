@@ -84,8 +84,11 @@ the board, which is an API change; not recommended.
 
 Authentication reuses what the web UI does:
 
-- The page gets a token the way `ui.html` does (URL fragment, then `localStorage`), or the
-  board's OAuth sign-in when an issuer is set.
+- The page gets a token the way `ui.html` does today: URL fragment, or a pasted token, kept
+  in `localStorage`. The board's OAuth support (`with_oauth`) is the server side only
+  (endpoints, bearer validation); `ui.html` has no OAuth client. A browser OAuth flow
+  (client registration, redirect, PKCE, token lifecycle in the JS host) is real work and
+  **deferred**: out of the pilot.
 - **The wasm module never holds the token.** The JS shim attaches the `Authorization`
   header to each request. This keeps Wheelhouse's rule (the UI code never holds the token)
   in the browser too, and a bug in the Rust UI cannot leak it.
@@ -97,7 +100,7 @@ Open: how the wasm bytes reach the board binary. `ui.html` is `include_str!`; a 
 built from another crate makes the board's build depend on a wasm build. Options: the board
 serves a directory given by a flag and CI builds the wasm (recommended: no build-order
 coupling, and it is a small board change), or the board embeds a committed binary (rejected:
-build artefacts in the repo). Q-RU1 below.
+build artefacts in the repo). Q1015.
 
 ## 4. The current web UI
 
@@ -137,10 +140,10 @@ approval. None starts before he approves this note.
 
 1. **Approve this note, and the three crate names `rusty_pixels`, `rusty_board_ui`,
    `rusty_board_web`?** Recommended: yes. Alternative: different names, or only P0 first.
-2. **Q-RU1: how does the board get the wasm files?** a) it serves a directory named by a
+2. **Q1015: how does the board get the wasm files?** a) it serves a directory named by a
    flag, CI builds the wasm (recommended); b) embeds a committed binary.
-3. **Q-RU2: canvas 2D now, wgpu only on a measured need?** a) yes (recommended); b) build
+3. **Q1016: canvas 2D now, wgpu only on a measured need?** a) yes (recommended); b) build
    the wgpu present step in the pilot regardless.
 
-Answers are logged in remind-me by whoever receives them (AGENTS.md); this note then cites
-the numbers.
+Q1015 and Q1016 are logged in remind-me (non-blocking, defaults as recommended). Answers are
+logged there too, and this note then cites the numbers.
