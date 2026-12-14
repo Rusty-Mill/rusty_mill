@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use futures_core::Stream;
 use rusty_axum::middleware::{from_fn, Next};
 use rusty_axum::response::sse::{Event, Sse};
 use rusty_axum::routing::{any, get, post};
@@ -18,6 +17,7 @@ use rusty_axum::{
     HeaderMap, IntoResponse, Json, Method, Path, Query, Request, Response, Router, State,
     StatusCode,
 };
+use rusty_stream::Stream;
 use serde::Deserialize;
 use serde_json::{json, Value};
 

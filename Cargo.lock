@@ -8986,6 +8986,7 @@ dependencies = [
  "rusty_crypto_key",
  "rusty_mcp_server",
  "rusty_oauth",
+ "rusty_stream",
  "rusty_tokio",
  "serde",
  "serde_json",
@@ -10061,6 +10062,7 @@ dependencies = [
  "rusty_log",
  "rusty_prost",
  "rusty_retry",
+ "rusty_stream",
  "rusty_tls",
  "rusty_tokio",
  "rusty_tonic",
@@ -10121,13 +10123,13 @@ version = "0.1.0"
 name = "rusty_axum"
 version = "0.1.0"
 dependencies = [
- "futures-core",
  "rcgen",
  "rustls",
  "rusty_h2",
  "rusty_http",
  "rusty_hyper",
  "rusty_percent",
+ "rusty_stream",
  "rusty_tls",
  "rusty_tokio",
  "serde",
@@ -10138,8 +10140,8 @@ dependencies = [
 name = "rusty_axum_tokio"
 version = "0.1.0"
 dependencies = [
- "futures-core",
  "rusty_axum",
+ "rusty_stream",
  "rusty_tokio",
  "tokio",
 ]

@@ -411,7 +411,7 @@ async fn subscribe_uses_the_spec_literal_get_binding() {
                 "status": {"state": "TASK_STATE_COMPLETED"},
             }
         }));
-        Sse::new(futures_util::stream::once(async move { event })).into_response()
+        Sse::new(rusty_stream::stream::once(async move { event })).into_response()
     }
 
     // `get(...)` alone: the router answers 405 Method Not Allowed to a POST
