@@ -1181,4 +1181,56 @@ mod tests {
             "epoch watcher should interrupt near the 200ms deadline, took {elapsed:?}"
         );
     }
+
+    /// A module whose `start` function runs `body` before any dispatch.
+    fn start_probe(body: &str) -> Vec<u8> {
+        wat::parse_str(format!(
+            r#"
+            (module
+              (memory (export "memory") 1)
+              (func $start {body})
+              (start $start)
+              (func (export "nexus_alloc") (param i32) (result i32) i32.const 0)
+              (func (export "nexus_dispatch") (param i32 i32 i32) (result i64) i64.const 0))
+            "#
+        ))
+        .expect("parse start probe wat")
+    }
+
+    fn timed_config(max_execution_ms: u64) -> WasmConfig {
+        WasmConfig {
+            module: "test.wasm".to_string(),
+            memory_mb: 16,
+            fuel: 0,
+            max_execution_ms,
+        }
+    }
+
+    #[test]
+    fn instantiation_runs_a_start_function_within_the_time_limit() {
+        // Regression: a store's epoch deadline starts at 0, so wasm that ran
+        // before the first dispatch (a `start` function) trapped `Interrupt`
+        // at instantiation. A short loop must now load.
+        let wasm = start_probe(
+            "(local $i i32) (loop $l (local.set $i (i32.add (local.get $i) (i32.const 1))) \
+             (br_if $l (i32.lt_u (local.get $i) (i32.const 1000))))",
+        );
+        WasmSandbox::new(&wasm, &timed_config(5_000), test_plugin_data())
+            .expect("a bounded start function loads under max_execution_ms");
+    }
+
+    #[test]
+    fn instantiation_still_times_out_a_hung_start_function() {
+        // The time limit covers instantiation too: a start function that never
+        // returns is interrupted instead of hanging the loader.
+        let wasm = start_probe("(loop $inf br $inf)");
+        let started = Instant::now();
+        let result = WasmSandbox::new(&wasm, &timed_config(200), test_plugin_data());
+        assert!(
+            matches!(result, Err(PluginError::WasmLoadFailed { .. })),
+            "expected WasmLoadFailed, got: {:?}",
+            result.err()
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
 }
