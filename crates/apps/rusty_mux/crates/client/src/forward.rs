@@ -34,8 +34,8 @@ const SLICE: Duration = Duration::from_millis(50);
 /// A port to listen on and the server's port it leads to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Spec {
-    /// The loopback port to listen on; `None` for the remote port if it is
-    /// free, else any free port.
+    /// The loopback port to listen on; `None` for any free port (never the
+    /// remote's number: on one host the server would dial back into it).
     pub local: Option<u16>,
     pub remote: u16,
 }
@@ -379,13 +379,25 @@ where
     ended.unwrap_or(Ended::Stopped)
 }
 
-/// Binds `local`, or the remote port's number if free, else any port.
+/// Binds `local`, or any free port other than `remote`: with client and
+/// server on one host the server's dial would reach a listener on the
+/// remote's number again (D1090).
 fn listen(local: Option<u16>, remote: u16) -> io::Result<TcpListener> {
     let on = |port| TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
-    match local {
-        Some(port) => on(port),
-        None => on(remote).or_else(|_| on(0)),
+    if let Some(port) = local {
+        return on(port);
     }
+    // The allocator may hand back `remote`; a few draws find another.
+    for _ in 0..16 {
+        let listener = on(0)?;
+        if listener.local_addr()?.port() != remote {
+            return Ok(listener);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AddrInUse,
+        "no free local port other than the remote's",
+    ))
 }
 
 /// Decodes what the server sends and hands each frame to whom it is for.
@@ -967,12 +979,17 @@ mod tests {
     }
 
     #[test]
-    fn the_remote_number_is_used_when_free_and_another_when_not() {
-        let first = listen(None, 0).expect("any port");
-        let port = first.local_addr().expect("addr").port();
-        // Taken now: asking for the same number gets a different one.
-        let second = listen(None, port).expect("another");
-        assert_ne!(second.local_addr().expect("addr").port(), port);
+    fn the_remote_number_is_never_taken_by_default_even_when_free() {
+        let probe = listen(None, 0).expect("any port");
+        let free = probe.local_addr().expect("addr").port();
+        drop(probe);
+        // Free now: still a different port, so a same-host server's dial
+        // cannot reach this listener (D1090).
+        let got = listen(None, free).expect("any port");
+        assert_ne!(got.local_addr().expect("addr").port(), free);
+        // A given LOCAL stays exact.
+        let exact = listen(Some(free), 1).expect("exact");
+        assert_eq!(exact.local_addr().expect("addr").port(), free);
     }
 
     #[test]

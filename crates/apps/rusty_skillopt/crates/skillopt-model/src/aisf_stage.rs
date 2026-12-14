@@ -3,8 +3,8 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use rusty_tokio::io::AsyncWriteExt;
 use skillopt_core::{ChatBackend, Message};
-use tokio::io::AsyncWriteExt;
 
 /// The exact markers `skillopt_core::prompts::executor_system_prompt` wraps
 /// a skill's raw text in before handing it to a `ChatBackend`. Kept in sync
@@ -121,7 +121,7 @@ impl ChatBackend for AisfStageBackend {
             skill_text,
         )?;
 
-        let mut child = tokio::process::Command::new(&self.binary_path)
+        let mut child = rusty_tokio::process::Command::new(&self.binary_path)
             .arg("eval-stage")
             .arg(&self.stage)
             .env("FACTORY_PROMPTS_DIR", scratch.path())
@@ -149,9 +149,8 @@ impl ChatBackend for AisfStageBackend {
         stdin.write_all(messages[1].content.as_bytes()).await?;
         drop(stdin); // close our end so eval-stage's stdin read sees EOF
 
-        let output = match tokio::time::timeout(self.timeout, child.wait_with_output()).await {
-            Ok(result) => result?,
-            Err(_elapsed) => return Err(AisfStageError::Timeout(self.timeout).into()),
+        let Some(output) = crate::child::output_within(child, self.timeout).await? else {
+            return Err(AisfStageError::Timeout(self.timeout).into());
         };
         anyhow::ensure!(
             output.status.success(),
@@ -214,14 +213,14 @@ mod tests {
         assert_eq!(extract_skill_text(&wrapped).unwrap(), skill.text);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn chat_rejects_a_single_message() {
         let backend = AisfStageBackend::new(PathBuf::from("/nonexistent/binary"), "triage".into());
         let err = backend.chat(&[Message::user("hi")]).await.unwrap_err();
         assert!(err.to_string().contains("expects a system + user message"));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn chat_rejects_an_unwrappable_system_message() {
         let backend = AisfStageBackend::new(PathBuf::from("/nonexistent/binary"), "triage".into());
         let err = backend
@@ -231,7 +230,7 @@ mod tests {
         assert!(err.to_string().contains("SKILL"));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn chat_reports_a_clear_error_when_the_binary_is_missing() {
         let backend = AisfStageBackend::new(PathBuf::from("/nonexistent/binary"), "triage".into());
         let skill = Skill::new("# Triage\n");

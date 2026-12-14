@@ -16,11 +16,8 @@ async-trait.workspace = true
 rusty_request.workspace = true
 # Per-exchange deadline (`time::timeout_at`) over a streamed response body.
 rusty_tokio.workspace = true
-futures-util.workspace = true
-# `Compat`: the SSE decoder (eventsource-stream) yields a `futures` stream;
-# `ChatStream` is `rusty_stream`.
-rusty_stream = { workspace = true, features = ["futures-core"] }
-eventsource-stream.workspace = true
+# `sse::events` decodes the response body; `ChatStream` is `rusty_stream`.
+rusty_stream.workspace = true
 percent-encoding = "2"
 
 [dev-dependencies]

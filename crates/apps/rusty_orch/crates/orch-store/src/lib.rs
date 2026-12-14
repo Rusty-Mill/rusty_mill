@@ -22,6 +22,7 @@
 mod assignments;
 mod builder_keyed;
 mod builder_launches;
+mod builder_pids;
 mod builder_sessions;
 mod fold;
 mod hunts;
@@ -65,6 +66,8 @@ use rusty_multimodal_db_engine::generic::traits::{
 use assignments::AssignmentRecord;
 use builder_keyed::BuilderKeyedRecord;
 use builder_launches::BuilderLaunchRecord;
+use builder_pids::BuilderPidsRecord;
+pub use builder_pids::Launcher;
 use builder_sessions::BuilderSessionRecord;
 use hunts::HuntRecord;
 use lens_records::LensRecordRecord;
@@ -120,6 +123,7 @@ const BUILDER_SESSIONS_FILE: &str = "builder-sessions.mmap";
 /// Launch fence records, one per board, beside the sessions (#1635).
 const BUILDER_LAUNCH_FILE: &str = "builder-launch.mmap";
 const BUILDER_KEYED_FILE: &str = "builder-keyed.mmap";
+const BUILDER_PIDS_FILE: &str = "builder-pids.mmap";
 /// Present while `rusty_orch store migrate` or `rollback` is writing this
 /// directory (#1354); nothing opens a directory that holds it.
 const MIGRATING_FILE: &str = "migrating";
@@ -236,6 +240,7 @@ pub struct Store {
     builder_sessions: Table<BuilderSessionRecord>,
     builder_launches: Table<BuilderLaunchRecord>,
     builder_keyed: Table<BuilderKeyedRecord>,
+    builder_pids: Table<BuilderPidsRecord>,
     watch: Table<WatchRecord>,
     lens_records: Table<LensRecordRecord>,
     lessons: Table<LessonRecord>,
@@ -285,6 +290,8 @@ impl Store {
         let builder_launches = open_table(&path)?;
         let path = dir.join(BUILDER_KEYED_FILE);
         let builder_keyed = open_table(&path)?;
+        let path = dir.join(BUILDER_PIDS_FILE);
+        let builder_pids = open_table(&path)?;
         let path = dir.join(WATCH_FILE);
         let watch = open_table(&path)?;
         let path = dir.join(LENS_RECORDS_FILE);
@@ -302,6 +309,7 @@ impl Store {
             builder_sessions,
             builder_launches,
             builder_keyed,
+            builder_pids,
             watch,
             lens_records,
             lessons,
@@ -938,6 +946,52 @@ impl Store {
             self.builder_keyed.insert(record).map_err(engine_error)
         } else {
             self.builder_keyed.replace(record).map_err(engine_error)
+        };
+        written.map_err(StoreError::Engine)
+    }
+}
+
+impl Store {
+    /// The launcher process of each launch of `board`: empty when none was
+    /// saved. A launch not listed has no known launcher.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the record names another board;
+    /// [`StoreError::Engine`] when it cannot be read.
+    pub fn load_builder_pids(&self, board: &str) -> Result<Vec<Launcher>, StoreError> {
+        self.builder_pids
+            .try_get(builder_pids::key(board))?
+            .map_or(Ok(Vec::new()), |r| r.into_launchers(board))
+    }
+
+    /// Save `launchers` as every launcher of `board`, replacing the board's
+    /// record under the one `&mut Store` the directory lock gives.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the key already holds another board's;
+    /// [`StoreError::Engine`] when the write fails.
+    pub fn save_builder_pids(
+        &mut self,
+        board: &str,
+        launchers: &[Launcher],
+    ) -> Result<(), StoreError> {
+        let existing = self.builder_pids.try_get(builder_pids::key(board))?;
+        if let Some(r) = &existing {
+            if r.board != board {
+                return Err(StoreError::Corrupt(format!(
+                    "builder pids key for {board:?} holds {:?}",
+                    r.board
+                )));
+            }
+        }
+        let revision = existing.as_ref().map_or(0, |r| r.revision as u64) + 1;
+        let record = BuilderPidsRecord::new(board, launchers, revision);
+        let written = if existing.is_none() {
+            self.builder_pids.insert(record).map_err(engine_error)
+        } else {
+            self.builder_pids.replace(record).map_err(engine_error)
         };
         written.map_err(StoreError::Engine)
     }

@@ -205,6 +205,146 @@ pub unsafe extern "C" fn mux_input(view: *mut View, data: *const u8, len: usize)
     }
 }
 
+/// Paste `len` bytes at `data`: like [`mux_input`], wrapped in the paste
+/// markers when the program turned on bracketed paste.
+///
+/// # Safety
+/// `view` is live; `data` points at `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_paste(view: *mut View, data: *const u8, len: usize) -> i32 {
+    let (Some(view), true) = (unsafe { view.as_mut() }, !data.is_null()) else {
+        return -1;
+    };
+    match view.paste(unsafe { std::slice::from_raw_parts(data, len) }) {
+        Ok(()) => 0,
+        Err(e) => {
+            view.set_last_error(e);
+            -1
+        }
+    }
+}
+
+/// Ask for the block to be `cols` x `rows`. Returns 1 if a `Resize` was
+/// queued, 0 if not (no screen, no lease, or no change), -1 on a bad size
+/// (text in [`mux_error`]). Resizing never asks for the lease.
+///
+/// # Safety
+/// `view` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_resize(view: *mut View, cols: u32, rows: u32) -> i32 {
+    let Some(view) = (unsafe { view.as_mut() }) else {
+        return -1;
+    };
+    let (Ok(cols), Ok(rows)) = (u16::try_from(cols), u16::try_from(rows)) else {
+        view.set_last_error("size out of range".into());
+        return -1;
+    };
+    match view.resize(cols, rows) {
+        Ok(sent) => sent.into(),
+        Err(e) => {
+            view.set_last_error(e);
+            -1
+        }
+    }
+}
+
+/// Report a mouse event at cell (`col`, `row`): `action` 0 press, 1 release,
+/// 2 move; `button` 0 left, 1 middle, 2 right, 3 none, 4 wheel up, 5 wheel
+/// down; `mods` bit 0 shift, 1 alt, 2 ctrl. Returns 1 if bytes were typed or
+/// queued (the lease is asked for as for [`mux_input`], except for motion),
+/// 0 if the program wants no such report, -1 on a bad argument or a local
+/// refusal (text in [`mux_error`]).
+///
+/// # Safety
+/// `view` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_mouse(
+    view: *mut View,
+    action: u32,
+    button: u32,
+    mods: u32,
+    col: u32,
+    row: u32,
+) -> i32 {
+    use crate::{Action, Button};
+    let Some(view) = (unsafe { view.as_mut() }) else {
+        return -1;
+    };
+    let action = match action {
+        0 => Action::Press,
+        1 => Action::Release,
+        2 => Action::Move,
+        _ => return -1,
+    };
+    let button = match button {
+        0 => Button::Left,
+        1 => Button::Middle,
+        2 => Button::Right,
+        3 => Button::Hover,
+        4 => Button::WheelUp,
+        5 => Button::WheelDown,
+        _ => return -1,
+    };
+    let (Ok(col), Ok(row)) = (u16::try_from(col), u16::try_from(row)) else {
+        return -1;
+    };
+    match view.mouse(action, button, (mods & 7) as u8, col, row) {
+        Ok(sent) => sent.into(),
+        Err(e) => {
+            view.set_last_error(e);
+            -1
+        }
+    }
+}
+
+/// Scroll the view `lines` into history (negative: toward the live
+/// screen). Returns 1 if it moved, else 0. Local to this client.
+///
+/// # Safety
+/// `view` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_scroll(view: *mut View, lines: i32) -> i32 {
+    unsafe { view.as_mut() }
+        .is_some_and(|v| v.scroll(lines))
+        .into()
+}
+
+/// How many lines the view is scrolled up (0 at the live screen).
+///
+/// # Safety
+/// `view` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_scrolled(view: *const View) -> u32 {
+    unsafe { view.as_ref() }.map_or(0, |v| v.scrolled().0 as u32)
+}
+
+/// How many lines of history the view has.
+///
+/// # Safety
+/// `view` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_history(view: *const View) -> u32 {
+    unsafe { view.as_ref() }.map_or(0, |v| v.scrolled().1 as u32)
+}
+
+/// The size the server accepts that best fits `cols` x `rows`, packed as
+/// `cols << 16 | rows`: within its per-axis, screen and retained-cell limits.
+#[unsafe(no_mangle)]
+pub extern "C" fn mux_fit(cols: u32, rows: u32) -> u32 {
+    let clamp = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
+    let (cols, rows) = View::fit(clamp(cols), clamp(rows));
+    u32::from(cols) << 16 | u32::from(rows)
+}
+
+/// The program's terminal modes, see [`crate::Modes::bits`].
+///
+/// # Safety
+/// `view` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_modes(view: *const View) -> u32 {
+    unsafe { view.as_ref() }.map_or(0, |v| v.modes().bits())
+}
+
 /// The input lease: 0 none, 1 being asked for, 2 held.
 ///
 /// # Safety
@@ -220,7 +360,7 @@ pub unsafe extern "C" fn mux_lease(view: *const View) -> i32 {
 
 /// Feed `len` bytes at `data`. Returns 0; 1 if the server refused the
 /// `Attach` (reason in [`mux_error`]; fix the cause, then [`mux_attach`]); 2 if
-/// it refused typing (reason in [`mux_error`]); or
+/// it refused typing, or 3 if it refused a resize (reason in [`mux_error`]); or
 /// -1 on a protocol error (the view is then dead; text in [`mux_error`]).
 ///
 /// # Safety
@@ -242,7 +382,13 @@ pub unsafe extern "C" fn mux_push(view: *mut View, data: *const u8, len: usize) 
                     view.set_last_error(reason);
                     2
                 }
-                None => 0,
+                None => match view.take_resize_refusal() {
+                    Some(reason) => {
+                        view.set_last_error(reason);
+                        3
+                    }
+                    None => 0,
+                },
             },
         },
         Err(e) => {

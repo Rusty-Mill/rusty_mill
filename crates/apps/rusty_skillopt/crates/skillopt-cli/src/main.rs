@@ -41,7 +41,7 @@ enum Split {
     Test,
 }
 
-#[tokio::main]
+#[rusty_tokio::main]
 async fn main() -> anyhow::Result<()> {
     rusty_log::tracing_subscriber::fmt()
         .with_env_filter(rusty_log::tracing_subscriber::EnvFilter::from_default_env())

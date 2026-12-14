@@ -7,7 +7,7 @@ Pre-answered from the design chat and `../design.md`. Each cites its source. The
 - **Q:** Is `fusermount3` allowed? **A:** Yes, as a transitional dependency behind the `Mounter` seam, with a migration plan. [stated] D2, D15
 - **Q:** May I depend on libfuse, macFUSE, WinFsp or the `fsk`/`fuser` crates? **A:** Not on the Linux or macOS default build: no libfuse, macFUSE, `fuser` or `fsk` (reference only). On Windows, WinFsp is the default adapter (Tier A) and is on the default build. Open risks: GPLv3 with FLOSS exception licence, NIPR/SIPR approvability (Q2, Q15). [stated] D25 reverses D7 for Windows; [default] D8
 - **Q:** Where does the code go? **A:** `crates/libs/storage/rusty_fuse/` [stated] D3; sub-crates per D12.
-- **Q:** What is the first backend? **A:** Not decided. Escalate; do not start Phase 1. OPEN_QUESTIONS Q1.
+- **Q:** What is the first backend? **A:** Not decided. Escalate; do not start Phase 1. OPEN_QUESTIONS Q1. Answered 2026-12-13, see § First backend below. [stated] D1096
 
 ## Port
 - **Q:** Inode-based or path-based? **A:** Inode-based (`NodeId`, root is 1); the Windows adapter keeps a path-to-node map. [agreed] D6
@@ -32,3 +32,8 @@ Pre-answered from the design chat and `../design.md`. Each cites its source. The
 ## Pre-Q1 slice (added 2026-11-25)
 - **Q:** May I build Phase 1 code before the first backend is named? **A:** Only the D22 slice: port read core (`Filesystem`), memfs plus conformance, and read-only passthrough tested on a plain folder, with no mount and no ProjFS. Everything else in Phase 1 still waits on Q1. This narrows "do not start Phase 1" under § Scope above; that entry is left as written. [stated] D22
 - **Q:** What does passthrough build on? **A:** `std::fs`, lstat-style metadata, symlinks as `Symlink` nodes and never followed during `lookup`. [default] D23
+
+## First backend (added 2026-12-13)
+- **Q:** What is the first real backend? **A:** See D1096 (`mem_29eb7563d0c3470eb23d7aede16f65e3`). It replaces "Not decided" under § Scope and "Q1 stays open" under § Pre-Q1 slice. [stated] D1096
+- **Q:** Does the read-only WinFsp mount over `memfs` (card #1590, PR 2349) still wait on Q1? **A:** No. Review and merge rules still apply. D1096
+- **Q:** May I build a writable Windows mount? **A:** D1096 does not approve one. Work on card #1795 is covered by D1108 (`mem_446284f48b7d4ca4a6e611baa4583ae8`); read it for the scope. The write path is designed in `../mount-port.md` § Decisions 5.

@@ -34,11 +34,14 @@ function fail(view, ws) {
   ws.close();
 }
 
+let cell = null; // the last painted cell size in px, what the window is divided by
+
 function paint(view) {
   const cv = $("screen"), g = cv.getContext("2d");
   const size = x.mux_size(view), cols = size >>> 16, rows = size & 0xffff;
   g.font = FONT;
   const cw = Math.ceil(g.measureText("M").width), ch = 20;
+  cell = { cw, ch };
   if (cv.width !== cols * cw || cv.height !== rows * ch) {
     cv.width = cols * cw;
     cv.height = rows * ch;
@@ -59,6 +62,9 @@ function paint(view) {
     g.fillText(String.fromCodePoint(cp), px, py + ch / 2);
     if (flags & UNDERLINE) g.fillRect(px, py + ch - 3, cw, 1);
   }
+  const up = x.mux_scrolled(view);
+  $("scrolled").hidden = up === 0;
+  $("scrolled").textContent = `Scrolled up ${up} of ${x.mux_history(view)} lines. Typing or Shift+End returns to the live screen.`;
   const c = x.mux_cursor(view);
   if (c >>> 31) {
     g.strokeStyle = THEME.fg;
@@ -81,17 +87,21 @@ function refused(view) {
   };
 }
 
-// Keys to the bytes a terminal program expects. Cursor keys are the normal
-// (not application) forms; modifiers other than Ctrl and Alt on letters are
-// not sent (W3 limits, D684).
+// Keys to the bytes a terminal program expects. Modifiers other than Ctrl and
+// Alt on letters are not sent (W3 limits, D684).
 const NAMED = {
   Enter: "\r", Backspace: "\x7f", Tab: "\t", Escape: "\x1b",
-  ArrowUp: "\x1b[A", ArrowDown: "\x1b[B", ArrowRight: "\x1b[C", ArrowLeft: "\x1b[D",
-  Home: "\x1b[H", End: "\x1b[F", Delete: "\x1b[3~", PageUp: "\x1b[5~", PageDown: "\x1b[6~",
+  Delete: "\x1b[3~", PageUp: "\x1b[5~", PageDown: "\x1b[6~",
 };
+// Cursor keys: `ESC [ x`, or `ESC O x` while the program has DECCKM on.
+const CURSOR = { ArrowUp: "A", ArrowDown: "B", ArrowRight: "C", ArrowLeft: "D", Home: "H", End: "F" };
+const APP_CURSOR = 1; // bit 0 of mux_modes
+
+let modes = () => 0; // the current connection's terminal modes
 
 function keyBytes(e) {
   if (e.isComposing || e.metaKey) return null;
+  if (CURSOR[e.key]) return (modes() & APP_CURSOR ? "\x1bO" : "\x1b[") + CURSOR[e.key];
   if (NAMED[e.key]) return NAMED[e.key];
   if ([...e.key].length !== 1) return null;
   if (e.ctrlKey && /^[a-zA-Z[\\\]^_@]$/.test(e.key)) return String.fromCharCode(e.key.toUpperCase().charCodeAt(0) & 31);
@@ -100,6 +110,7 @@ function keyBytes(e) {
 }
 
 let typing = () => {};
+let pasting = () => {};
 let current = null; // the socket the handlers below belong to
 
 // The screen is the keyboard stop (Tab reaches it, Shift+Tab leaves it). Keys
@@ -123,6 +134,11 @@ $("keys").addEventListener("keydown", (e) => {
     $("screen").focus();
     return;
   }
+  if (e.shiftKey && !e.ctrlKey && !e.altKey && SCROLL_KEYS[e.key] && cell) {
+    e.preventDefault();
+    scrolling(SCROLL_KEYS[e.key]());
+    return;
+  }
   const s = keyBytes(e);
   if (s === null) return;
   e.preventDefault();
@@ -134,7 +150,88 @@ $("keys").addEventListener("compositionend", (e) => {
 });
 $("keys").addEventListener("paste", (e) => {
   e.preventDefault();
-  typing(e.clipboardData.getData("text"));
+  pasting(e.clipboardData.getData("text"));
+});
+
+// Window resize: the block has one size for all clients, so only the lease
+// holder asks for it, and only when the window changes (never at attach).
+// The screen follows the server's BlockResized event, not this request.
+let resizing = () => {};
+let fitTimer = 0;
+function fit() {
+  if (!current || !cell) return;
+  const cv = $("screen");
+  const cols = Math.max(Math.floor((innerWidth - cv.offsetLeft - 8) / cell.cw), 1);
+  const rows = Math.max(Math.floor((innerHeight - cv.offsetTop - 8) / cell.ch), 1);
+  resizing(cols, rows);
+}
+addEventListener("resize", () => {
+  clearTimeout(fitTimer);
+  fitTimer = setTimeout(fit, 150);
+});
+
+// Mouse: while the program asks for reports (?1000, ?1002, ?1003) the screen's
+// pointer events go to it as typing; Shift keeps them for the page (the usual
+// way to select text). A press or wheel step asks for the lease like a key;
+// motion alone never does.
+const tracking = () => (modes() >> 2) & 3; // 0 off, 1 click, 2 drag, 3 any
+let mousing = () => {}; // (action 0 press 1 release 2 move, button, mods, col, row)
+const down = []; // the buttons pressed on the screen, oldest first
+let lastCell = "";
+let lastAt = { col: 0, row: 0 }; // the cell of the last report, where a forced release goes
+const modsOf = (e) => (e.altKey ? 2 : 0) | (e.ctrlKey ? 4 : 0);
+function report(e, action, button) {
+  const cv = $("screen"), r = cv.getBoundingClientRect();
+  const col = Math.min(Math.max(Math.floor((e.clientX - r.left) / cell.cw), 0), Math.floor(cv.width / cell.cw) - 1);
+  const row = Math.min(Math.max(Math.floor((e.clientY - r.top) / cell.ch), 0), Math.floor(cv.height / cell.ch) - 1);
+  if (action === 2 && lastCell === `${col},${row},${button}`) return;
+  lastCell = `${col},${row},${button}`;
+  lastAt = { col, row };
+  mousing(action, button, modsOf(e), col, row);
+}
+// Forget every pressed button. With `send`, the program is told each was
+// released first (the page lost the real release: blur, or the pointer let go
+// outside the window); a replaced view never is, its press belongs to the old one.
+function releaseAll(send) {
+  const held = down.splice(0).reverse();
+  lastCell = "";
+  if (send && current) for (const b of held) mousing(1, b, 0, lastAt.col, lastAt.row);
+}
+const reporting = (e) => current && cell && tracking() > 0 && !e.shiftKey;
+const dragging = () => down.at(-1) ?? 3; // the newest button held, 3 for none
+$("screen").addEventListener("mousedown", (e) => {
+  if (!reporting(e) || e.button > 2) return;
+  e.preventDefault();
+  if (!down.includes(e.button)) down.push(e.button);
+  lastCell = "";
+  report(e, 0, e.button);
+});
+addEventListener("mouseup", (e) => {
+  const at = down.indexOf(e.button);
+  if (at < 0) return;
+  down.splice(at, 1); // the button released, not the newest one
+  if (current && cell) report(e, 1, e.button); // a release closes its press even with Shift now down
+});
+addEventListener("blur", () => releaseAll(true));
+addEventListener("mousemove", (e) => {
+  if (down.length && e.buttons === 0) releaseAll(true); // the release happened where the page could not see it
+  if (reporting(e) && (down.length || e.target === $("screen"))) report(e, 2, dragging());
+});
+// Scrollback is local to this page: the wheel (when the program is not
+// tracking the mouse, or Shift is held) and Shift+PageUp/PageDown/Home/End
+// move the view through history; typing returns to the live screen.
+let scrolling = () => {};
+const rowsShown = () => Math.round($("screen").height / cell.ch);
+$("screen").addEventListener("wheel", (e) => {
+  if (!current || !cell || e.deltaY === 0) return; // sideways gestures are not wheel steps
+  e.preventDefault();
+  if (reporting(e)) return report(e, 0, e.deltaY < 0 ? 4 : 5);
+  const lines = e.deltaMode === 1 ? e.deltaY : e.deltaY / cell.ch;
+  scrolling(-Math.sign(lines) * Math.max(1, Math.round(Math.abs(lines))));
+}, { passive: false });
+const SCROLL_KEYS = { PageUp: () => rowsShown() - 1, PageDown: () => 1 - rowsShown(), Home: () => 2 ** 30, End: () => -(2 ** 30) };
+$("screen").addEventListener("contextmenu", (e) => {
+  if (reporting(e)) e.preventDefault();
 });
 
 let retry = () => {};
@@ -153,6 +250,7 @@ function connect(resume, since) {
   const { block, url, token } = wanted;
   const ws = new WebSocket(url);
   current = ws;
+  releaseAll(false); // a press on the old view is not this view's
   ws.binaryType = "arraybuffer";
   const view = x.mux_new();
   flush = () => {
@@ -166,6 +264,28 @@ function connect(resume, since) {
     x.mux_free(p, bytes.length);
     if (r < 0) return fail(view, ws);
     flush();
+    if (x.mux_ready(view)) paint(view); // typing leaves the scrollback
+  };
+  modes = () => x.mux_modes(view);
+  scrolling = (lines) => {
+    if (x.mux_scroll(view, lines)) paint(view);
+  };
+  mousing = (action, button, mods, col, row) => {
+    if (x.mux_mouse(view, action, button, mods, col, row) < 0) return fail(view, ws);
+    flush();
+  };
+  resizing = (cols, rows) => {
+    const fitted = x.mux_fit(cols, rows); // what the server accepts (its size limits)
+    if (x.mux_resize(view, fitted >>> 16, fitted & 0xffff) < 0) return fail(view, ws);
+    flush();
+  };
+  pasting = (text) => {
+    const bytes = new TextEncoder().encode(text), p = put(bytes);
+    const r = x.mux_paste(view, p, bytes.length); // wrapped when the program asked (?2004)
+    x.mux_free(p, bytes.length);
+    if (r < 0) return fail(view, ws);
+    flush();
+    if (x.mux_ready(view)) paint(view);
   };
   ws.onopen = () => {
     if (current !== ws) return;
@@ -191,11 +311,12 @@ function connect(resume, since) {
     x.mux_free(p, bytes.length);
     if (r < 0) return fail(view, ws);
     if (r === 2) $("status").textContent = `Typing refused: ${errorText(view)}. The owner must grant this client the lease (C14, C77).`;
+    else if (r === 3) $("status").textContent = `Resize refused: ${errorText(view)}.`;
     else if (r > 0) return refused(view);
     $("retry").hidden = true;
     flush();
     if (x.mux_ready(view)) {
-      if (r !== 2) $("status").textContent = x.mux_lease(view) === 2 ? "Attached, typing (lease held)." : "Attached. Click the screen and type.";
+      if (r !== 2 && r !== 3) $("status").textContent = x.mux_lease(view) === 2 ? "Attached, typing (lease held)." : "Attached. Click the screen and type.";
       paint(view);
       since = null; // attached: a later drop starts a new grace
     }
@@ -209,8 +330,10 @@ function connect(resume, since) {
     x.mux_free(t, 16);
     const mine = current === ws;
     if (mine) {
-      typing = retry = flush = () => {}; // the view is about to be freed
+      typing = pasting = resizing = mousing = scrolling = retry = flush = () => {}; // the view is about to be freed
+      modes = () => 0;
       current = null;
+      releaseAll(false);
       if (document.activeElement === $("keys")) $("screen").focus(); // never leave focus on a dead capture
     }
     x.mux_drop(view);
@@ -246,7 +369,8 @@ $("f").addEventListener("submit", (e) => {
   }
   // The old connection's view is freed when its socket closes: nothing may
   // reach it from now on, Retry included.
-  typing = retry = flush = () => {};
+  typing = pasting = resizing = mousing = scrolling = retry = flush = () => {};
+  modes = () => 0;
   $("retry").hidden = true;
   connect(null, null);
 });

@@ -111,9 +111,15 @@ fn now_ms() -> u64 {
     since.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// The screen's rows without trailing blanks and without a lone shell prompt
+/// on the last row: the prompt follows the command's output by a moment, so
+/// whether a client has drawn it yet is a race this test does not judge.
 fn trimmed(text: &str) -> String {
     let mut rows: Vec<_> = text.lines().map(str::trim_end).collect();
     while rows.last() == Some(&"") {
+        rows.pop();
+    }
+    if matches!(rows.last(), Some(&"#" | &"$")) {
         rows.pop();
     }
     rows.join("\n")

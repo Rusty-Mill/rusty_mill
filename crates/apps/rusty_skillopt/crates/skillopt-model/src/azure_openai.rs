@@ -23,7 +23,6 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 /// resource endpoint and the deployment name rather than taking a model in
 /// the request body - `{endpoint}/openai/deployments/{deployment}/chat/completions?api-version=...`.
 pub struct AzureOpenAiBackend {
-    client: reqwest::Client,
     api_key: String,
     /// The resource endpoint, e.g. `https://my-resource.openai.azure.com`
     /// (trailing slash tolerated).
@@ -47,7 +46,6 @@ impl AzureOpenAiBackend {
         max_tokens: u32,
     ) -> Self {
         Self {
-            client: reqwest::Client::new(),
             api_key,
             endpoint: endpoint.trim_end_matches('/').to_string(),
             deployment,
@@ -124,16 +122,11 @@ impl ChatBackend for AzureOpenAiBackend {
             self.endpoint, self.deployment, self.api_version
         );
 
-        let resp = self
-            .client
-            .post(url)
-            .header("api-key", &self.api_key)
-            .json(&req)
-            .timeout(self.timeout)
-            .send()
-            .await?;
-
-        let (status, body) = crate::http::read_capped_body(resp).await?;
+        let builder = crate::http::client()?
+            .post(&url)?
+            .header("api-key", &self.api_key)?
+            .timeout(self.timeout);
+        let (status, body) = crate::http::send_json(builder, &req).await?;
         anyhow::ensure!(
             status.is_success(),
             "azure openai API error ({status}): {body}"
@@ -193,7 +186,7 @@ mod tests {
         })
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn sends_api_key_header_and_deployment_url_shape() {
         let (addr_tx, addr_rx) = std::sync::mpsc::channel();
         let server = capture_one_request(addr_tx);
@@ -227,7 +220,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn defaults_api_version_when_unset() {
         let (addr_tx, addr_rx) = std::sync::mpsc::channel();
         let server = capture_one_request(addr_tx);
@@ -250,7 +243,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn strips_trailing_slash_from_endpoint() {
         let (addr_tx, addr_rx) = std::sync::mpsc::channel();
         let server = capture_one_request(addr_tx);
@@ -277,7 +270,7 @@ mod tests {
         AzureOpenAiBackend::new("secret-key".into(), endpoint, "dep".into(), None, None, 64)
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn chat_times_out_on_stalled_server_instead_of_hanging() {
         let (addr_tx, addr_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -302,13 +295,13 @@ mod tests {
         );
         assert!(
             err.chain()
-                .filter_map(|e| e.downcast_ref::<reqwest::Error>())
-                .any(reqwest::Error::is_timeout),
+                .filter_map(|e| e.downcast_ref::<rusty_request::Error>())
+                .any(|e| matches!(e, rusty_request::Error::Timeout)),
             "expected a timeout error, got: {err:?}"
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn chat_rejects_oversized_response_instead_of_buffering_it() {
         let (addr_tx, addr_rx) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
@@ -330,7 +323,7 @@ mod tests {
         let backend = backend(format!("http://{addr}")).with_timeout(Duration::from_secs(5));
         let err = backend.chat(&[Message::user("hi")]).await.unwrap_err();
         assert!(
-            err.to_string().contains("cap"),
+            err.to_string().contains("maximum allowed size"),
             "expected an over-cap rejection, got: {err}"
         );
 

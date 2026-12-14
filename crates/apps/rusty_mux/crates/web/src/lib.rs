@@ -11,6 +11,8 @@
 #![deny(unsafe_code)]
 
 pub mod ffi;
+mod modes;
 mod view;
 
+pub use modes::{Action, Button, Modes, Mods, Tracking, mouse_report};
 pub use view::{CELL_WORDS, Cursor, Lease, View};

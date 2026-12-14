@@ -167,13 +167,15 @@ runtime, and `serve_stream` takes `rusty_tokio::io` readers and writers.
 #911 tier A (2026-10-25): `skillopt-core`, `agentgateway-agui` and
 `rusty_mill_board` are on `rusty_tokio`, and `rk-mcp`'s tests are. `rk-mcp`'s
 connection lock, held across remote awaits, moved to `rusty_tokio::sync::Mutex`
-once #1066 made it cancellation-safe (#1064); `rk-mcp` no longer depends on tokio. Three tier A rows stay on tokio because
-of the runtime boundary (a fourth, `agentgateway-tls`, moved with the gateway in #885): `rusty_tokio`'s timers, I/O and processes need a
+once #1066 made it cancellation-safe (#1064); `rk-mcp` no longer depends on tokio. Two tier A rows stay on tokio because
+of the runtime boundary (a third, `agentgateway-tls`, moved with the gateway in #885): `rusty_tokio`'s timers, I/O and processes need a
 `rusty_tokio` runtime, and these crates run on a tokio one. `rk-compose`'s
-checks (`tokio::process`, `time::timeout`) run inside `rk-app` (tier C);
-`skillopt-cli` drives `skillopt-model`'s `reqwest`; and
+checks (`tokio::process`, `time::timeout`) run inside `rk-app` (tier C); and
 `rusty-hister-model`'s tests drive `sqlx` through `rusty-db`. Each moves with
 the tier C crate that holds it.
+`skillopt-model` and `skillopt-cli` (card #1283) left tokio and `reqwest`: HTTP
+is `rusty_request` (body cap via `max_response_body_len`), subprocesses and timers
+are `rusty_tokio`.
 `rusty_tonic` (tier B) builds its tonic-oracle test streams with
 `rusty_stream` through `Compat` instead of `futures-util`. `tokio` stays a
 dev-dependency only to host the tonic oracle server.
@@ -184,8 +186,10 @@ dev-dependency only to host the tonic oracle server.
 
 #910 (in part): `rp-core`'s `ChatStream` is a `rusty_stream::BoxStream`, so
 `rp-core` has no async dependency and `rp-router` drops `futures`. The
-`futures-core` edges are `rp-providers` (the `eventsource-stream` SSE decoder)
-and `rp-server` (`rusty_axum`'s `Sse`), each through `rusty_stream::Compat`.
+`futures-core` edge is `rp-server` (`rusty_axum`'s `Sse`), through
+`rusty_stream::Compat`. `rp-providers` decodes SSE with `rusty_stream::sse` (#1254,
+G7) and has neither `eventsource-stream` nor `futures-util`; `adk-models`,
+`rusty_a2a` and `rusty-ibm-acp` still use `eventsource-stream` until M3.
 `rp-mcp` is off tokio (#910): its native tools and gateway block on a
 `rusty_tokio` handle, the caller's runtime or the fallback.
 
@@ -196,7 +200,8 @@ provider's timeout still bounds the whole exchange, streamed body included,
 through a `rusty_tokio::time::timeout_at` deadline per chunk. Since #910
 `rp-router`'s timers, spawns and `spawn_blocking` are `rusty_tokio` too; only
 the `tokio-postgres` connection task runs on the tokio runtime that connects
-it. `rp-server` keeps reqwest for its JWKS fetch.
+it. `rp-server`'s JWKS fetch sends on `rusty_request` too (#1284); reqwest
+remains only as its dev-dependency test client.
 
 #906 (T7): the rusty_mcp library code is off tokio. `rusty_mcp_middleware`'s
 JWKS fetch runs on the caller's `rusty_tokio` runtime, since all of its
@@ -239,7 +244,7 @@ through `Cargo.lock`. The counts are not a vetted audit.
 | `agentgateway` | `apps/rusty_agent_gateway/crates/agentgateway` | — | — | — (server on `rusty_axum`, `#[rusty_tokio::main]`, #885; integration tests on `#[rusty_tokio::test]` with `rusty_request`, `rusty_mcp_client_native` and `rusty_tls` clients and a `rusty_mcp_server` stdio mock, card #410; mock upstreams on `rusty_axum`/`rusty_hyper`) | — (tower gone, #886) | rusty_mcp_middleware | — | done |
 | `agentgateway-agui` | `apps/rusty_agent_gateway/crates/agentgateway-agui` | t(dev) | 1 | t::test×2 | — | — | — | A |
 | `agentgateway-auth` | `apps/rusty_agent_gateway/crates/agentgateway-auth` | — | 0 | — (moved to `rusty_tokio`, #885) | — | rusty_mcp_middleware | — | done |
-| `agentgateway-llm` | `apps/rusty_agent_gateway/crates/agentgateway-llm` | as | 1 | — (moved to `rusty_tokio`, #885; `async-stream` stays) | — | — | G7 | B |
+| `agentgateway-llm` | `apps/rusty_agent_gateway/crates/agentgateway-llm` | as | 1 | — (moved to `rusty_tokio`, #885; `async-stream` → `rusty_stream`, #1250) | — | — | G7 | B |
 | `agentgateway-mcp` | `apps/rusty_agent_gateway/crates/agentgateway-mcp` | — | — | — (moved to `rusty_tokio`, #885; tests host the scripted gRPC processor on `rusty_hyper`) | tonic, tonic-prost | rusty_mcp_middleware, rusty_mcp_client_native, rusty_mcp_server | — | done |
 | `agentgateway-proxy` | `apps/rusty_agent_gateway/crates/agentgateway-proxy` | — | 0 | — (moved to `rusty_tokio`, #885) | — | — | — | done |
 | `agentgateway-tls` | `apps/rusty_agent_gateway/crates/agentgateway-tls` | — | 0 | — (moved to `rusty_tokio`, the I/O bridge is gone, #885) | — | — | — | done |
@@ -255,14 +260,14 @@ through `Cargo.lock`. The counts are not a vetted audit.
 | `rusty_mill_board` | `apps/rusty_mill_board` | t | 2 | t::signal::ctrl_c×2, t::runtime::Builder::new_current_thread×1, t::signal::unix::signal×1, t::signal::unix::SignalKind::terminate×1, t::select!×1, t::runtime::Builder×1, +1 | — | rusty_http, rusty_mcp_server, rusty_request | G1 | A |
 | `rp-core` | `apps/rusty_provider/crates/core` | — | 0 | — (moved to `rusty_stream`, #910) | — | — | — | done |
 | `rp-mcp` | `apps/rusty_provider/crates/mcp` | — | — | — (on `rusty_tokio`, #910) | — | rp-core, rp-router, rusty-mcp-client, rusty_mcp_server | — | done |
-| `rp-providers` | `apps/rusty_provider/crates/providers` | fu t(dev) | 7 | t::test×110, fu::StreamExt×6 | — (rusty_request, #687) | rp-core | G7 | B |
+| `rp-providers` | `apps/rusty_provider/crates/providers` | t(dev) | 7 | t::test×110 | — (rusty_request, #687) | rp-core | G7 | B |
 | `rp-router` | `apps/rusty_provider/crates/router` | f t | 5 | t::test×156, t::time::sleep×33, t::spawn×7, t::task::spawn_blocking×4, f::stream::StreamExt×1, f::stream×1, +2 | tokio-postgres, tokio-postgres-rustls | rp-core, rp-providers | G1 G5 G7 G9 | C |
-| `rp-server` | `apps/rusty_provider/crates/server` | fu t | 6 | t::test×133, t::time::timeout×3, fu::StreamExt×2, t::sync::Semaphore::new×2, t::net::TcpListener::bind×2, t::spawn×2, +5 | axum, reqwest, tower-http | rp-core, rp-mcp, rp-router, rusty_mcp_axum, rusty_mcp_server | G1 G4 G7 G9 | C |
+| `rp-server` | `apps/rusty_provider/crates/server` | fu t | 6 | t::test×133, t::time::timeout×3, fu::StreamExt×2, t::sync::Semaphore::new×2, t::net::TcpListener::bind×2, t::spawn×2, +5 | axum, tower-http | rp-core, rp-mcp, rp-router, rusty_mcp_axum, rusty_mcp_server | G1 G4 G7 G9 | C |
 | `remind_me_core` | `apps/rusty_remind_me/crates/remind_me_core` | t | 1 | t::runtime::Builder::new_current_thread×1 | aws-config, aws-sdk-s3, sha256 | — | G1 G9 | C |
 | `remind_me_remote` | `apps/rusty_remind_me/crates/remind_me_remote` | t | 4 | t::test×29, t::net::TcpListener::bind×4, t::spawn×3, t::runtime::Builder::new_multi_thread×1, t::sync::Mutex×1, t::sync::Mutex::const_new×1, +2 | axum, sha256 | remind_me_core, rusty_mcp_axum, rusty_mcp_server | G1 G2 G9 | C |
-| `skillopt-cli` | `apps/rusty_skillopt/crates/skillopt-cli` | t | 1 | t::main×1 | — | skillopt-core, skillopt-model | — | A |
+| `skillopt-cli` | `apps/rusty_skillopt/crates/skillopt-cli` | — | 0 | — (`#[rusty_tokio::main]`, card #1283) | — | skillopt-core, skillopt-model | — | done |
 | `skillopt-core` | `apps/rusty_skillopt/crates/skillopt-core` | t(dev) | 1 | t::test×3 | — | — | — | A |
-| `skillopt-model` | `apps/rusty_skillopt/crates/skillopt-model` | t | 11 | t::test×21, t::io::AsyncWriteExt×2, t::process::Command::new×2, t::time::timeout×2 | reqwest | skillopt-core | G9 | C |
+| `skillopt-model` | `apps/rusty_skillopt/crates/skillopt-model` | — | 0 | — (on `rusty_request` and `rusty_tokio`, card #1283) | — | skillopt-core | — | done |
 | `ts-cli` | `apps/rusty_tailscale/crates/ts-cli` | t | 2 | t::main×1, t::net::UnixStream×1 | — | rusty_http | G1 G4 | B |
 | `ts-control` | `apps/rusty_tailscale/crates/ts-control` | t | 6 | t::test×10, t::time::timeout×5, t::io::AsyncRead×4, t::io::AsyncWrite×4, t::io::AsyncReadExt×4, t::spawn×4, +11 | h2 | rusty_http | G1 G9 | C |
 | `ts-daemon` | `apps/rusty_tailscale/crates/ts-daemon` | t | 1 | t::signal::ctrl_c×2, t::signal::unix::SignalKind×1, t::signal::unix::signal×1, t::main×1, t::spawn×1, t::select!×1, +1 | — | ts-engine, ts-localapi | G1 G4 | B |

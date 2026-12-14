@@ -1,7 +1,7 @@
 use skillopt_core::{ChatBackend, Message};
 use skillopt_model::MockBackend;
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn echo_mock_returns_last_message_content() {
     let backend = MockBackend::echo("test");
     let out = backend
@@ -11,7 +11,7 @@ async fn echo_mock_returns_last_message_content() {
     assert_eq!(out, "hello");
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn scripted_mock_cycles_then_holds_last_response() {
     let backend = MockBackend::new("test", vec!["a".into(), "b".into()]);
     assert_eq!(backend.chat(&[Message::user("x")]).await.unwrap(), "a");

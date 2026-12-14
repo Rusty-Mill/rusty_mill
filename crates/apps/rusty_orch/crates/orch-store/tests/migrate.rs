@@ -29,7 +29,7 @@ use rusty_multimodal_db_engine::dir_lock::DirLock;
 use rusty_multimodal_db_engine::durability::DurabilityError;
 use rusty_multimodal_db_engine::test_support::fresh_temp_dir;
 
-const ALL_TABLES: usize = 16;
+const ALL_TABLES: usize = 17;
 
 fn dir(label: &str) -> PathBuf {
     fresh_temp_dir(&format!("orch_store_migrate_{label}")).expect("temp dir")
@@ -240,6 +240,8 @@ fn populate(d: &Path) {
         .expect("builder launch");
     s.save_builder_keyed("b1", &[(launch().claim, launch().n)])
         .expect("builder keyed");
+    s.save_builder_pids("b1", &[launcher()])
+        .expect("builder pids");
     s.save_watch_slot("demo", "updates", &watch())
         .expect("watch");
     s.save_lens_review("b1", &review()).expect("review");
@@ -256,6 +258,16 @@ fn populate(d: &Path) {
     s.save_settlement_seen("b1", &seen()).expect("settlement");
     s.save_shadow(&shadow()).expect("shadow");
     s.save_question(&question()).expect("question");
+}
+
+fn launcher() -> orch_store::Launcher {
+    orch_store::Launcher {
+        claim: launch().claim,
+        n: launch().n,
+        pid: 4242,
+        start: 777,
+        boot: "boot".to_owned(),
+    }
 }
 
 /// What `populate` saved, read back from the segment store in `d`.
@@ -280,6 +292,7 @@ fn assert_populated(d: &Path) {
         s.load_builder_keyed("b1").expect("keyed"),
         [(launch().claim, launch().n)]
     );
+    assert_eq!(s.load_builder_pids("b1").expect("pids"), [launcher()]);
     assert_eq!(s.watch_slot("demo", "updates").expect("watch"), watch());
     assert_eq!(s.lens_reviews("b1").expect("reviews"), [review()]);
     assert!(s
@@ -436,6 +449,49 @@ fn a_bad_legacy_table_and_unknown_files_are_refused() {
     std::fs::remove_file(src.join("assignments.mmap")).expect("rm");
     std::fs::write(src.join("future.mmap"), b"?").expect("unknown");
     assert!(refused(migrate::to_segments(&src, &root.join("b"))).contains("future.mmap"));
+}
+
+#[test]
+fn a_tokens_dir_beside_the_store_is_left_alone_and_not_copied() {
+    let root = dir("tokens");
+    let src = map_store(&root, true);
+    let tokens = src.join("tokens");
+    std::fs::create_dir_all(tokens.join("1")).expect("tokens");
+    std::fs::write(tokens.join("revoked.jsonl"), b"{}\n").expect("revoked");
+    let before = names(&src);
+
+    let seg = root.join("seg");
+    migrate::to_segments(&src, &seg).expect("migrate");
+    assert_populated(&seg);
+    assert!(!seg.join("tokens").exists(), "not copied");
+    assert_eq!(names(&src), before, "source untouched");
+    assert_eq!(
+        std::fs::read(tokens.join("revoked.jsonl")).expect("read"),
+        b"{}\n"
+    );
+
+    // Rolling back from a segment store that also holds tokens/ works too.
+    std::fs::create_dir(seg.join("tokens")).expect("tokens");
+    let back = root.join("back");
+    migrate::to_map(&seg, &back).expect("rollback");
+    assert!(!back.join("tokens").exists(), "not copied back");
+}
+
+#[test]
+fn a_tokens_file_or_link_is_still_an_unknown_name() {
+    let root = dir("tokens_other");
+    let src = map_store(&root, false);
+    std::fs::write(src.join("tokens"), b"x").expect("file");
+    assert!(refused(migrate::to_segments(&src, &root.join("a"))).contains("tokens"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tokens_symlink_is_still_an_unknown_name() {
+    let root = dir("tokens_link");
+    let src = map_store(&root, false);
+    std::os::unix::fs::symlink(&root, src.join("tokens")).expect("link");
+    assert!(refused(migrate::to_segments(&src, &root.join("b"))).contains("tokens"));
 }
 
 #[test]

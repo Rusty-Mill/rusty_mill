@@ -1,5 +1,10 @@
-use rusty_mux_core::{BlockId, ClientId, Event};
-use rusty_mux_proto::{Features, Message, Takeover, VERSION, checkpoint::Receiver, decode, encode};
+use crate::modes::{Action, Button, Modes, Mods, mouse_report, paste_bytes};
+use rusty_mux_core::{BlockId, ClientId, Event, Size};
+use rusty_mux_proto::{
+    Features, Message, Takeover, VERSION,
+    checkpoint::{MAX_SCREEN_CELLS, Receiver, validate_size},
+    decode, encode,
+};
 use rusty_term_core::{AnsiParser, Grid};
 use rusty_uuid::Uuid;
 
@@ -50,6 +55,9 @@ pub struct View {
     held_from: u64,
     /// The last `Input` request sent.
     last_input: u64,
+    /// The last `Resize` request sent.
+    resize_req: u64,
+    resize_refusal: Option<String>,
     /// The client to continue, when this view resumes an earlier connection.
     resume: Option<Takeover>,
     /// The secret the last `Welcome` gave, for the next reconnect (D44).
@@ -139,6 +147,10 @@ impl View {
             return Ok(());
         }
         self.typing_refusal = None;
+        // Typing brings the view back to the live screen, as in the GUI.
+        if let Some((grid, _)) = &mut self.screen {
+            grid.reset_view();
+        }
         if self.lease == Lease::Held {
             let req = self.req();
             self.last_input = req;
@@ -158,6 +170,86 @@ impl View {
             return self.send(&Message::AcquireLease { req, block });
         }
         Ok(())
+    }
+
+    /// Paste `text`: typed as written, or wrapped in the paste markers when
+    /// the program turned on bracketed paste (`?2004`). Same lease rules as
+    /// [`input`](Self::input).
+    pub fn paste(&mut self, text: &[u8]) -> Result<(), String> {
+        let bytes = paste_bytes(text, self.modes());
+        self.input(&bytes)
+    }
+
+    /// Report a mouse event at cell (`col`, `row`) to the program, if it asked
+    /// for mouse reports (`?1000`, `?1002`, `?1003`): returns whether bytes
+    /// were typed or queued. Presses, releases and wheel steps ask for the
+    /// lease like any typing; motion alone never does, it is dropped unless
+    /// the lease is held.
+    pub fn mouse(
+        &mut self,
+        action: Action,
+        button: Button,
+        mods: Mods,
+        col: u16,
+        row: u16,
+    ) -> Result<bool, String> {
+        let Some(bytes) = mouse_report(self.modes(), action, button, mods, col, row) else {
+            return Ok(false);
+        };
+        if action == Action::Move && self.lease != Lease::Held {
+            return Ok(false);
+        }
+        self.input(&bytes)?;
+        Ok(true)
+    }
+
+    /// The program's terminal modes; all off before [`ready`](Self::ready).
+    pub fn modes(&self) -> Modes {
+        self.screen
+            .as_ref()
+            .map_or_else(Modes::default, |(g, _)| Modes::of(g))
+    }
+
+    /// Ask the server to make the block `cols` x `rows`. A block has one
+    /// size for every client, and the server lets only the lease holder
+    /// change it, so this sends nothing (and returns `false`) unless this
+    /// connection holds the lease: resizing never asks for it. The screen
+    /// changes when the server's `BlockResized` event arrives.
+    pub fn resize(&mut self, cols: u16, rows: u16) -> Result<bool, String> {
+        let block = self.block.ok_or("resize before start")?;
+        let size = Size::new(cols, rows).map_err(|e| e.to_string())?;
+        if !self.ready() || self.lease != Lease::Held || self.size() == (cols.into(), rows.into()) {
+            return Ok(false);
+        }
+        validate_size(size)?;
+        let req = self.req();
+        self.resize_req = req;
+        self.resize_refusal = None;
+        self.send(&Message::Resize { req, block, size })?;
+        Ok(true)
+    }
+
+    /// Why the server refused the last resize, once: the screen keeps its
+    /// size then.
+    pub fn take_resize_refusal(&mut self) -> Option<String> {
+        self.resize_refusal.take()
+    }
+
+    /// The largest size at most `cols` x `rows` (in that ratio) the server
+    /// accepts: within 4096 per axis, the screen cell limit and the retained
+    /// cell limit that counts a full history. What a window's fit is bounded by.
+    pub fn fit(cols: u16, rows: u16) -> (u16, u16) {
+        let (mut cols, mut rows) = (cols.clamp(1, 4096), rows.clamp(1, 4096));
+        let cells = usize::from(cols) * usize::from(rows);
+        if cells > MAX_SCREEN_CELLS {
+            let k = (MAX_SCREEN_CELLS as f64 / cells as f64).sqrt();
+            cols = ((f64::from(cols) * k) as u16).max(1);
+            rows = ((f64::from(rows) * k) as u16).max(1);
+        }
+        while cols > 1 && Size::new(cols, rows).is_ok_and(|s| validate_size(s).is_err()) {
+            cols -= 1;
+        }
+        (cols, rows)
     }
 
     /// Whether the connection holds the input lease.
@@ -256,6 +348,12 @@ impl View {
                 self.refusal = Some(reason);
                 Ok(())
             }
+            // Before the lease arms: a resize sent under the lease has a request
+            // number inside the range of inputs sent under it.
+            Message::Failed { req, reason, .. } if req == self.resize_req => {
+                self.resize_refusal = Some(reason);
+                Ok(())
+            }
             Message::Done { req, .. } if self.lease == Lease::Asking(req) => self.leased(req),
             // The lease ask, or typing under the held lease, was refused: the
             // next typing asks again. Late answers to older requests are
@@ -275,6 +373,15 @@ impl View {
                 let mine = holder.map(|h| *h.uuid().as_bytes()) == self.client;
                 if !mine && self.lease == Lease::Held {
                     self.lease = Lease::None;
+                }
+                Ok(())
+            }
+            Message::Event {
+                event: Event::BlockResized { block, size },
+                ..
+            } if Some(block) == self.block => {
+                if let Some((grid, _)) = &mut self.screen {
+                    grid.resize(size.cols().into(), size.rows().into());
                 }
                 Ok(())
             }
@@ -319,17 +426,43 @@ impl View {
             .map_or((0, 0), |(g, _)| (g.cols, g.rows))
     }
 
-    /// The cursor, if there is a screen.
+    /// The cursor, if there is a screen. Hidden while the view is scrolled
+    /// into history.
     pub fn cursor(&self) -> Option<Cursor> {
         let (g, _) = self.screen.as_ref()?;
         Some(Cursor {
             col: g.cursor.0,
             row: g.cursor.1,
-            visible: g.cursor_visible,
+            visible: g.cursor_visible && g.view_offset == 0,
         })
     }
 
-    /// The screen as `cols * rows * CELL_WORDS` words, row by row. Empty
+    /// Scroll the view `lines` into history (negative: back toward the live
+    /// screen). Local to this client: the server and other clients do not
+    /// see it. Returns whether the view moved. The alternate screen has no
+    /// history, so it never moves there.
+    pub fn scroll(&mut self, lines: i32) -> bool {
+        let Some((grid, _)) = &mut self.screen else {
+            return false;
+        };
+        let n = lines.unsigned_abs() as usize;
+        if lines >= 0 {
+            grid.scroll_view_up(n)
+        } else {
+            grid.scroll_view_down(n)
+        }
+    }
+
+    /// How many lines the view is scrolled up and how many lines of history
+    /// there are, `(0, 0)` before [`ready`](Self::ready).
+    pub fn scrolled(&self) -> (usize, usize) {
+        self.screen
+            .as_ref()
+            .map_or((0, 0), |(g, _)| (g.view_offset, g.scrollback_len()))
+    }
+
+    /// The screen as `cols * rows * CELL_WORDS` words, row by row, as the
+    /// view shows it (scrolled into history, see [`scroll`](Self::scroll)). Empty
     /// before [`ready`](Self::ready). The slice is valid until the next call.
     pub fn cells(&mut self) -> &[u32] {
         self.cells.clear();
@@ -337,8 +470,15 @@ impl View {
             return &self.cells;
         };
         for y in 0..grid.rows {
-            for c in grid.row_cells(y) {
-                self.cells.extend([u32::from(c.ch), c.fg, c.bg, c.flags]);
+            if grid.view_offset == 0 {
+                for c in grid.row_cells(y) {
+                    self.cells.extend([u32::from(c.ch), c.fg, c.bg, c.flags]);
+                }
+            } else {
+                for x in 0..grid.cols {
+                    let c = grid.viewport_cell(x, y);
+                    self.cells.extend([u32::from(c.ch), c.fg, c.bg, c.flags]);
+                }
             }
         }
         &self.cells

@@ -16,7 +16,6 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub struct AnthropicBackend {
-    client: reqwest::Client,
     api_key: String,
     base_url: String,
     model: String,
@@ -34,7 +33,6 @@ impl AnthropicBackend {
         max_tokens: u32,
     ) -> Self {
         Self {
-            client: reqwest::Client::new(),
             api_key,
             base_url: base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string()),
             model,
@@ -115,17 +113,12 @@ impl ChatBackend for AnthropicBackend {
             temperature: self.temperature,
         };
 
-        let resp = self
-            .client
-            .post(format!("{}/v1/messages", self.base_url))
-            .header("x-api-key", &self.api_key)
-            .header("anthropic-version", ANTHROPIC_VERSION)
-            .json(&req)
-            .timeout(self.timeout)
-            .send()
-            .await?;
-
-        let (status, body) = crate::http::read_capped_body(resp).await?;
+        let builder = crate::http::client()?
+            .post(&format!("{}/v1/messages", self.base_url))?
+            .header("x-api-key", &self.api_key)?
+            .header("anthropic-version", ANTHROPIC_VERSION)?
+            .timeout(self.timeout);
+        let (status, body) = crate::http::send_json(builder, &req).await?;
         anyhow::ensure!(
             status.is_success(),
             "anthropic API error ({status}): {body}"
@@ -187,7 +180,7 @@ mod tests {
         )
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn chat_times_out_on_stalled_server_instead_of_hanging() {
         let (addr_rx, _server) = stall_after_request();
         let addr = addr_rx.recv().unwrap();
@@ -202,13 +195,13 @@ mod tests {
         );
         assert!(
             err.chain()
-                .filter_map(|e| e.downcast_ref::<reqwest::Error>())
-                .any(reqwest::Error::is_timeout),
+                .filter_map(|e| e.downcast_ref::<rusty_request::Error>())
+                .any(|e| matches!(e, rusty_request::Error::Timeout)),
             "expected a timeout error, got: {err:?}"
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn chat_rejects_oversized_response_instead_of_buffering_it() {
         let (addr_tx, addr_rx) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
@@ -230,7 +223,7 @@ mod tests {
         let backend = backend(format!("http://{addr}")).with_timeout(Duration::from_secs(5));
         let err = backend.chat(&[Message::user("hi")]).await.unwrap_err();
         assert!(
-            err.to_string().contains("cap"),
+            err.to_string().contains("maximum allowed size"),
             "expected an over-cap rejection, got: {err}"
         );
 

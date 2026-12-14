@@ -1502,10 +1502,11 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npx playwright install --with-deps chromium
-      - name: Browser checks (keyboard focus, reconnect)
+      - name: Browser checks (keyboard focus, reconnect, input)
         run: |
           node crates/apps/rusty_mux/crates/web/tests/keys_focus.mjs
           node crates/apps/rusty_mux/crates/web/tests/reconnect.mjs
+          node crates/apps/rusty_mux/crates/web/tests/input.mjs
       # C15 W5: the page in Chromium against a real `--wss` server beside a native client.
       - name: Browser against a real server (convergence)
         run: cargo test -p rusty_mux_server --test web_browser --locked -- --ignored
