@@ -38,6 +38,17 @@ pub fn record(
             .save_builder_keyed(board, &keyed)
             .map_err(|e| e.to_string())?;
     }
+    // The launcher is this process: recorded so the reconciler can stop it if
+    // it hangs past an abort. No readable start time, no record: it is never
+    // signalled by a bare pid.
+    if let Some(me) = super::launcher::this(admitted.claim, admitted.n) {
+        let mut pids = store.load_builder_pids(board).map_err(|e| e.to_string())?;
+        pids.retain(|l| !(l.claim == me.claim && l.n == me.n));
+        pids.push(me);
+        store
+            .save_builder_pids(board, &pids)
+            .map_err(|e| e.to_string())?;
+    }
     store
         .save_builder_launches(board, &launches)
         .map_err(|e| e.to_string())

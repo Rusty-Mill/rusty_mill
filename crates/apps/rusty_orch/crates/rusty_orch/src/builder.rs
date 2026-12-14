@@ -27,6 +27,8 @@ use crate::args::ArgsError;
 #[cfg(target_os = "linux")]
 pub mod fence;
 #[cfg(target_os = "linux")]
+pub mod launcher;
+#[cfg(target_os = "linux")]
 pub mod live;
 #[cfg(target_os = "linux")]
 pub mod reconcile;
