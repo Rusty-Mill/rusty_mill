@@ -691,6 +691,9 @@ struct MoveArgs {
     to: Column,
     /// Where the work stands now, one line, at most 200 bytes; kept as is when left out.
     state: Option<String>,
+    /// The card `rev` you saw. If the card has changed since, the move is refused and
+    /// nothing is written; leave it out for no check.
+    if_rev: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1528,7 +1531,7 @@ pub fn ops() -> Vec<Op> {
         ),
         op(
             "card_move",
-            "Move a card to a column (an id from `board_columns`); an optional `state` line (at most 200 bytes) updates where the work stands. Needs the capability of that transition (`board_columns` lists them; a gate also needs admin); leaving a work column needs your claim. Any open card may be moved to blocked. While an admin has turned movement rules off, the transition list is not enforced; role, project scope, claims, gates and card state still apply, and Done stays final.",
+            "Move a card to a column (an id from `board_columns`); an optional `state` line (at most 200 bytes) updates where the work stands; an optional `if_rev` (the card `rev` you saw) refuses the move, with nothing written, if the card has changed since. Needs the capability of that transition (`board_columns` lists them; a gate also needs admin); leaving a work column needs your claim. Any open card may be moved to blocked. While an admin has turned movement rules off, the transition list is not enforced; role, project scope, claims, gates and card state still apply, and Done stays final.",
             |b, i, a: MoveArgs| {
                 let who = acting(b, i, &a.who)?;
                 let id = card_ref(b, &a.id)?;
@@ -1536,7 +1539,7 @@ pub fn ops() -> Vec<Op> {
                 a.state.as_deref().map(check_state).transpose()?;
                 card(
                     b,
-                    &b.move_card_with_state(id, &a.to, &who, a.state.as_deref())?,
+                    &b.move_card_fenced(id, &a.to, &who, a.state.as_deref(), a.if_rev)?,
                 )
             },
         ),
