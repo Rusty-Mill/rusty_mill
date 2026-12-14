@@ -7,9 +7,9 @@
 //! cargo run --example send_message --features client -- "hello there"
 //! ```
 
-use futures_util::StreamExt;
 use rusty_a2a::client::A2aClient;
 use rusty_a2a::types::Message;
+use rusty_stream::StreamExt;
 
 #[tokio::main]
 async fn main() {

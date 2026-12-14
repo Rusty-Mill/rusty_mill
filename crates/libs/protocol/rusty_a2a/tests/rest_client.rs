@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures_util::StreamExt;
 use rusty_a2a::client::{ClientError, RestClient};
 use rusty_a2a::error::{A2aError, Result};
 use rusty_a2a::server::{
@@ -18,6 +17,7 @@ use rusty_a2a::types::{
     SecurityScheme, SendMessageConfiguration, SendMessageResult, StreamResponse, TaskPushNotificationConfig,
     TaskState,
 };
+use rusty_stream::StreamExt;
 
 #[path = "support/stub_http.rs"]
 mod stub_http;

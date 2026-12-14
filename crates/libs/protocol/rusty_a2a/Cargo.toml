@@ -25,10 +25,11 @@ rusty_base64 = { workspace = true }
 thiserror = { workspace = true }
 
 # client feature
-reqwest = { workspace = true, optional = true }
+rusty_request = { workspace = true, optional = true }
+rusty_stream = { workspace = true, optional = true }
 futures-core = { workspace = true, optional = true }
 futures-util = { version = "0.3", optional = true }
-eventsource-stream = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
 
 # server feature
 # The HTTP transport runs on `rusty_tokio`; `rusty_axum_tokio` enters the application's `tokio`
@@ -58,14 +59,7 @@ rusty_tokio = { workspace = true, optional = true }
 
 [features]
 default = []
-client = [
-  "dep:reqwest",
-  "dep:futures-core",
-  "dep:futures-util",
-  "dep:eventsource-stream",
-  "dep:tokio",
-  "tokio/rt",
-]
+client = ["dep:rusty_request", "dep:rusty_stream", "dep:rusty_tokio"]
 server = [
   "dep:rusty_ip",
   "dep:rusty_axum",
@@ -90,11 +84,14 @@ grpc = [
   "dep:tokio",
   "dep:futures-core",
   "dep:futures-util",
+  "rusty_stream?/futures-core",
   "tokio/rt-multi-thread",
 ]
 full = ["client", "server", "signing", "grpc"]
 
 [dev-dependencies]
+# `tests/subscribe_replay.rs` decodes SSE from a `reqwest` body.
+rusty_stream = { workspace = true, features = ["futures-core"] }
 tokio = { version = "1", features = ["full"] }
 # `tonic` is the independent oracle for the first-party gRPC stack, in tests only: a `tonic`-shaped
 # client and server in `tests/common/tonic_oracle.rs`, on the shared codec.

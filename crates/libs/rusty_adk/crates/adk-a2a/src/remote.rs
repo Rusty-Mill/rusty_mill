@@ -8,7 +8,7 @@ use rusty_a2a::client::A2aClient;
 use rusty_a2a::types::{
     AgentCard, Message as A2aMessage, StreamResponse, Task, TaskState, TaskStatus,
 };
-use rusty_stream::{BoxStream, Compat, StreamExt};
+use rusty_stream::{BoxStream, StreamExt};
 
 use crate::convert::{content_to_message, message_to_content, part_to_adk};
 
@@ -259,13 +259,11 @@ impl Agent for RemoteA2aAgent {
             }
 
             if self.streaming {
-                // `rusty_a2a`'s client speaks `futures` (tier C, reqwest).
-                let mut stream = Compat::new(
-                    self.client
-                        .send_streaming_message(message, None)
-                        .await
-                        .map_err(remote_error)?,
-                );
+                let mut stream = self
+                    .client
+                    .send_streaming_message(message, None)
+                    .await
+                    .map_err(remote_error)?;
 
                 while let Some(item) = stream.next().await {
                     let response = item.map_err(remote_error)?;

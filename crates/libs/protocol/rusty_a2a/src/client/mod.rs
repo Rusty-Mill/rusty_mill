@@ -18,13 +18,9 @@
 //! # Ok(())
 //! # }
 //! ```
-use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use eventsource_stream::Eventsource;
-use futures_core::Stream;
-use futures_util::StreamExt;
-use reqwest::RequestBuilder;
+use rusty_request::RequestBuilder;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -35,11 +31,15 @@ use crate::types::{
     GetExtendedAgentCardRequest, GetTaskPushNotificationConfigRequest, GetTaskRequest,
     ListTaskPushNotificationConfigsRequest, ListTaskPushNotificationConfigsResponse, ListTasksRequest,
     ListTasksResponse, Message, SendMessageConfiguration, SendMessageRequest, SendMessageResult,
-    StreamResponse, SubscribeToTaskRequest, Task, TaskPushNotificationConfig,
+    SubscribeToTaskRequest, Task, TaskPushNotificationConfig,
 };
 
 pub mod rest;
 pub use rest::RestClient;
+
+mod transport;
+pub use transport::EventStream;
+use transport::{decode, default_client, ensure_runtime, is_event_stream, json_post, read_all};
 
 #[cfg(feature = "grpc")]
 pub mod grpc;
@@ -52,7 +52,7 @@ pub use grpc::GrpcClient;
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     #[error("HTTP transport error: {0}")]
-    Transport(#[from] reqwest::Error),
+    Transport(#[from] rusty_request::Error),
     #[error("A2A protocol error: {0}")]
     Protocol(#[from] A2aError),
     #[error("failed to (de)serialize JSON: {0}")]
@@ -122,7 +122,7 @@ fn verify_any_signature<'a>(
 /// A client for one A2A agent interface, speaking the JSON-RPC 2.0
 /// protocol binding.
 pub struct A2aClient {
-    http: reqwest::Client,
+    http: rusty_request::Client,
     endpoint: String,
     tenant: Option<String>,
     bearer_token: Option<String>,
@@ -137,7 +137,7 @@ impl A2aClient {
     /// when you have (or can fetch) the agent's `AgentCard`.
     pub fn new(endpoint: impl Into<String>) -> Self {
         A2aClient {
-            http: reqwest::Client::new(),
+            http: default_client(),
             endpoint: endpoint.into(),
             tenant: None,
             bearer_token: None,
@@ -147,9 +147,9 @@ impl A2aClient {
         }
     }
 
-    /// Like [`A2aClient::new`], using a caller-provided [`reqwest::Client`]
+    /// Like [`A2aClient::new`], using a caller-provided [`rusty_request::Client`]
     /// (e.g. to share connection pools, or configure timeouts/proxies).
-    pub fn with_http_client(endpoint: impl Into<String>, http: reqwest::Client) -> Self {
+    pub fn with_http_client(endpoint: impl Into<String>, http: rusty_request::Client) -> Self {
         A2aClient {
             http,
             ..A2aClient::new(endpoint)
@@ -201,21 +201,22 @@ impl A2aClient {
             base_url.trim_end_matches('/'),
             crate::AGENT_CARD_WELL_KNOWN_PATH
         );
-        let resp = reqwest::Client::new().get(url).send().await?;
-        Self::parse_json_response(resp).await
+        ensure_runtime()?;
+        let resp = default_client().get(&url)?.send().await?;
+        Self::parse_json_response(resp.status(), resp.bytes())
     }
 
-    async fn parse_json_response<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T> {
-        let status = resp.status();
+    fn parse_json_response<T: DeserializeOwned>(
+        status: rusty_request::StatusCode,
+        bytes: &[u8],
+    ) -> Result<T> {
         if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
             return Err(ClientError::UnexpectedResponse {
                 status: status.as_u16(),
-                body,
+                body: String::from_utf8_lossy(bytes).into_owned(),
             });
         }
-        let bytes = resp.bytes().await?;
-        Ok(serde_json::from_slice(&bytes)?)
+        Ok(serde_json::from_slice(bytes)?)
     }
 
     pub fn with_bearer_token(mut self, token: impl Into<String>) -> Self {
@@ -242,54 +243,40 @@ impl A2aClient {
         self
     }
 
-    fn apply_headers(&self, mut builder: RequestBuilder) -> RequestBuilder {
-        builder = builder.header("A2A-Version", &self.protocol_version);
+    fn apply_headers(&self, mut builder: RequestBuilder) -> Result<RequestBuilder> {
+        ensure_runtime()?;
+        builder = builder.header("A2A-Version", &self.protocol_version)?;
         if !self.extensions.is_empty() {
-            builder = builder.header("A2A-Extensions", self.extensions.join(","));
+            builder = builder.header("A2A-Extensions", &self.extensions.join(","))?;
         }
         if let Some(token) = &self.bearer_token {
-            builder = builder.bearer_auth(token);
+            builder = builder.bearer_auth(token)?;
         }
-        builder
+        Ok(builder)
     }
 
     fn next_request_id(&self) -> RequestId {
         RequestId::Number(self.next_id.fetch_add(1, Ordering::Relaxed))
     }
 
-    async fn call<P: Serialize, R: DeserializeOwned>(&self, method: &str, params: P) -> Result<R> {
-        let id = self.next_request_id();
-        let request = JsonRpcRequest::new(id, method, serde_json::to_value(params)?);
-        let builder = self.apply_headers(self.http.post(&self.endpoint).json(&request));
-        let resp = builder.send().await?;
-        let status = resp.status();
-        if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(ClientError::UnexpectedResponse {
-                status: status.as_u16(),
-                body,
-            });
-        }
-        let body: JsonRpcResponse = resp.json().await?;
-        let value = body.into_result()?;
-        Ok(serde_json::from_value(value)?)
+    fn jsonrpc_request(&self, method: &str, params: impl Serialize) -> Result<RequestBuilder> {
+        let request = JsonRpcRequest::new(self.next_request_id(), method, serde_json::to_value(params)?);
+        self.apply_headers(json_post(&self.http, &self.endpoint, &request)?)
     }
 
-    async fn call_streaming(
-        &self,
-        method: &str,
-        params: impl Serialize,
-    ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamResponse>> + Send>>> {
-        let id = self.next_request_id();
-        let request = JsonRpcRequest::new(id, method, serde_json::to_value(params)?);
-        let builder = self.apply_headers(self.http.post(&self.endpoint).json(&request));
-        let resp = builder.send().await?;
+    async fn call<P: Serialize, R: DeserializeOwned>(&self, method: &str, params: P) -> Result<R> {
+        let resp = self.jsonrpc_request(method, params)?.send().await?;
+        let body: JsonRpcResponse = Self::parse_json_response(resp.status(), resp.bytes())?;
+        Ok(serde_json::from_value(body.into_result()?)?)
+    }
+
+    async fn call_streaming(&self, method: &str, params: impl Serialize) -> Result<EventStream> {
+        let resp = self.jsonrpc_request(method, params)?.send_streaming().await?;
         let status = resp.status();
         if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
             return Err(ClientError::UnexpectedResponse {
                 status: status.as_u16(),
-                body,
+                body: String::from_utf8_lossy(&read_all(resp).await?).into_owned(),
             });
         }
 
@@ -301,13 +288,8 @@ impl A2aClient {
         // Surface that as an immediate error rather than silently handing
         // an SSE parser a non-SSE body, which would just look like an
         // empty stream.
-        let is_event_stream = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|ct| ct.starts_with("text/event-stream"));
-        if !is_event_stream {
-            let body: JsonRpcResponse = Self::parse_json_response(resp).await?;
+        if !is_event_stream(&resp) {
+            let body: JsonRpcResponse = Self::parse_json_response(status, &read_all(resp).await?)?;
             return match body.into_result() {
                 Ok(_) => Err(ClientError::UnexpectedResponse {
                     status: status.as_u16(),
@@ -317,27 +299,10 @@ impl A2aClient {
             };
         }
 
-        let events = resp.bytes_stream().eventsource();
-        Ok(Box::pin(events.filter_map(|event| async move {
-            let event = match event {
-                Ok(e) => e,
-                Err(e) => return Some(Err(ClientError::Stream(e.to_string()))),
-            };
-            if event.data.is_empty() {
-                return None;
-            }
-            let parsed: JsonRpcResponse = match serde_json::from_str(&event.data) {
-                Ok(v) => v,
-                Err(e) => return Some(Err(ClientError::Json(e))),
-            };
-            match parsed.into_result() {
-                Ok(value) => match serde_json::from_value::<StreamResponse>(value) {
-                    Ok(sr) => Some(Ok(sr)),
-                    Err(e) => Some(Err(ClientError::Json(e))),
-                },
-                Err(e) => Some(Err(ClientError::Protocol(e))),
-            }
-        })))
+        Ok(decode(resp, |data| {
+            let parsed: JsonRpcResponse = serde_json::from_str(data)?;
+            Ok(serde_json::from_value(parsed.into_result()?)?)
+        }))
     }
 
     /// `SendMessage` (spec Section 3.1.1). Blocks until the task reaches a
@@ -364,7 +329,7 @@ impl A2aClient {
         &self,
         message: Message,
         configuration: Option<SendMessageConfiguration>,
-    ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamResponse>> + Send>>> {
+    ) -> Result<EventStream> {
         let req = SendMessageRequest {
             tenant: self.tenant.clone(),
             message,
@@ -402,10 +367,7 @@ impl A2aClient {
 
     /// `SubscribeToTask` (spec Section 3.1.6): streams updates for a task
     /// that is not (yet) in a terminal state.
-    pub async fn subscribe_to_task(
-        &self,
-        id: impl Into<String>,
-    ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamResponse>> + Send>>> {
+    pub async fn subscribe_to_task(&self, id: impl Into<String>) -> Result<EventStream> {
         let req = SubscribeToTaskRequest {
             tenant: self.tenant.clone(),
             id: id.into(),

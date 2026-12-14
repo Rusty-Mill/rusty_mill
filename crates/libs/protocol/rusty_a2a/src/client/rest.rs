@@ -17,28 +17,26 @@
 //! # Ok(())
 //! # }
 //! ```
-use std::pin::Pin;
-
-use eventsource_stream::Eventsource;
-use futures_core::Stream;
-use futures_util::StreamExt;
-use reqwest::{RequestBuilder, StatusCode};
+use rusty_request::{Client, RequestBuilder, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::error::A2aError;
 use crate::types::{
     AgentCard, AgentInterface, ListTaskPushNotificationConfigsResponse, ListTasksRequest, ListTasksResponse,
-    Message, SendMessageConfiguration, SendMessageRequest, SendMessageResult, StreamResponse, Task,
+    Message, SendMessageConfiguration, SendMessageRequest, SendMessageResult, Task,
     TaskPushNotificationConfig,
 };
 
+use super::transport::{
+    decode, default_client, ensure_runtime, is_event_stream, json_post, read_all, EventStream,
+};
 use super::{A2aClient, ClientError, Result};
 
 /// A client for one A2A agent interface, speaking the HTTP+JSON/REST
 /// protocol binding.
 pub struct RestClient {
-    http: reqwest::Client,
+    http: rusty_request::Client,
     /// The interface's base URL (its origin), with no trailing slash -
     /// every route in spec Section 11.3 is resolved relative to it.
     base_url: String,
@@ -104,7 +102,7 @@ impl RestClient {
     /// agent's `AgentCard`.
     pub fn new(base_url: impl Into<String>) -> Self {
         RestClient {
-            http: reqwest::Client::new(),
+            http: default_client(),
             base_url: base_url.into(),
             tenant: None,
             bearer_token: None,
@@ -113,9 +111,9 @@ impl RestClient {
         }
     }
 
-    /// Like [`RestClient::new`], using a caller-provided [`reqwest::Client`]
+    /// Like [`RestClient::new`], using a caller-provided [`rusty_request::Client`]
     /// (e.g. to share connection pools, or configure timeouts/proxies).
-    pub fn with_http_client(base_url: impl Into<String>, http: reqwest::Client) -> Self {
+    pub fn with_http_client(base_url: impl Into<String>, http: rusty_request::Client) -> Self {
         RestClient {
             http,
             ..RestClient::new(base_url)
@@ -187,84 +185,99 @@ impl RestClient {
         format!("{}{path}", self.base_url.trim_end_matches('/'))
     }
 
-    fn apply_headers(&self, mut builder: RequestBuilder) -> RequestBuilder {
-        builder = builder.header("A2A-Version", &self.protocol_version);
+    fn apply_headers(&self, mut builder: RequestBuilder) -> Result<RequestBuilder> {
+        ensure_runtime()?;
+        builder = builder.header("A2A-Version", &self.protocol_version)?;
         if !self.extensions.is_empty() {
-            builder = builder.header("A2A-Extensions", self.extensions.join(","));
+            builder = builder.header("A2A-Extensions", &self.extensions.join(","))?;
         }
         if let Some(token) = &self.bearer_token {
-            builder = builder.bearer_auth(token);
+            builder = builder.bearer_auth(token)?;
         }
-        builder
+        Ok(builder)
+    }
+
+    /// A request to `path` with the service parameters and `query` applied.
+    fn request<K: AsRef<str>, V: AsRef<str>>(
+        &self,
+        builder: impl FnOnce(&rusty_request::Client, &str) -> rusty_request::Result<RequestBuilder>,
+        path: &str,
+        query: impl IntoIterator<Item = (K, V)>,
+    ) -> Result<RequestBuilder> {
+        Ok(self
+            .apply_headers(builder(&self.http, &self.url(path))?)?
+            .query(query))
     }
 
     /// Parses a non-streaming REST response: `T` on any 2xx status, or the
     /// `google.rpc.Status` error shape mapped to a [`ClientError::Protocol`]
     /// otherwise.
-    async fn parse_response<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T> {
-        let status = resp.status();
-        let bytes = resp.bytes().await?;
+    fn parse_response<T: DeserializeOwned>(status: StatusCode, bytes: &[u8]) -> Result<T> {
         if !status.is_success() {
-            return Err(match serde_json::from_slice::<RestErrorBody>(&bytes) {
-                Ok(body) => ClientError::Protocol(rest_error_to_a2a(status, body)),
-                Err(_) => ClientError::UnexpectedResponse {
-                    status: status.as_u16(),
-                    body: String::from_utf8_lossy(&bytes).into_owned(),
-                },
-            });
+            return Err(Self::error_from(status, bytes));
         }
-        Ok(serde_json::from_slice(&bytes)?)
+        Ok(serde_json::from_slice(bytes)?)
+    }
+
+    /// The error a non-2xx response stands for.
+    fn error_from(status: StatusCode, bytes: &[u8]) -> ClientError {
+        match serde_json::from_slice::<RestErrorBody>(bytes) {
+            Ok(body) => ClientError::Protocol(rest_error_to_a2a(status, body)),
+            Err(_) => ClientError::UnexpectedResponse {
+                status: status.as_u16(),
+                body: String::from_utf8_lossy(bytes).into_owned(),
+            },
+        }
     }
 
     /// Like [`RestClient::parse_response`], but for endpoints with no
     /// response body on success (`DELETE .../pushNotificationConfigs/{id}`,
     /// which returns `204 No Content`).
-    async fn parse_empty_response(resp: reqwest::Response) -> Result<()> {
-        let status = resp.status();
+    fn parse_empty_response(status: StatusCode, bytes: &[u8]) -> Result<()> {
         if status.is_success() {
             return Ok(());
         }
-        let bytes = resp.bytes().await?;
-        Err(match serde_json::from_slice::<RestErrorBody>(&bytes) {
-            Ok(body) => ClientError::Protocol(rest_error_to_a2a(status, body)),
-            Err(_) => ClientError::UnexpectedResponse {
-                status: status.as_u16(),
-                body: String::from_utf8_lossy(&bytes).into_owned(),
-            },
-        })
+        Err(Self::error_from(status, bytes))
+    }
+
+    /// Sends `builder` and parses the response as `R`.
+    async fn send<R: DeserializeOwned>(builder: RequestBuilder) -> Result<R> {
+        let resp = builder.send().await?;
+        Self::parse_response(resp.status(), resp.bytes())
+    }
+
+    /// Sends `builder`, expecting no body on success.
+    async fn send_empty(builder: RequestBuilder) -> Result<()> {
+        let resp = builder.send().await?;
+        Self::parse_empty_response(resp.status(), resp.bytes())
     }
 
     /// Issues a request with a JSON body and no query parameters, parsing
     /// the response as `R`.
     async fn post<P: Serialize, R: DeserializeOwned>(&self, path: &str, body: &P) -> Result<R> {
-        let builder = self.apply_headers(self.http.post(self.url(path)).json(body));
-        let resp = builder.send().await?;
-        Self::parse_response(resp).await
+        Self::send(self.apply_headers(json_post(&self.http, &self.url(path), body)?)?).await
     }
 
-    /// Like [`RestClient::post`], but the request begins an SSE stream of
-    /// raw (non-enveloped) `StreamResponse` events (spec Section 11.7) on
-    /// success instead of returning a single JSON body.
-    async fn post_streaming<P: Serialize>(
-        &self,
-        path: &str,
-        body: &P,
-    ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamResponse>> + Send>>> {
-        let builder = self.apply_headers(self.http.post(self.url(path)).json(body));
-        let resp = builder.send().await?;
-        let is_event_stream = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|ct| ct.starts_with("text/event-stream"));
-        if !is_event_stream {
-            Self::parse_response::<serde_json::Value>(resp).await?;
+    /// Sends `builder`, whose response should begin an SSE stream of raw
+    /// (non-enveloped) `StreamResponse` events (spec Section 11.7); on
+    /// anything else, the error it is.
+    async fn open_stream(builder: RequestBuilder) -> Result<EventStream> {
+        let resp = builder.send_streaming().await?;
+        let status = resp.status();
+        if !is_event_stream(&resp) {
+            let bytes = read_all(resp).await?;
+            Self::parse_response::<serde_json::Value>(status, &bytes)?;
             return Err(ClientError::UnexpectedResponse {
                 status: 200,
                 body: "expected an SSE stream but got a non-streaming success response".to_string(),
             });
         }
-        Ok(sse_stream(resp))
+        Ok(decode(resp, |data| Ok(serde_json::from_str(data)?)))
+    }
+
+    /// Like [`RestClient::post`], but the request begins an SSE stream.
+    async fn post_streaming<P: Serialize>(&self, path: &str, body: &P) -> Result<EventStream> {
+        Self::open_stream(self.apply_headers(json_post(&self.http, &self.url(path), body)?)?).await
     }
 
     fn tenant_query(&self) -> Vec<(&'static str, &str)> {
@@ -298,7 +311,7 @@ impl RestClient {
         &self,
         message: Message,
         configuration: Option<SendMessageConfiguration>,
-    ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamResponse>> + Send>>> {
+    ) -> Result<EventStream> {
         let req = SendMessageRequest {
             tenant: self.tenant.clone(),
             message,
@@ -316,24 +329,19 @@ impl RestClient {
         if let Some(v) = &history_length_str {
             query.push(("historyLength", v));
         }
-        let builder = self.apply_headers(self.http.get(self.url(&format!("/tasks/{id}"))).query(&query));
-        Self::parse_response(builder.send().await?).await
+        Self::send(self.request(Client::get, &format!("/tasks/{id}"), query)?).await
     }
 
     /// `ListTasks` (spec Section 3.1.4 / `GET /tasks`).
     pub async fn list_tasks(&self, mut req: ListTasksRequest) -> Result<ListTasksResponse> {
         req.tenant = self.tenant.clone();
-        let builder = self.apply_headers(self.http.get(self.url("/tasks")).query(&req));
-        Self::parse_response(builder.send().await?).await
+        Self::send(self.request(Client::get, "/tasks", query_pairs(&req)?)?).await
     }
 
     /// `CancelTask` (spec Section 3.1.5 / `POST /tasks/{id}:cancel`).
     pub async fn cancel_task(&self, id: impl Into<String>) -> Result<Task> {
         let id = id.into();
-        let builder = self
-            .apply_headers(self.http.post(self.url(&format!("/tasks/{id}:cancel"))))
-            .query(&self.tenant_query());
-        Self::parse_response(builder.send().await?).await
+        Self::send(self.request(Client::post, &format!("/tasks/{id}:cancel"), self.tenant_query())?).await
     }
 
     /// `SubscribeToTask` (spec Section 3.1.6 / `GET /tasks/{id}:subscribe`):
@@ -343,28 +351,14 @@ impl RestClient {
     /// accepts `POST` on the same path, which is what this client used to
     /// send — but another SDK's server has no reason to, so `GET` is the only
     /// method that can be relied on across implementations.
-    pub async fn subscribe_to_task(
-        &self,
-        id: impl Into<String>,
-    ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamResponse>> + Send>>> {
+    pub async fn subscribe_to_task(&self, id: impl Into<String>) -> Result<EventStream> {
         let id = id.into();
-        let builder = self
-            .apply_headers(self.http.get(self.url(&format!("/tasks/{id}:subscribe"))))
-            .query(&self.tenant_query());
-        let resp = builder.send().await?;
-        let is_event_stream = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|ct| ct.starts_with("text/event-stream"));
-        if !is_event_stream {
-            Self::parse_response::<serde_json::Value>(resp).await?;
-            return Err(ClientError::UnexpectedResponse {
-                status: 200,
-                body: "expected an SSE stream but got a non-streaming success response".to_string(),
-            });
-        }
-        Ok(sse_stream(resp))
+        Self::open_stream(self.request(
+            Client::get,
+            &format!("/tasks/{id}:subscribe"),
+            self.tenant_query(),
+        )?)
+        .await
     }
 
     /// `CreateTaskPushNotificationConfig` (spec Section 3.1.7 / `POST
@@ -392,13 +386,12 @@ impl RestClient {
         id: impl Into<String>,
     ) -> Result<TaskPushNotificationConfig> {
         let (task_id, id) = (task_id.into(), id.into());
-        let builder = self
-            .apply_headers(
-                self.http
-                    .get(self.url(&format!("/tasks/{task_id}/pushNotificationConfigs/{id}"))),
-            )
-            .query(&self.tenant_query());
-        Self::parse_response(builder.send().await?).await
+        Self::send(self.request(
+            Client::get,
+            &format!("/tasks/{task_id}/pushNotificationConfigs/{id}"),
+            self.tenant_query(),
+        )?)
+        .await
     }
 
     /// `ListTaskPushNotificationConfigs` (spec Section 3.1.9 / `GET
@@ -408,13 +401,12 @@ impl RestClient {
         task_id: impl Into<String>,
     ) -> Result<ListTaskPushNotificationConfigsResponse> {
         let task_id = task_id.into();
-        let builder = self
-            .apply_headers(
-                self.http
-                    .get(self.url(&format!("/tasks/{task_id}/pushNotificationConfigs"))),
-            )
-            .query(&self.tenant_query());
-        Self::parse_response(builder.send().await?).await
+        Self::send(self.request(
+            Client::get,
+            &format!("/tasks/{task_id}/pushNotificationConfigs"),
+            self.tenant_query(),
+        )?)
+        .await
     }
 
     /// `DeleteTaskPushNotificationConfig` (spec Section 3.1.10 / `DELETE
@@ -425,40 +417,33 @@ impl RestClient {
         id: impl Into<String>,
     ) -> Result<()> {
         let (task_id, id) = (task_id.into(), id.into());
-        let builder = self
-            .apply_headers(
-                self.http
-                    .delete(self.url(&format!("/tasks/{task_id}/pushNotificationConfigs/{id}"))),
-            )
-            .query(&self.tenant_query());
-        Self::parse_empty_response(builder.send().await?).await
+        Self::send_empty(self.request(
+            Client::delete,
+            &format!("/tasks/{task_id}/pushNotificationConfigs/{id}"),
+            self.tenant_query(),
+        )?)
+        .await
     }
 
     /// `GetExtendedAgentCard` (spec Section 3.1.11 / `GET
     /// /extendedAgentCard`).
     pub async fn get_extended_agent_card(&self) -> Result<AgentCard> {
-        let builder = self
-            .apply_headers(self.http.get(self.url("/extendedAgentCard")))
-            .query(&self.tenant_query());
-        Self::parse_response(builder.send().await?).await
+        Self::send(self.request(Client::get, "/extendedAgentCard", self.tenant_query())?).await
     }
 }
 
-/// Parses a REST SSE response body into a stream of raw (non-enveloped)
-/// `StreamResponse` events (spec Section 11.7).
-fn sse_stream(resp: reqwest::Response) -> Pin<Box<dyn Stream<Item = Result<StreamResponse>> + Send>> {
-    let events = resp.bytes_stream().eventsource();
-    Box::pin(events.filter_map(|event| async move {
-        let event = match event {
-            Ok(e) => e,
-            Err(e) => return Some(Err(ClientError::Stream(e.to_string()))),
-        };
-        if event.data.is_empty() {
-            return None;
-        }
-        match serde_json::from_str::<StreamResponse>(&event.data) {
-            Ok(sr) => Some(Ok(sr)),
-            Err(e) => Some(Err(ClientError::Json(e))),
-        }
-    }))
+/// A request's serializable fields as query parameters (scalars only).
+fn query_pairs(req: &impl Serialize) -> Result<Vec<(String, String)>> {
+    let serde_json::Value::Object(fields) = serde_json::to_value(req)? else {
+        return Ok(Vec::new());
+    };
+    Ok(fields
+        .into_iter()
+        .filter_map(|(k, v)| match v {
+            serde_json::Value::String(s) => Some((k, s)),
+            serde_json::Value::Number(n) => Some((k, n.to_string())),
+            serde_json::Value::Bool(b) => Some((k, b.to_string())),
+            _ => None,
+        })
+        .collect())
 }

@@ -21,11 +21,10 @@
 //! # Ok(())
 //! # }
 //! ```
-use std::pin::Pin;
 
-use futures_core::Stream;
 use futures_util::StreamExt;
 use rusty_prost::Message as ProtoMessage;
+use rusty_stream::Compat;
 use rusty_tonic::client::{Channel, ChannelOptions, Request};
 use rusty_tonic::{Code, Status};
 
@@ -47,7 +46,7 @@ use crate::types::{
     GetExtendedAgentCardRequest, GetTaskPushNotificationConfigRequest, GetTaskRequest,
     ListTaskPushNotificationConfigsRequest, ListTaskPushNotificationConfigsResponse, ListTasksRequest,
     ListTasksResponse, Message, SendMessageConfiguration, SendMessageRequest, SendMessageResult,
-    StreamResponse, SubscribeToTaskRequest, Task, TaskPushNotificationConfig,
+    SubscribeToTaskRequest, Task, TaskPushNotificationConfig,
 };
 
 use super::{A2aClient, ClientError, Result};
@@ -97,7 +96,7 @@ fn status_to_client_error(status: Status) -> ClientError {
 }
 
 /// The updates a streaming call yields, in order; dropping it cancels the call.
-pub type EventStream = Pin<Box<dyn Stream<Item = Result<StreamResponse>> + Send>>;
+pub use super::EventStream;
 
 /// A client for one A2A agent interface, speaking the gRPC protocol
 /// binding. Cheap to clone (the underlying [`Channel`] shares its
@@ -266,10 +265,12 @@ impl GrpcClient {
         let replies = grpc_bridge::server_streaming::<Req, pb::StreamResponse>(&self.channel, path, request)
             .await
             .map_err(status_to_client_error)?;
-        Ok(Box::pin(replies.map(|item| match item {
+        // `grpc_bridge` speaks `futures`; `Compat` hands it over as this crate's `Stream`.
+        let events = Box::pin(replies.map(|item| match item {
             Ok(reply) => pb_stream_response_to_ours(reply).map_err(ClientError::from),
             Err(status) => Err(status_to_client_error(status)),
-        })))
+        }));
+        Ok(Box::pin(Compat::new(events)))
     }
 
     /// `SendMessage` (spec Section 3.1.1). Blocks until the task reaches a
