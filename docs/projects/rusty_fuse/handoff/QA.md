@@ -34,6 +34,6 @@ Pre-answered from the design chat and `../design.md`. Each cites its source. The
 - **Q:** What does passthrough build on? **A:** `std::fs`, lstat-style metadata, symlinks as `Symlink` nodes and never followed during `lookup`. [default] D23
 
 ## First backend (added 2026-12-13)
-- **Q:** What is the first real backend? **A:** The virtualized markdown document store. This replaces "Not decided" under § Scope and "Q1 stays open" under § Pre-Q1 slice. [stated] D1096
+- **Q:** What is the first real backend? **A:** See D1096 (`mem_29eb7563d0c3470eb23d7aede16f65e3`). It replaces "Not decided" under § Scope and "Q1 stays open" under § Pre-Q1 slice. [stated] D1096
 - **Q:** Does the read-only WinFsp mount over `memfs` (card #1590, PR 2349) still wait on Q1? **A:** No. Review and merge rules still apply. D1096
 - **Q:** May I build a writable Windows mount? **A:** No. It is card #1795 and is not approved. The write path is designed in `../mount-port.md` § Decisions 5, which is not approval to build it.
