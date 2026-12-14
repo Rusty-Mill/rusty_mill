@@ -29,7 +29,7 @@ use crate::types::{
 };
 
 use super::transport::{
-    decode, default_client, ensure_runtime, is_event_stream, json_post, read_all, EventStream,
+    decode, default_client, ensure_runtime, is_event_stream, json_post, read_all, Deadline, EventStream,
 };
 use super::{A2aClient, ClientError, Result};
 
@@ -44,6 +44,7 @@ pub struct RestClient {
     bearer_token: Option<String>,
     protocol_version: String,
     extensions: Vec<String>,
+    timeout: Option<std::time::Duration>,
 }
 
 /// The `google.rpc.Status` JSON error shape a REST agent responds with
@@ -108,6 +109,7 @@ impl RestClient {
             bearer_token: None,
             protocol_version: crate::PROTOCOL_VERSION.to_string(),
             extensions: Vec::new(),
+            timeout: None,
         }
     }
 
@@ -167,6 +169,14 @@ impl RestClient {
         self
     }
 
+    /// Bounds every call, including the whole of a stream, to `timeout` from its start. Without
+    /// it nothing does: a stream stays open as long as the agent keeps it so. A timeout on a
+    /// client given to `with_http_client` stops applying once a streaming reply's headers are in.
+    pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
     /// Sets the `A2A-Extensions` service parameter sent with every
     /// request (spec Section 3.2.6).
     pub fn with_extensions(mut self, extensions: Vec<String>) -> Self {
@@ -187,6 +197,9 @@ impl RestClient {
 
     fn apply_headers(&self, mut builder: RequestBuilder) -> Result<RequestBuilder> {
         ensure_runtime()?;
+        if let Some(timeout) = self.timeout {
+            builder = builder.timeout(timeout);
+        }
         builder = builder.header("A2A-Version", &self.protocol_version)?;
         if !self.extensions.is_empty() {
             builder = builder.header("A2A-Extensions", &self.extensions.join(","))?;
@@ -261,23 +274,25 @@ impl RestClient {
     /// Sends `builder`, whose response should begin an SSE stream of raw
     /// (non-enveloped) `StreamResponse` events (spec Section 11.7); on
     /// anything else, the error it is.
-    async fn open_stream(builder: RequestBuilder) -> Result<EventStream> {
+    async fn open_stream(&self, builder: RequestBuilder) -> Result<EventStream> {
+        let deadline = Deadline::after(self.timeout);
         let resp = builder.send_streaming().await?;
         let status = resp.status();
         if !is_event_stream(&resp) {
-            let bytes = read_all(resp).await?;
+            let bytes = read_all(resp, deadline).await?;
             Self::parse_response::<serde_json::Value>(status, &bytes)?;
             return Err(ClientError::UnexpectedResponse {
                 status: 200,
                 body: "expected an SSE stream but got a non-streaming success response".to_string(),
             });
         }
-        Ok(decode(resp, |data| Ok(serde_json::from_str(data)?)))
+        Ok(decode(resp, deadline, |data| Ok(serde_json::from_str(data)?)))
     }
 
     /// Like [`RestClient::post`], but the request begins an SSE stream.
     async fn post_streaming<P: Serialize>(&self, path: &str, body: &P) -> Result<EventStream> {
-        Self::open_stream(self.apply_headers(json_post(&self.http, &self.url(path), body)?)?).await
+        self.open_stream(self.apply_headers(json_post(&self.http, &self.url(path), body)?)?)
+            .await
     }
 
     fn tenant_query(&self) -> Vec<(&'static str, &str)> {
@@ -353,7 +368,7 @@ impl RestClient {
     /// method that can be relied on across implementations.
     pub async fn subscribe_to_task(&self, id: impl Into<String>) -> Result<EventStream> {
         let id = id.into();
-        Self::open_stream(self.request(
+        self.open_stream(self.request(
             Client::get,
             &format!("/tasks/{id}:subscribe"),
             self.tenant_query(),

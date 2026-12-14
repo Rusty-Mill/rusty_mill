@@ -121,6 +121,11 @@ path = "examples/send_message.rs"
 required-features = ["client"]
 
 [[test]]
+name = "client_limits"
+path = "tests/client_limits.rs"
+required-features = ["client"]
+
+[[test]]
 name = "wire_format"
 path = "tests/wire_format.rs"
 # Deliberately no `required-features`: the data model is always compiled, and

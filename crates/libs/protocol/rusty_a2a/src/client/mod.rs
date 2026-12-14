@@ -39,7 +39,7 @@ pub use rest::RestClient;
 
 mod transport;
 pub use transport::EventStream;
-use transport::{decode, default_client, ensure_runtime, is_event_stream, json_post, read_all};
+use transport::{decode, default_client, ensure_runtime, is_event_stream, json_post, read_all, Deadline};
 
 #[cfg(feature = "grpc")]
 pub mod grpc;
@@ -128,6 +128,7 @@ pub struct A2aClient {
     bearer_token: Option<String>,
     protocol_version: String,
     extensions: Vec<String>,
+    timeout: Option<std::time::Duration>,
     next_id: AtomicI64,
 }
 
@@ -143,6 +144,7 @@ impl A2aClient {
             bearer_token: None,
             protocol_version: crate::PROTOCOL_VERSION.to_string(),
             extensions: Vec::new(),
+            timeout: None,
             next_id: AtomicI64::new(1),
         }
     }
@@ -229,6 +231,14 @@ impl A2aClient {
         self
     }
 
+    /// Bounds every call, including the whole of a stream, to `timeout` from its start. Without
+    /// it nothing does: a stream stays open as long as the agent keeps it so. A timeout on a
+    /// client given to `with_http_client` stops applying once a streaming reply's headers are in.
+    pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
     /// Sets the `A2A-Extensions` service parameter sent with every
     /// request (spec Section 3.2.6).
     pub fn with_extensions(mut self, extensions: Vec<String>) -> Self {
@@ -245,6 +255,9 @@ impl A2aClient {
 
     fn apply_headers(&self, mut builder: RequestBuilder) -> Result<RequestBuilder> {
         ensure_runtime()?;
+        if let Some(timeout) = self.timeout {
+            builder = builder.timeout(timeout);
+        }
         builder = builder.header("A2A-Version", &self.protocol_version)?;
         if !self.extensions.is_empty() {
             builder = builder.header("A2A-Extensions", &self.extensions.join(","))?;
@@ -271,12 +284,13 @@ impl A2aClient {
     }
 
     async fn call_streaming(&self, method: &str, params: impl Serialize) -> Result<EventStream> {
+        let deadline = Deadline::after(self.timeout);
         let resp = self.jsonrpc_request(method, params)?.send_streaming().await?;
         let status = resp.status();
         if !status.is_success() {
             return Err(ClientError::UnexpectedResponse {
                 status: status.as_u16(),
-                body: String::from_utf8_lossy(&read_all(resp).await?).into_owned(),
+                body: String::from_utf8_lossy(&read_all(resp, deadline).await?).into_owned(),
             });
         }
 
@@ -289,7 +303,7 @@ impl A2aClient {
         // an SSE parser a non-SSE body, which would just look like an
         // empty stream.
         if !is_event_stream(&resp) {
-            let body: JsonRpcResponse = Self::parse_json_response(status, &read_all(resp).await?)?;
+            let body: JsonRpcResponse = Self::parse_json_response(status, &read_all(resp, deadline).await?)?;
             return match body.into_result() {
                 Ok(_) => Err(ClientError::UnexpectedResponse {
                     status: status.as_u16(),
@@ -299,7 +313,7 @@ impl A2aClient {
             };
         }
 
-        Ok(decode(resp, |data| {
+        Ok(decode(resp, deadline, |data| {
             let parsed: JsonRpcResponse = serde_json::from_str(data)?;
             Ok(serde_json::from_value(parsed.into_result()?)?)
         }))
