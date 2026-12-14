@@ -61,6 +61,27 @@ impl Reply {
             body: why.into(),
         }
     }
+
+    /// Whether this failure leaves a write's outcome unknown: the board may
+    /// have applied it before the client gave up. Only the board's own 4xx
+    /// refusal (`OP: HTTP 4xx: why`) and a client that never started prove
+    /// nothing was written; a timeout, lost pipe, transport error or 5xx does
+    /// not, so anything else counts as unknown (a re-read is harmless).
+    pub(crate) fn outcome_unknown(&self) -> bool {
+        !self.ok && !(self.body.starts_with(NOT_STARTED) || refused_by_board(&self.body))
+    }
+}
+
+/// What [`Board::exec`] says when the client program could not be run.
+const NOT_STARTED: &str = "Could not start the board client";
+
+/// `OP: HTTP 4xx: why`, the client's text for a board refusal.
+fn refused_by_board(text: &str) -> bool {
+    let Some((_, rest)) = text.split_once(": HTTP 4") else {
+        return false;
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    digits == 2 && rest[digits..].starts_with(": ")
 }
 
 impl Board {
@@ -113,6 +134,20 @@ impl Board {
         self.exec(self.argv(read.op(), read.args().as_deref()), LIMIT)
     }
 
+    /// Runs a Mill Board tab write, at most [`LIMIT`]: one call, never
+    /// repeated here. The closed [`Write`](crate::board::Write) enum is what
+    /// keeps this to the tab's writes.
+    #[allow(dead_code)] // called by the tab in W2 (#1810)
+    pub(crate) fn run_write(&self, write: &crate::board::Write) -> Reply {
+        self.exec(self.write_argv(write), LIMIT)
+    }
+
+    /// The client's arguments for `write`: its op and JSON, nothing else.
+    #[allow(dead_code)] // see `run_write`
+    pub(crate) fn write_argv(&self, write: &crate::board::Write) -> Vec<String> {
+        self.argv(write.op(), Some(&write.args()))
+    }
+
     #[cfg(test)]
     fn run_within(&self, call: &Call, limit: Duration) -> Reply {
         self.exec(self.args(call), limit)
@@ -127,10 +162,7 @@ impl Board {
         hide_console(&mut cmd);
         match cmd.spawn() {
             Ok(child) => finish(child, limit),
-            Err(e) => Reply::failed(format!(
-                "Could not start the board client `{}`: {e}",
-                self.client.display()
-            )),
+            Err(e) => Reply::failed(format!("{NOT_STARTED} `{}`: {e}", self.client.display())),
         }
     }
 }
@@ -700,5 +732,34 @@ mod tests {
         );
         wait_readers();
         reap_marked(&flood_pid);
+    }
+
+    #[test]
+    fn only_a_board_refusal_or_a_client_that_never_started_proves_nothing_was_written() {
+        for why in [
+            "The board did not answer in time",
+            "The board did not answer within 40 s",
+            "The board client left its output open",
+            "The board's reply is over 4 MiB",
+            "request timed out",
+            "card_move: HTTP 502: bad gateway",
+            "card_move: HTTP 4xx: odd",
+            "card_move: HTTP 4000: odd",
+            "",
+        ] {
+            assert!(Reply::failed(why).outcome_unknown(), "{why:?}");
+        }
+        for why in [
+            "Could not start the board client `x`: not found",
+            "card_move: HTTP 403: requires capability Admin",
+            "card_approve: HTTP 400: a merge approval needs pr_head",
+        ] {
+            assert!(!Reply::failed(why).outcome_unknown(), "{why}");
+        }
+        let ok = Reply {
+            ok: true,
+            body: "The board did not answer".into(),
+        };
+        assert!(!ok.outcome_unknown());
     }
 }
