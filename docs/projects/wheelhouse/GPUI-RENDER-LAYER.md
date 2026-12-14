@@ -38,7 +38,7 @@ assume.) Reference reading is already in the repo: `crates/apps/nexus/experiment
 | Scene of typed primitives (quads, glyph runs, images, shadows, paths) batched per kind | Yes. Start with quads, glyph runs, images | Paths and shadows only when a view needs them |
 | Dispatch tree built during paint for hit-testing, focus and key routing | Yes | One focus owner per tab; the tab seam from #1705 stays |
 | Glyph atlas, glyphs rasterised once and drawn as instanced quads | Yes (the terminal already has one: `gui/gpu.rs`) | Rasterise with `rusty_font` on every target, not the OS. The browser has no OS text, and one rasteriser makes native and web pixels comparable |
-| Taffy flexbox for layout | Yes in shape | A small first-party flex subset (row, column, gap, grow, padding), because a layout crate is a new dependency (D23) |
+| Taffy flexbox for layout | Yes in shape | A small first-party flex subset (row, column, gap, grow, padding), because a layout crate is a new dependency (rusty_term D23) |
 | `Entity<T>` map, subscriptions, async executor, 120 fps loop | **No, not yet** | No abstraction before two call sites. State stays owned by the tab. Frames are scheduled on demand (a dirty flag and one request-frame call), not a fixed loop; on the web, `requestAnimationFrame` only while dirty |
 | Native-only platform layer | No | The platform edge is a port: winit and softbuffer today, a JS shim in the browser |
 
@@ -70,9 +70,9 @@ that sentence needs a correction.)
   tab gets the same device and draws its scene to a texture or the shared surface. No new
   dependency for native.
 - **Web:** wgpu on `wasm32` picks WebGPU where the browser has it and WebGL2 otherwise. Expect
-  to need a **newer wgpu than 22** and wasm glue. Both are gated by D23 and D302 (lockfile
+  to need a **newer wgpu than 22** and wasm glue. Both are gated by rusty_term D23 and rusty_term D302 (lockfile
   and toolchain changes), and the web glue conflicts with the `rusty_mux_web` precedent of plain
-  `extern "C"` and no `wasm-bindgen` (D440). These are questions, not assumptions.
+  `extern "C"` and no `wasm-bindgen` (rusty_term D440). These are questions, not assumptions.
 - **Fallback ladder:** WebGPU, then WebGL2, then the CPU backend presented with canvas 2D
   (the plan in 2381). The ladder also gives a safe answer to "what if wgpu's wasm build is too
   big". Native: wgpu, then the existing softbuffer CPU path.
@@ -125,14 +125,14 @@ Each is one PR; docs and code never share one. Carding follows the priority row,
 
 1. **Direction:** wgpu as target with CPU and canvas 2D as fallback, amending 2381? (recommended: yes)
 2. **Names:** `rusty_render` and `rusty_render_wgpu`, with `rusty_pixels` folded in?
-3. **wgpu version** newer than 22 for wasm (lockfile change, D23 and D302)?
-4. **Web glue:** may the web host use `wasm-bindgen` and `web-sys`, against the D440 precedent?
+3. **wgpu version** newer than 22 for wasm (lockfile change, rusty_term D23 and rusty_term D302)?
+4. **Web glue:** may the web host use `wasm-bindgen` and `web-sys`, against the rusty_term D440 precedent?
 5. **Layout:** first-party flex subset, not `taffy`? (recommended: first-party)
 6. **Text:** `rusty_font` only now, a shaper only on a measured need?
 7. **`rusty_gpu` and `rusty_gui`:** leave out of scope?
 8. **Order:** extract after W1 and W2, or before?
 
 The design expert (`rusty-term-expert`) found no recorded decision that conflicts with a
-GPUI-style tree, layout, atlas or frame scheduler. It flagged items 3 to 5 as gated by D23, and
+GPUI-style tree, layout, atlas or frame scheduler. It flagged items 3 to 5 as gated by rusty_term D23, and
 asked whether the whole direction changes 2381's recommendation; Nano's message above is the
 answer to that. GUI look and feel questions go to `rusty-term-design-expert`.
