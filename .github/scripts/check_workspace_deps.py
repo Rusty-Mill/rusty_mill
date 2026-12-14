@@ -62,7 +62,7 @@ TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
     "rk-kernel": {"futures": "aisdk streams; #1312", "tokio": "aisdk runtime and tests; #1312"},
     "rp-providers": {"tokio": "dev: test runtime; #1372", "wiremock": "dev: mock server; #1372"},
     "rp-router": {"tokio": "tokio-postgres connection task and tests; #1305", "wiremock": "dev: mock server; #1372"},
-    "rp-server": {"futures-util": "stream combinators; #1257", "reqwest": "JWKS fetch; #1284", "tokio": "TokioBridge layer; #1326", "wiremock": "dev: mock server; #1372"},
+    "rp-server": {"reqwest": "JWKS fetch; #1284", "tokio": "TokioBridge layer; #1326", "wiremock": "dev: mock server; #1372"},
     "rusty-db": {"tokio": "dev: sqlx tests need tokio; #413"},
     "rusty-db-core": {"tokio": "sqlx runtime boundary; #413"},
     "rusty-hister-model": {"tokio": "dev: sqlx tests; #1307"},

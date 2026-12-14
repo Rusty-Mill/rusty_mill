@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
-use futures_util::StreamExt;
+use rusty_stream::{Compat, StreamExt};
 use rp_core::RateLimiter;
 use rp_router::{Config, Router as ProviderRouter};
 use rp_server::jwt::JwtVerifier;
@@ -1751,7 +1751,7 @@ async fn chat_completions_streams_sse_chunks_and_terminates_with_done() {
         .starts_with("text/event-stream"));
 
     let mut full = String::new();
-    let mut stream = resp.bytes_stream();
+    let mut stream = Compat::new(resp.bytes_stream());
     while let Some(chunk) = stream.next().await {
         full.push_str(std::str::from_utf8(&chunk.unwrap()).unwrap());
     }
@@ -2764,7 +2764,7 @@ async fn chat_completions_cuts_off_a_client_after_a_streaming_response_exceeds_i
         .await
         .unwrap();
     assert_eq!(first.status(), 200);
-    let mut stream = first.bytes_stream();
+    let mut stream = Compat::new(first.bytes_stream());
     while stream.next().await.is_some() {}
 
     let second = client
