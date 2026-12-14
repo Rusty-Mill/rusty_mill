@@ -33,6 +33,8 @@ allow = [
     "CDLA-Permissive-2.0",
     "MPL-2.0", # file-level copyleft; fine as an unmodified dependency
     "Unlicense",
+    "MIT-0", # permissive; borrow-or-share, via the restored nexus-editor (comrak)
+    "Unicode-DFS-2016", # Unicode data licence; finl_unicode, via the restored nexus-editor (comrak)
 ]
 confidence-threshold = 0.9
 

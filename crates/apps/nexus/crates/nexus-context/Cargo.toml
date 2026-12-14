@@ -2,6 +2,7 @@
 name = "nexus-context"
 version.workspace = true
 edition.workspace = true
+rust-version = "1.98.1"
 license.workspace = true
 publish.workspace = true
 description = "Typed context construction pipeline for Nexus AI sessions"
@@ -11,8 +12,6 @@ layer = "apps"
 
 [dependencies]
 nexus-memory = { path = "../nexus-memory" }
-nexus-plugin-api = { path = "../nexus-plugin-api" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }
-chrono = { workspace = true }

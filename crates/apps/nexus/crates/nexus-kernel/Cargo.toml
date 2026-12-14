@@ -2,6 +2,7 @@
 name = "nexus-kernel"
 version.workspace = true
 edition.workspace = true
+rust-version = "1.98.1"
 license.workspace = true
 publish.workspace = true
 description = "Nexus kernel: event bus, plugin lifecycle, capability system"

@@ -2,6 +2,7 @@
 name = "nexus-panic-log"
 version.workspace = true
 edition.workspace = true
+rust-version = "1.98.1"
 license.workspace = true
 publish.workspace = true
 description = "Local panic hook that appends to ~/.nexus-shell/logs/panic.log with 1 MB rotation."

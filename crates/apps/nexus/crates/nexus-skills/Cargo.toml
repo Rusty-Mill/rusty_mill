@@ -2,6 +2,7 @@
 name = "nexus-skills"
 version.workspace = true
 edition.workspace = true
+rust-version = "1.98.1"
 license.workspace = true
 publish.workspace = true
 description = "Nexus skills subsystem: .skill.md parser + registry + activation (PRD-13 scaffold)"

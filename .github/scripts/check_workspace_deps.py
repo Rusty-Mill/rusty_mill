@@ -56,7 +56,7 @@ TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
     "adk-models": {"futures": "live model streams; #1282", "reqwest": "optional live HTTP clients; #1282", "tokio": "runtime and tests; #1282", "tokio-test": "dev: test helper; #1282"},
     "agui-agent-server": {"tokio": "server runtime; #412"},
     "nexus-acp": {"tokio": "restored Nexus core; #1800"},
-    "nexus-agent": {"futures": "restored Nexus core; #1800", "tokio": "restored Nexus core; #1800"},
+    "nexus-agent": {"tokio": "restored Nexus core; #1800"},
     "nexus-ai": {"futures": "restored Nexus core; #1800", "reqwest": "restored Nexus core; #1800", "tokio": "restored Nexus core; #1800"},
     "nexus-ai-runtime": {"tokio": "restored Nexus core; #1800", "tokio-util": "restored Nexus core; #1800"},
     "nexus-audio": {"reqwest": "restored Nexus core; #1800", "tokio": "restored Nexus core; #1800"},

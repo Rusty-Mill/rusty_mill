@@ -59,7 +59,7 @@ impl GitEngine {
     /// Returns [`GitError`] on any libgit2 failure.
     pub fn state(&self) -> Result<GitState, GitError> {
         let branch = match self.repo.head() {
-            Ok(head) => head.shorthand().map(String::from),
+            Ok(head) => head.shorthand().ok().map(String::from),
             Err(_) => None, // empty repo or detached HEAD
         };
 
@@ -208,21 +208,26 @@ impl GitEngine {
 
         for i in 0..blame.len() {
             let hunk = blame.get_index(i).expect("blame hunk in range");
-            let sig = hunk.final_signature();
             let commit_id = hunk.final_commit_id();
 
             let message = self
                 .repo
                 .find_commit(commit_id)
                 .ok()
-                .and_then(|c| c.summary().map(String::from))
+                .and_then(|c| c.summary().ok().flatten().map(String::from))
                 .unwrap_or_default();
 
-            let date = git_time_to_chrono(&sig.when());
+            let (author, date) = match hunk.final_signature() {
+                Some(sig) => (
+                    String::from_utf8_lossy(sig.name_bytes()).to_string(),
+                    git_time_to_chrono(&sig.when()),
+                ),
+                None => (String::new(), git_time_to_chrono(&git2::Time::new(0, 0))),
+            };
 
             entries.push(BlameEntry {
                 commit_hash: commit_id.to_string()[..7].to_string(),
-                author: String::from_utf8_lossy(sig.name_bytes()).to_string(),
+                author,
                 date,
                 message,
                 start_line: hunk.final_start_line(),
@@ -546,7 +551,7 @@ impl GitEngine {
             .repo
             .head()
             .ok()
-            .and_then(|h| h.shorthand().map(String::from));
+            .and_then(|h| h.shorthand().ok().map(String::from));
 
         let mut result = Vec::new();
         for branch in self.repo.branches(Some(git2::BranchType::Local))? {
@@ -586,7 +591,7 @@ impl GitEngine {
     pub fn list_worktrees(&self) -> Result<Vec<crate::ipc::GitWorktreeInfo>, GitError> {
         let names = self.repo.worktrees()?;
         let mut out = Vec::new();
-        for name in names.iter().flatten() {
+        for name in names.iter().flatten().flatten() {
             let Ok(wt) = self.repo.find_worktree(name) else {
                 continue;
             };
@@ -597,7 +602,7 @@ impl GitEngine {
                 .and_then(|r| {
                     r.head()
                         .ok()
-                        .and_then(|h| h.shorthand().map(ToString::to_string))
+                        .and_then(|h| h.shorthand().ok().map(ToString::to_string))
                 });
             out.push(crate::ipc::GitWorktreeInfo {
                 name: name.to_string(),
@@ -730,7 +735,10 @@ impl GitEngine {
     /// Returns [`GitError`] on any libgit2 failure.
     pub fn remotes(&self) -> Result<Vec<String>, GitError> {
         let remotes = self.repo.remotes()?;
-        Ok(remotes.iter().filter_map(|r| r.map(String::from)).collect())
+        Ok(remotes
+            .iter()
+            .filter_map(|r| r.ok().flatten().map(String::from))
+            .collect())
     }
 
     /// Fetch all refs from a remote.
@@ -788,11 +796,13 @@ impl GitEngine {
             // Annotated tags: the ref's direct target OID is a tag object.
             // Lightweight tags: the ref's direct target is a commit OID.
             // `find_tag(oid)` succeeds iff the OID refers to a tag object.
-            let direct_oid = r.target().unwrap_or(git2::Oid::zero());
+            let direct_oid = r.target().unwrap_or(git2::Oid::ZERO_SHA1);
             let (is_annotated, message) = match self.repo.find_tag(direct_oid) {
                 Ok(tag_obj) => {
                     let msg = tag_obj
                         .message()
+                        .ok()
+                        .flatten()
                         .map(|m| m.trim_end_matches('\n').to_string());
                     (true, msg)
                 }
@@ -1630,7 +1640,7 @@ mod tests {
             .get()
             .peel_to_commit()
             .unwrap();
-        assert_eq!(branch_tip.message(), Some("subagent: edits"));
+        assert_eq!(branch_tip.message().unwrap(), "subagent: edits");
 
         // Committing again with no further changes is a no-op.
         assert_eq!(engine.commit_worktree("task1", "noop2").unwrap(), None);

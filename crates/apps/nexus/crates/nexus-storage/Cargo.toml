@@ -2,6 +2,7 @@
 name = "nexus-storage"
 version.workspace = true
 edition.workspace = true
+rust-version = "1.98.1"
 license.workspace = true
 publish.workspace = true
 description = "Nexus storage engine: forge layout, atomic writes, SQLite index, markdown parsing, file watching, Tantivy search"
@@ -38,8 +39,6 @@ comrak = { workspace = true }
 toml = "1.1"
 notify = { workspace = true }
 notify-debouncer-mini = { workspace = true }
-rayon = { workspace = true }
-libc = { workspace = true }
 fs4 = "1"
 petgraph = { workspace = true }
 chrono = { workspace = true }

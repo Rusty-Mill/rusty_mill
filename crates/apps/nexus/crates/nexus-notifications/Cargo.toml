@@ -2,6 +2,7 @@
 name = "nexus-notifications"
 version.workspace = true
 edition.workspace = true
+rust-version = "1.98.1"
 license.workspace = true
 publish.workspace = true
 description = "Nexus multi-channel notification dispatcher (BL-133): desktop OS notifications + Discord webhooks + Telegram bot + SMTP email."
@@ -11,7 +12,6 @@ layer = "apps"
 
 [dependencies]
 nexus-kernel = { path = "../nexus-kernel" }
-nexus-plugin-api = { path = "../nexus-plugin-api" }
 nexus-plugins = { path = "../nexus-plugins" }
 nexus-types = { path = "../nexus-types" }
 serde = { workspace = true }

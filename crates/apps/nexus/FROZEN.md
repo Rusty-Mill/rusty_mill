@@ -10,6 +10,7 @@ clippy with the rest. Three changes made that possible:
 
 - `nexus-formats` follows the `zip` 9 API (`name()` returns a `Result`).
 - Direct `tracing` use moved to `rusty_log`, as the tracing-facade rule requires.
+- `wasmtime` 51 and `git2` 0.21 clear the cargo-deny advisories (small port in `nexus-git`).
 - Their `tokio`/`reqwest`/`futures` use is on `TOKIO_FAMILY_ALLOWLIST`
   (owner decision, 2026-12-14); moving them to `rusty_tokio` is later work.
 
