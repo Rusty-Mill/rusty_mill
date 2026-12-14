@@ -261,7 +261,9 @@ fn the_wasm_fixture_is_current() {
 /// The recorded server streams `tests/input.mjs` plays to the page (a mock
 /// server on a mocked socket): `screen.bin` is a checkpoint and `Ready` for
 /// block `00..01`, with `modes_on.bin`, `done2.bin` (the answer to the
-/// first `AcquireLease`, request 2) and `resized.bin` (30 x 4), `mouse_on.bin` and `mouse_off.bin` to follow. Run with `REGEN=1` to rewrite.
+/// first `AcquireLease`, request 2), `resized.bin` (30 x 4), `lines.bin`
+/// (20 lines of history), `mouse_on.bin` and `mouse_off.bin` to follow. Run
+/// with `REGEN=1` to rewrite.
 #[test]
 fn the_browser_fixtures_are_current() {
     let b = BlockId::from_uuid(Uuid::from_bytes([
@@ -295,6 +297,14 @@ fn the_browser_fixtures_are_current() {
         ("screen.bin", screen),
         ("modes_on.bin", output(b"\x1b[?1h\x1b[?2004h")),
         ("done2.bin", done),
+        (
+            "lines.bin",
+            output(
+                &(1..=20)
+                    .flat_map(|i| format!("\r\nl{i}").into_bytes())
+                    .collect::<Vec<u8>>(),
+            ),
+        ),
         ("mouse_on.bin", output(b"\x1b[?1002h\x1b[?1006h")),
         ("mouse_off.bin", output(b"\x1b[?1002l\x1b[?1006l")),
         (
@@ -915,4 +925,107 @@ fn the_c_abi_reports_the_mouse() {
     assert!(
         matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"\x1b[<0;2;3M")
     );
+}
+
+/// A server screen of 5 rows after `n` lines `l1`..`ln`, so `n - 4` are in history.
+fn history_view(n: usize) -> (View, BlockId) {
+    let (mut grid, mut parser) = (Grid::new(20, 5), AnsiParser::new());
+    for i in 1..=n {
+        parser.advance(&mut grid, format!("l{i}\r\n").as_bytes());
+    }
+    let block = BlockId::from_uuid(Uuid::from_bytes([1; 16]));
+    let mut view = View::default();
+    view.start([1; 16]).expect("start");
+    view.push(&welcome(Features::CHECKPOINT_V6))
+        .expect("welcome");
+    view.push(&frames(block, &grid, &parser, b""))
+        .expect("screen");
+    drain(&mut view);
+    (view, block)
+}
+
+fn rows(view: &mut View) -> Vec<String> {
+    let (cols, n) = view.size();
+    let cells = view.cells().to_vec();
+    (0..n)
+        .map(|y| {
+            (0..cols)
+                .map(|x| {
+                    char::from_u32(cells[(y * cols + x) * CELL_WORDS])
+                        .filter(|c| *c != '\0')
+                        .unwrap_or(' ')
+                })
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn the_view_scrolls_into_history_and_back() {
+    let (mut view, block) = history_view(12);
+    let (offset, history) = view.scrolled();
+    assert_eq!(offset, 0);
+    assert_eq!(
+        history, 8,
+        "13 rows with the cursor line, 5 shown: the checkpoint carries history"
+    );
+    assert_eq!(rows(&mut view), ["l9", "l10", "l11", "l12", ""]);
+    assert!(view.cursor().expect("cursor").visible);
+
+    assert!(view.scroll(3));
+    assert_eq!(rows(&mut view), ["l6", "l7", "l8", "l9", "l10"]);
+    assert!(
+        !view.cursor().expect("cursor").visible,
+        "no cursor in history"
+    );
+    assert!(view.scroll(1000), "clamped at the oldest line");
+    assert_eq!(rows(&mut view)[0], "l1");
+    assert!(!view.scroll(1000), "already there");
+
+    // New output while scrolled does not move what is shown.
+    assert!(view.scroll(-1000));
+    view.scroll(2);
+    let before = rows(&mut view);
+    answer(
+        &mut view,
+        Message::Output {
+            block,
+            data: b"l13\r\n".to_vec(),
+        },
+    );
+    assert_eq!(rows(&mut view), before);
+
+    // Typing returns to the live screen.
+    view.input(b"x").expect("input");
+    assert_eq!(view.scrolled().0, 0);
+    assert_eq!(rows(&mut view).last().map(String::as_str), Some(""));
+}
+
+#[test]
+fn the_alternate_screen_has_no_history_to_scroll() {
+    let (mut view, block) = history_view(12);
+    answer(
+        &mut view,
+        Message::Output {
+            block,
+            data: b"\x1b[?1049h".to_vec(),
+        },
+    );
+    assert!(!view.scroll(3));
+    assert_eq!(view.scrolled().0, 0);
+}
+
+#[test]
+fn the_c_abi_scrolls() {
+    let (mut view, _) = history_view(12);
+    unsafe {
+        assert_eq!(ffi::mux_history(&view), 8);
+        assert_eq!(ffi::mux_scroll(&mut view, 4), 1);
+        assert_eq!(ffi::mux_scrolled(&view), 4);
+        assert_eq!(ffi::mux_scroll(&mut view, -9), 1);
+        assert_eq!(ffi::mux_scrolled(&view), 0);
+        assert_eq!(ffi::mux_scroll(&mut view, -1), 0);
+    }
 }

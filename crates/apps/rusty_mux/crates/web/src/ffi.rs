@@ -297,6 +297,36 @@ pub unsafe extern "C" fn mux_mouse(
     }
 }
 
+/// Scroll the view `lines` into history (negative: toward the live
+/// screen). Returns 1 if it moved, else 0. Local to this client.
+///
+/// # Safety
+/// `view` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_scroll(view: *mut View, lines: i32) -> i32 {
+    unsafe { view.as_mut() }
+        .is_some_and(|v| v.scroll(lines))
+        .into()
+}
+
+/// How many lines the view is scrolled up (0 at the live screen).
+///
+/// # Safety
+/// `view` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_scrolled(view: *const View) -> u32 {
+    unsafe { view.as_ref() }.map_or(0, |v| v.scrolled().0 as u32)
+}
+
+/// How many lines of history the view has.
+///
+/// # Safety
+/// `view` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_history(view: *const View) -> u32 {
+    unsafe { view.as_ref() }.map_or(0, |v| v.scrolled().1 as u32)
+}
+
 /// The program's terminal modes, see [`crate::Modes::bits`].
 ///
 /// # Safety

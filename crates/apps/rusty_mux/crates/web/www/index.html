@@ -6,6 +6,7 @@
   form { display: flex; gap: 8px; padding: 8px; flex-wrap: wrap; align-items: center; }
   input { background: #1b1e29; color: inherit; border: 1px solid #3a3f55; padding: 4px 6px; }
   #status { padding: 0 8px 4px; color: #8d93ad; }
+  #scrolled { padding: 0 8px 4px; color: #e0c36a; }
   #hint { padding: 0 8px 8px; color: #6c7390; font-size: 12px; }
   canvas { display: block; margin: 0 8px; outline: 2px solid transparent; outline-offset: 2px; }
   canvas:focus-visible { outline-color: #7aa2ff; }
@@ -20,7 +21,8 @@
   <button type="button" id="retry" hidden>Retry attach</button>
 </form>
 <div id="status" role="status" aria-live="polite">Not connected.</div>
-<div id="hint">Screen: click it, or Tab to it and press Enter, to send your keys to the block (Tab then goes to the block). Ctrl+] gives the keys back to the page.</div>
+<div id="scrolled" role="status" hidden></div>
+<div id="hint">Screen: click it, or Tab to it and press Enter, to send your keys to the block (Tab then goes to the block). Ctrl+] gives the keys back to the page. Wheel or Shift+PageUp/PageDown scrolls the history (Shift+Home/End: oldest/live).</div>
 <canvas id="screen" tabindex="0" role="application" aria-label="Terminal screen. Enter or click captures the keyboard; Control and right bracket releases it."></canvas>
 <textarea id="keys" tabindex="-1" aria-label="keyboard input" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
 <script type="module" src="mux.js"></script>

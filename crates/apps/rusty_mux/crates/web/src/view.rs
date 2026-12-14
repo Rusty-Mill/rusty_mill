@@ -140,6 +140,10 @@ impl View {
             return Ok(());
         }
         self.typing_refusal = None;
+        // Typing brings the view back to the live screen, as in the GUI.
+        if let Some((grid, _)) = &mut self.screen {
+            grid.reset_view();
+        }
         if self.lease == Lease::Held {
             let req = self.req();
             self.last_input = req;
@@ -383,17 +387,43 @@ impl View {
             .map_or((0, 0), |(g, _)| (g.cols, g.rows))
     }
 
-    /// The cursor, if there is a screen.
+    /// The cursor, if there is a screen. Hidden while the view is scrolled
+    /// into history.
     pub fn cursor(&self) -> Option<Cursor> {
         let (g, _) = self.screen.as_ref()?;
         Some(Cursor {
             col: g.cursor.0,
             row: g.cursor.1,
-            visible: g.cursor_visible,
+            visible: g.cursor_visible && g.view_offset == 0,
         })
     }
 
-    /// The screen as `cols * rows * CELL_WORDS` words, row by row. Empty
+    /// Scroll the view `lines` into history (negative: back toward the live
+    /// screen). Local to this client: the server and other clients do not
+    /// see it. Returns whether the view moved. The alternate screen has no
+    /// history, so it never moves there.
+    pub fn scroll(&mut self, lines: i32) -> bool {
+        let Some((grid, _)) = &mut self.screen else {
+            return false;
+        };
+        let n = lines.unsigned_abs() as usize;
+        if lines >= 0 {
+            grid.scroll_view_up(n)
+        } else {
+            grid.scroll_view_down(n)
+        }
+    }
+
+    /// How many lines the view is scrolled up and how many lines of history
+    /// there are, `(0, 0)` before [`ready`](Self::ready).
+    pub fn scrolled(&self) -> (usize, usize) {
+        self.screen
+            .as_ref()
+            .map_or((0, 0), |(g, _)| (g.view_offset, g.scrollback_len()))
+    }
+
+    /// The screen as `cols * rows * CELL_WORDS` words, row by row, as the
+    /// view shows it (scrolled into history, see [`scroll`](Self::scroll)). Empty
     /// before [`ready`](Self::ready). The slice is valid until the next call.
     pub fn cells(&mut self) -> &[u32] {
         self.cells.clear();
@@ -401,8 +431,15 @@ impl View {
             return &self.cells;
         };
         for y in 0..grid.rows {
-            for c in grid.row_cells(y) {
-                self.cells.extend([u32::from(c.ch), c.fg, c.bg, c.flags]);
+            if grid.view_offset == 0 {
+                for c in grid.row_cells(y) {
+                    self.cells.extend([u32::from(c.ch), c.fg, c.bg, c.flags]);
+                }
+            } else {
+                for x in 0..grid.cols {
+                    let c = grid.viewport_cell(x, y);
+                    self.cells.extend([u32::from(c.ch), c.fg, c.bg, c.flags]);
+                }
             }
         }
         &self.cells

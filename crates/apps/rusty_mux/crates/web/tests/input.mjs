@@ -131,6 +131,31 @@ await page.mouse.up();
 await new Promise((r) => setTimeout(r, 200));
 assert.equal(sent.length, count + 4, "nothing once the program stops asking");
 
+// Scrollback: local to the page. With no mouse tracking the wheel and
+// Shift+PageUp/Down/Home/End move through history; typing returns.
+const note = () => page.evaluate(() => { const e = document.getElementById("scrolled"); return e.hidden ? "" : e.textContent; });
+socket.send(fixture("lines.bin")); // 20 more lines: plenty of history for the 4-row screen
+await new Promise((r) => setTimeout(r, 200));
+assert.equal(await note(), "", "at the live screen");
+await page.mouse.move(...at(2, 1));
+await page.mouse.wheel(0, -60); // 3 lines of 20 px up
+await waitFor(async () => (await note()).startsWith("Scrolled up 3 of "), "the wheel to scroll 3 lines");
+const count2 = sent.length;
+await page.keyboard.press("Shift+PageUp");
+await new Promise((r) => setTimeout(r, 300));
+await waitFor(async () => (await note()).startsWith("Scrolled up 6 of "), "Shift+PageUp to scroll a page minus one (3)");
+await page.mouse.wheel(0, 20);
+await waitFor(async () => (await note()).startsWith("Scrolled up 5 of "), "wheel down");
+await page.keyboard.press("Shift+Home");
+await waitFor(async () => /Scrolled up (\d+) of \1 lines/.test(await note()), "the oldest line");
+await page.keyboard.press("Shift+End");
+await waitFor(async () => (await note()) === "", "Shift+End to the live screen");
+assert.equal(sent.length, count2, "scrolling sends nothing to the program");
+await page.mouse.wheel(0, -40);
+await waitFor(async () => (await note()).startsWith("Scrolled up 2 of "), "scrolled again");
+await page.keyboard.press("a");
+await waitFor(async () => (await note()) === "", "typing returns to the live screen");
+
 assert.deepEqual(errors, []);
 await browser.close();
 server.close();

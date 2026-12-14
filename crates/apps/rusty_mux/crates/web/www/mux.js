@@ -62,6 +62,9 @@ function paint(view) {
     g.fillText(String.fromCodePoint(cp), px, py + ch / 2);
     if (flags & UNDERLINE) g.fillRect(px, py + ch - 3, cw, 1);
   }
+  const up = x.mux_scrolled(view);
+  $("scrolled").hidden = up === 0;
+  $("scrolled").textContent = `Scrolled up ${up} of ${x.mux_history(view)} lines. Typing or Shift+End returns to the live screen.`;
   const c = x.mux_cursor(view);
   if (c >>> 31) {
     g.strokeStyle = THEME.fg;
@@ -131,6 +134,11 @@ $("keys").addEventListener("keydown", (e) => {
     $("screen").focus();
     return;
   }
+  if (e.shiftKey && !e.ctrlKey && !e.altKey && SCROLL_KEYS[e.key] && cell) {
+    e.preventDefault();
+    scrolling(SCROLL_KEYS[e.key]());
+    return;
+  }
   const s = keyBytes(e);
   if (s === null) return;
   e.preventDefault();
@@ -196,11 +204,19 @@ addEventListener("mouseup", (e) => {
 addEventListener("mousemove", (e) => {
   if (reporting(e) && (held !== 3 || e.target === $("screen"))) report(e, 2, held);
 });
+// Scrollback is local to this page: the wheel (when the program is not
+// tracking the mouse, or Shift is held) and Shift+PageUp/PageDown/Home/End
+// move the view through history; typing returns to the live screen.
+let scrolling = () => {};
+const rowsShown = () => Math.round($("screen").height / cell.ch);
 $("screen").addEventListener("wheel", (e) => {
-  if (!reporting(e)) return;
+  if (!current || !cell) return;
   e.preventDefault();
-  report(e, 0, e.deltaY < 0 ? 4 : 5);
+  if (reporting(e)) return report(e, 0, e.deltaY < 0 ? 4 : 5);
+  const lines = e.deltaMode === 1 ? e.deltaY : e.deltaY / cell.ch;
+  scrolling(-Math.sign(lines) * Math.max(1, Math.round(Math.abs(lines))));
 }, { passive: false });
+const SCROLL_KEYS = { PageUp: () => rowsShown() - 1, PageDown: () => 1 - rowsShown(), Home: () => 2 ** 30, End: () => -(2 ** 30) };
 $("screen").addEventListener("contextmenu", (e) => {
   if (reporting(e)) e.preventDefault();
 });
@@ -234,8 +250,12 @@ function connect(resume, since) {
     x.mux_free(p, bytes.length);
     if (r < 0) return fail(view, ws);
     flush();
+    if (x.mux_ready(view)) paint(view); // typing leaves the scrollback
   };
   modes = () => x.mux_modes(view);
+  scrolling = (lines) => {
+    if (x.mux_scroll(view, lines)) paint(view);
+  };
   mousing = (action, button, mods, col, row) => {
     if (x.mux_mouse(view, action, button, mods, col, row) < 0) return fail(view, ws);
     flush();
@@ -250,6 +270,7 @@ function connect(resume, since) {
     x.mux_free(p, bytes.length);
     if (r < 0) return fail(view, ws);
     flush();
+    if (x.mux_ready(view)) paint(view);
   };
   ws.onopen = () => {
     if (current !== ws) return;
@@ -293,7 +314,7 @@ function connect(resume, since) {
     x.mux_free(t, 16);
     const mine = current === ws;
     if (mine) {
-      typing = pasting = resizing = mousing = retry = flush = () => {}; // the view is about to be freed
+      typing = pasting = resizing = mousing = scrolling = retry = flush = () => {}; // the view is about to be freed
       modes = () => 0;
       current = null;
       if (document.activeElement === $("keys")) $("screen").focus(); // never leave focus on a dead capture
@@ -331,7 +352,7 @@ $("f").addEventListener("submit", (e) => {
   }
   // The old connection's view is freed when its socket closes: nothing may
   // reach it from now on, Retry included.
-  typing = pasting = resizing = mousing = retry = flush = () => {};
+  typing = pasting = resizing = mousing = scrolling = retry = flush = () => {};
   modes = () => 0;
   $("retry").hidden = true;
   connect(null, null);
