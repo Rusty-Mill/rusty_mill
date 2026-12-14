@@ -8060,7 +8060,11 @@ impl WindowState<'_> {
                         self.palette_out(out);
                         return;
                     }
-                    if self.tab_open() && self.tab_captures() && !self.popover_open() {
+                    if self.tab_open()
+                        && self.overlay.is_none()
+                        && self.tab_captures()
+                        && !self.popover_open()
+                    {
                         self.tab_text(&text);
                         return;
                     }
@@ -9688,13 +9692,18 @@ enum Typed {
 /// Backspace and the arrows are keys. A held Enter is dropped (`repeat`).
 fn typed(key: &Key, plain: bool, repeat: bool) -> Option<Typed> {
     use winit::keyboard::NamedKey;
+    if !plain {
+        return None;
+    }
     match key {
         Key::Named(NamedKey::Escape) => Some(Typed::Key(TabKey::Escape)),
         Key::Named(NamedKey::Backspace) => Some(Typed::Key(TabKey::Backspace)),
-        Key::Named(NamedKey::Space) if plain => Some(Typed::Text(" ".into())),
-        Key::Character(c) if plain => Some(Typed::Text(c.to_string())),
-        Key::Named(NamedKey::Enter) => (plain && !repeat).then_some(Typed::Key(TabKey::Enter)),
-        _ => tab_key_for(key, false, repeat).map(Typed::Key),
+        Key::Named(NamedKey::Space) => Some(Typed::Text(" ".into())),
+        Key::Character(c) => Some(Typed::Text(c.to_string())),
+        Key::Named(NamedKey::Enter) => (!repeat).then_some(Typed::Key(TabKey::Enter)),
+        _ => tab_key_for(key, true, repeat)
+            .filter(|k| !matches!(k, TabKey::Approve | TabKey::Refresh | TabKey::Cycle))
+            .map(Typed::Key),
     }
 }
 
@@ -9708,6 +9717,9 @@ mod tests {
         assert_eq!(typed(&Key::Character("a".into()), true, false), text("a"));
         assert_eq!(typed(&Key::Named(NamedKey::Space), true, false), text(" "));
         assert_eq!(typed(&Key::Character("a".into()), false, false), None);
+        for k in [NamedKey::Backspace, NamedKey::Escape, NamedKey::ArrowUp] {
+            assert_eq!(typed(&Key::Named(k), false, false), None, "chord dropped");
+        }
         let key = |k| Some(Typed::Key(k));
         assert_eq!(
             typed(&Key::Named(NamedKey::Escape), true, false),
