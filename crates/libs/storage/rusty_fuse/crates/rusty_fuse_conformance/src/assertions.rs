@@ -7,7 +7,15 @@ use rusty_fuse::{
     Verifier,
 };
 
-use crate::{big_contents, BIG_LEN, HELLO};
+use crate::{big_contents, text_big_contents, BIG_LEN, HELLO};
+
+/// Where a backend's copy of the fixture may differ.
+struct Shape {
+    /// Contents of `/dir/big.bin`.
+    big: Vec<u8>,
+    /// Whether `/dir/empty/` is there.
+    empty_dir: bool,
+}
 
 /// A [`DirSink`] that takes at most `capacity` entries, recording name, id,
 /// kind and resume cookie of each.
@@ -65,13 +73,35 @@ pub fn collect_dir<F: Filesystem + ?Sized>(fs: &F, dir: NodeId) -> (Vec<Vec<u8>>
 /// # Panics
 /// On the first assertion that fails.
 pub fn assert_fixture<F: Filesystem + ?Sized>(fs: &F) {
+    let shape = Shape {
+        big: big_contents(),
+        empty_dir: true,
+    };
+    assert_shape(fs, &shape);
+}
+
+/// [`assert_fixture`] for a backend that holds only UTF-8 files and whose
+/// directories are implied by them: `/dir/big.bin` holds
+/// [`text_big_contents`] and there is no `/dir/empty/`.
+///
+/// # Panics
+/// On the first assertion that fails.
+pub fn assert_text_fixture<F: Filesystem + ?Sized>(fs: &F) {
+    let shape = Shape {
+        big: text_big_contents(),
+        empty_dir: false,
+    };
+    assert_shape(fs, &shape);
+}
+
+fn assert_shape<F: Filesystem + ?Sized>(fs: &F, shape: &Shape) {
     root_is_a_directory(fs);
-    lookup_resolves_kinds_and_sizes(fs);
+    lookup_resolves_kinds_and_sizes(fs, shape);
     lookup_failures(fs);
     ids_are_stable(fs);
-    reads_whole_ranged_and_past_end(fs);
+    reads_whole_ranged_and_past_end(fs, shape);
     reads_through_an_open_handle(fs);
-    readdir_lists_each_directory(fs);
+    readdir_lists_each_directory(fs, shape);
     readdir_resumes_from_every_cookie(fs);
     readdir_and_read_reject_the_wrong_kind(fs);
 }
@@ -123,7 +153,7 @@ fn root_is_a_directory<F: Filesystem + ?Sized>(fs: &F) {
     assert_eq!(root.kind, NodeKind::Dir, "root is a directory");
 }
 
-fn lookup_resolves_kinds_and_sizes<F: Filesystem + ?Sized>(fs: &F) {
+fn lookup_resolves_kinds_and_sizes<F: Filesystem + ?Sized>(fs: &F, shape: &Shape) {
     let hello = lookup(fs, NodeId::ROOT, "hello.txt");
     assert_eq!(hello.attr.kind, NodeKind::File);
     assert_eq!(hello.attr.size, HELLO.len() as u64);
@@ -133,7 +163,9 @@ fn lookup_resolves_kinds_and_sizes<F: Filesystem + ?Sized>(fs: &F) {
     assert_eq!(dir.attr.kind, NodeKind::Dir);
     let big = lookup(fs, dir.id, "big.bin");
     assert_eq!(big.attr.size, BIG_LEN as u64);
-    assert_eq!(lookup(fs, dir.id, "empty").attr.kind, NodeKind::Dir);
+    if shape.empty_dir {
+        assert_eq!(lookup(fs, dir.id, "empty").attr.kind, NodeKind::Dir);
+    }
     assert_eq!(
         fs.getattr(big.id).expect("getattr big.bin").size,
         BIG_LEN as u64
@@ -185,7 +217,7 @@ fn ids_are_stable<F: Filesystem + ?Sized>(fs: &F) {
     fs.forget(first.id, 2);
 }
 
-fn reads_whole_ranged_and_past_end<F: Filesystem + ?Sized>(fs: &F) {
+fn reads_whole_ranged_and_past_end<F: Filesystem + ?Sized>(fs: &F, shape: &Shape) {
     let hello = lookup(fs, NodeId::ROOT, "hello.txt");
     assert_eq!(read_all(fs, hello.id, Handle::NONE, 4096), HELLO);
 
@@ -211,7 +243,7 @@ fn reads_whole_ranged_and_past_end<F: Filesystem + ?Sized>(fs: &F) {
     let big = lookup(fs, dir.id, "big.bin");
     assert_eq!(
         read_all(fs, big.id, Handle::NONE, 4096),
-        big_contents(),
+        shape.big,
         "chunked read"
     );
     let mut whole = vec![0u8; BIG_LEN + 10];
@@ -234,7 +266,7 @@ fn reads_through_an_open_handle<F: Filesystem + ?Sized>(fs: &F) {
     fs.release(hello.id, fh);
 }
 
-fn readdir_lists_each_directory<F: Filesystem + ?Sized>(fs: &F) {
+fn readdir_lists_each_directory<F: Filesystem + ?Sized>(fs: &F, shape: &Shape) {
     let set = |names: Vec<Vec<u8>>| names.into_iter().collect::<BTreeSet<_>>();
     let (root, _) = collect_dir(fs, NodeId::ROOT);
     assert_eq!(
@@ -244,8 +276,14 @@ fn readdir_lists_each_directory<F: Filesystem + ?Sized>(fs: &F) {
     );
     let dir = lookup(fs, NodeId::ROOT, "dir");
     let (names, _) = collect_dir(fs, dir.id);
-    let expected = vec![b"a.txt".to_vec(), b"big.bin".to_vec(), b"empty".to_vec()];
+    let mut expected = vec![b"a.txt".to_vec(), b"big.bin".to_vec()];
+    if shape.empty_dir {
+        expected.push(b"empty".to_vec());
+    }
     assert_eq!(set(names), set(expected), "/dir listing");
+    if !shape.empty_dir {
+        return;
+    }
     let empty = lookup(fs, dir.id, "empty");
     assert!(
         collect_dir(fs, empty.id).0.is_empty(),

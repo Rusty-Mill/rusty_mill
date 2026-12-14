@@ -1,8 +1,8 @@
 //! SQLite [`ReportStore`]: report definitions and pushed snapshots that survive a restart.
 
-use crate::{conflicting, connect, init, int, io, uint, Schema};
+use crate::{conflicting, connect, init, int, io, read_only, uint, Schema};
 use rusty_json::{Map, Value};
-use rusty_sqlite::rusqlite::{params, OptionalExtension, TransactionBehavior};
+use rusty_sqlite::rusqlite::{self, params, OptionalExtension, TransactionBehavior};
 use rusty_sqlite::Connection;
 use rusty_vmd::{Error, Query, Report, ReportPath, ReportStore, Snapshot, ViewDef};
 use std::collections::BTreeMap;
@@ -32,19 +32,26 @@ const REPORTS: Schema = Schema {
 /// A SQLite database as a [`ReportStore`]. Owns its file under the same rules as
 /// [`crate::SqliteStore`]: a foreign file is refused unchanged; the journal is rollback mode.
 pub struct SqliteReports {
-    conn: Connection,
+    conn: rusqlite::Connection,
 }
 
 impl SqliteReports {
     /// Opens (creating if needed) the report database at `path`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
-        let conn = init(connect(path.as_ref(), &REPORTS)?, &REPORTS)?;
+        let conn = init(connect(path.as_ref(), &REPORTS)?, &REPORTS)?.into_raw();
         Ok(Self { conn })
     }
 
     /// A private in-memory database; nothing persists.
     pub fn open_in_memory() -> Result<Self, Error> {
-        let conn = init(Connection::open_in_memory().map_err(io)?, &REPORTS)?;
+        let conn = init(Connection::open_in_memory().map_err(io)?, &REPORTS)?.into_raw();
+        Ok(Self { conn })
+    }
+
+    /// Opens the existing report database at `path` for reading only, under the
+    /// same rules as [`crate::SqliteStore::open_read_only`].
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let conn = read_only::open(path.as_ref(), &REPORTS)?;
         Ok(Self { conn })
     }
 }
@@ -124,7 +131,7 @@ impl ReportStore for SqliteReports {
         // Refuse what could not be read back (e.g. args at the JSON nesting limit).
         let def = encode(&report.def);
         decode(&def).map_err(|_| Error::Io(format!("{path}: definition cannot be stored")))?;
-        let tx = (self.conn.as_raw_mut())
+        let tx = (self.conn)
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(io)?;
         if let Some(with) = conflicting(&tx, "report", "path", path)? {
@@ -141,7 +148,7 @@ impl ReportStore for SqliteReports {
 
     fn report(&self, path: &ReportPath) -> Result<Option<Report>, Error> {
         let sql = "SELECT def FROM report WHERE path = ?1";
-        let def: Option<String> = (self.conn.as_raw())
+        let def: Option<String> = (self.conn)
             .query_row(sql, [path.as_str()], |r| r.get(0))
             .optional()
             .map_err(io)?;
@@ -155,7 +162,7 @@ impl ReportStore for SqliteReports {
     }
 
     fn reports(&self) -> Result<Vec<ReportPath>, Error> {
-        let mut stmt = (self.conn.as_raw())
+        let mut stmt = (self.conn)
             .prepare("SELECT path FROM report ORDER BY path")
             .map_err(io)?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(io)?;
@@ -165,7 +172,7 @@ impl ReportStore for SqliteReports {
 
     fn snapshot(&self, key: &str) -> Result<Option<Snapshot>, Error> {
         let sql = "SELECT at, rows FROM snapshot WHERE key = ?1";
-        let raw: Option<(i64, String)> = (self.conn.as_raw())
+        let raw: Option<(i64, String)> = (self.conn)
             .query_row(sql, [key], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()
             .map_err(io)?;
@@ -188,7 +195,7 @@ impl ReportStore for SqliteReports {
         Value::parse(&rows).map_err(|_| Error::Io(format!("{key}: rows cannot be stored")))?;
         let sql = "INSERT INTO snapshot (key, at, rows) VALUES (?1, ?2, ?3)
                    ON CONFLICT (key) DO UPDATE SET at = excluded.at, rows = excluded.rows";
-        (self.conn.as_raw())
+        (self.conn)
             .execute(sql, params![key, int(snap.at)?, rows])
             .map(drop)
             .map_err(io)

@@ -69,7 +69,9 @@ fn a_missing_last_step_and_a_missing_parent_are_told_apart() {
 #[test]
 fn reads_report_end_of_file() {
     let (_, volume) = fixture();
-    let (context, _) = volume.open(&wide("\\hello.txt"), 0).expect("open");
+    let (context, _) = volume
+        .open(&wide("\\hello.txt"), 0, DATA_ACCESS)
+        .expect("open");
     let mut buf = [0; 64];
     assert_eq!(volume.read(context, 0, &mut buf), Ok(HELLO.len()));
     assert_eq!(&buf[..HELLO.len()], HELLO);
@@ -83,7 +85,9 @@ fn reads_report_end_of_file() {
 #[test]
 fn a_closed_or_unknown_context_is_a_bad_handle() {
     let (_, volume) = fixture();
-    let (context, _) = volume.open(&wide("\\hello.txt"), 0).expect("open");
+    let (context, _) = volume
+        .open(&wide("\\hello.txt"), 0, DATA_ACCESS)
+        .expect("open");
     assert!(volume.info(context).is_ok());
     volume.close(context);
     volume.close(context);
@@ -97,8 +101,12 @@ fn a_closed_or_unknown_context_is_a_bad_handle() {
 #[test]
 fn close_all_drops_every_open() {
     let (_, volume) = fixture();
-    let (file, _) = volume.open(&wide("\\hello.txt"), 0).expect("open file");
-    let (dir, _) = volume.open(&wide("\\dir"), 0).expect("open dir");
+    let (file, _) = volume
+        .open(&wide("\\hello.txt"), 0, DATA_ACCESS)
+        .expect("open file");
+    let (dir, _) = volume
+        .open(&wide("\\dir"), 0, DATA_ACCESS)
+        .expect("open dir");
     volume.close_all();
     assert_eq!(volume.info(file), Err(ntstatus(Errno::BadHandle)));
     assert_eq!(volume.info(dir), Err(ntstatus(Errno::BadHandle)));
@@ -107,9 +115,11 @@ fn close_all_drops_every_open() {
 #[test]
 fn listings_are_sorted_resumable_and_dotted_below_the_root() {
     let (_, volume) = fixture();
-    let (root, _) = volume.open(&wide("\\"), 0).expect("open root");
+    let (root, _) = volume.open(&wide("\\"), 0, DATA_ACCESS).expect("open root");
     assert_eq!(list(&volume, root, usize::MAX), ["dir", "hello.txt"]);
-    let (dir, _) = volume.open(&wide("\\dir"), 0).expect("open dir");
+    let (dir, _) = volume
+        .open(&wide("\\dir"), 0, DATA_ACCESS)
+        .expect("open dir");
     let expected = [".", "..", "a.txt", "big.bin", "empty"];
     for page in [1, 2, usize::MAX] {
         assert_eq!(list(&volume, dir, page), expected, "page size {page}");
@@ -121,7 +131,9 @@ fn dot_entries_sort_before_names_that_start_below_them() {
     let (fs, volume) = fixture();
     let dir = fs.lookup(NodeId::ROOT, name("dir")).expect("dir").id;
     fs.add_file(dir, name("!bang"), Vec::new()).expect("add");
-    let (context, _) = volume.open(&wide("\\dir"), 0).expect("open dir");
+    let (context, _) = volume
+        .open(&wide("\\dir"), 0, DATA_ACCESS)
+        .expect("open dir");
     let expected = [".", "..", "!bang", "a.txt", "big.bin", "empty"];
     assert_eq!(list(&volume, context, 1), expected);
 }
@@ -129,7 +141,7 @@ fn dot_entries_sort_before_names_that_start_below_them() {
 #[test]
 fn a_restarted_listing_sees_changes_and_a_resumed_one_does_not() {
     let (fs, volume) = fixture();
-    let (root, _) = volume.open(&wide("\\"), 0).expect("open root");
+    let (root, _) = volume.open(&wide("\\"), 0, DATA_ACCESS).expect("open root");
     assert_eq!(list(&volume, root, usize::MAX).len(), 2);
     fs.add_file(NodeId::ROOT, name("z"), Vec::new())
         .expect("add");
@@ -147,7 +159,9 @@ fn a_restarted_listing_sees_changes_and_a_resumed_one_does_not() {
 #[test]
 fn listing_a_file_is_not_a_directory() {
     let (_, volume) = fixture();
-    let (file, _) = volume.open(&wide("\\hello.txt"), 0).expect("open");
+    let (file, _) = volume
+        .open(&wide("\\hello.txt"), 0, DATA_ACCESS)
+        .expect("open");
     let result = volume.read_directory(file, None, &mut |_| true);
     assert_eq!(result, Err(ntstatus(Errno::NotDir)));
 }
@@ -165,7 +179,7 @@ fn symlinks_and_names_windows_cannot_spell_are_left_out() {
     fs.add_file(NodeId::ROOT, raw, Vec::new())
         .expect("add non-WTF-8");
     assert!(volume.skipped().is_empty());
-    let (root, _) = volume.open(&wide("\\"), 0).expect("open root");
+    let (root, _) = volume.open(&wide("\\"), 0, DATA_ACCESS).expect("open root");
     assert_eq!(list(&volume, root, usize::MAX), ["dir", "hello.txt"]);
     list(&volume, root, usize::MAX);
     let skipped: Vec<_> = volume.skipped().into_iter().map(|s| s.name).collect();
@@ -175,6 +189,59 @@ fn symlinks_and_names_windows_cannot_spell_are_left_out() {
         volume.stat(&wide("\\link")).map(|_| ()),
         Err(ntstatus(Errno::NoEnt))
     );
+}
+
+#[test]
+fn names_win32_would_read_as_another_name_are_left_out() {
+    let (fs, volume) = fixture();
+    let out = [
+        "a.", "b ", "only...", "NUL", "nul", "Con", "AUX", "PRN", "CONIN$", "conout$", "COM1",
+        "lpt9", "COM¹",
+    ];
+    let kept = [
+        ".hid", "...x", " lead", "nul.txt", "aux.md", "COM0", "COM10", "console", "LPT",
+    ];
+    for file in out.iter().chain(&kept) {
+        fs.add_file(NodeId::ROOT, name(file), Vec::new())
+            .expect("add file");
+    }
+    let (root, _) = volume.open(&wide("\\"), 0, DATA_ACCESS).expect("open root");
+    let mut expected: Vec<String> = kept.iter().map(|n| (*n).to_owned()).collect();
+    expected.extend(["dir".to_owned(), "hello.txt".to_owned()]);
+    expected.sort_by_key(|n| n.encode_utf16().collect::<Vec<_>>());
+    assert_eq!(list(&volume, root, usize::MAX), expected);
+    let mut skipped: Vec<_> = volume.skipped().into_iter().map(|s| s.name).collect();
+    skipped.sort();
+    let mut left_out: Vec<_> = out.iter().map(|n| n.as_bytes().to_vec()).collect();
+    left_out.sort();
+    assert_eq!(skipped, left_out);
+}
+
+#[test]
+fn the_backend_opens_a_file_only_for_data_access() {
+    let fs = Arc::new(Counting {
+        inner: MemFs::with_fixture().expect("fixture loads"),
+        held: 0.into(),
+        open: 0.into(),
+    });
+    let volume = Volume::new(fs.clone());
+    for access in [0, 0x80, 0x0012_0080] {
+        let (context, _) = volume
+            .open(&wide("\\hello.txt"), 0, access)
+            .expect("open for information");
+        assert_eq!(fs.open.load(Ordering::SeqCst), 0, "{access:#x}");
+        volume.close(context);
+        assert_eq!(fs.open.load(Ordering::SeqCst), 0, "nothing to release");
+    }
+    for access in [0x1, 0x20, 0x0012_0089] {
+        let (context, _) = volume
+            .open(&wide("\\hello.txt"), 0, access)
+            .expect("open for data");
+        assert_eq!(fs.open.load(Ordering::SeqCst), 1, "{access:#x}");
+        volume.close(context);
+        assert_eq!(fs.open.load(Ordering::SeqCst), 0);
+    }
+    assert_eq!(fs.held.load(Ordering::SeqCst), 0);
 }
 
 /// Counts references so leaks and double forgets show.
@@ -239,10 +306,16 @@ fn every_lookup_and_open_is_given_back() {
     for path in ["\\", "\\dir\\a.txt", "\\dir\\nope", "\\hello.txt\\x\\y"] {
         let _ = volume.stat(&wide(path));
     }
-    let (dir, _) = volume.open(&wide("\\dir"), 0).expect("open dir");
+    let (dir, _) = volume
+        .open(&wide("\\dir"), 0, DATA_ACCESS)
+        .expect("open dir");
     list(&volume, dir, 1);
-    let (file, _) = volume.open(&wide("\\dir\\a.txt"), 0).expect("open file");
-    let (_left_open, _) = volume.open(&wide("\\hello.txt"), 0).expect("open other");
+    let (file, _) = volume
+        .open(&wide("\\dir\\a.txt"), 0, DATA_ACCESS)
+        .expect("open file");
+    let (_left_open, _) = volume
+        .open(&wide("\\hello.txt"), 0, DATA_ACCESS)
+        .expect("open other");
     volume.close(dir);
     volume.close(file);
     volume.close_all();
@@ -267,9 +340,9 @@ fn filetime_counts_from_1601_and_clamps() {
 #[test]
 fn an_open_that_would_delete_on_close_is_read_only() {
     let (_, volume) = fixture();
-    let opened = volume.open(&wide("\\hello.txt"), FILE_DELETE_ON_CLOSE);
+    let opened = volume.open(&wide("\\hello.txt"), FILE_DELETE_ON_CLOSE, DATA_ACCESS);
     assert_eq!(opened.map(|_| ()), Err(ntstatus(Errno::ReadOnly)));
-    assert!(volume.open(&wide("\\hello.txt"), 0).is_ok());
+    assert!(volume.open(&wide("\\hello.txt"), 0, DATA_ACCESS).is_ok());
 }
 
 /// Reclaims a node at its last `forget`, as `rusty_fuse_passthrough` does: its id then
@@ -352,7 +425,9 @@ impl Filesystem for Reclaiming {
 fn an_open_directory_keeps_its_parent_until_it_is_closed() {
     let fs = Reclaiming::new();
     let volume = Volume::new(fs.clone());
-    let (empty, _) = volume.open(&wide("\\dir\\empty"), 0).expect("open");
+    let (empty, _) = volume
+        .open(&wide("\\dir\\empty"), 0, DATA_ACCESS)
+        .expect("open");
     assert_eq!(fs.held(), 2, "the directory and its parent");
     assert_eq!(list(&volume, empty, 1), [".", ".."]);
     volume.close(empty);
@@ -377,10 +452,16 @@ fn every_path_through_a_reclaiming_backend_balances() {
         let _ = volume.stat(&wide(path));
         assert_eq!(fs.held(), 0, "stat {path}");
     }
-    let (file, _) = volume.open(&wide("\\dir\\a.txt"), 0).expect("open file");
+    let (file, _) = volume
+        .open(&wide("\\dir\\a.txt"), 0, DATA_ACCESS)
+        .expect("open file");
     assert_eq!(fs.held(), 1, "a file keeps no parent");
-    let (dir, _) = volume.open(&wide("\\dir"), 0).expect("open dir");
-    let _left_open = volume.open(&wide("\\dir\\empty"), 0).expect("open empty");
+    let (dir, _) = volume
+        .open(&wide("\\dir"), 0, DATA_ACCESS)
+        .expect("open dir");
+    let _left_open = volume
+        .open(&wide("\\dir\\empty"), 0, DATA_ACCESS)
+        .expect("open empty");
     list(&volume, dir, 1);
     volume.close(file);
     volume.close(dir);
@@ -392,7 +473,9 @@ fn every_path_through_a_reclaiming_backend_balances() {
 fn an_entry_that_vanished_is_left_out_of_a_listing() {
     let fs = Reclaiming::new();
     let volume = Volume::new(fs.clone());
-    let (dir, _) = volume.open(&wide("\\dir"), 0).expect("open dir");
+    let (dir, _) = volume
+        .open(&wide("\\dir"), 0, DATA_ACCESS)
+        .expect("open dir");
     fs.fail("a.txt", Errno::NoEnt);
     assert_eq!(list(&volume, dir, 8), [".", "..", "big.bin", "empty"]);
     volume.close(dir);
@@ -404,7 +487,9 @@ fn any_other_lookup_failure_fails_the_listing() {
     for errno in [Errno::Access, Errno::Io, Errno::Stale, Errno::NotDir] {
         let fs = Reclaiming::new();
         let volume = Volume::new(fs.clone());
-        let (dir, _) = volume.open(&wide("\\dir"), 0).expect("open dir");
+        let (dir, _) = volume
+            .open(&wide("\\dir"), 0, DATA_ACCESS)
+            .expect("open dir");
         // `empty` is listed last, so earlier entries were already looked up.
         fs.fail("empty", errno);
         let listed = volume.read_directory(dir, None, &mut |_| true);
