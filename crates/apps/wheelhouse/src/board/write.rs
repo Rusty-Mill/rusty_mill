@@ -65,6 +65,10 @@ pub(crate) enum Write {
         /// Only if the card's own refs name one; never guessed.
         pr_head: Option<String>,
     },
+    /// `inbox_act` (Let Em Loose, W5): `args` is the JSON that
+    /// `lel::act::Request` builds, so its `rev` fence and `dry_run`-first rule
+    /// stay where they are.
+    InboxAct { args: String },
 }
 
 /// What a write is, for [`Access`].
@@ -73,6 +77,7 @@ pub(crate) enum Kind {
     Comment,
     Move,
     Approve,
+    InboxAct,
 }
 
 impl Write {
@@ -82,6 +87,7 @@ impl Write {
             Self::Comment { .. } => "card_comment",
             Self::Move { .. } => "card_move",
             Self::Approve { .. } => "card_approve",
+            Self::InboxAct { .. } => "inbox_act",
         }
     }
 
@@ -90,19 +96,24 @@ impl Write {
             Self::Comment { .. } => Kind::Comment,
             Self::Move { .. } => Kind::Move,
             Self::Approve { .. } => Kind::Approve,
+            Self::InboxAct { .. } => Kind::InboxAct,
         }
     }
 
-    /// The card the write is about.
-    pub(crate) fn card(&self) -> &str {
+    /// The card the write is about; an inbox decision is about none.
+    pub(crate) fn card(&self) -> Option<&str> {
         match self {
-            Self::Comment { id, .. } | Self::Move { id, .. } | Self::Approve { id, .. } => id,
+            Self::Comment { id, .. } | Self::Move { id, .. } | Self::Approve { id, .. } => Some(id),
+            Self::InboxAct { .. } => None,
         }
     }
 
     /// The client's `--call-args` JSON: the board's own argument names, and
     /// optional ones only when set.
     pub(crate) fn args(&self) -> String {
+        if let Self::InboxAct { args } = self {
+            return args.clone();
+        }
         let mut m = Map::new();
         let mut put = |k: &str, v: &str| m.insert(k.to_owned(), v.into());
         match self {
@@ -143,6 +154,7 @@ impl Write {
                     put("pr_head", h);
                 }
             }
+            Self::InboxAct { .. } => {}
         }
         // A map of strings always serializes.
         rusty_json::to_string(&Value::Object(m)).unwrap_or_default()
@@ -151,12 +163,12 @@ impl Write {
     /// The one read that follows `settled`: the card again, unless the board
     /// refused (nothing changed). A write is never sent twice.
     pub(crate) fn after(&self, settled: &Settled) -> Option<Read> {
-        match settled {
-            Settled::Refused(_) => None,
-            _ => Some(Read::Card {
-                id: self.card().to_owned(),
-            }),
+        if matches!(settled, Settled::Refused(_)) {
+            return None;
         }
+        Some(Read::Card {
+            id: self.card()?.to_owned(),
+        })
     }
 
     /// Reads the board's answer to this write.
@@ -257,6 +269,7 @@ impl Access {
             Kind::Comment => self.authenticated,
             Kind::Move => self.authenticated && !self.caps.is_empty(),
             Kind::Approve => self.authenticated && (self.has("approve") || self.has("admin")),
+            Kind::InboxAct => self.authenticated && self.has("admin"),
         }
     }
 
@@ -315,6 +328,19 @@ mod tests {
             },
             approve(None),
             approve(Some("abc123")),
+            Write::InboxAct {
+                args: s(r#"{"id":"T1/msg:12/3","rev":41,"dry_run":true,"action":"approve"}"#),
+            },
+            Write::InboxAct {
+                args: s(
+                    r#"{"id":"T1/msg:30/1","rev":7,"dry_run":false,"action":"reject","reason":"out of scope"}"#,
+                ),
+            },
+            Write::InboxAct {
+                args: s(
+                    r#"{"id":"T1/msg:31/2","rev":9,"dry_run":false,"action":"choose","chosen":21}"#,
+                ),
+            },
         ]
     }
 
@@ -336,7 +362,10 @@ mod tests {
                 "card_move",
                 "card_move",
                 "card_approve",
-                "card_approve"
+                "card_approve",
+                "inbox_act",
+                "inbox_act",
+                "inbox_act"
             ]
         );
     }
@@ -439,6 +468,22 @@ mod tests {
                 (_, other) => panic!("{text:?} settled as {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn an_inbox_decision_is_sent_as_built_and_needs_no_card_read() {
+        let w = &samples()[6];
+        assert_eq!(w.kind(), Kind::InboxAct);
+        assert_eq!(w.card(), None);
+        assert_eq!(w.after(&Settled::Done), None);
+        let who = |c: &str| {
+            Access::parse(&format!(
+                r#"{{"authenticated":true,"capabilities":["{c}"]}}"#
+            ))
+            .unwrap()
+        };
+        assert!(who("admin").allows(Kind::InboxAct));
+        assert!(!who("approve").allows(Kind::InboxAct));
     }
 
     #[test]
