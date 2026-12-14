@@ -86,8 +86,6 @@ TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
     "rusty_stream": {"futures-core": "optional interop feature; #1201"},
     "rusty_tokio": {"tokio": "dev: parity oracle; #1239"},
     "rusty_tonic": {"futures-core": "dev: oracle; #1370", "tokio": "dev: oracle; #1370"},
-    "skillopt-cli": {"tokio": "main runtime; #1283"},
-    "skillopt-model": {"reqwest": "model HTTP client; #1283", "tokio": "runtime and tests; #1283"},
     "weather-agent": {"tokio": "reqwest needs tokio; #412"},
 }
 
