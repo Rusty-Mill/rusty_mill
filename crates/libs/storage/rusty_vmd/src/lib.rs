@@ -33,7 +33,7 @@ pub use store::{DocStore, Document, ReportStore, Rev, RevId};
 pub use transfer::{copy_documents, PathAliases, Transfer};
 pub use view::{render, Query, Report, Snapshot, Source, ViewDef};
 pub use vmd::{Described, Entry, QueryState, Vmd};
-pub use watch::{Change, ChangeKind, Differ};
+pub use watch::{Change, ChangeKind, Differ, ReportChange};
 
 /// Milliseconds since the Unix epoch, supplied by the caller.
 pub type Ts = u64;
