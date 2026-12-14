@@ -122,3 +122,19 @@ fn parser_stops_at_the_first_event_so_output_stays_bounded() {
     }
     assert_eq!(rest.len(), 996 * b"data\n\n".len());
 }
+
+#[rusty_tokio::test]
+async fn retry_only_block_is_dropped_but_retry_with_data_is_exposed() {
+    let got = decode(vec![
+        b"retry: 5\n\ndata: a\n\nretry: 7\ndata: b\n\ndata: c\n\n".to_vec(),
+    ])
+    .await;
+    assert_eq!(
+        got,
+        vec![
+            ev("message", "a", "", None),
+            ev("message", "b", "", Some(7)),
+            ev("message", "c", "", None),
+        ]
+    );
+}

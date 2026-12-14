@@ -10,6 +10,12 @@
 //! An event is dispatched only by its blank line, and one with no `data` lines
 //! is dropped, as the spec says. A trailing event the body ends in the middle
 //! of is discarded. A transport error is yielded once and ends the stream.
+//!
+//! This is a decoder of data events, not an `EventSource`: it keeps no
+//! reconnection state and has no reconnect loop. `retry` is exposed only on
+//! the data event whose block carried it; a `retry`-only block is dropped
+//! with its value, so it never updates a reconnection time. `id` persists
+//! across events as a convenience for callers that track it themselves.
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -26,7 +32,8 @@ pub struct Event {
     /// The last `id` seen on the stream so far (it persists across events);
     /// empty when none was sent.
     pub id: String,
-    /// The `retry` field (milliseconds), when this event carried a valid one.
+    /// The `retry` field (milliseconds) of this event's own block, when valid.
+    /// Never carried over from a block that dispatched no event.
     pub retry: Option<u64>,
 }
 
