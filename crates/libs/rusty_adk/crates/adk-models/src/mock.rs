@@ -2,7 +2,7 @@
 
 use adk_core::{Args, Content, FunctionCall, Part, Result, Role};
 use async_trait::async_trait;
-use futures::stream::{self, BoxStream};
+use rusty_stream::{stream, BoxStream};
 use std::sync::Mutex;
 
 use crate::model::Model;
@@ -195,7 +195,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn scripted_responses_are_returned_in_order() {
         let model = MockModel::new().push_text("first").push_text("second");
         assert_eq!(
@@ -217,7 +217,7 @@ mod tests {
         assert!(model.is_exhausted());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn an_exhausted_script_echoes_the_last_user_message() {
         let model = MockModel::new();
         let request = LlmRequest::new("mock").push_content(Content::user_text("ping"));
@@ -225,7 +225,7 @@ mod tests {
         assert_eq!(response.text_content(), "[mock] ping");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn function_calls_can_be_scripted() {
         let model = MockModel::new().push_call_json("get_weather", json!({"city": "Paris"}));
         let response = model
@@ -237,7 +237,7 @@ mod tests {
         assert_eq!(calls[0].args["city"], "Paris");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn requests_are_recorded_for_assertions() {
         let model = MockModel::new().push_text("ok");
         model
@@ -251,7 +251,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn a_streamed_script_collapses_when_called_non_streaming() {
         let model = MockModel::new().push_stream(["a", "b"]);
         let response = model

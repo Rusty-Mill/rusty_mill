@@ -53,7 +53,6 @@ TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
     "a2a-agent-server": {"tokio": "server runtime; #1325"},
     "adk-a2a": {"tokio": "dev: test runtime; #1325"},
     "adk-agui": {"tokio": "adapter runtime and tests; #412"},
-    "adk-models": {"futures": "live model streams; #1282", "reqwest": "optional live HTTP clients; #1282", "tokio": "runtime and tests; #1282", "tokio-test": "dev: test helper; #1282"},
     "agui-agent-server": {"tokio": "server runtime; #412"},
     "rk-agui": {"tokio": "aisdk bridge runtime and tests; #1312"},
     "rk-app": {"futures": "optional gateway bridge; #1328", "tokio": "TokioBridge layer; #1328"},

@@ -151,16 +151,17 @@ The library half of `adk-a2a` moved too. Its tests keep `tokio` as a
 dev-dependency because they serve `rusty_a2a` over axum and call it with
 reqwest. These libraries need no runtime of their own: the SQLite sessions
 run each query on a thread and return the result on a `rusty_tokio`
-oneshot. Streams cross into tier C at two places, both through
-`rusty_stream::Compat`: the model stream from `adk-models` (in
-`adk-agents`) and the streaming client of `rusty_a2a` (in `adk-a2a`).
-Three crates still run on tokio because they drive a tier C crate:
-- `adk-agui` and `agui-agent-server`: `AdkAgent` drives runs on the runtime
-  it is given, and the live models in `adk-models` use reqwest. A loopback
-  test covers this.
-- `weather-agent`: it uses the same live models.
+oneshot. `adk-models` moved in card #1282: its live models use
+`rusty_request` and its streams are `rusty_stream`, so `adk-agents` no
+longer needs `rusty_stream::Compat` (only `adk-a2a` does, for the streaming
+client of `rusty_a2a`). The live models do not stream natively yet.
+Three crates still run on tokio by choice, not because of `adk-models`:
+- `adk-agui` and `agui-agent-server`: `AdkAgent::new` takes a tokio
+  `Handle`, so moving them is a public API change (card #412). A loopback
+  test covers a live model on tokio with the `rusty_tokio` fallback runtime.
+- `weather-agent`: it installs the fallback runtime for the live models.
 
-They move when `adk-models` moves. `adk-mcp` and `mcp-tool-server` moved to
+They move with #412. `adk-mcp` and `mcp-tool-server` moved to
 `rusty_tokio` in card #719: tool calls now run on the caller's `rusty_tokio`
 runtime, and `serve_stream` takes `rusty_tokio::io` readers and writers.
 
@@ -301,7 +302,7 @@ through `Cargo.lock`. The counts are not a vetted audit.
 | `adk-graph` | `libs/rusty_adk/crates/adk-graph` | as f t tt(dev) | 4 | t::test×21, t::sync::mpsc×2, f::future::BoxFuture×1, f::StreamExt×1, f::stream::BoxStream×1, as::try_stream!×1, +1 | — | — | G7 | B |
 | `adk-macros` | `libs/rusty_adk/crates/adk-macros` | t(dev) | 1 | t::test×7 | — | — | — | A |
 | `adk-mcp` | `libs/rusty_adk/crates/adk-mcp` | — | 0 | — (on `rusty_tokio`, card #719) | — | adk-tools, rusty-mcp-client, rusty_mcp_axum, rusty_mcp_server | — | done |
-| `adk-models` | `libs/rusty_adk/crates/adk-models` | f t tt(dev) | 2 | t::test×6, f::stream×2, f::stream::BoxStream×2, f::stream::StreamExt×1 | reqwest | — | G7 G9 | C |
+| `adk-models` | `libs/rusty_adk/crates/adk-models` | — | 0 | — | — | — | — | A |
 | `adk-runner` | `libs/rusty_adk/crates/adk-runner` | as f t(dev) tt(dev) | 1 | t::test×8, f::stream::BoxStream×1, f::StreamExt×1, as::try_stream!×1 | — | adk-agents, adk-graph | G7 | B |
 | `adk-sessions` | `libs/rusty_adk/crates/adk-sessions` | t tt(dev) | 5 | t::test×52, t::task::spawn_blocking×1 | — | — | G1 | A |
 | `adk-tools` | `libs/rusty_adk/crates/adk-tools` | f | 1 | f::future::BoxFuture×1 | — | — | G7 | B |
