@@ -213,8 +213,18 @@ struct TlsArgs {
     wss: Option<SocketAddr>,
 }
 
+/// Whether the first argument asks for help; later ones may be flag values.
+fn wants_help(first: Option<&OsString>) -> bool {
+    first.is_some_and(|a| a == "--help" || a == "-h")
+}
+
 fn main() -> ExitCode {
-    if std::env::args_os().nth(1).is_some_and(|a| a == "--hub") {
+    let first = std::env::args_os().nth(1);
+    if wants_help(first.as_ref()) {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    if first.is_some_and(|a| a == "--hub") {
         return hub();
     }
     let args = match parse(std::env::args_os().skip(1)) {
@@ -957,6 +967,15 @@ mod tests {
 
     fn parse_str(args: &[&str]) -> Result<Args, String> {
         parse(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn only_a_leading_help_flag_asks_for_help() {
+        let os = |s: &str| OsString::from(s);
+        assert!(wants_help(Some(&os("--help"))));
+        assert!(wants_help(Some(&os("-h"))));
+        assert!(!wants_help(Some(&os("s.sock"))));
+        assert!(!wants_help(None));
     }
 
     #[test]
