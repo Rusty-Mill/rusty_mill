@@ -2,8 +2,10 @@
 //! Nano 2026-12-14): who it is, and stopping it when its launch was aborted.
 //!
 //! A pid alone is never trusted: the kernel reuses them. A launcher is its
-//! pid and its start time (`/proc/<pid>/stat` field 22), and only a process
-//! matching both is signalled. SIGTERM only: the launcher's own children and
+//! pid, its start time (`/proc/<pid>/stat` field 22) and the boot id the
+//! ticks count from. The process is opened as a pidfd first, then checked,
+//! then signalled through that same fd, so a pid reused between the check
+//! and the signal is never hit. SIGTERM only: the launcher's own children and
 //! slot go with it, and a launcher that survives is still stopped by the
 //! fence at its next save.
 
@@ -33,12 +35,23 @@ impl Procs for Os {
     fn stop(&mut self, l: &Launcher) -> Result<Stopped, String> {
         let me = rusty_libc::process::getpid();
         let pid = i32::try_from(l.pid).map_err(|_| "pid out of range".to_owned())?;
-        if pid <= 1 || pid == me || start_of(l.pid) != Some(l.start) {
+        if pid <= 1 || pid == me || boot().as_deref() != Some(l.boot.as_str()) {
             return Ok(Stopped::Gone);
         }
-        rusty_libc::process::kill(pid, rusty_libc::signal::SIGTERM)
-            .map(|()| Stopped::Signalled)
-            .map_err(|e| format!("kill {pid}: {e:?}"))
+        // Open first: the fd names the process that holds the pid now, and
+        // keeps naming it if it exits. Only then is the identity checked.
+        let Ok(fd) = rusty_libc::process::pidfd_open(pid, 0) else {
+            return Ok(Stopped::Gone);
+        };
+        let sent = if start_of(l.pid) == Some(l.start) {
+            rusty_libc::process::pidfd_send_signal(fd, rusty_libc::signal::SIGTERM)
+                .map(|()| Stopped::Signalled)
+                .map_err(|e| format!("kill {pid}: {e:?}"))
+        } else {
+            Ok(Stopped::Gone)
+        };
+        let _ = rusty_libc::fd::close(fd);
+        sent
     }
 }
 
@@ -50,7 +63,13 @@ pub fn this(claim: MsgId, n: u32) -> Option<Launcher> {
         n,
         pid,
         start: start_of(pid)?,
+        boot: boot()?,
     })
+}
+
+fn boot() -> Option<String> {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(id.trim().to_owned())
 }
 
 fn start_of(pid: u32) -> Option<u64> {
@@ -87,8 +106,30 @@ mod tests {
         let mut l = this(MsgId(1), 1).expect("readable");
         l.start += 1;
         assert_eq!(Os.stop(&l), Ok(Stopped::Gone));
+        // A start time from another boot is never trusted.
+        let mut other = this(MsgId(1), 1).expect("readable");
+        other.boot = "another-boot".to_owned();
+        assert_eq!(Os.stop(&other), Ok(Stopped::Gone));
         // Never the caller itself, even with a matching start.
         let me = this(MsgId(1), 1).expect("readable");
         assert_eq!(Os.stop(&me), Ok(Stopped::Gone));
+    }
+
+    #[test]
+    fn a_matching_child_is_signalled_through_its_pidfd() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn");
+        let l = Launcher {
+            claim: MsgId(1),
+            n: 1,
+            pid: child.id(),
+            start: start_of(child.id()).expect("start"),
+            boot: boot().expect("boot"),
+        };
+        assert_eq!(Os.stop(&l), Ok(Stopped::Signalled));
+        let status = child.wait().expect("wait");
+        assert!(!status.success());
     }
 }

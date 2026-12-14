@@ -266,6 +266,7 @@ fn launcher() -> orch_store::Launcher {
         n: launch().n,
         pid: 4242,
         start: 777,
+        boot: "boot".to_owned(),
     }
 }
 

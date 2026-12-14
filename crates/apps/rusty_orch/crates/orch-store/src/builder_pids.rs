@@ -1,11 +1,11 @@
 //! The launcher process of each builder launch (#1635, hung-launcher kill,
 //! Nano 2026-12-14): the `builder_pids` table, one record per board listing
-//! each launch's `(claim, n, pid, start)`.
+//! each launch's `(claim, n, pid, start, boot)`.
 //!
 //! A sidecar like `builder_keyed`, so the `builder_launch` v1 layout stays
 //! untouched. `start` is the process's start time in clock ticks since boot
-//! (`/proc/<pid>/stat` field 22), so a pid the kernel reused is never taken
-//! for the launcher. A launch with no row here has no known launcher. A
+//! (`/proc/<pid>/stat` field 22) and the boot id, so a pid the kernel reused,
+//! or one that matches across a reboot, is never taken for the launcher. A launch with no row here has no known launcher. A
 //! layout change needs a new tag (see `record.rs`).
 
 use rusty_bbp::MsgId;
@@ -18,12 +18,15 @@ use crate::record::{ById, Revision};
 use crate::StoreError;
 
 /// A launch's launcher: who it is and when it started.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launcher {
     pub claim: MsgId,
     pub n: u32,
     pub pid: u32,
     pub start: u64,
+    /// The boot the start time counts from (`/proc/sys/kernel/random/boot_id`):
+    /// ticks restart at zero each boot, so a start time alone is not an identity.
+    pub boot: String,
 }
 
 /// Engine key for a board, with its own prefix.
@@ -36,7 +39,7 @@ pub struct BuilderPidsRecord {
     id: i64,
     pub revision: i64,
     pub board: String,
-    rows: Vec<(u64, u32, u32, u64)>,
+    rows: Vec<(u64, u32, u32, u64, String)>,
 }
 
 impl BuilderPidsRecord {
@@ -47,7 +50,7 @@ impl BuilderPidsRecord {
             board: board.to_owned(),
             rows: launchers
                 .iter()
-                .map(|l| (l.claim.0, l.n, l.pid, l.start))
+                .map(|l| (l.claim.0, l.n, l.pid, l.start, l.boot.clone()))
                 .collect(),
         }
     }
@@ -63,11 +66,12 @@ impl BuilderPidsRecord {
         Ok(self
             .rows
             .into_iter()
-            .map(|(c, n, pid, start)| Launcher {
+            .map(|(c, n, pid, start, boot)| Launcher {
                 claim: MsgId(c),
                 n,
                 pid,
                 start,
+                boot,
             })
             .collect())
     }
@@ -112,6 +116,7 @@ mod tests {
             n: 1,
             pid: 42,
             start: 99,
+            boot: "b".to_owned(),
         }];
         let r = BuilderPidsRecord::new("board", &l, 1);
         assert_eq!(r.clone().into_launchers("board").expect("reads"), l);

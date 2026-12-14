@@ -310,6 +310,7 @@ mod tests {
             n: 1,
             pid: 4242,
             start: 777,
+            boot: "boot".to_owned(),
         }
     }
 
