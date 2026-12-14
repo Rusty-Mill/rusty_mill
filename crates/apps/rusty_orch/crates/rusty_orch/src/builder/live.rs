@@ -371,11 +371,13 @@ impl<'a> Live<'a> {
     /// (D188). Nothing runs without `--call-log` or a token.
     fn witness(&mut self) {
         let torn_down = self.torn_down();
+        let tools = self.paths.run.join("acp-tools.jsonl");
         let to = witness::Target {
             bbp: &self.o.bbp,
             dir: &self.o.dir,
             task: &self.o.task,
             claim: self.session.claim.0,
+            tools: self.o.call_log.is_some().then_some(tools.as_path()),
         };
         let token = self.token.take();
         let notes = witness::after_session(
