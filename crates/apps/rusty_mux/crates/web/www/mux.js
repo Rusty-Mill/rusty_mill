@@ -160,10 +160,10 @@ let resizing = () => {};
 let fitTimer = 0;
 function fit() {
   if (!current || !cell) return;
-  const cv = $("screen"), M = 4096;
-  const cols = Math.floor((innerWidth - cv.offsetLeft - 8) / cell.cw);
-  const rows = Math.floor((innerHeight - cv.offsetTop - 8) / cell.ch);
-  resizing(Math.min(Math.max(cols, 1), M), Math.min(Math.max(rows, 1), M));
+  const cv = $("screen");
+  const cols = Math.max(Math.floor((innerWidth - cv.offsetLeft - 8) / cell.cw), 1);
+  const rows = Math.max(Math.floor((innerHeight - cv.offsetTop - 8) / cell.ch), 1);
+  resizing(cols, rows);
 }
 addEventListener("resize", () => {
   clearTimeout(fitTimer);
@@ -176,7 +176,7 @@ addEventListener("resize", () => {
 // motion alone never does.
 const tracking = () => (modes() >> 2) & 3; // 0 off, 1 click, 2 drag, 3 any
 let mousing = () => {}; // (action 0 press 1 release 2 move, button, mods, col, row)
-let held = 3; // the button pressed on the screen, 3 for none
+const down = []; // the buttons pressed on the screen, oldest first
 let lastCell = "";
 const modsOf = (e) => (e.altKey ? 2 : 0) | (e.ctrlKey ? 4 : 0);
 function report(e, action, button) {
@@ -188,21 +188,22 @@ function report(e, action, button) {
   mousing(action, button, modsOf(e), col, row);
 }
 const reporting = (e) => current && cell && tracking() > 0 && !e.shiftKey;
+const dragging = () => down.at(-1) ?? 3; // the newest button held, 3 for none
 $("screen").addEventListener("mousedown", (e) => {
   if (!reporting(e) || e.button > 2) return;
   e.preventDefault();
-  held = e.button;
+  if (!down.includes(e.button)) down.push(e.button);
   lastCell = "";
-  report(e, 0, held);
+  report(e, 0, e.button);
 });
 addEventListener("mouseup", (e) => {
-  if (held === 3) return;
-  const button = held;
-  held = 3;
-  if (current && cell) report(e, 1, button); // a release closes its press even with Shift now down
+  const at = down.indexOf(e.button);
+  if (at < 0) return;
+  down.splice(at, 1); // the button released, not the newest one
+  if (current && cell) report(e, 1, e.button); // a release closes its press even with Shift now down
 });
 addEventListener("mousemove", (e) => {
-  if (reporting(e) && (held !== 3 || e.target === $("screen"))) report(e, 2, held);
+  if (reporting(e) && (down.length || e.target === $("screen"))) report(e, 2, dragging());
 });
 // Scrollback is local to this page: the wheel (when the program is not
 // tracking the mouse, or Shift is held) and Shift+PageUp/PageDown/Home/End
@@ -210,7 +211,7 @@ addEventListener("mousemove", (e) => {
 let scrolling = () => {};
 const rowsShown = () => Math.round($("screen").height / cell.ch);
 $("screen").addEventListener("wheel", (e) => {
-  if (!current || !cell) return;
+  if (!current || !cell || e.deltaY === 0) return; // sideways gestures are not wheel steps
   e.preventDefault();
   if (reporting(e)) return report(e, 0, e.deltaY < 0 ? 4 : 5);
   const lines = e.deltaMode === 1 ? e.deltaY : e.deltaY / cell.ch;
@@ -261,7 +262,8 @@ function connect(resume, since) {
     flush();
   };
   resizing = (cols, rows) => {
-    if (x.mux_resize(view, cols, rows) < 0) return fail(view, ws);
+    const fitted = x.mux_fit(cols, rows); // what the server accepts (its size limits)
+    if (x.mux_resize(view, fitted >>> 16, fitted & 0xffff) < 0) return fail(view, ws);
     flush();
   };
   pasting = (text) => {
@@ -296,11 +298,12 @@ function connect(resume, since) {
     x.mux_free(p, bytes.length);
     if (r < 0) return fail(view, ws);
     if (r === 2) $("status").textContent = `Typing refused: ${errorText(view)}. The owner must grant this client the lease (C14, C77).`;
+    else if (r === 3) $("status").textContent = `Resize refused: ${errorText(view)}.`;
     else if (r > 0) return refused(view);
     $("retry").hidden = true;
     flush();
     if (x.mux_ready(view)) {
-      if (r !== 2) $("status").textContent = x.mux_lease(view) === 2 ? "Attached, typing (lease held)." : "Attached. Click the screen and type.";
+      if (r !== 2 && r !== 3) $("status").textContent = x.mux_lease(view) === 2 ? "Attached, typing (lease held)." : "Attached. Click the screen and type.";
       paint(view);
       since = null; // attached: a later drop starts a new grace
     }

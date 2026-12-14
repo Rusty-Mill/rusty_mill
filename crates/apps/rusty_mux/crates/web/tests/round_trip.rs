@@ -1029,3 +1029,53 @@ fn the_c_abi_scrolls() {
         assert_eq!(ffi::mux_scroll(&mut view, -1), 0);
     }
 }
+
+#[test]
+fn fit_stays_inside_the_servers_size_limits() {
+    use rusty_mux_proto::checkpoint::validate_size;
+    assert_eq!(View::fit(80, 24), (80, 24));
+    assert_eq!(View::fit(0, 0), (1, 1));
+    // A 5120x1440 window of 10x20 cells: too many retained cells as it stands.
+    let (c, r) = View::fit(512, 72);
+    assert!(
+        validate_size(rusty_mux_core::Size::new(c, r).expect("size")).is_ok(),
+        "{c}x{r}"
+    );
+    assert!(c < 512 && r == 72, "only the width gives: {c}x{r}");
+    // Past the screen cell limit both axes shrink.
+    let (c, r) = View::fit(4096, 4096);
+    assert!(
+        validate_size(rusty_mux_core::Size::new(c, r).expect("size")).is_ok(),
+        "{c}x{r}"
+    );
+    assert_eq!(
+        ffi::mux_fit(512, 72),
+        u32::from(View::fit(512, 72).0) << 16 | u32::from(View::fit(512, 72).1)
+    );
+}
+
+#[test]
+fn a_refused_resize_is_reported_once_and_the_screen_keeps_its_size() {
+    let (mut view, _, _) = ready_view();
+    typed_under_lease(&mut view);
+    drain(&mut view);
+    assert!(view.resize(30, 8).expect("resize"));
+    let Some(Message::Resize { req, .. }) = drain(&mut view).pop() else {
+        panic!("resize")
+    };
+    answer(
+        &mut view,
+        Message::Failed {
+            req,
+            reason: "too big".into(),
+            code: None,
+        },
+    );
+    assert_eq!(view.take_resize_refusal().as_deref(), Some("too big"));
+    assert_eq!(view.take_resize_refusal(), None, "once");
+    assert_eq!(view.size(), (20, 5));
+    assert!(
+        view.resize(5000, 5).is_err(),
+        "a size the server never accepts is not sent"
+    );
+}

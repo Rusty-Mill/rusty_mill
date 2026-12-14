@@ -1,6 +1,10 @@
 use crate::modes::{Action, Button, Modes, Mods, mouse_report, paste_bytes};
 use rusty_mux_core::{BlockId, ClientId, Event, Size};
-use rusty_mux_proto::{Features, Message, Takeover, VERSION, checkpoint::Receiver, decode, encode};
+use rusty_mux_proto::{
+    Features, Message, Takeover, VERSION,
+    checkpoint::{MAX_SCREEN_CELLS, Receiver, validate_size},
+    decode, encode,
+};
 use rusty_term_core::{AnsiParser, Grid};
 use rusty_uuid::Uuid;
 
@@ -51,6 +55,9 @@ pub struct View {
     held_from: u64,
     /// The last `Input` request sent.
     last_input: u64,
+    /// The last `Resize` request sent.
+    resize_req: u64,
+    resize_refusal: Option<String>,
     /// The client to continue, when this view resumes an earlier connection.
     resume: Option<Takeover>,
     /// The secret the last `Welcome` gave, for the next reconnect (D44).
@@ -214,9 +221,35 @@ impl View {
         if !self.ready() || self.lease != Lease::Held || self.size() == (cols.into(), rows.into()) {
             return Ok(false);
         }
+        validate_size(size)?;
         let req = self.req();
+        self.resize_req = req;
+        self.resize_refusal = None;
         self.send(&Message::Resize { req, block, size })?;
         Ok(true)
+    }
+
+    /// Why the server refused the last resize, once: the screen keeps its
+    /// size then.
+    pub fn take_resize_refusal(&mut self) -> Option<String> {
+        self.resize_refusal.take()
+    }
+
+    /// The largest size at most `cols` x `rows` (in that ratio) the server
+    /// accepts: within 4096 per axis, the screen cell limit and the retained
+    /// cell limit that counts a full history. What a window's fit is bounded by.
+    pub fn fit(cols: u16, rows: u16) -> (u16, u16) {
+        let (mut cols, mut rows) = (cols.clamp(1, 4096), rows.clamp(1, 4096));
+        let cells = usize::from(cols) * usize::from(rows);
+        if cells > MAX_SCREEN_CELLS {
+            let k = (MAX_SCREEN_CELLS as f64 / cells as f64).sqrt();
+            cols = ((f64::from(cols) * k) as u16).max(1);
+            rows = ((f64::from(rows) * k) as u16).max(1);
+        }
+        while cols > 1 && Size::new(cols, rows).is_ok_and(|s| validate_size(s).is_err()) {
+            cols -= 1;
+        }
+        (cols, rows)
     }
 
     /// Whether the connection holds the input lease.
@@ -325,6 +358,10 @@ impl View {
                 self.lease = Lease::None;
                 self.waiting.clear();
                 self.typing_refusal = Some(reason);
+                Ok(())
+            }
+            Message::Failed { req, reason, .. } if req == self.resize_req => {
+                self.resize_refusal = Some(reason);
                 Ok(())
             }
             Message::Event {

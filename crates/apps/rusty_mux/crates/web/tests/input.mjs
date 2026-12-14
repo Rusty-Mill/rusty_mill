@@ -116,20 +116,38 @@ await page.mouse.move(...at(5, 1));
 assert.match(await typed(count + 2), /\x1b\[<32;6;2M/, "drag");
 await page.mouse.up();
 assert.match(await typed(count + 3), /\x1b\[<0;6;2m/, "release");
+// Overlapping buttons: each release names the button actually let go.
+await page.mouse.move(...at(1, 1));
+await page.mouse.down({ button: "left" });
+assert.match(await typed(count + 4), /\x1b\[<0;2;2M/);
+await page.mouse.down({ button: "right" });
+assert.match(await typed(count + 5), /\x1b\[<2;2;2M/);
+await page.mouse.up({ button: "left" });
+assert.match(await typed(count + 6), /\x1b\[<0;2;2m/, "left release, not the newest button's");
+await page.mouse.up({ button: "right" });
+assert.match(await typed(count + 7), /\x1b\[<2;2;2m/);
+// A sideways wheel gesture is not a wheel step.
+await page.evaluate(() => {
+  const cv = document.getElementById("screen"), r = cv.getBoundingClientRect();
+  cv.dispatchEvent(new WheelEvent("wheel", { deltaX: 30, deltaY: 0, clientX: r.left + 5, clientY: r.top + 5, bubbles: true, cancelable: true }));
+});
+await new Promise((r) => setTimeout(r, 200));
+assert.equal(sent.length, count + 7, "nothing for a sideways wheel");
+const base = count + 7; // reports so far: press, drag, release, then the overlap four
 await page.mouse.move(...at(7, 2)); // no button at ?1002: nothing
 await page.keyboard.down("Shift");
 await page.mouse.down(); // Shift keeps the press for the page
 await page.mouse.up();
 await page.keyboard.up("Shift");
 await page.mouse.wheel(0, -100);
-assert.match(await typed(count + 4), /\x1b\[<64;8;3M/, "wheel up");
-assert.equal(sent.length, count + 4, "nothing else was sent");
+assert.match(await typed(base + 1), /\x1b\[<64;8;3M/, "wheel up");
+assert.equal(sent.length, base + 1, "nothing else was sent");
 socket.send(fixture("mouse_off.bin"));
 await new Promise((r) => setTimeout(r, 200));
 await page.mouse.down();
 await page.mouse.up();
 await new Promise((r) => setTimeout(r, 200));
-assert.equal(sent.length, count + 4, "nothing once the program stops asking");
+assert.equal(sent.length, base + 1, "nothing once the program stops asking");
 
 // Scrollback: local to the page. With no mouse tracking the wheel and
 // Shift+PageUp/Down/Home/End move through history; typing returns.

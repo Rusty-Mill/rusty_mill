@@ -327,6 +327,15 @@ pub unsafe extern "C" fn mux_history(view: *const View) -> u32 {
     unsafe { view.as_ref() }.map_or(0, |v| v.scrolled().1 as u32)
 }
 
+/// The size the server accepts that best fits `cols` x `rows`, packed as
+/// `cols << 16 | rows`: within its per-axis, screen and retained-cell limits.
+#[unsafe(no_mangle)]
+pub extern "C" fn mux_fit(cols: u32, rows: u32) -> u32 {
+    let clamp = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
+    let (cols, rows) = View::fit(clamp(cols), clamp(rows));
+    u32::from(cols) << 16 | u32::from(rows)
+}
+
 /// The program's terminal modes, see [`crate::Modes::bits`].
 ///
 /// # Safety
@@ -351,7 +360,7 @@ pub unsafe extern "C" fn mux_lease(view: *const View) -> i32 {
 
 /// Feed `len` bytes at `data`. Returns 0; 1 if the server refused the
 /// `Attach` (reason in [`mux_error`]; fix the cause, then [`mux_attach`]); 2 if
-/// it refused typing (reason in [`mux_error`]); or
+/// it refused typing, or 3 if it refused a resize (reason in [`mux_error`]); or
 /// -1 on a protocol error (the view is then dead; text in [`mux_error`]).
 ///
 /// # Safety
@@ -373,7 +382,13 @@ pub unsafe extern "C" fn mux_push(view: *mut View, data: *const u8, len: usize) 
                     view.set_last_error(reason);
                     2
                 }
-                None => 0,
+                None => match view.take_resize_refusal() {
+                    Some(reason) => {
+                        view.set_last_error(reason);
+                        3
+                    }
+                    None => 0,
+                },
             },
         },
         Err(e) => {
