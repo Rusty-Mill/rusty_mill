@@ -7,7 +7,8 @@ source merge, observation, writer, mutation or later slice is authorized by this
 
 Base: `ce67477691cddc056e215d0b24a5e3b981809720`. Collection:
 2026-12-14 21:45 UTC, authorized existing GitHub read connector, one historical
-sample #2387. Open-PR search for P0/correlation/1815 and local branch history found
+sample #2387. Both runs identify repository ID `1347460591` and workflow ID
+`343040942`. Runtime versions remain evaluator 4, shadow 3, adapter 2. Open-PR search for P0/correlation/1815 and local branch history found
 no competing implementation. No second sample needed: another matching head
 would not repair the absent action receipt/native entry identity.
 
