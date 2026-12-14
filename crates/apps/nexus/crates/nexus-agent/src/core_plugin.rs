@@ -280,11 +280,11 @@ impl CorePlugin for AgentCorePlugin {
         // disk if empty. Failures here are non-fatal.
         if let Some(forge_root) = &self.forge_root {
             match crate::transcript_search::initialize(forge_root) {
-                Ok(_) => tracing::debug!(
+                Ok(_) => rusty_log::debug!(
                     plugin_id = PLUGIN_ID,
                     "BL-121 transcript search index ready",
                 ),
-                Err(err) => tracing::warn!(
+                Err(err) => rusty_log::warn!(
                     plugin_id = PLUGIN_ID,
                     %err,
                     "BL-121: transcript search index unavailable; search_transcripts will return an empty result"

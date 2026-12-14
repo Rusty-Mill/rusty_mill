@@ -321,7 +321,10 @@ fn build_link_index<R: Read + Seek>(archive: &mut zip::ZipArchive<R>) -> Result<
         let zf = archive
             .by_index(i)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
-        let name = zf.name().to_string();
+        let name = zf
+            .name()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?
+            .to_string();
         if zf.is_dir() {
             continue;
         }

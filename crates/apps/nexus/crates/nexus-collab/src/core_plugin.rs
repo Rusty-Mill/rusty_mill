@@ -267,7 +267,7 @@ impl CollabCorePlugin {
         match self.relay.lock() {
             Ok(g) => g,
             Err(poisoned) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     plugin_id = PLUGIN_ID,
                     "relay slot mutex was poisoned; recovering inner guard",
                 );

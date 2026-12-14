@@ -91,7 +91,7 @@ pub(crate) fn prepare(
     // lands.
     let implied = crate::implied_caps::compute_implied_caps(&workflow);
     if !implied.is_empty() {
-        tracing::warn!(
+        rusty_log::warn!(
             audit = true,
             workflow = %workflow.workflow.name,
             step_count = workflow.steps.len(),
@@ -671,7 +671,7 @@ impl ActionDispatcher for KernelActionDispatcher {
             other => {
                 // Unknown action types still get a stable success so
                 // workflow authors can iterate without executor churn.
-                tracing::warn!(
+                rusty_log::warn!(
                     step_type = other,
                     "unknown workflow action type; treating as noop"
                 );

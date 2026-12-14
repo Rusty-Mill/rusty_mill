@@ -14,7 +14,7 @@ serde       = { workspace = true }
 serde_json  = { workspace = true }
 uuid        = { workspace = true }
 thiserror   = "2.0"
-tracing     = { workspace = true }
+rusty_log     = { workspace = true }
 tokio       = { workspace = true, features = ["sync", "rt", "macros"] }
 # nexus-crdt wraps `nexus_editor::Operation` / `BlockId` / `BlockTree` —
 # the CRDT envelope is a thin layer over the editor's op type, so the

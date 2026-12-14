@@ -80,7 +80,7 @@ impl ActivityRecorder {
     /// Append `entry` to the activity log and publish to both the
     /// universal [`ACTIVITY_APPENDED_TOPIC`] and the legacy
     /// [`AI_ACTIVITY_APPENDED_TOPIC`]. Best-effort: a failed disk
-    /// write emits a `tracing::warn` and returns silently so the
+    /// write emits a `rusty_log::warn` and returns silently so the
     /// user's chat call never fails because the timeline is full or
     /// read-only.
     pub async fn append(&self, mut entry: ActivityEntry) {
@@ -97,7 +97,7 @@ impl ActivityRecorder {
         let line = match serde_json::to_string(&entry) {
             Ok(l) => l,
             Err(e) => {
-                tracing::warn!(error = %e, "activity log: encode failed; skipping");
+                rusty_log::warn!(error = %e, "activity log: encode failed; skipping");
                 return;
             }
         };
@@ -117,7 +117,7 @@ impl ActivityRecorder {
         // stale read between delete + write is impossible.
         let _ = self.ctx.delete_file(&path).await;
         if let Err(e) = self.ctx.write_file(&path, &trimmed).await {
-            tracing::warn!(error = %e, "activity log: write failed");
+            rusty_log::warn!(error = %e, "activity log: write failed");
             return;
         }
         // Publish AFTER the disk write succeeds so subscribers can

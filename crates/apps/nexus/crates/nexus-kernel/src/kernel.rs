@@ -93,7 +93,7 @@ impl Kernel {
     /// compatibility.
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn start(&self) -> Result<()> {
-        tracing::info!(
+        rusty_log::info!(
             forge_root = ?self.config.forge_root,
             event_bus_capacity = self.config.event_bus_capacity,
             "nexus kernel online (plugin lifecycle owned by PluginManager)"
@@ -117,10 +117,10 @@ impl Kernel {
             .shutdown_flag
             .swap(true, std::sync::atomic::Ordering::SeqCst);
         if was_already_shutdown {
-            tracing::debug!("nexus kernel shutdown already signalled; no-op");
+            rusty_log::debug!("nexus kernel shutdown already signalled; no-op");
             return Ok(());
         }
-        tracing::info!("nexus kernel shutdown signalled");
+        rusty_log::info!("nexus kernel shutdown signalled");
         Ok(())
     }
 }

@@ -567,7 +567,7 @@ pub fn append_entry_to_path(path: &Path, entry: &MemoryEntry) -> Result<(), Memo
                 i64::try_from(entry_idx_before).unwrap_or(i64::MAX),
                 entry,
             ) {
-                tracing::warn!(
+                rusty_log::warn!(
                     %err,
                     path = %path.display(),
                     "BL-121: live transcript index append failed; index will rebuild from disk next boot"
@@ -605,7 +605,7 @@ fn derive_agent_id_from_history_path(path: &Path) -> Option<String> {
 
 /// Read every entry from a `history.jsonl` file, in insertion order.
 ///
-/// Malformed lines are skipped with a `tracing::warn!` rather than
+/// Malformed lines are skipped with a `rusty_log::warn!` rather than
 /// aborting the read — the rest of the log stays usable. Missing
 /// file is a clean empty result.
 ///
@@ -642,7 +642,7 @@ pub fn read_entries_from_path(path: &Path) -> Result<Vec<MemoryEntry>, MemoryErr
         match serde_json::from_str::<MemoryEntry>(&line) {
             Ok(e) => entries.push(e),
             Err(e) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     path = %path.display(),
                     line = lineno + 1,
                     error = %e,

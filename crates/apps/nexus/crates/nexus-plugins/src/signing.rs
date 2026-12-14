@@ -146,7 +146,7 @@ impl PluginSignatureVerifier {
             |h| h.join(".nexus").join("keys"),
         );
         Self::with_keys_dir(&dir).unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "BL-099: failed to load community keyring; treating as empty");
+            rusty_log::warn!(error = %e, "BL-099: failed to load community keyring; treating as empty");
             Self {
                 keyring: KeyringFile::default(),
                 revocations: RevocationList::default(),

@@ -186,7 +186,7 @@ impl EpisodicStore {
         match self.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => {
-                tracing::error!("episodic store mutex poisoned — recovering (see #199)");
+                rusty_log::error!("episodic store mutex poisoned — recovering (see #199)");
                 poisoned.into_inner()
             }
         }
@@ -200,7 +200,7 @@ impl EpisodicStore {
     pub fn record(&self, entry: EpisodicEntry) {
         if let Some(db) = &self.persist {
             if let Err(e) = db.episodic_append(&entry, self.capacity) {
-                tracing::warn!(error = %e, "episodic write-through failed; entry kept in-memory only");
+                rusty_log::warn!(error = %e, "episodic write-through failed; entry kept in-memory only");
             }
         }
         let mut g = self.lock_inner();

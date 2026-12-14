@@ -18,7 +18,7 @@ thiserror = "2.0"
 tokio = { workspace = true }
 tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true }
-tracing = { workspace = true }
+rusty_log = { workspace = true }
 uuid = { workspace = true }
 ts-rs = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }

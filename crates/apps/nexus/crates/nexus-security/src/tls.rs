@@ -206,7 +206,7 @@ fn outbound_builder() -> reqwest::ClientBuilder {
 /// without editing every per-subsystem config.
 ///
 /// A construction failure (e.g. the rustls graph missing a crypto
-/// provider) falls back to a stock client with a `tracing::warn!`
+/// provider) falls back to a stock client with a `rusty_log::warn!`
 /// so a misconfigured pin pipeline never leaves the caller without
 /// an HTTP client at all. Shared by `nexus-ai` and `nexus-audio`
 /// so chat + audio funnel through one pin policy.
@@ -217,7 +217,7 @@ pub fn build_pinned_client(tls_pinning_enabled: bool) -> reqwest::Client {
         return match outbound_builder().build() {
             Ok(c) => c,
             Err(e) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     error = %e,
                     "V4: failed to build outbound reqwest client with timeouts; falling back to stock client",
                 );
@@ -229,7 +229,7 @@ pub fn build_pinned_client(tls_pinning_enabled: bool) -> reqwest::Client {
     match outbound_builder().use_preconfigured_tls(cfg).build() {
         Ok(c) => c,
         Err(e) => {
-            tracing::warn!(
+            rusty_log::warn!(
                 error = %e,
                 "BL-102: failed to build TLS-pinned reqwest client; falling back to stock client",
             );

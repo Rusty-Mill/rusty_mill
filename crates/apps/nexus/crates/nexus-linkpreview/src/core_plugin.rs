@@ -93,7 +93,7 @@ fn dispatch_fetch(args: &serde_json::Value) -> Result<serde_json::Value, PluginE
         // rather than surfacing a raw IPC error for every missed link.
         Err(FetchError::InvalidUrl(url)) => Err(exec_err(format!("invalid URL: {url}"))),
         Err(err) => {
-            tracing::debug!(%err, "link preview fetch failed; returning empty preview");
+            rusty_log::debug!(%err, "link preview fetch failed; returning empty preview");
             let fallback = crate::LinkPreview {
                 url: a.url,
                 ..Default::default()

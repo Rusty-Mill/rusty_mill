@@ -613,7 +613,7 @@ mod tests {
 
     /// Spin up a real in-memory hub on a loopback ephemeral port; returns
     /// it (it derefs to its base URL) and its store (for direct seeding).
-    async fn spawn_hub() -> (super::test_hub::Hub, HubStore) {
+    fn spawn_hub() -> (super::test_hub::Hub, HubStore) {
         let store = HubStore::open_in_memory().unwrap();
         let state = AppState {
             store: store.clone(),
@@ -729,7 +729,7 @@ mod tests {
     /// would return `Ok`, not `Err`, since there was nothing to block on.
     #[tokio::test]
     async fn sync_rejects_loopback_hub_without_override() {
-        let (hub_url, _store) = spawn_hub().await;
+        let (hub_url, _store) = spawn_hub();
         let db = MemoryDb::open_in_memory().unwrap();
         let err = sync(
             db,
@@ -744,7 +744,7 @@ mod tests {
     /// work for a deliberately self-hosted local hub.
     #[tokio::test]
     async fn sync_allows_loopback_hub_with_explicit_override() {
-        let (hub_url, _store) = spawn_hub().await;
+        let (hub_url, _store) = spawn_hub();
         let db = MemoryDb::open_in_memory().unwrap();
         let result = sync(
             db,
@@ -765,7 +765,7 @@ mod tests {
     /// `allow_private_hub` to isolate the cap from the address guard above.
     #[tokio::test]
     async fn sync_pull_rejects_oversized_response_body() {
-        let (hub_url, store) = spawn_hub().await;
+        let (hub_url, store) = spawn_hub();
         let oversized = "x".repeat(MAX_PULL_BODY_BYTES + 1024);
         store
             .push(
@@ -801,7 +801,7 @@ mod tests {
     /// retries the dead letter.
     #[tokio::test]
     async fn a_bad_pulled_record_is_dead_lettered_not_lost() {
-        let (hub_url, store) = spawn_hub().await;
+        let (hub_url, store) = spawn_hub();
         let good = |text: &str| {
             let mut m = Memory::new(text);
             m.node_id = Some("other".into());

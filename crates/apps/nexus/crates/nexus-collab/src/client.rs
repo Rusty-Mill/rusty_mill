@@ -396,7 +396,7 @@ async fn run_outbound(
         tokio::select! {
             biased;
             _ = shutdown.recv() => {
-                tracing::debug!("nexus-collab: outbound shutdown");
+                rusty_log::debug!("nexus-collab: outbound shutdown");
                 return;
             }
             recv = sub.recv() => {
@@ -429,21 +429,21 @@ async fn run_outbound(
                         let body = match serde_json::to_string(&frame) {
                             Ok(s) => s,
                             Err(e) => {
-                                tracing::warn!(error = %e, "nexus-collab: outbound serialise failed");
+                                rusty_log::warn!(error = %e, "nexus-collab: outbound serialise failed");
                                 continue;
                             }
                         };
                         let mut s = sink.lock().await;
                         if let Err(e) = s.send(Message::Text(body.into())).await {
-                            tracing::debug!(error = %e, "nexus-collab: outbound send failed, exiting");
+                            rusty_log::debug!(error = %e, "nexus-collab: outbound send failed, exiting");
                             return;
                         }
                     }
                     Err(RecvError::Lagged(n)) => {
-                        tracing::warn!(lost = n, "nexus-collab: outbound subscription lagged");
+                        rusty_log::warn!(lost = n, "nexus-collab: outbound subscription lagged");
                     }
                     Err(RecvError::Closed) => {
-                        tracing::debug!("nexus-collab: outbound bus closed");
+                        rusty_log::debug!("nexus-collab: outbound bus closed");
                         return;
                     }
                 }
@@ -470,21 +470,21 @@ async fn run_inbound(
                 | tokio_tungstenite::tungstenite::Error::AlreadyClosed,
             ) => break,
             Err(e) => {
-                tracing::debug!(error = %e, "nexus-collab: inbound read error, exiting");
+                rusty_log::debug!(error = %e, "nexus-collab: inbound read error, exiting");
                 break;
             }
         };
         let msg: ServerMessage = match serde_json::from_str(text.as_ref()) {
             Ok(m) => m,
             Err(e) => {
-                tracing::debug!(error = %e, "nexus-collab: dropping malformed inbound frame");
+                rusty_log::debug!(error = %e, "nexus-collab: dropping malformed inbound frame");
                 continue;
             }
         };
         match msg {
             ServerMessage::Envelope { topic, payload, .. } => {
                 if drop_for_self_echo(&payload, local_site_id.as_deref()) {
-                    tracing::trace!(topic = %topic, "nexus-collab: dropping self-echoed op");
+                    rusty_log::trace!(topic = %topic, "nexus-collab: dropping self-echoed op");
                     continue;
                 }
                 bridge_republish(&bus, &topic, payload);
@@ -503,10 +503,10 @@ async fn run_inbound(
                 // A second Hello on a live connection is a protocol
                 // bug — the relay only sends one in response to the
                 // client's own Hello. Trace and ignore.
-                tracing::trace!("nexus-collab: unexpected mid-stream Hello, ignoring");
+                rusty_log::trace!("nexus-collab: unexpected mid-stream Hello, ignoring");
             }
             ServerMessage::Error { code, message } => {
-                tracing::warn!(%code, %message, "nexus-collab: relay error frame");
+                rusty_log::warn!(%code, %message, "nexus-collab: relay error frame");
             }
         }
     }
@@ -577,7 +577,7 @@ pub(crate) fn bridge_republish(bus: &EventBus, topic: &str, payload: Value) {
         .iter()
         .any(|prefix| topic.starts_with(prefix))
     {
-        tracing::warn!(
+        rusty_log::warn!(
             %topic,
             "nexus-collab: dropping inbound envelope with disallowed topic prefix"
         );
@@ -589,7 +589,7 @@ pub(crate) fn bridge_republish(bus: &EventBus, topic: &str, payload: Value) {
         payload,
     };
     if let Err(e) = bus.publish_core(COLLAB_BRIDGE_PLUGIN_ID, event) {
-        tracing::warn!(error = %e, %topic, "nexus-collab: bridge republish failed");
+        rusty_log::warn!(error = %e, %topic, "nexus-collab: bridge republish failed");
     }
 }
 

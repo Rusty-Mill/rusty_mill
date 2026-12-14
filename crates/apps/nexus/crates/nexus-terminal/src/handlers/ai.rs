@@ -141,11 +141,11 @@ pub(crate) async fn handle_suggest(
             text.filter(|s: &String| !s.trim().is_empty())
         }
         Ok(Err(err)) => {
-            tracing::debug!(plugin = PLUGIN_ID, %err, "suggest: AI call failed; falling back to static rule");
+            rusty_log::debug!(plugin = PLUGIN_ID, %err, "suggest: AI call failed; falling back to static rule");
             None
         }
         Err(_) => {
-            tracing::debug!(
+            rusty_log::debug!(
                 plugin = PLUGIN_ID,
                 "suggest: AI call timed out after 10s; falling back to static rule"
             );

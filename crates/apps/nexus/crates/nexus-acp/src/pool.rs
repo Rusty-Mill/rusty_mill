@@ -143,7 +143,7 @@ impl ConnectionPool {
                 Ok(v) => return Ok(v),
                 Err(e) if !e.is_transient() => return Err(e),
                 Err(e) => {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         agent = %agent_name,
                         attempt,
                         error = %e,
@@ -180,7 +180,7 @@ impl ConnectionPool {
         let entries = std::mem::take(&mut *self.entries.write().await);
         for (name, entry) in entries {
             let mut client = entry.client.lock().await;
-            tracing::info!(agent = %name, "shutting down ACP agent");
+            rusty_log::info!(agent = %name, "shutting down ACP agent");
             client.shutdown().await;
         }
     }

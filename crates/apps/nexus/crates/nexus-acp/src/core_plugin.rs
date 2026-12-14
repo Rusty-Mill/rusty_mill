@@ -122,7 +122,7 @@ fn read_config(config: &RwLock<AcpHostConfig>) -> std::sync::RwLockReadGuard<'_,
     match config.read() {
         Ok(guard) => guard,
         Err(poisoned) => {
-            tracing::error!("AcpHostConfig RwLock poisoned — recovering (see #199)");
+            rusty_log::error!("AcpHostConfig RwLock poisoned — recovering (see #199)");
             poisoned.into_inner()
         }
     }
@@ -133,7 +133,7 @@ fn write_config(config: &RwLock<AcpHostConfig>) -> std::sync::RwLockWriteGuard<'
     match config.write() {
         Ok(guard) => guard,
         Err(poisoned) => {
-            tracing::error!("AcpHostConfig RwLock poisoned — recovering (see #199)");
+            rusty_log::error!("AcpHostConfig RwLock poisoned — recovering (see #199)");
             poisoned.into_inner()
         }
     }
@@ -264,7 +264,7 @@ impl CorePlugin for AcpCorePlugin {
         // Empty registry by design — ACP has no flat-TOML loader.
         // The contribution wiring runs after this and populates the
         // registry through `register_server`.
-        tracing::debug!(
+        rusty_log::debug!(
             plugin_id = PLUGIN_ID,
             "ACP host initialised (registry starts empty; contributions arrive after plugin load)"
         );
@@ -280,7 +280,7 @@ impl CorePlugin for AcpCorePlugin {
                 json!({ "registered_agents": agent_count }),
             );
         }
-        tracing::info!(
+        rusty_log::info!(
             plugin_id = PLUGIN_ID,
             registered_agents = agent_count,
             "ACP host started (connections are lazy)"
@@ -309,12 +309,12 @@ impl CorePlugin for AcpCorePlugin {
         while start.elapsed() < SHUTDOWN_DEADLINE {
             if handle.is_finished() {
                 let _ = handle.join();
-                tracing::info!(plugin_id = PLUGIN_ID, "ACP host stopped");
+                rusty_log::info!(plugin_id = PLUGIN_ID, "ACP host stopped");
                 return;
             }
             std::thread::sleep(poll_interval);
         }
-        tracing::warn!(
+        rusty_log::warn!(
             audit = true,
             plugin_id = PLUGIN_ID,
             timeout_secs = SHUTDOWN_DEADLINE.as_secs(),
@@ -488,7 +488,7 @@ async fn republish_pending(client: &crate::client::AcpClient, bus: Option<&Arc<E
     for n in pending {
         let topic = format!("com.nexus.acp.{}", n.method.replace('/', "."));
         if let Err(e) = bus.publish_plugin(PLUGIN_ID, &topic, n.params) {
-            tracing::warn!(
+            rusty_log::warn!(
                 plugin_id = PLUGIN_ID,
                 topic = %topic,
                 error = %e,

@@ -250,7 +250,7 @@ pub fn extract_configs(
                 configs.insert(name.clone(), config);
             }
             Err(e) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     field = name,
                     error = %e,
                     "failed to parse property config; skipping"

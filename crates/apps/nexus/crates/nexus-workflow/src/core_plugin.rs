@@ -350,7 +350,7 @@ impl WorkflowCorePlugin {
         let registry = match WorkflowRegistry::load(&workflows_dir) {
             Ok(reg) => reg,
             Err(WorkflowRegistryError::PartialParseFailure { count, first }) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     path = %workflows_dir.display(),
                     count,
                     first = %first,
@@ -363,7 +363,7 @@ impl WorkflowCorePlugin {
                 WorkflowRegistry::load(&workflows_dir).unwrap_or_else(|_| WorkflowRegistry::empty())
             }
             Err(err) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     path = %workflows_dir.display(),
                     err = %err,
                     "com.nexus.workflow: load failed; registry starts empty"
@@ -394,7 +394,7 @@ impl WorkflowCorePlugin {
     /// on drop.
     fn spawn_cron_schedulers(&self, ctx: &Arc<KernelPluginContext>) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            tracing::warn!(
+            rusty_log::warn!(
                 "workflow scheduler: no tokio runtime available; cron triggers disabled"
             );
             return;
@@ -424,13 +424,13 @@ impl WorkflowCorePlugin {
             let schedule = match CronSchedule::parse(&expr) {
                 Ok(s) => s,
                 Err(e) => {
-                    tracing::warn!(workflow = %name, expr = %expr, error = %e, "cron parse failed; scheduler skipping this workflow");
+                    rusty_log::warn!(workflow = %name, expr = %expr, error = %e, "cron parse failed; scheduler skipping this workflow");
                     continue;
                 }
             };
             let ctx = Arc::clone(ctx);
             let wf_name = name.clone();
-            tracing::info!(workflow = %wf_name, expr = %expr, "cron scheduler armed");
+            rusty_log::info!(workflow = %wf_name, expr = %expr, "cron scheduler armed");
             let handle = runtime.spawn(async move {
                 scheduler_loop(ctx, wf_name, schedule).await;
             });
@@ -451,7 +451,7 @@ impl WorkflowCorePlugin {
     /// cron-scheduler handles).
     fn spawn_file_event_triggers(&self, ctx: &Arc<KernelPluginContext>) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            tracing::warn!(
+            rusty_log::warn!(
                 "workflow scheduler: no tokio runtime available; file_event triggers disabled"
             );
             return;
@@ -463,7 +463,7 @@ impl WorkflowCorePlugin {
                 .filter_map(|(name, wf)| match FileEventSpec::from_trigger(name, wf) {
                     Ok(spec) => Some(spec),
                     Err(e) => {
-                        tracing::warn!(workflow = %name, error = %e, "file_event trigger: spec parse failed; skipping");
+                        rusty_log::warn!(workflow = %name, error = %e, "file_event trigger: spec parse failed; skipping");
                         None
                     }
                 })
@@ -475,7 +475,7 @@ impl WorkflowCorePlugin {
         };
         for spec in specs {
             let ctx = Arc::clone(ctx);
-            tracing::info!(
+            rusty_log::info!(
                 workflow = %spec.workflow_name,
                 watch_dir = ?spec.watch_dir,
                 has_pattern = spec.pattern.is_some(),
@@ -500,7 +500,7 @@ impl WorkflowCorePlugin {
     /// file-event triggers so plugin drop aborts everything together.
     fn spawn_digest_scheduler(&self, ctx: &Arc<KernelPluginContext>) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            tracing::warn!("digest scheduler: no tokio runtime available; disabled");
+            rusty_log::warn!("digest scheduler: no tokio runtime available; disabled");
             return;
         };
         let cfg_handle = Arc::clone(&self.digest_config);
@@ -516,14 +516,14 @@ impl WorkflowCorePlugin {
         let initial = match cfg_handle.read() {
             Ok(g) => g.clone(),
             Err(poisoned) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     "digest config RwLock poisoned at scheduler arm; \
                      recovering inner value (a previous writer panicked)"
                 );
                 poisoned.into_inner().clone()
             }
         };
-        tracing::info!(
+        rusty_log::info!(
             enabled = initial.enabled,
             daily = ?initial.daily_cron,
             weekly = ?initial.weekly_cron,
@@ -550,7 +550,7 @@ async fn digest_scheduler_loop(
             Ok(g) => g.clone(),
             Err(poisoned) => {
                 if !poison_warned {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         "digest config RwLock poisoned inside scheduler loop; \
                          recovering inner value (a previous writer panicked)"
                     );
@@ -567,7 +567,7 @@ async fn digest_scheduler_loop(
         }
         let now = chrono::Utc::now();
         let Some((kind, next)) = digests::next_fire(&cfg, now) else {
-            tracing::warn!("digest scheduler: no schedules; parking");
+            rusty_log::warn!("digest scheduler: no schedules; parking");
             tokio::time::sleep(Duration::from_hours(24)).await;
             continue;
         };
@@ -590,7 +590,7 @@ async fn digest_scheduler_loop(
         if let Some(root) = forge_root.as_deref() {
             let last = digests::read_last_fired(root);
             if digests::within_suppression_window(&last, kind, now) {
-                tracing::debug!(
+                rusty_log::debug!(
                     ?kind,
                     "digest scheduler: within suppression window; skipping"
                 );
@@ -608,7 +608,7 @@ async fn digest_scheduler_loop(
             .await;
         match call {
             Ok(_) => {
-                tracing::info!(?kind, "digest scheduler fired");
+                rusty_log::info!(?kind, "digest scheduler fired");
                 if let Some(root) = forge_root.as_deref() {
                     let mut last = digests::read_last_fired(root);
                     last.set(kind, now);
@@ -616,7 +616,7 @@ async fn digest_scheduler_loop(
                 }
             }
             Err(err) => {
-                tracing::warn!(?kind, %err, "digest scheduler: run failed; continuing");
+                rusty_log::warn!(?kind, %err, "digest scheduler: run failed; continuing");
             }
         }
         // Sleep a minute past the fire time so we don't re-fire the
@@ -745,11 +745,11 @@ async fn file_event_loop(ctx: Arc<KernelPluginContext>, spec: FileEventSpec) {
         let published = match sub.recv().await {
             Ok(e) => e,
             Err(RecvError::Lagged(n)) => {
-                tracing::warn!(workflow = %spec.workflow_name, n, "file_event trigger lagged; events lost");
+                rusty_log::warn!(workflow = %spec.workflow_name, n, "file_event trigger lagged; events lost");
                 continue;
             }
             Err(RecvError::Closed) => {
-                tracing::debug!(workflow = %spec.workflow_name, "file_event trigger: bus closed");
+                rusty_log::debug!(workflow = %spec.workflow_name, "file_event trigger: bus closed");
                 return;
             }
         };
@@ -791,13 +791,13 @@ async fn file_event_loop(ctx: Arc<KernelPluginContext>, spec: FileEventSpec) {
             .await
         {
             Ok(_) => {
-                tracing::info!(
+                rusty_log::info!(
                     workflow = %spec.workflow_name,
                     event_type, path, "file_event trigger fired"
                 );
             }
             Err(err) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     workflow = %spec.workflow_name,
                     event_type, path, %err,
                     "file_event trigger: run failed; continuing"
@@ -962,7 +962,7 @@ impl WorkflowCorePlugin {
     /// the cron / `file_event` schedulers.
     fn spawn_git_event_triggers(&self, ctx: &Arc<KernelPluginContext>) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            tracing::warn!(
+            rusty_log::warn!(
                 "workflow scheduler: no tokio runtime available; git_event triggers disabled"
             );
             return;
@@ -974,7 +974,7 @@ impl WorkflowCorePlugin {
                 .filter_map(|(name, wf)| match GitEventSpec::from_trigger(name, wf) {
                     Ok(spec) => Some(spec),
                     Err(e) => {
-                        tracing::warn!(workflow = %name, error = %e, "git_event trigger: spec parse failed; skipping");
+                        rusty_log::warn!(workflow = %name, error = %e, "git_event trigger: spec parse failed; skipping");
                         None
                     }
                 })
@@ -986,7 +986,7 @@ impl WorkflowCorePlugin {
         };
         for spec in specs {
             let ctx = Arc::clone(ctx);
-            tracing::info!(
+            rusty_log::info!(
                 workflow = %spec.workflow_name,
                 branch = ?spec.branch,
                 has_branch_pattern = spec.branch_pattern.is_some(),
@@ -1007,11 +1007,11 @@ async fn git_event_loop(ctx: Arc<KernelPluginContext>, spec: GitEventSpec) {
         let published = match sub.recv().await {
             Ok(e) => e,
             Err(RecvError::Lagged(n)) => {
-                tracing::warn!(workflow = %spec.workflow_name, n, "git_event trigger lagged; events lost");
+                rusty_log::warn!(workflow = %spec.workflow_name, n, "git_event trigger lagged; events lost");
                 continue;
             }
             Err(RecvError::Closed) => {
-                tracing::debug!(workflow = %spec.workflow_name, "git_event trigger: bus closed");
+                rusty_log::debug!(workflow = %spec.workflow_name, "git_event trigger: bus closed");
                 return;
             }
         };
@@ -1083,13 +1083,13 @@ async fn git_event_loop(ctx: Arc<KernelPluginContext>, spec: GitEventSpec) {
             .await
         {
             Ok(_) => {
-                tracing::info!(
+                rusty_log::info!(
                     workflow = %spec.workflow_name,
                     event_type, branch, "git_event trigger fired"
                 );
             }
             Err(err) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     workflow = %spec.workflow_name,
                     event_type, branch, %err,
                     "git_event trigger: run failed; continuing"
@@ -1186,7 +1186,7 @@ impl WorkflowCorePlugin {
     /// `git_event` schedulers.
     fn spawn_mcp_event_triggers(&self, ctx: &Arc<KernelPluginContext>) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            tracing::warn!(
+            rusty_log::warn!(
                 "workflow scheduler: no tokio runtime available; mcp_event triggers disabled"
             );
             return;
@@ -1198,7 +1198,7 @@ impl WorkflowCorePlugin {
                 .filter_map(|(name, wf)| match McpEventSpec::from_trigger(name, wf) {
                     Ok(spec) => Some(spec),
                     Err(e) => {
-                        tracing::warn!(workflow = %name, error = %e, "mcp_event trigger: spec parse failed; skipping");
+                        rusty_log::warn!(workflow = %name, error = %e, "mcp_event trigger: spec parse failed; skipping");
                         None
                     }
                 })
@@ -1210,7 +1210,7 @@ impl WorkflowCorePlugin {
         };
         for spec in specs {
             let ctx = Arc::clone(ctx);
-            tracing::info!(
+            rusty_log::info!(
                 workflow = %spec.workflow_name,
                 events = ?spec.events,
                 "mcp_event trigger armed"
@@ -1229,11 +1229,11 @@ async fn mcp_event_loop(ctx: Arc<KernelPluginContext>, spec: McpEventSpec) {
         let published = match sub.recv().await {
             Ok(e) => e,
             Err(RecvError::Lagged(n)) => {
-                tracing::warn!(workflow = %spec.workflow_name, n, "mcp_event trigger lagged; events lost");
+                rusty_log::warn!(workflow = %spec.workflow_name, n, "mcp_event trigger lagged; events lost");
                 continue;
             }
             Err(RecvError::Closed) => {
-                tracing::debug!(workflow = %spec.workflow_name, "mcp_event trigger: bus closed");
+                rusty_log::debug!(workflow = %spec.workflow_name, "mcp_event trigger: bus closed");
                 return;
             }
         };
@@ -1274,13 +1274,13 @@ async fn mcp_event_loop(ctx: Arc<KernelPluginContext>, spec: McpEventSpec) {
             .await
         {
             Ok(_) => {
-                tracing::info!(
+                rusty_log::info!(
                     workflow = %spec.workflow_name,
                     event_type, "mcp_event trigger fired"
                 );
             }
             Err(err) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     workflow = %spec.workflow_name,
                     event_type, %err,
                     "mcp_event trigger: run failed; continuing"
@@ -1293,17 +1293,17 @@ async fn mcp_event_loop(ctx: Arc<KernelPluginContext>, spec: McpEventSpec) {
 impl WorkflowCorePlugin {
     /// BL-028g — spawn the webhook accept loop, when configured.
     ///
-    /// Bails (with a `tracing::debug!`) if `[webhooks].enabled = false`
+    /// Bails (with a `rusty_log::debug!`) if `[webhooks].enabled = false`
     /// or if no workflow declares a `webhook` trigger — both states
     /// mean there's no listener worth running. Spec parse failures
     /// log-and-skip per workflow.
     fn spawn_webhook_listener(&self, ctx: &Arc<KernelPluginContext>) {
         if !self.webhook_config.enabled {
-            tracing::debug!("webhook listener: disabled in [webhooks].enabled");
+            rusty_log::debug!("webhook listener: disabled in [webhooks].enabled");
             return;
         }
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            tracing::warn!("webhook listener: no tokio runtime available; disabled");
+            rusty_log::warn!("webhook listener: no tokio runtime available; disabled");
             return;
         };
         let specs: Vec<webhook::WebhookSpec> = match self.registry.lock() {
@@ -1313,7 +1313,7 @@ impl WorkflowCorePlugin {
                 .filter_map(|(name, wf)| match webhook::WebhookSpec::from_trigger(name, wf) {
                     Ok(spec) => Some(spec),
                     Err(e) => {
-                        tracing::warn!(workflow = %name, error = %e, "webhook trigger: spec parse failed; skipping");
+                        rusty_log::warn!(workflow = %name, error = %e, "webhook trigger: spec parse failed; skipping");
                         None
                     }
                 })
@@ -1321,7 +1321,7 @@ impl WorkflowCorePlugin {
             Err(_) => return,
         };
         if specs.is_empty() {
-            tracing::debug!("webhook listener: no webhook-trigger workflows; not binding");
+            rusty_log::debug!("webhook listener: no webhook-trigger workflows; not binding");
             return;
         }
         let bind = self.webhook_config.bind.clone();
@@ -1365,7 +1365,7 @@ async fn webhook_accept_loop(
     let listener = match tokio::net::TcpListener::bind(&bind).await {
         Ok(l) => l,
         Err(e) => {
-            tracing::warn!(%bind, error = %e, "webhook listener: bind failed; aborting");
+            rusty_log::warn!(%bind, error = %e, "webhook listener: bind failed; aborting");
             return;
         }
     };
@@ -1376,7 +1376,7 @@ async fn webhook_accept_loop(
     // so it's not silent — the workflow trigger arms even if the
     // operator forgot they edited `[webhooks].bind`.
     if !is_loopback_bind(&bind) {
-        tracing::warn!(
+        rusty_log::warn!(
             audit = true,
             %bind,
             "webhook listener bound to a non-loopback address; the listener \
@@ -1385,7 +1385,7 @@ async fn webhook_accept_loop(
              headers are set on every workflow."
         );
     }
-    tracing::info!(%bind, count = specs.len(), "webhook listener armed");
+    rusty_log::info!(%bind, count = specs.len(), "webhook listener armed");
     // D1 (2026-05-21 audit) — track per-connection handler tasks in
     // a JoinSet scoped to this accept loop. When the loop's owning
     // `JoinHandle` (held in `scheduler_handles`) is aborted on
@@ -1399,7 +1399,7 @@ async fn webhook_accept_loop(
         let (sock, peer) = match listener.accept().await {
             Ok(p) => p,
             Err(e) => {
-                tracing::warn!(error = %e, "webhook listener: accept failed; continuing");
+                rusty_log::warn!(error = %e, "webhook listener: accept failed; continuing");
                 continue;
             }
         };
@@ -1483,11 +1483,11 @@ async fn handle_webhook_connection(
                 .await;
             match dispatch {
                 Ok(_) => {
-                    tracing::info!(workflow = %spec.workflow_name, path = %spec.path, peer = %peer, "webhook fired");
+                    rusty_log::info!(workflow = %spec.workflow_name, path = %spec.path, peer = %peer, "webhook fired");
                     let _ = write_status_with_body(&mut sock, 200, "OK", b"{\"ok\":true}").await;
                 }
                 Err(err) => {
-                    tracing::warn!(workflow = %spec.workflow_name, %err, "webhook dispatch failed");
+                    rusty_log::warn!(workflow = %spec.workflow_name, %err, "webhook dispatch failed");
                     let _ = write_status(&mut sock, 500, "Internal Server Error").await;
                 }
             }
@@ -1543,14 +1543,14 @@ async fn scheduler_loop(
     loop {
         let now = chrono::Utc::now();
         let Some(next) = schedule.next_after(now) else {
-            tracing::warn!(workflow = %workflow_name, "cron schedule has no future fire time; parking forever");
+            rusty_log::warn!(workflow = %workflow_name, "cron schedule has no future fire time; parking forever");
             // Park on a very long sleep — the task stays alive so
             // drop-abort works, but does nothing.
             tokio::time::sleep(std::time::Duration::from_hours(8760)).await;
             continue;
         };
         let wait = (next - now).to_std().unwrap_or(std::time::Duration::ZERO);
-        tracing::debug!(workflow = %workflow_name, next = %next, "cron sleep");
+        rusty_log::debug!(workflow = %workflow_name, next = %next, "cron sleep");
         tokio::time::sleep(wait).await;
         // Dispatch through the plugin's own run handler so semantics
         // match the CLI / UI code paths (history persistence,
@@ -1564,9 +1564,9 @@ async fn scheduler_loop(
             )
             .await;
         match call {
-            Ok(_) => tracing::info!(workflow = %workflow_name, "cron fired"),
+            Ok(_) => rusty_log::info!(workflow = %workflow_name, "cron fired"),
             Err(err) => {
-                tracing::warn!(workflow = %workflow_name, %err, "cron run failed; scheduler continues");
+                rusty_log::warn!(workflow = %workflow_name, %err, "cron run failed; scheduler continues");
             }
         }
     }

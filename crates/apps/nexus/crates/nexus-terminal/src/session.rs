@@ -556,7 +556,7 @@ impl Session {
             let rc = unsafe { libc::kill(target as libc::pid_t, sig) };
             if rc != 0 {
                 let err = std::io::Error::last_os_error();
-                tracing::warn!(
+                rusty_log::warn!(
                     pgid = pid,
                     signal = signal.name(),
                     error = %err,
@@ -564,7 +564,7 @@ impl Session {
                 );
                 return Err(TerminalError::Io(err));
             }
-            tracing::debug!(
+            rusty_log::debug!(
                 pgid = pid,
                 signal = signal.name(),
                 "delivered unix signal to process group",
@@ -578,7 +578,7 @@ impl Session {
             // portable-pty exposes. Collapse the ladder to a hard kill
             // so callers still get termination — documented above.
             let _ = pid; // suppress unused warning on Windows
-            tracing::warn!(
+            rusty_log::warn!(
                 signal = signal.name(),
                 "non-unix platform: degrading signal to force-kill",
             );

@@ -120,14 +120,14 @@ pub(crate) fn lfs_status(forge_root: &Path) -> Value {
         {
             Ok(o) if o.status.success() => parse_lfs_ls_files(&o.stdout),
             Ok(o) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     stderr = %String::from_utf8_lossy(&o.stderr),
                     "BL-091: `git lfs ls-files` exited non-zero",
                 );
                 (Vec::new(), Vec::new())
             }
             Err(e) => {
-                tracing::warn!(error = %e, "BL-091: failed to spawn `git lfs ls-files`");
+                rusty_log::warn!(error = %e, "BL-091: failed to spawn `git lfs ls-files`");
                 (Vec::new(), Vec::new())
             }
         }

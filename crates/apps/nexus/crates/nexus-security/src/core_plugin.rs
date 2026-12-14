@@ -153,7 +153,7 @@ impl SecurityCorePlugin {
         if let Some(bus) = &self.event_bus {
             let type_id = format!("{PLUGIN_ID}.audit.{event_type}");
             if let Err(e) = bus.publish_plugin(PLUGIN_ID, &type_id, payload) {
-                tracing::error!(
+                rusty_log::error!(
                     plugin_id = PLUGIN_ID,
                     event_type = %type_id,
                     error = %e,
@@ -172,7 +172,7 @@ impl CorePlugin for SecurityCorePlugin {
         // disabled mode so the rest of the system boots and individual
         // credential operations fail loudly later.
         if let Err(e) = (self.keyring_probe)() {
-            tracing::error!(
+            rusty_log::error!(
                 plugin_id = PLUGIN_ID,
                 error = %e,
                 "keyring hard-fail (ADR-0009): refusing to start"
@@ -183,7 +183,7 @@ impl CorePlugin for SecurityCorePlugin {
                 reason: e.to_string(),
             });
         }
-        tracing::debug!(plugin_id = PLUGIN_ID, "security subsystem initialized");
+        rusty_log::debug!(plugin_id = PLUGIN_ID, "security subsystem initialized");
         Ok(())
     }
 
@@ -194,14 +194,14 @@ impl CorePlugin for SecurityCorePlugin {
                 "com.nexus.security.started",
                 serde_json::json!({}),
             ) {
-                tracing::warn!(
+                rusty_log::warn!(
                     plugin_id = PLUGIN_ID,
                     error = %e,
                     "failed to publish security.started lifecycle event"
                 );
             }
         }
-        tracing::info!(plugin_id = PLUGIN_ID, "security subsystem started");
+        rusty_log::info!(plugin_id = PLUGIN_ID, "security subsystem started");
         Ok(())
     }
 
@@ -212,14 +212,14 @@ impl CorePlugin for SecurityCorePlugin {
                 "com.nexus.security.stopped",
                 serde_json::json!({}),
             ) {
-                tracing::warn!(
+                rusty_log::warn!(
                     plugin_id = PLUGIN_ID,
                     error = %e,
                     "failed to publish security.stopped lifecycle event"
                 );
             }
         }
-        tracing::info!(plugin_id = PLUGIN_ID, "security subsystem stopped");
+        rusty_log::info!(plugin_id = PLUGIN_ID, "security subsystem stopped");
     }
 
     fn dispatch(

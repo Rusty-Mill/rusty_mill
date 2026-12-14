@@ -1141,7 +1141,7 @@ fn kill_over_hard_limit(
     // give the process a chance to flush before we yank it.
     if let Ok(mut server_guard) = server.lock() {
         if let Err(err) = server_guard.close_session(id) {
-            tracing::warn!(
+            rusty_log::warn!(
                 plugin = PLUGIN_ID,
                 %err,
                 session = id.as_str(),
@@ -1207,7 +1207,7 @@ fn publish_lifecycle_event(bus: &EventBus, event: &TerminalEvent) {
     let payload = match serde_json::to_value(event) {
         Ok(v) => v,
         Err(err) => {
-            tracing::warn!(
+            rusty_log::warn!(
                 plugin = PLUGIN_ID,
                 %err,
                 session = session_id,
@@ -1217,7 +1217,7 @@ fn publish_lifecycle_event(bus: &EventBus, event: &TerminalEvent) {
         }
     };
     if let Err(err) = bus.publish_plugin(PLUGIN_ID, &type_id, payload) {
-        tracing::warn!(
+        rusty_log::warn!(
             plugin = PLUGIN_ID,
             %err,
             session = session_id,
@@ -1237,7 +1237,7 @@ fn publish_lifecycle_event(bus: &EventBus, event: &TerminalEvent) {
                 nexus_types::activity::ACTIVITY_APPENDED_TOPIC,
                 activity_payload,
             ) {
-                tracing::warn!(
+                rusty_log::warn!(
                     plugin = PLUGIN_ID,
                     %err,
                     session = session_id,
@@ -1277,7 +1277,7 @@ fn publish_chunk(
     let payload_value = match serde_json::to_value(&payload) {
         Ok(v) => v,
         Err(err) => {
-            tracing::warn!(
+            rusty_log::warn!(
                 plugin = PLUGIN_ID,
                 %err,
                 session = id.as_str(),
@@ -1287,7 +1287,7 @@ fn publish_chunk(
         }
     };
     if let Err(err) = bus.publish_plugin(PLUGIN_ID, &type_id, payload_value) {
-        tracing::warn!(
+        rusty_log::warn!(
             plugin = PLUGIN_ID,
             %err,
             session = id.as_str(),

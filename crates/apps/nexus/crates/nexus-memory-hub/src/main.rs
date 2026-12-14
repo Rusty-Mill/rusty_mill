@@ -34,10 +34,10 @@ struct Args {
 }
 
 fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
+    rusty_log::tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+            rusty_log::tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| rusty_log::tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
 
@@ -57,7 +57,7 @@ fn main() -> anyhow::Result<()> {
         .parse()
         .map_err(|e| anyhow::anyhow!("invalid --bind {:?}: {e}", args.bind))?;
     let listener = std::net::TcpListener::bind(addr)?;
-    tracing::info!(%addr, db = %args.db.display(), "nexus-memory-hub listening");
+    rusty_log::info!(%addr, db = %args.db.display(), "nexus-memory-hub listening");
     serve(listener, state, std::future::pending())?;
     Ok(())
 }

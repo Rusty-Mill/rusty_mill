@@ -6,7 +6,7 @@
 //! `nexus-bootstrap` and is installed via [`install`] at boot.
 //!
 //! Emission is **infallible** from the caller's perspective. Database
-//! failures are logged via `tracing::warn!` by the implementation and
+//! failures are logged via `rusty_log::warn!` by the implementation and
 //! swallowed — audit pipelines must never break the operation they record.
 
 use std::sync::{Arc, OnceLock};
@@ -49,7 +49,7 @@ pub struct AuditQuery {
 /// Backend trait. The SQLite implementation lives in `nexus-bootstrap`.
 pub trait AuditStore: Send + Sync {
     /// Append one event. Best-effort — implementations should swallow
-    /// errors and emit a `tracing::warn!`.
+    /// errors and emit a `rusty_log::warn!`.
     fn append(&self, event_type: &str, plugin_id: Option<&str>, detail: &serde_json::Value);
 
     /// Query stored events in reverse chronological order (newest first).

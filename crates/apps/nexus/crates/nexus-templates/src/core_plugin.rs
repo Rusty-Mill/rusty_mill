@@ -140,7 +140,7 @@ impl TemplatesCorePlugin {
         let registry = match TemplateRegistry::load(&forge_root) {
             Ok(reg) => reg,
             Err(err) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     path = %forge_root.display(),
                     %err,
                     "com.nexus.templates: load failed; registry starts empty"
@@ -257,7 +257,7 @@ impl TemplatesCorePlugin {
 
     fn dispatch_reload(&self) -> Result<serde_json::Value, PluginError> {
         let reloaded = TemplateRegistry::load(&self.forge_root).unwrap_or_else(|err| {
-            tracing::warn!(
+            rusty_log::warn!(
                 path = %self.forge_root.display(),
                 %err,
                 "com.nexus.templates reload: full failure; registry starts empty"

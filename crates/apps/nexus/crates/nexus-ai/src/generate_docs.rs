@@ -267,14 +267,14 @@ pub(crate) async fn collect_neighbours(
     {
         Ok(v) => v,
         Err(e) => {
-            tracing::debug!(%e, "generate_docs: neighbour query failed");
+            rusty_log::debug!(%e, "generate_docs: neighbour query failed");
             return Vec::new();
         }
     };
     let reply: QuerySymbolReply = match serde_json::from_value(raw) {
         Ok(r) => r,
         Err(e) => {
-            tracing::debug!(%e, "generate_docs: neighbour decode failed");
+            rusty_log::debug!(%e, "generate_docs: neighbour decode failed");
             return Vec::new();
         }
     };

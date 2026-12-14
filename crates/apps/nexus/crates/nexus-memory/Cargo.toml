@@ -21,7 +21,7 @@ rusqlite = { workspace = true }
 r2d2 = { workspace = true }
 r2d2_sqlite = { workspace = true }
 thiserror = "2.0"
-tracing = { workspace = true }
+rusty_log = { workspace = true }
 reqwest = { workspace = true }
 nexus-plugins = { path = "../nexus-plugins" }
 # `chrono-impl`/`uuid-impl` are needed too: `Memory` (model.rs) carries

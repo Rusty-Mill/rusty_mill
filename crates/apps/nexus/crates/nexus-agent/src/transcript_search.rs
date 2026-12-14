@@ -432,7 +432,7 @@ pub fn rebuild_from_disk(
         let dirent = match dirent {
             Ok(d) => d,
             Err(err) => {
-                tracing::warn!(%err, "BL-121: skipping unreadable entry under agents/");
+                rusty_log::warn!(%err, "BL-121: skipping unreadable entry under agents/");
                 continue;
             }
         };
@@ -449,7 +449,7 @@ pub fn rebuild_from_disk(
         let entries = match read_entries_from_path(&history) {
             Ok(e) => e,
             Err(err) => {
-                tracing::warn!(agent_id = %agent_id, %err, "BL-121: skipping unreadable history.jsonl");
+                rusty_log::warn!(agent_id = %agent_id, %err, "BL-121: skipping unreadable history.jsonl");
                 continue;
             }
         };
@@ -497,11 +497,11 @@ pub fn initialize(forge_root: &Path) -> Result<TranscriptStore, TranscriptError>
     let store = TranscriptStore::open(&forge_root.join(TRANSCRIPTS_DB_PATH))?;
     if store.is_empty()? {
         match rebuild_from_disk(forge_root, &store) {
-            Ok(stats) => tracing::debug!(
+            Ok(stats) => rusty_log::debug!(
                 ?stats,
                 "BL-121: built initial transcript index from history.jsonl"
             ),
-            Err(err) => tracing::warn!(%err, "BL-121: initial transcript rebuild failed"),
+            Err(err) => rusty_log::warn!(%err, "BL-121: initial transcript rebuild failed"),
         }
     }
     let _ = GLOBAL.set(store.clone());

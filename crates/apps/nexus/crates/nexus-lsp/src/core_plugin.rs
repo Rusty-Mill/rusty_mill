@@ -182,7 +182,7 @@ fn read_config(config: &RwLock<LspHostConfig>) -> std::sync::RwLockReadGuard<'_,
     match config.read() {
         Ok(guard) => guard,
         Err(poisoned) => {
-            tracing::error!("LspHostConfig RwLock poisoned — recovering (see #199)");
+            rusty_log::error!("LspHostConfig RwLock poisoned — recovering (see #199)");
             poisoned.into_inner()
         }
     }
@@ -193,7 +193,7 @@ fn write_config(config: &RwLock<LspHostConfig>) -> std::sync::RwLockWriteGuard<'
     match config.write() {
         Ok(guard) => guard,
         Err(poisoned) => {
-            tracing::error!("LspHostConfig RwLock poisoned — recovering (see #199)");
+            rusty_log::error!("LspHostConfig RwLock poisoned — recovering (see #199)");
             poisoned.into_inner()
         }
     }
@@ -353,7 +353,7 @@ impl CorePlugin for LspCorePlugin {
         let toml_path = self.forge_root.join(".forge").join("lsp.toml");
         let loaded = match LspHostConfig::read_from(&toml_path) {
             Ok(cfg) => {
-                tracing::info!(
+                rusty_log::info!(
                     plugin_id = PLUGIN_ID,
                     servers = cfg.servers.len(),
                     "loaded lsp.toml"
@@ -363,14 +363,14 @@ impl CorePlugin for LspCorePlugin {
             Err(LspConfigError::Io { source, .. })
                 if source.kind() == std::io::ErrorKind::NotFound =>
             {
-                tracing::debug!(
+                rusty_log::debug!(
                     plugin_id = PLUGIN_ID,
                     "no lsp.toml found — LSP host has no servers configured"
                 );
                 LspHostConfig::default()
             }
             Err(e) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     plugin_id = PLUGIN_ID,
                     error = %e,
                     "failed to parse lsp.toml — LSP host disabled"
@@ -391,7 +391,7 @@ impl CorePlugin for LspCorePlugin {
                 json!({ "configured_servers": server_count }),
             );
         }
-        tracing::info!(
+        rusty_log::info!(
             plugin_id = PLUGIN_ID,
             configured_servers = server_count,
             "LSP host started (connections are lazy)"
@@ -420,12 +420,12 @@ impl CorePlugin for LspCorePlugin {
         while start.elapsed() < SHUTDOWN_DEADLINE {
             if handle.is_finished() {
                 let _ = handle.join();
-                tracing::info!(plugin_id = PLUGIN_ID, "LSP host stopped");
+                rusty_log::info!(plugin_id = PLUGIN_ID, "LSP host stopped");
                 return;
             }
             std::thread::sleep(poll_interval);
         }
-        tracing::warn!(
+        rusty_log::warn!(
             audit = true,
             plugin_id = PLUGIN_ID,
             timeout_secs = SHUTDOWN_DEADLINE.as_secs(),
@@ -982,7 +982,7 @@ async fn republish_pending(client: &crate::client::LspClient, bus: Option<&Arc<E
         // namespace check (`com.nexus.lsp.<…>`).
         let topic = format!("com.nexus.lsp.{}", n.method.replace('/', "."));
         if let Err(e) = bus.publish_plugin(PLUGIN_ID, &topic, n.params) {
-            tracing::warn!(
+            rusty_log::warn!(
                 plugin_id = PLUGIN_ID,
                 topic = %topic,
                 error = %e,

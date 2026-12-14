@@ -77,12 +77,12 @@ pub(crate) fn apply_transaction(
     // (after serialize) bytes-out. A subscriber installed at `info`
     // level captures wall-time via `span.enter()`/exit; with no
     // subscriber the span is a no-op pointer bump.
-    let span = tracing::info_span!(
+    let span = rusty_log::info_span!(
         "apply_transaction",
         op_count,
         text_only,
         payload_bytes = tx_size,
-        bytes_out = tracing::field::Empty,
+        bytes_out = rusty_log::field::Empty,
     );
     let _enter = span.enter();
 

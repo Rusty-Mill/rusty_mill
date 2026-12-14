@@ -563,7 +563,7 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<InboxEntry> {
     let channels: Vec<Channel> = match serde_json::from_str(&channels_json) {
         Ok(channels) => channels,
         Err(e) => {
-            tracing::warn!(
+            rusty_log::warn!(
                 entry_id = %id,
                 channels_json = %channels_json,
                 error = %e,

@@ -95,7 +95,7 @@ pub fn parse_pointer(bytes: &[u8]) -> Option<LfsPointer> {
 /// - the working directory `cwd` isn't a git repo.
 ///
 /// The caller is expected to fall back to the pointer text with a
-/// `tracing::warn!` so operators see the degradation in logs.
+/// `rusty_log::warn!` so operators see the degradation in logs.
 #[must_use]
 pub fn smudge(cwd: &Path, pointer_bytes: &[u8]) -> Option<Vec<u8>> {
     use std::io::Write;
@@ -114,7 +114,7 @@ pub fn smudge(cwd: &Path, pointer_bytes: &[u8]) -> Option<Vec<u8>> {
     }
     let output = child.wait_with_output().ok()?;
     if !output.status.success() {
-        tracing::warn!(
+        rusty_log::warn!(
             stderr = %String::from_utf8_lossy(&output.stderr),
             "BL-091: git lfs smudge exited non-zero; falling back to pointer text",
         );

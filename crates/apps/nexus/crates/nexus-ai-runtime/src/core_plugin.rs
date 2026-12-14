@@ -242,14 +242,14 @@ impl CorePlugin for AiRuntimeCorePlugin {
                     // runtime if the handle isn't published yet.
                     let replaced_live_pool = pool.publish_shared_handle();
                     self.supervisor.set_pool(pool);
-                    tracing::info!(
+                    rusty_log::info!(
                         plugin_id = PLUGIN_ID,
                         replaced_live_pool,
                         "BL-134 Phase 1+4: ai-runtime worker pool started",
                     );
                 }
                 Err(e) => {
-                    tracing::error!(
+                    rusty_log::error!(
                         plugin_id = PLUGIN_ID,
                         ?e,
                         "BL-134: failed to start ai-runtime worker pool",
@@ -315,7 +315,7 @@ impl CorePlugin for AiRuntimeCorePlugin {
         // immediately.
         let cancelled = self.supervisor.store().cancel_all_active("on_stop");
         if cancelled > 0 {
-            tracing::info!(
+            rusty_log::info!(
                 cancelled,
                 "nexus-ai-runtime: on_stop cancelled in-flight runs",
             );
@@ -650,7 +650,7 @@ async fn republish_loop(store: Store, ctx: Arc<KernelPluginContext>) {
     let mut sub_stream = ctx.subscribe(EventFilter::CustomExact(TOPIC_STREAM_CHUNK.to_string()));
     let mut sub_round = ctx.subscribe(EventFilter::CustomExact(TOPIC_ROUND_PROPOSED.to_string()));
 
-    tracing::info!(
+    rusty_log::info!(
         plugin_id = PLUGIN_ID,
         "BL-134 Phase 2b-ii: ai-runtime republisher subscribed to stream_chunk + round_proposed"
     );
@@ -668,7 +668,7 @@ async fn republish_loop(store: Store, ctx: Arc<KernelPluginContext>) {
         }
     }
 
-    tracing::debug!(
+    rusty_log::debug!(
         plugin_id = PLUGIN_ID,
         "ai-runtime republisher loop exited (bus subscription closed)"
     );
@@ -750,7 +750,7 @@ fn handle_cancel(
         // observe the CancellationToken. Child tokens derived via
         // attenuate() are also invalidated transitively.
         store.revoke_token(parsed.task_id);
-        tracing::info!(
+        rusty_log::info!(
             plugin_id = PLUGIN_ID,
             task_id = %parsed.task_id,
             reason = ?parsed.reason,
@@ -798,7 +798,7 @@ async fn run_workflow_ai_step(
 ) -> Result<serde_json::Value, String> {
     use nexus_kernel::Ipc as _;
 
-    let span = tracing::info_span!("workflow_ai_step", target_plugin, command, workflow, step);
+    let span = rusty_log::info_span!("workflow_ai_step", target_plugin, command, workflow, step);
     let _enter = span.enter();
     ctx.ipc_call(target_plugin, command, args, WORKFLOW_STEP_TIMEOUT)
         .await
@@ -972,7 +972,7 @@ async fn trigger_watcher_loop(
 
     let mut sub = ctx.subscribe(EventFilter::All);
 
-    tracing::info!(
+    rusty_log::info!(
         plugin_id = PLUGIN_ID,
         "Move 7: trigger watcher started — every bus event is now a potential agent input",
     );
@@ -984,7 +984,7 @@ async fn trigger_watcher_loop(
                 let input = EventInput::from_published(&published, trigger.mode);
                 let goal = trigger.render_goal(&published);
 
-                tracing::info!(
+                rusty_log::info!(
                     plugin_id = PLUGIN_ID,
                     trigger_name = %trigger.name,
                     trigger_id = %trigger.id,
@@ -1010,7 +1010,7 @@ async fn trigger_watcher_loop(
                 let args_value = match serde_json::to_value(&submit_args) {
                     Ok(v) => v,
                     Err(e) => {
-                        tracing::warn!(
+                        rusty_log::warn!(
                             plugin_id = PLUGIN_ID,
                             trigger_name = %trigger.name,
                             ?e,
@@ -1027,7 +1027,7 @@ async fn trigger_watcher_loop(
                     &admission_config,
                     &admission,
                 ) {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         plugin_id = PLUGIN_ID,
                         trigger_name = %trigger.name,
                         ?e,
@@ -1036,7 +1036,7 @@ async fn trigger_watcher_loop(
                 }
             }
         } else {
-            tracing::info!(
+            rusty_log::info!(
                 plugin_id = PLUGIN_ID,
                 "Move 7: trigger watcher stopped (bus subscription closed)"
             );
@@ -1067,7 +1067,7 @@ fn publish_session_started(
         "task_id": task_id,
     });
     if let Err(e) = ctx.publish(TOPIC_SESSION_STARTED, payload) {
-        tracing::warn!(
+        rusty_log::warn!(
             plugin_id = PLUGIN_ID,
             session_id,
             %task_id,
@@ -1084,7 +1084,7 @@ fn publish_session_started(
     activity.outcome = ActivityOutcome::Ok;
     if let Ok(activity_payload) = serde_json::to_value(&activity) {
         if let Err(e) = ctx.publish(ACTIVITY_APPENDED_TOPIC, activity_payload) {
-            tracing::warn!(
+            rusty_log::warn!(
                 plugin_id = PLUGIN_ID,
                 session_id,
                 "activity publish failed: {e}"
@@ -1111,7 +1111,7 @@ fn publish_session_completed(
         "task_id": task_id,
     });
     if let Err(e) = ctx.publish(TOPIC_SESSION_COMPLETED, payload) {
-        tracing::warn!(
+        rusty_log::warn!(
             plugin_id = PLUGIN_ID,
             session_id,
             %task_id,
@@ -1129,7 +1129,7 @@ fn publish_session_completed(
     activity.duration_ms = Some(duration_ms);
     if let Ok(activity_payload) = serde_json::to_value(&activity) {
         if let Err(e) = ctx.publish(ACTIVITY_APPENDED_TOPIC, activity_payload) {
-            tracing::warn!(
+            rusty_log::warn!(
                 plugin_id = PLUGIN_ID,
                 session_id,
                 "activity publish failed: {e}"
@@ -1158,7 +1158,7 @@ fn publish_session_failed(
         "task_id": task_id,
     });
     if let Err(e) = ctx.publish(TOPIC_SESSION_COMPLETED, payload) {
-        tracing::warn!(
+        rusty_log::warn!(
             plugin_id = PLUGIN_ID,
             session_id,
             %task_id,
@@ -1177,7 +1177,7 @@ fn publish_session_failed(
     activity.duration_ms = Some(duration_ms);
     if let Ok(activity_payload) = serde_json::to_value(&activity) {
         if let Err(e) = ctx.publish(ACTIVITY_APPENDED_TOPIC, activity_payload) {
-            tracing::warn!(
+            rusty_log::warn!(
                 plugin_id = PLUGIN_ID,
                 session_id,
                 "activity publish failed: {e}"
@@ -1205,7 +1205,7 @@ fn publish_session_cancelled(
         "task_id": task_id,
     });
     if let Err(e) = ctx.publish(TOPIC_SESSION_CANCELLED, payload) {
-        tracing::warn!(
+        rusty_log::warn!(
             plugin_id = PLUGIN_ID,
             session_id,
             %task_id,
@@ -1223,7 +1223,7 @@ fn publish_session_cancelled(
     activity.duration_ms = duration_ms;
     if let Ok(activity_payload) = serde_json::to_value(&activity) {
         if let Err(e) = ctx.publish(ACTIVITY_APPENDED_TOPIC, activity_payload) {
-            tracing::warn!(
+            rusty_log::warn!(
                 plugin_id = PLUGIN_ID,
                 session_id,
                 "activity publish failed: {e}"
@@ -1247,7 +1247,7 @@ fn record_and_publish(
     let topic = topic_for(event);
     let payload = serde_json::to_value(event).unwrap_or(serde_json::Value::Null);
     if let Err(e) = ctx.publish(&topic, payload) {
-        tracing::warn!(plugin_id = PLUGIN_ID, ?e, %topic, "ai-runtime: bus publish failed");
+        rusty_log::warn!(plugin_id = PLUGIN_ID, ?e, %topic, "ai-runtime: bus publish failed");
     }
 }
 

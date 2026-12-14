@@ -147,7 +147,7 @@ pub struct EntityIndex {
 impl EntityIndex {
     /// Walk `<forge_root>/entities/` and build the index. Files that
     /// fail to parse (bad YAML, missing `entity_type`) are skipped
-    /// with a `tracing::warn` — one broken entity must not poison the
+    /// with a `rusty_log::warn` — one broken entity must not poison the
     /// whole index.
     ///
     /// A missing `entities/` directory is not an error; the resulting
@@ -179,7 +179,7 @@ impl EntityIndex {
             match parse_entity(stem, &relpath, &content) {
                 Ok(record) => index.insert(record),
                 Err(reason) => {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         target: "nexus_storage::entity_index",
                         path = %path.display(),
                         reason = %reason,
@@ -790,7 +790,7 @@ fn is_entity_file(path: &Path) -> bool {
 /// Returns a human-readable string when the YAML frontmatter is
 /// missing, fails to decode, or omits the mandatory `entity_type`
 /// key. The `EntityIndex::load` caller swallows the error into a
-/// `tracing::warn` so one broken file doesn't poison the index.
+/// `rusty_log::warn` so one broken file doesn't poison the index.
 pub fn parse_entity(stem: &str, relpath: &str, content: &str) -> Result<EntityRecord, String> {
     let (yaml_src, body) = split_frontmatter(content);
     let yaml_src = yaml_src.ok_or_else(|| "no YAML frontmatter".to_string())?;

@@ -144,7 +144,7 @@ impl KernelPluginContext {
         match self.capabilities.read() {
             Ok(guard) => guard.clone(),
             Err(poisoned) => {
-                tracing::error!(
+                rusty_log::error!(
                     plugin_id = %self.plugin_id,
                     "capabilities RwLock poisoned — reading inner state (see #199)",
                 );
@@ -161,7 +161,7 @@ impl KernelPluginContext {
         match self.capabilities.read() {
             Ok(guard) => guard.contains(cap),
             Err(poisoned) => {
-                tracing::error!(
+                rusty_log::error!(
                     plugin_id = %self.plugin_id,
                     requested_cap = %cap.as_str(),
                     "capabilities RwLock poisoned during caps_contains — reading inner state (see #199)",
@@ -570,11 +570,11 @@ impl Events for KernelPluginContext {
 impl LogTrait for KernelPluginContext {
     fn log(&self, level: LogLevel, message: &str) {
         match level {
-            LogLevel::Trace => tracing::trace!(plugin_id = %self.plugin_id, "{message}"),
-            LogLevel::Debug => tracing::debug!(plugin_id = %self.plugin_id, "{message}"),
-            LogLevel::Info => tracing::info!(plugin_id = %self.plugin_id, "{message}"),
-            LogLevel::Warn => tracing::warn!(plugin_id = %self.plugin_id, "{message}"),
-            LogLevel::Error => tracing::error!(plugin_id = %self.plugin_id, "{message}"),
+            LogLevel::Trace => rusty_log::trace!(plugin_id = %self.plugin_id, "{message}"),
+            LogLevel::Debug => rusty_log::debug!(plugin_id = %self.plugin_id, "{message}"),
+            LogLevel::Info => rusty_log::info!(plugin_id = %self.plugin_id, "{message}"),
+            LogLevel::Warn => rusty_log::warn!(plugin_id = %self.plugin_id, "{message}"),
+            LogLevel::Error => rusty_log::error!(plugin_id = %self.plugin_id, "{message}"),
         }
     }
 }

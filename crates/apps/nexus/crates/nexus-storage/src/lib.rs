@@ -404,7 +404,7 @@ impl StorageEngine {
             if let Some(lang) = code_index::detect_language(path) {
                 let symbols = code_index::extract_symbols(lang, text);
                 if let Err(e) = code_index::upsert_file_symbols(&conn, path, lang, &symbols) {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         path,
                         error = %e,
                         "BL-114: code_symbols upsert failed; index entry skipped",
@@ -557,7 +557,7 @@ impl StorageEngine {
             if let Some(resolved) = lfs::smudge(self.forge.root(), &bytes) {
                 return Ok(resolved);
             }
-            tracing::warn!(
+            rusty_log::warn!(
                 path,
                 "BL-091: file is a Git-LFS pointer but smudge \
                  failed (git-lfs missing or offline); returning \
@@ -1967,7 +1967,7 @@ impl StorageEngine {
     /// instead so the audit trail records it.
     fn graph_read(&self) -> std::sync::RwLockReadGuard<'_, graph::KnowledgeGraph> {
         self.graph.read().unwrap_or_else(|poisoned| {
-            tracing::error!(
+            rusty_log::error!(
                 "graph RwLock poisoned by a prior panic; recovering for a read-only \
                  query (#199 tier-1). Graph is derived state — run reconcile or \
                  rebuild_index if results look stale."

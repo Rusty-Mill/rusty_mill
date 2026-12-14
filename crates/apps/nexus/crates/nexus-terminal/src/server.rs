@@ -591,7 +591,7 @@ impl TerminalServer for InMemoryTerminalServer {
         if let Some((evicted_id, snapshot)) = evicted {
             if let Some(persist) = self.eviction_persister.as_ref() {
                 if let Err(err) = persist(evicted_id.as_str(), &snapshot) {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         evicted_id = evicted_id.as_str(),
                         %err,
                         "BL-062: scrollback persistence failed; dropping snapshot",
@@ -627,7 +627,7 @@ impl TerminalServer for InMemoryTerminalServer {
             .into_iter()
             .find(|(eid, _)| eid == id)
             .map(|(_, c)| c);
-        tracing::debug!(
+        rusty_log::debug!(
             session_id = id.as_str(),
             signal = finisher.name(),
             "server closed session",

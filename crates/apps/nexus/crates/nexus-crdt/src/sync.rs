@@ -171,7 +171,7 @@ impl SyncLoop {
     /// and continues). Decode failures on a single payload don't
     /// terminate the loop — they're logged and the loop moves on.
     pub async fn run(mut self) {
-        tracing::debug!(topic = %self.topic, "crdt sync loop started");
+        rusty_log::debug!(topic = %self.topic, "crdt sync loop started");
         loop {
             match self.sub.recv().await {
                 Ok(event) => {
@@ -179,14 +179,14 @@ impl SyncLoop {
                         match self.apply_remote_payload(payload) {
                             Ok(InboundOutcome::Applied | InboundOutcome::SelfEcho) => {}
                             Ok(InboundOutcome::Conflict(c)) => {
-                                tracing::warn!(
+                                rusty_log::warn!(
                                     topic = %self.topic,
                                     block = %c.block_id(),
                                     "crdt remote op surfaced conflict",
                                 );
                             }
                             Err(err) => {
-                                tracing::warn!(
+                                rusty_log::warn!(
                                     topic = %self.topic,
                                     %err,
                                     "crdt remote op rejected",
@@ -196,14 +196,14 @@ impl SyncLoop {
                     }
                 }
                 Err(nexus_kernel::RecvError::Lagged(n)) => {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         topic = %self.topic,
                         skipped = n,
                         "crdt sync loop lagged — events dropped",
                     );
                 }
                 Err(nexus_kernel::RecvError::Closed) => {
-                    tracing::debug!(topic = %self.topic, "crdt sync loop bus closed");
+                    rusty_log::debug!(topic = %self.topic, "crdt sync loop bus closed");
                     return;
                 }
             }

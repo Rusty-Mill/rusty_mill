@@ -50,7 +50,7 @@ pub fn load_threshold_secs(forge_root: &Path) -> u64 {
         Ok(t) => t,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return DEFAULT_THRESHOLD_S,
         Err(err) => {
-            tracing::warn!(
+            rusty_log::warn!(
                 path = %path.display(),
                 %err,
                 "auto_notify: read failed; using default threshold"
@@ -64,7 +64,7 @@ pub fn load_threshold_secs(forge_root: &Path) -> u64 {
             .and_then(|a| a.auto_notify_threshold_s)
             .unwrap_or(DEFAULT_THRESHOLD_S),
         Err(err) => {
-            tracing::warn!(
+            rusty_log::warn!(
                 path = %path.display(),
                 %err,
                 "auto_notify: [agent] parse failed; using default threshold"
@@ -106,11 +106,11 @@ pub fn format_message(goal: &str, duration_ms: u64, outcome: &str) -> String {
 /// path) or when `threshold_secs == 0` (auto-notify disabled).
 pub fn spawn(ctx: Arc<KernelPluginContext>, threshold_secs: u64) {
     if threshold_secs == 0 {
-        tracing::debug!("auto_notify: threshold is 0, subscriber not spawned");
+        rusty_log::debug!("auto_notify: threshold is 0, subscriber not spawned");
         return;
     }
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
-        tracing::debug!(
+        rusty_log::debug!(
             "auto_notify: no tokio runtime in scope, subscriber not spawned (CLI path)"
         );
         return;
@@ -120,7 +120,7 @@ pub fn spawn(ctx: Arc<KernelPluginContext>, threshold_secs: u64) {
     ));
     let threshold_ms = threshold_secs.saturating_mul(1000);
     handle.spawn(async move {
-        tracing::debug!(
+        rusty_log::debug!(
             threshold_secs,
             "auto_notify: subscriber listening on com.nexus.agent.session_completed"
         );
@@ -160,14 +160,14 @@ pub fn spawn(ctx: Arc<KernelPluginContext>, threshold_secs: u64) {
                         // Notifications may not be loaded in every
                         // frontend; trace at debug so a stripped-down
                         // build doesn't spam warnings.
-                        tracing::debug!(%err, "auto_notify: notifications::send failed");
+                        rusty_log::debug!(%err, "auto_notify: notifications::send failed");
                     }
                 }
                 Err(nexus_kernel::RecvError::Lagged(_)) => {}
                 Err(nexus_kernel::RecvError::Closed) => break,
             }
         }
-        tracing::debug!("auto_notify: subscriber closed");
+        rusty_log::debug!("auto_notify: subscriber closed");
     });
 }
 

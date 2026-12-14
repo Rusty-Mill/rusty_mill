@@ -267,7 +267,7 @@ fn enqueue(
         }
         Err(mpsc::TrySendError::Full(_)) => {
             if !*pending_reconcile {
-                tracing::warn!(
+                rusty_log::warn!(
                     audit = true,
                     bound = WATCHER_CHANNEL_BOUND,
                     "storage watcher: event channel full; consumer is falling behind. \
@@ -292,7 +292,7 @@ fn process_events(
     // Tracks how many debounced filesystem notifications were dropped
     // while `.git/index.lock` was held. Reset every time the lock
     // clears (signalling the end of a git operation); surfaced via
-    // ReconcileRequested.dropped_events and a tracing::info! line so
+    // ReconcileRequested.dropped_events and a rusty_log::info! line so
     // operators see when batch-mode is masking changes.
     let mut git_batch_dropped: usize = 0;
     let mut git_batch_started_at: Option<std::time::Instant> = None;
@@ -306,7 +306,7 @@ fn process_events(
                 // Promoted to a warn so OS-level notify failures (watch
                 // descriptors closing, kernel inotify queue overflow,
                 // FSEvents rate-limiting, …) surface in the log.
-                tracing::warn!(
+                rusty_log::warn!(
                     audit = true,
                     errors = ?errs,
                     "storage watcher: notify-debouncer reported errors; some \
@@ -343,7 +343,7 @@ fn process_events(
             let held_ms = git_batch_started_at.take().map_or(0, |t| {
                 u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX)
             });
-            tracing::info!(
+            rusty_log::info!(
                 audit = true,
                 dropped_events = dropped,
                 held_ms,
@@ -389,7 +389,7 @@ fn process_events(
             let metadata = std::fs::symlink_metadata(path).ok();
             if let Some(ref meta) = metadata {
                 if meta.file_type().is_symlink() {
-                    tracing::debug!(
+                    rusty_log::debug!(
                         path = %path.display(),
                         "BL-082: ignoring file event for symlink",
                     );
@@ -405,7 +405,7 @@ fn process_events(
                     // events outright — the per-file events for the
                     // children are already emitted separately by the
                     // recursive watcher.
-                    tracing::debug!(
+                    rusty_log::debug!(
                         path = %path.display(),
                         "ignoring directory event (children fire their own events)",
                     );

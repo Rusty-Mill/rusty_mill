@@ -156,7 +156,7 @@ impl SemanticStore {
         match self.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => {
-                tracing::error!("semantic store mutex poisoned — recovering (see #199)");
+                rusty_log::error!("semantic store mutex poisoned — recovering (see #199)");
                 poisoned.into_inner()
             }
         }
@@ -171,7 +171,7 @@ impl SemanticStore {
     pub fn store(&self, entry: SemanticEntry) {
         if let Some(db) = &self.persist {
             if let Err(e) = db.semantic_upsert(&entry) {
-                tracing::warn!(error = %e, "semantic write-through failed; fact kept in-memory only");
+                rusty_log::warn!(error = %e, "semantic write-through failed; fact kept in-memory only");
             }
         }
         let mut g = self.lock_inner();
@@ -218,7 +218,7 @@ impl SemanticStore {
     pub fn remove(&self, id: SemanticId) -> bool {
         if let Some(db) = &self.persist {
             if let Err(e) = db.semantic_delete(id) {
-                tracing::warn!(error = %e, "semantic delete write-through failed");
+                rusty_log::warn!(error = %e, "semantic delete write-through failed");
             }
         }
         self.lock_inner().remove(&id).is_some()

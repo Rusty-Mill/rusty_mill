@@ -17,7 +17,7 @@ thiserror = "2.0"
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = "1.1"
-tracing = { workspace = true }
+rusty_log = { workspace = true, features = ["subscriber"] }
 uuid = { workspace = true }
 wasmtime = { workspace = true }
 jsonschema = { workspace = true }
@@ -43,7 +43,6 @@ reqwest = { workspace = true, features = ["blocking"] }
 [dev-dependencies]
 tempfile = { workspace = true }
 tokio = { workspace = true }
-tracing-subscriber = { workspace = true }
 criterion = { workspace = true }
 # Compile WAT (WebAssembly Text Format) fixtures at test time so we don't
 # vendor `.wasm` binaries for every regression test. Pure-Rust, no extra

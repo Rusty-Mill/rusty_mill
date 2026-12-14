@@ -195,7 +195,7 @@ impl AcpClient {
             use tokio::io::AsyncBufReadExt;
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                tracing::debug!(agent = %label, "stderr: {}", line);
+                rusty_log::debug!(agent = %label, "stderr: {}", line);
             }
         });
 
@@ -214,7 +214,7 @@ impl AcpClient {
                 match read_message(&mut reader).await {
                     Ok(JsonRpcMessage::Response(resp)) => {
                         let Some(id) = resp.id.as_i64() else {
-                            tracing::warn!(
+                            rusty_log::warn!(
                                 agent = %label,
                                 "response id is not an integer; ignoring"
                             );
@@ -229,7 +229,7 @@ impl AcpClient {
                             };
                             let _ = tx.send(outcome);
                         } else {
-                            tracing::warn!(
+                            rusty_log::warn!(
                                 agent = %label,
                                 id,
                                 "response for unknown request id"
@@ -251,7 +251,7 @@ impl AcpClient {
                             }
                             Err(mpsc::error::TrySendError::Full(_)) => {
                                 if !notif_dropped_warned {
-                                    tracing::warn!(
+                                    rusty_log::warn!(
                                         agent = %label,
                                         method = %method,
                                         bound = ACP_NOTIF_CHANNEL_BOUND,
@@ -285,7 +285,7 @@ impl AcpClient {
                         });
                         let mut stdin = stdin_for_reader.lock().await;
                         if let Err(e) = write_message(&mut *stdin, &resp).await {
-                            tracing::warn!(
+                            rusty_log::warn!(
                                 agent = %label,
                                 method = %req.method,
                                 error = %e,
@@ -295,7 +295,7 @@ impl AcpClient {
                         drop(stdin);
                     }
                     Err(TransportError::Eof) => {
-                        tracing::info!(
+                        rusty_log::info!(
                             agent = %label,
                             "agent closed stdout — reader task exiting"
                         );
@@ -310,7 +310,7 @@ impl AcpClient {
                         break;
                     }
                     Err(e) => {
-                        tracing::warn!(
+                        rusty_log::warn!(
                             agent = %label,
                             error = %e,
                             "transport error — reader task exiting"
@@ -377,7 +377,7 @@ impl AcpClient {
             }
         };
         *self.server_capabilities.lock().await = Some(response.clone());
-        tracing::info!(
+        rusty_log::info!(
             agent = %self.agent_name,
             "agent initialized: {}",
             response
@@ -503,18 +503,18 @@ impl AcpClient {
         }
         if let Some(mut child) = self.child.take() {
             match timeout(Duration::from_secs(5), child.wait()).await {
-                Ok(Ok(status)) => tracing::info!(
+                Ok(Ok(status)) => rusty_log::info!(
                     agent = %self.agent_name,
                     code = ?status.code(),
                     "agent exited"
                 ),
-                Ok(Err(e)) => tracing::warn!(
+                Ok(Err(e)) => rusty_log::warn!(
                     agent = %self.agent_name,
                     error = %e,
                     "wait failed"
                 ),
                 Err(_) => {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         agent = %self.agent_name,
                         "agent did not exit in 5s — killing"
                     );
@@ -528,7 +528,7 @@ impl AcpClient {
 impl Drop for AcpClient {
     fn drop(&mut self) {
         if self.child.is_some() {
-            tracing::debug!(
+            rusty_log::debug!(
                 agent = %self.agent_name,
                 "AcpClient dropped without explicit shutdown"
             );

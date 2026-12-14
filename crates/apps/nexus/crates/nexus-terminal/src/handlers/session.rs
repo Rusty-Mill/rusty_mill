@@ -121,21 +121,21 @@ impl TerminalCorePlugin {
             buffer_size_bytes,
         };
         let Ok(store) = store.lock() else {
-            tracing::warn!(
+            rusty_log::warn!(
                 session_id = id.as_str(),
                 "C53: session store mutex poisoned; skipping persistence on close",
             );
             return;
         };
         if let Err(err) = store.save_metadata(&meta) {
-            tracing::warn!(
+            rusty_log::warn!(
                 session_id = id.as_str(),
                 %err,
                 "C53: save_metadata failed on close_session",
             );
         }
         if let Err(err) = store.save_scrollback(id.as_str(), &snapshot) {
-            tracing::warn!(
+            rusty_log::warn!(
                 session_id = id.as_str(),
                 %err,
                 "C53: save_scrollback failed on close_session",

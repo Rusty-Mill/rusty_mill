@@ -191,7 +191,7 @@ fn register_host_log(linker: &mut Linker<PluginData>) -> Result<(), PluginError>
                     suppressed = std::mem::take(&mut bucket.denied_since_last);
                 }
                 if suppressed > 0 {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         audit = true,
                         plugin_id = %plugin_id,
                         suppressed,
@@ -201,7 +201,7 @@ fn register_host_log(linker: &mut Linker<PluginData>) -> Result<(), PluginError>
 
                 // Resolve the WASM linear memory export.
                 let Some(wasmtime::Extern::Memory(memory)) = caller.get_export("memory") else {
-                    tracing::error!(
+                    rusty_log::error!(
                         plugin_id = %plugin_id,
                         "host::log: WASM module has no 'memory' export"
                     );
@@ -210,18 +210,18 @@ fn register_host_log(linker: &mut Linker<PluginData>) -> Result<(), PluginError>
 
                 // Bounds-check the slice. Reject negative ptr/len values.
                 let Ok(start) = usize::try_from(msg_ptr) else {
-                    tracing::error!(plugin_id = %plugin_id, "host::log: negative msg_ptr");
+                    rusty_log::error!(plugin_id = %plugin_id, "host::log: negative msg_ptr");
                     return HOST_ERROR;
                 };
                 let Ok(len) = usize::try_from(msg_len) else {
-                    tracing::error!(plugin_id = %plugin_id, "host::log: negative msg_len");
+                    rusty_log::error!(plugin_id = %plugin_id, "host::log: negative msg_len");
                     return HOST_ERROR;
                 };
                 let mem_data = memory.data(&caller);
                 let end = match start.checked_add(len) {
                     Some(e) if e <= mem_data.len() => e,
                     _ => {
-                        tracing::error!(
+                        rusty_log::error!(
                             plugin_id = %plugin_id,
                             "host::log: msg_ptr/msg_len out of bounds"
                         );
@@ -235,10 +235,10 @@ fn register_host_log(linker: &mut Linker<PluginData>) -> Result<(), PluginError>
                 let msg = String::from_utf8_lossy(bytes);
 
                 match level {
-                    0 => tracing::debug!(plugin_id = %plugin_id, "{}", msg),
-                    1 => tracing::info!(plugin_id = %plugin_id, "{}", msg),
-                    2 => tracing::warn!(plugin_id = %plugin_id, "{}", msg),
-                    _ => tracing::error!(plugin_id = %plugin_id, "{}", msg),
+                    0 => rusty_log::debug!(plugin_id = %plugin_id, "{}", msg),
+                    1 => rusty_log::info!(plugin_id = %plugin_id, "{}", msg),
+                    2 => rusty_log::warn!(plugin_id = %plugin_id, "{}", msg),
+                    _ => rusty_log::error!(plugin_id = %plugin_id, "{}", msg),
                 }
 
                 HOST_OK
@@ -276,7 +276,7 @@ fn register_host_kv_get(linker: &mut Linker<PluginData>) -> Result<(), PluginErr
                 let plugin_id = caller.data().plugin_id.clone();
                 let kv = caller.data().kv.clone();
                 let Some(kv) = kv else {
-                    tracing::warn!(plugin_id = %plugin_id, "host::kv_get: kv store not injected");
+                    rusty_log::warn!(plugin_id = %plugin_id, "host::kv_get: kv store not injected");
                     return HOST_ERROR;
                 };
                 if !caller.data().capabilities.contains(Capability::KvRead) {
@@ -294,7 +294,7 @@ fn register_host_kv_get(linker: &mut Linker<PluginData>) -> Result<(), PluginErr
                     Ok(Some(v)) => v,
                     Ok(None) => return 0,
                     Err(e) => {
-                        tracing::warn!(plugin_id = %plugin_id, "host::kv_get error: {e}");
+                        rusty_log::warn!(plugin_id = %plugin_id, "host::kv_get error: {e}");
                         return HOST_ERROR;
                     }
                 };
@@ -347,7 +347,7 @@ fn register_host_kv_set(linker: &mut Linker<PluginData>) -> Result<(), PluginErr
                 let plugin_id = caller.data().plugin_id.clone();
                 let kv = caller.data().kv.clone();
                 let Some(kv) = kv else {
-                    tracing::warn!(plugin_id = %plugin_id, "host::kv_set: kv store not injected");
+                    rusty_log::warn!(plugin_id = %plugin_id, "host::kv_set: kv store not injected");
                     return HOST_ERROR;
                 };
                 if !caller.data().capabilities.contains(Capability::KvWrite) {
@@ -367,7 +367,7 @@ fn register_host_kv_set(linker: &mut Linker<PluginData>) -> Result<(), PluginErr
                 match kv.set(&plugin_id, &key, &value) {
                     Ok(()) => HOST_OK,
                     Err(e) => {
-                        tracing::warn!(plugin_id = %plugin_id, "host::kv_set error: {e}");
+                        rusty_log::warn!(plugin_id = %plugin_id, "host::kv_set error: {e}");
                         HOST_ERROR
                     }
                 }
@@ -406,7 +406,7 @@ fn register_host_kv_list(linker: &mut Linker<PluginData>) -> Result<(), PluginEr
                 let plugin_id = caller.data().plugin_id.clone();
                 let kv = caller.data().kv.clone();
                 let Some(kv) = kv else {
-                    tracing::warn!(plugin_id = %plugin_id, "host::kv_list: kv store not injected");
+                    rusty_log::warn!(plugin_id = %plugin_id, "host::kv_list: kv store not injected");
                     return HOST_ERROR;
                 };
                 if !caller.data().capabilities.contains(Capability::KvRead) {
@@ -423,7 +423,7 @@ fn register_host_kv_list(linker: &mut Linker<PluginData>) -> Result<(), PluginEr
                 let keys = match kv.list_keys(&plugin_id, &prefix) {
                     Ok(keys) => keys,
                     Err(e) => {
-                        tracing::warn!(plugin_id = %plugin_id, "host::kv_list error: {e}");
+                        rusty_log::warn!(plugin_id = %plugin_id, "host::kv_list error: {e}");
                         return HOST_ERROR;
                     }
                 };
@@ -487,7 +487,7 @@ fn register_host_emit_event(linker: &mut Linker<PluginData>) -> Result<(), Plugi
 
                 let event_bus = caller.data().event_bus.clone();
                 let Some(event_bus) = event_bus else {
-                    tracing::warn!(plugin_id = %plugin_id, "host::emit_event: event bus not injected");
+                    rusty_log::warn!(plugin_id = %plugin_id, "host::emit_event: event bus not injected");
                     return HOST_ERROR;
                 };
 
@@ -504,7 +504,7 @@ fn register_host_emit_event(linker: &mut Linker<PluginData>) -> Result<(), Plugi
                 let payload: serde_json::Value = match serde_json::from_slice(&payload_bytes) {
                     Ok(v) => v,
                     Err(e) => {
-                        tracing::warn!(plugin_id = %plugin_id, "host::emit_event: invalid JSON payload: {e}");
+                        rusty_log::warn!(plugin_id = %plugin_id, "host::emit_event: invalid JSON payload: {e}");
                         return HOST_ERROR;
                     }
                 };
@@ -520,7 +520,7 @@ fn register_host_emit_event(linker: &mut Linker<PluginData>) -> Result<(), Plugi
                         HOST_OK
                     }
                     Err(e) => {
-                        tracing::warn!(plugin_id = %plugin_id, "host::emit_event error: {e}");
+                        rusty_log::warn!(plugin_id = %plugin_id, "host::emit_event error: {e}");
                         HOST_ERROR
                     }
                 }
@@ -591,7 +591,7 @@ fn register_host_write_file(linker: &mut Linker<PluginData>) -> Result<(), Plugi
                     }
                 } else {
                     let Some(validator) = caller.data().path_validator.as_ref() else {
-                        tracing::warn!(
+                        rusty_log::warn!(
                             plugin_id = %plugin_id,
                             "host::write_file: no path validator configured for plugin — denying"
                         );
@@ -614,7 +614,7 @@ fn register_host_write_file(linker: &mut Linker<PluginData>) -> Result<(), Plugi
                             if let Some(parent) = canonical_target.parent() {
                                 if !parent.exists() {
                                     if let Err(e) = std::fs::create_dir_all(parent) {
-                                        tracing::warn!(
+                                        rusty_log::warn!(
                                             plugin_id = %plugin_id,
                                             "host::write_file: mkdir failed: {e}"
                                         );
@@ -628,7 +628,7 @@ fn register_host_write_file(linker: &mut Linker<PluginData>) -> Result<(), Plugi
                             return deny_path_traversal(&plugin_id, requested, &forge_root);
                         }
                         Err(PathValidationError::InvalidPath(msg)) => {
-                            tracing::warn!(
+                            rusty_log::warn!(
                                 plugin_id = %plugin_id,
                                 "host::write_file: invalid path '{}': {msg}",
                                 requested.display()
@@ -641,7 +641,7 @@ fn register_host_write_file(linker: &mut Linker<PluginData>) -> Result<(), Plugi
                 match std::fs::write(&target, &data) {
                     Ok(()) => HOST_OK,
                     Err(e) => {
-                        tracing::warn!(plugin_id = %plugin_id, "host::write_file: write error: {e}");
+                        rusty_log::warn!(plugin_id = %plugin_id, "host::write_file: write error: {e}");
                         HOST_ERROR
                     }
                 }
@@ -705,24 +705,24 @@ fn register_host_invoke_command(linker: &mut Linker<PluginData>) -> Result<(), P
 
                 // Read target plugin ID, command ID, and args from WASM memory.
                 let Some(target_plugin_id) = read_wasm_str(&memory, &caller, plugin_id_ptr, plugin_id_len) else {
-                    tracing::warn!(plugin_id = %caller_plugin_id, "host::invoke_command: invalid target_plugin_id");
+                    rusty_log::warn!(plugin_id = %caller_plugin_id, "host::invoke_command: invalid target_plugin_id");
                     return HOST_ERROR;
                 };
                 let Some(command_id) = read_wasm_str(&memory, &caller, cmd_ptr, cmd_len) else {
-                    tracing::warn!(plugin_id = %caller_plugin_id, "host::invoke_command: invalid command_id");
+                    rusty_log::warn!(plugin_id = %caller_plugin_id, "host::invoke_command: invalid command_id");
                     return HOST_ERROR;
                 };
                 let args: serde_json::Value = if args_len == 0 {
                     serde_json::Value::Null
                 } else {
                     let Some(args_bytes) = read_wasm_bytes(&memory, &caller, args_ptr, args_len) else {
-                        tracing::warn!(plugin_id = %caller_plugin_id, "host::invoke_command: invalid args");
+                        rusty_log::warn!(plugin_id = %caller_plugin_id, "host::invoke_command: invalid args");
                         return HOST_ERROR;
                     };
                     match serde_json::from_slice(&args_bytes) {
                         Ok(v) => v,
                         Err(e) => {
-                            tracing::warn!(plugin_id = %caller_plugin_id, "host::invoke_command: invalid args JSON: {e}");
+                            rusty_log::warn!(plugin_id = %caller_plugin_id, "host::invoke_command: invalid args JSON: {e}");
                             return HOST_ERROR;
                         }
                     }
@@ -730,7 +730,7 @@ fn register_host_invoke_command(linker: &mut Linker<PluginData>) -> Result<(), P
 
                 // Get the injected IPC dispatcher.
                 let Some(dispatcher) = caller.data().ipc_dispatch.clone() else {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         plugin_id = %caller_plugin_id,
                         "host::invoke_command: IPC dispatcher not injected"
                     );
@@ -750,7 +750,7 @@ fn register_host_invoke_command(linker: &mut Linker<PluginData>) -> Result<(), P
                 ) {
                     if !caller_caps.contains(required) {
                         audit::log_capability_denied(&caller_plugin_id, required.as_str());
-                        tracing::warn!(
+                        rusty_log::warn!(
                             caller = %caller_plugin_id,
                             target = %target_plugin_id,
                             command = %command_id,
@@ -769,7 +769,7 @@ fn register_host_invoke_command(linker: &mut Linker<PluginData>) -> Result<(), P
                         &caller_plugin_id,
                         &format!("internal-only:{target_plugin_id}::{command_id}"),
                     );
-                    tracing::warn!(
+                    rusty_log::warn!(
                         caller = %caller_plugin_id,
                         target = %target_plugin_id,
                         command = %command_id,
@@ -793,7 +793,7 @@ fn register_host_invoke_command(linker: &mut Linker<PluginData>) -> Result<(), P
                     Err(e) => {
                         let envelope = IpcErrorEnvelope::from_ipc_error(&e);
                         let code = host_code_for_ipc_kind(envelope.kind);
-                        tracing::warn!(
+                        rusty_log::warn!(
                             caller = %caller_plugin_id,
                             target = %target_plugin_id,
                             command = %command_id,
@@ -810,7 +810,7 @@ fn register_host_invoke_command(linker: &mut Linker<PluginData>) -> Result<(), P
                 let result_bytes = match serde_json::to_vec(&result) {
                     Ok(b) => b,
                     Err(e) => {
-                        tracing::warn!(plugin_id = %caller_plugin_id, "host::invoke_command: result serialization failed: {e}");
+                        rusty_log::warn!(plugin_id = %caller_plugin_id, "host::invoke_command: result serialization failed: {e}");
                         return HOST_ERROR;
                     }
                 };
@@ -892,13 +892,13 @@ fn register_host_read_file(linker: &mut Linker<PluginData>) -> Result<(), Plugin
                     match absolute.canonicalize() {
                         Ok(p) => p,
                         Err(e) => {
-                            tracing::warn!(plugin_id = %plugin_id, "host::read_file: canonicalize failed: {e}");
+                            rusty_log::warn!(plugin_id = %plugin_id, "host::read_file: canonicalize failed: {e}");
                             return HOST_ERROR;
                         }
                     }
                 } else {
                     let Some(validator) = caller.data().path_validator.as_ref() else {
-                        tracing::warn!(
+                        rusty_log::warn!(
                             plugin_id = %plugin_id,
                             "host::read_file: no path validator configured for plugin — denying"
                         );
@@ -910,7 +910,7 @@ fn register_host_read_file(linker: &mut Linker<PluginData>) -> Result<(), Plugin
                             return deny_path_traversal(&plugin_id, requested, &forge_root);
                         }
                         Err(PathValidationError::InvalidPath(msg)) => {
-                            tracing::warn!(
+                            rusty_log::warn!(
                                 plugin_id = %plugin_id,
                                 "host::read_file: invalid path '{}': {msg}",
                                 requested.display()
@@ -923,7 +923,7 @@ fn register_host_read_file(linker: &mut Linker<PluginData>) -> Result<(), Plugin
                 let contents = match std::fs::read(&canonical) {
                     Ok(c) => c,
                     Err(e) => {
-                        tracing::warn!(plugin_id = %plugin_id, "host::read_file: read error: {e}");
+                        rusty_log::warn!(plugin_id = %plugin_id, "host::read_file: read error: {e}");
                         return HOST_ERROR;
                     }
                 };
@@ -979,12 +979,12 @@ fn register_host_get_settings(linker: &mut Linker<PluginData>) -> Result<(), Plu
                 let plugin_id = caller.data().plugin_id.clone();
                 let cache = caller.data().settings_json.clone();
                 let Some(cache) = cache else {
-                    tracing::warn!(plugin_id = %plugin_id, "host::get_settings: cache not injected");
+                    rusty_log::warn!(plugin_id = %plugin_id, "host::get_settings: cache not injected");
                     return HOST_ERROR;
                 };
 
                 let Ok(guard) = cache.read() else {
-                    tracing::warn!(plugin_id = %plugin_id, "host::get_settings: cache poisoned");
+                    rusty_log::warn!(plugin_id = %plugin_id, "host::get_settings: cache poisoned");
                     return HOST_ERROR;
                 };
                 let bytes = guard.as_bytes().to_vec();
@@ -1044,7 +1044,7 @@ fn register_host_notify(linker: &mut Linker<PluginData>) -> Result<(), PluginErr
 
                 let forwarder = caller.data().event_forwarder.clone();
                 let Some(forwarder) = forwarder else {
-                    tracing::warn!(plugin_id = %plugin_id, "host::notify: event forwarder not injected");
+                    rusty_log::warn!(plugin_id = %plugin_id, "host::notify: event forwarder not injected");
                     return HOST_ERROR;
                 };
 
@@ -1052,7 +1052,7 @@ fn register_host_notify(linker: &mut Linker<PluginData>) -> Result<(), PluginErr
                     return HOST_ERROR;
                 };
                 let Some(message) = read_wasm_str(&memory, &caller, msg_ptr, msg_len) else {
-                    tracing::warn!(plugin_id = %plugin_id, "host::notify: invalid UTF-8 message");
+                    rusty_log::warn!(plugin_id = %plugin_id, "host::notify: invalid UTF-8 message");
                     return HOST_ERROR;
                 };
 
@@ -1228,17 +1228,17 @@ fn register_host_http_request(linker: &mut Linker<PluginData>) -> Result<(), Plu
                 let req: serde_json::Value = match serde_json::from_slice(&req_bytes) {
                     Ok(v) => v,
                     Err(e) => {
-                        tracing::warn!(plugin_id = %plugin_id, "host::http_request: invalid request JSON: {e}");
+                        rusty_log::warn!(plugin_id = %plugin_id, "host::http_request: invalid request JSON: {e}");
                         return HOST_ERROR;
                     }
                 };
 
                 let Some(method) = req.get("method").and_then(serde_json::Value::as_str) else {
-                    tracing::warn!(plugin_id = %plugin_id, "host::http_request: missing 'method'");
+                    rusty_log::warn!(plugin_id = %plugin_id, "host::http_request: missing 'method'");
                     return HOST_ERROR;
                 };
                 let Some(url) = req.get("url").and_then(serde_json::Value::as_str) else {
-                    tracing::warn!(plugin_id = %plugin_id, "host::http_request: missing 'url'");
+                    rusty_log::warn!(plugin_id = %plugin_id, "host::http_request: missing 'url'");
                     return HOST_ERROR;
                 };
                 let headers: std::collections::BTreeMap<String, String> = req
@@ -1253,7 +1253,7 @@ fn register_host_http_request(linker: &mut Linker<PluginData>) -> Result<(), Plu
                 let (method, parsed_url) = match policy.validate(method, url) {
                     Ok(v) => v,
                     Err(reason) => {
-                        tracing::warn!(plugin_id = %plugin_id, "host::http_request: {reason}");
+                        rusty_log::warn!(plugin_id = %plugin_id, "host::http_request: {reason}");
                         return HOST_ERROR;
                     }
                 };
@@ -1262,7 +1262,7 @@ fn register_host_http_request(linker: &mut Linker<PluginData>) -> Result<(), Plu
                     match execute_http_request(&policy, &method, parsed_url, &headers, body) {
                         Ok(o) => o,
                         Err(reason) => {
-                            tracing::warn!(plugin_id = %plugin_id, "host::http_request: {reason}");
+                            rusty_log::warn!(plugin_id = %plugin_id, "host::http_request: {reason}");
                             return HOST_ERROR;
                         }
                     };
@@ -1276,7 +1276,7 @@ fn register_host_http_request(linker: &mut Linker<PluginData>) -> Result<(), Plu
                 let result_bytes = match serde_json::to_vec(&result) {
                     Ok(b) => b,
                     Err(e) => {
-                        tracing::warn!(plugin_id = %plugin_id, "host::http_request: result serialization failed: {e}");
+                        rusty_log::warn!(plugin_id = %plugin_id, "host::http_request: result serialization failed: {e}");
                         return HOST_ERROR;
                     }
                 };

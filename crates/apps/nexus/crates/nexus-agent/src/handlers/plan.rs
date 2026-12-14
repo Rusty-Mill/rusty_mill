@@ -78,7 +78,7 @@ pub(crate) async fn handle_plan(
                 .map_err(|e| agent_err(&e))?
         }
         ArchetypeSource::CustomManifest { slug } => {
-            tracing::debug!(
+            rusty_log::debug!(
                 plugin_id = PLUGIN_ID,
                 custom_slug = %slug,
                 agent_id = %agent_id,

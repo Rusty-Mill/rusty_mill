@@ -220,14 +220,14 @@ pub(crate) async fn resolve_archetype_for_run(
                 };
             }
             Ok(None) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     plugin_id = PLUGIN_ID,
                     archetype = slug,
                     "no custom manifest found for slug; falling back to default",
                 );
             }
             Err(reason) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     plugin_id = PLUGIN_ID,
                     archetype = slug,
                     %reason,
@@ -346,7 +346,7 @@ pub(crate) fn parse_memory_lines(bytes: &[u8]) -> Vec<crate::memory::MemoryEntry
         match serde_json::from_str::<crate::memory::MemoryEntry>(trimmed) {
             Ok(entry) => entries.push(entry),
             Err(e) => {
-                tracing::warn!(error = %e, line = trimmed, "skipping malformed memory line");
+                rusty_log::warn!(error = %e, line = trimmed, "skipping malformed memory line");
             }
         }
     }
@@ -546,7 +546,7 @@ async fn compose_skill_body(ctx: &KernelPluginContext, id: &str) -> Option<Strin
         .and_then(serde_json::Value::as_array)
     {
         if !arr.is_empty() {
-            tracing::warn!(
+            rusty_log::warn!(
                 skill_id = id,
                 conflict_count = arr.len(),
                 "com.nexus.skills::compose returned non-fatal conflicts"
@@ -874,7 +874,7 @@ impl crate::SessionPolicy for BusBridgePolicy {
             Ok(mut map) => {
                 let evicted = insert_pending_bounded(&mut map, self.session_id.clone(), tx);
                 if evicted > 0 {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         session_id = %self.session_id,
                         evicted,
                         "pending-approvals map evicted aged/oldest entries on insert"

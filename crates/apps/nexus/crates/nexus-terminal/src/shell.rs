@@ -91,10 +91,10 @@ pub fn detect_default_shell() -> ShellSpec {
     if let Ok(env_shell) = std::env::var("SHELL") {
         let candidate = PathBuf::from(&env_shell);
         if is_executable(&candidate) {
-            tracing::debug!(shell = %env_shell, "using $SHELL");
+            rusty_log::debug!(shell = %env_shell, "using $SHELL");
             return ShellSpec::interactive(candidate);
         }
-        tracing::warn!(
+        rusty_log::warn!(
             shell = %env_shell,
             "$SHELL points at a path that is not executable — falling back",
         );
@@ -114,13 +114,13 @@ fn platform_fallback() -> ShellSpec {
     for candidate in ["/bin/bash", "/bin/zsh", "/bin/sh"] {
         let path = PathBuf::from(candidate);
         if is_executable(&path) {
-            tracing::debug!(shell = %candidate, "using unix fallback");
+            rusty_log::debug!(shell = %candidate, "using unix fallback");
             return ShellSpec::interactive(path);
         }
     }
     // Last-resort: return /bin/sh even if we couldn't stat it — spawn will
     // fail cleanly with a helpful error at Session::spawn time.
-    tracing::warn!("no unix fallback shell exists — returning /bin/sh as last resort");
+    rusty_log::warn!("no unix fallback shell exists — returning /bin/sh as last resort");
     ShellSpec::interactive("/bin/sh")
 }
 
@@ -133,11 +133,11 @@ fn platform_fallback() -> ShellSpec {
     if let Ok(com_spec) = std::env::var("ComSpec") {
         let path = PathBuf::from(&com_spec);
         if is_executable(&path) {
-            tracing::debug!(shell = %com_spec, "using %ComSpec%");
+            rusty_log::debug!(shell = %com_spec, "using %ComSpec%");
             return ShellSpec::bare(path);
         }
     }
-    tracing::debug!("using cmd.exe as Windows fallback");
+    rusty_log::debug!("using cmd.exe as Windows fallback");
     ShellSpec::bare("cmd.exe")
 }
 

@@ -333,7 +333,7 @@ where
                     // executor walk would be user-hostile; treat the
                     // impossible path as a silent skip with an
                     // explanation rather than crashing.
-                    tracing::error!(
+                    rusty_log::error!(
                         command = %step.command,
                         "Seq step reported !should_run — defensive skip",
                     );

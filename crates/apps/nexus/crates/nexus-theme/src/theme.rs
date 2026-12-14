@@ -197,7 +197,7 @@ impl Theme {
             }
             match Self::load(&path) {
                 Ok(theme) => out.push(theme),
-                Err(e) => tracing::warn!(?path, %e, "skipping malformed theme"),
+                Err(e) => rusty_log::warn!(?path, %e, "skipping malformed theme"),
             }
         }
         out.sort_by(|a, b| a.id.cmp(&b.id));

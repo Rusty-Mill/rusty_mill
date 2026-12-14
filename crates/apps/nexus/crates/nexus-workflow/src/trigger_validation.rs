@@ -8,7 +8,7 @@
 //!
 //! Until BL-052 the runtime parsers (`WebhookSpec::from_trigger`,
 //! `FileEventSpec::from_trigger`) catch the same errors but their
-//! failures only show up in `tracing::warn!` lines — meaning a user
+//! failures only show up in `rusty_log::warn!` lines — meaning a user
 //! editing a workflow could save a broken config and never know
 //! the workflow won't fire. Surfacing the same checks at validate
 //! time means the editor / `nexus workflow validate` CLI / IPC

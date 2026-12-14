@@ -198,7 +198,7 @@ impl CssSnippet {
     ///
     /// Missing directories return `Ok(vec![])` — the caller decides whether
     /// the absence is fatal. Files that fail to parse are logged via
-    /// `tracing::warn!` and skipped so one bad snippet never hides the rest.
+    /// `rusty_log::warn!` and skipped so one bad snippet never hides the rest.
     ///
     /// # Errors
     /// Only returns an error if the directory read itself fails with
@@ -219,7 +219,7 @@ impl CssSnippet {
             }
             match Self::load(&path) {
                 Ok(s) => out.push(s),
-                Err(e) => tracing::warn!(?path, %e, "skipping malformed snippet"),
+                Err(e) => rusty_log::warn!(?path, %e, "skipping malformed snippet"),
             }
         }
         out.sort_by(|a, b| a.id.cmp(&b.id));

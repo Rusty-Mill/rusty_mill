@@ -186,7 +186,7 @@ pub fn read_last_fired(forge_root: &std::path::Path) -> LastFired {
             // digest fire on the next minute boundary. Still log it so
             // operators see persistent corruption rather than a
             // re-firing oddity that looks like a scheduler bug.
-            tracing::warn!(
+            rusty_log::warn!(
                 path = %path.display(),
                 error = %e,
                 "digest last_fired watermark is malformed; resetting to empty"
@@ -201,7 +201,7 @@ pub fn write_last_fired(forge_root: &std::path::Path, snapshot: &LastFired) {
     let path = forge_root.join(LAST_FIRED_FILE);
     if let Some(parent) = path.parent() {
         if let Err(e) = std::fs::create_dir_all(parent) {
-            tracing::warn!(?e, dir = %parent.display(), "digest last_fired: mkdir failed");
+            rusty_log::warn!(?e, dir = %parent.display(), "digest last_fired: mkdir failed");
             return;
         }
     }
@@ -209,7 +209,7 @@ pub fn write_last_fired(forge_root: &std::path::Path, snapshot: &LastFired) {
         return;
     };
     if let Err(e) = std::fs::write(&path, json) {
-        tracing::warn!(?e, file = %path.display(), "digest last_fired: write failed");
+        rusty_log::warn!(?e, file = %path.display(), "digest last_fired: write failed");
     }
 }
 

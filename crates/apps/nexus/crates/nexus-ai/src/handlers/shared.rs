@@ -128,7 +128,7 @@ fn warn_if_unpinned_remote_provider(cfg: &AiConfig) {
         && !tls_pinning_effective(Some(cfg))
         && !TLS_PINNING_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed)
     {
-        tracing::warn!(
+        rusty_log::warn!(
             audit = true,
             provider = %cfg.provider,
             "AI provider credentials will be sent without TLS certificate \

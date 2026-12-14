@@ -162,7 +162,7 @@ impl AcpServer {
                     // We don't issue server-initiated requests, so a
                     // response on the inbound stream is unexpected. Log
                     // and continue.
-                    tracing::warn!("acp server: unexpected response on inbound stream");
+                    rusty_log::warn!("acp server: unexpected response on inbound stream");
                 }
             }
         }
@@ -211,7 +211,7 @@ where
 {
     let mut w = writer.lock().await;
     if let Err(e) = write_message(&mut *w, &JsonRpcMessage::Response(response)).await {
-        tracing::warn!(error = %e, "acp server: failed to write response");
+        rusty_log::warn!(error = %e, "acp server: failed to write response");
     }
 }
 

@@ -1,27 +1,30 @@
-# Nexus is frozen
+# Nexus: Rust core restored, five crates still frozen
 
-Frozen 2026-10-07. Nexus is not in use. It is kept as a source of code to
-extract or retire, not a target for new work: no new integrations or
-adapters (`nexus-agui` was removed in PR #531).
+Frozen 2026-10-07; core restored 2026-12-14 (card #1800). Nexus is a source
+for the Wheelhouse markdown editor (#1799), not a target for new integrations.
 
-## What "frozen" means
+## What is in the workspace
 
-- Its 41 crates are in the root `Cargo.toml` `exclude` list, not
-  `[workspace] members`. `cargo build/test/clippy --workspace`, CI, the
-  workspace map and `Cargo.lock` no longer include them.
-- Nothing outside `crates/apps/nexus` depends on a Nexus crate.
-- Nothing is deleted. Source, docs, the pnpm tree and `shell/` are untouched.
+36 of the 41 crates are workspace `members` again and build, test and pass
+clippy with the rest. Three changes made that possible:
 
-## Unfreeze
+- `nexus-formats` follows the `zip` 9 API (`name()` returns a `Result`).
+- Direct `tracing` use moved to `rusty_log`, as the tracing-facade rule requires.
+- Their `tokio`/`reqwest`/`futures` use is on `TOKIO_FAMILY_ALLOWLIST`
+  (owner decision, 2026-12-14); moving them to `rusty_tokio` is later work.
 
-Revert the freeze commit (it only moves the member lines, prunes
-`Cargo.lock` and regenerates `docs/WORKSPACE-MAP.md`), or move the
-`crates/apps/nexus/crates/*` lines back into `members` and regenerate both
-(`cargo metadata --format-version=1 --all-features --locked`, then
-`.github/scripts/generate_workspace_map.py`).
+## Still frozen (in `exclude`)
+
+`nexus-mcp`, `nexus-remote`, `nexus-cli`, `nexus-tui`, `nexus-bootstrap`.
+`nexus-mcp` depends on a workspace `rusty-mcp` crate that no longer exists
+(it was split into `rusty_mcp_proto`, `rusty_mcp_server`, `rusty-mcp-client`)
+and on `rmcp` macros; the other four depend on it through `nexus-bootstrap`.
+Unfreezing them means porting `nexus-mcp`'s server (about 8,000 lines) to
+`rusty_mcp_server`.
+
+The TypeScript front end (`shell/`, `packages/`) stays out of the Cargo workspace.
 
 ## Retire
 
 Deleting the tree is a separate, explicitly approved change. See
-`docs/research/CONSOLIDATION-AUDIT.md` §3 for what is generic enough to
-extract first (nothing, unless a second consumer appears).
+`docs/research/CONSOLIDATION-AUDIT.md` §3.

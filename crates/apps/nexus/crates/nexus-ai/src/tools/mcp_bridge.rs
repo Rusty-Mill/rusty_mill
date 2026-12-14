@@ -137,7 +137,7 @@ pub async fn discover_mcp_tools(
     {
         Ok(v) => v,
         Err(e) => {
-            tracing::warn!(error = %e, "mcp bridge: list_servers failed; serving built-ins only");
+            rusty_log::warn!(error = %e, "mcp bridge: list_servers failed; serving built-ins only");
             return Arc::new(merged);
         }
     };
@@ -145,7 +145,7 @@ pub async fn discover_mcp_tools(
     let servers: Vec<ServerEntry> = match serde_json::from_value(servers_resp) {
         Ok(s) => s,
         Err(e) => {
-            tracing::warn!(error = %e, "mcp bridge: list_servers decode failed");
+            rusty_log::warn!(error = %e, "mcp bridge: list_servers decode failed");
             return Arc::new(merged);
         }
     };
@@ -179,14 +179,14 @@ pub async fn discover_mcp_tools(
         let payload = match resp {
             Ok(v) => v,
             Err(e) => {
-                tracing::warn!(server = %server, error = %e, "mcp bridge: list_tools failed; skipping");
+                rusty_log::warn!(server = %server, error = %e, "mcp bridge: list_tools failed; skipping");
                 continue;
             }
         };
         let tools: Vec<ToolEntry> = match serde_json::from_value(payload) {
             Ok(t) => t,
             Err(e) => {
-                tracing::warn!(server = %server, error = %e, "mcp bridge: list_tools decode failed");
+                rusty_log::warn!(server = %server, error = %e, "mcp bridge: list_tools decode failed");
                 continue;
             }
         };
@@ -196,7 +196,7 @@ pub async fn discover_mcp_tools(
             // entry SHOULD carry a schema, but the field is Option<>
             // so we tolerate absence.
             let Some(input_schema) = tool.input_schema else {
-                tracing::debug!(
+                rusty_log::debug!(
                     server = %server,
                     tool = %tool.name,
                     "mcp bridge: tool has no input_schema; skipping"

@@ -395,7 +395,7 @@ impl IndexingDaemon {
                 // pins ai-runtime BEFORE ai so the typical-path is
                 // the shared-handle branch.
                 if let Some(shared) = nexus_ai_runtime::shared_pool_handle() {
-                    tracing::info!(
+                    rusty_log::info!(
                         thread = "nexus-ai-indexing-daemon",
                         "BL-134 Phase 4: dispatching indexing loop onto the shared ai-runtime pool",
                     );
@@ -408,7 +408,7 @@ impl IndexingDaemon {
                         debounce,
                     ));
                 } else {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         thread = "nexus-ai-indexing-daemon",
                         "BL-134 Phase 4: ai-runtime shared pool handle not available; \
                          falling back to a dedicated current-thread runtime. \
@@ -421,7 +421,7 @@ impl IndexingDaemon {
                     {
                         Ok(rt) => rt,
                         Err(e) => {
-                            tracing::error!(?e, "indexing daemon: failed to build runtime");
+                            rusty_log::error!(?e, "indexing daemon: failed to build runtime");
                             if let Ok(mut g) = status_for_thread.write() {
                                 g.running = false;
                                 g.last_error = Some(format!("runtime build failed: {e}"));
@@ -530,7 +530,7 @@ async fn worker_loop(
                 }
                 Ok(None) => break,
                 Err(e) => {
-                    tracing::warn!(?e, "indexing daemon: bus recv error");
+                    rusty_log::warn!(?e, "indexing daemon: bus recv error");
                     break;
                 }
             }
@@ -587,7 +587,7 @@ async fn process_batch(
             }
             Err(e) => {
                 let msg = format!("vector_delete_by_file({path_str}): {e}");
-                tracing::warn!(error = %msg, "indexing daemon: delete failed");
+                rusty_log::warn!(error = %msg, "indexing daemon: delete failed");
                 if let Ok(mut g) = status.write() {
                     g.last_error = Some(msg);
                 }
@@ -613,7 +613,7 @@ async fn process_batch(
         // `.aiignore` line / `ai: exclude` frontmatter takes effect on
         // the file's next change event.
         if crate::exclusion::is_excluded(ctx, &path_str).await {
-            tracing::debug!(path = %path_str, "C28: excluded from AI indexing");
+            rusty_log::debug!(path = %path_str, "C28: excluded from AI indexing");
             let _ = ctx
                 .ipc_call(
                     STORAGE_PLUGIN_ID,
@@ -636,7 +636,7 @@ async fn process_batch(
             Ok(v) => v,
             Err(e) => {
                 let msg = format!("query_blocks({path_str}): {e}");
-                tracing::warn!(error = %msg, "indexing daemon: blocks fetch failed");
+                rusty_log::warn!(error = %msg, "indexing daemon: blocks fetch failed");
                 if let Ok(mut g) = status.write() {
                     g.last_error = Some(msg);
                 }
@@ -653,7 +653,7 @@ async fn process_batch(
             Ok(v) => v,
             Err(e) => {
                 let msg = format!("decode blocks({path_str}): {e}");
-                tracing::warn!(error = %msg, "indexing daemon: decode failed");
+                rusty_log::warn!(error = %msg, "indexing daemon: decode failed");
                 if let Ok(mut g) = status.write() {
                     g.last_error = Some(msg);
                 }
@@ -670,7 +670,7 @@ async fn process_batch(
             }
             Err(e) => {
                 let msg = format!("index_file({path_str}): {e}");
-                tracing::warn!(error = %msg, "indexing daemon: index failed");
+                rusty_log::warn!(error = %msg, "indexing daemon: index failed");
                 if let Ok(mut g) = status.write() {
                     g.last_error = Some(msg);
                 }

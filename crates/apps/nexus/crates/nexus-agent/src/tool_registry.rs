@@ -297,7 +297,7 @@ impl AgentToolRegistry {
         match self.tools.lock() {
             Ok(guard) => guard,
             Err(poisoned) => {
-                tracing::error!("agent tool registry mutex poisoned — recovering (see #199)");
+                rusty_log::error!("agent tool registry mutex poisoned — recovering (see #199)");
                 poisoned.into_inner()
             }
         }
@@ -472,7 +472,7 @@ impl AgentToolRegistry {
         match self.access_log.lock() {
             Ok(guard) => guard,
             Err(poisoned) => {
-                tracing::error!("agent tool access log mutex poisoned — recovering (see #199)");
+                rusty_log::error!("agent tool access log mutex poisoned — recovering (see #199)");
                 poisoned.into_inner()
             }
         }

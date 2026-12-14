@@ -43,7 +43,7 @@ const KEY_LEN: usize = 32;
 const KEYRING_SERVICE: &str = "nexus.plugin_grants";
 
 /// True when `NEXUS_NO_KEYRING=1` is set in the environment. Plain-text
-/// mode skips encryption with a `tracing::warn!` so operators see the
+/// mode skips encryption with a `rusty_log::warn!` so operators see the
 /// reduced security level in logs.
 fn keyring_disabled() -> bool {
     std::env::var("NEXUS_NO_KEYRING").is_ok_and(|v| v == "1")
@@ -95,7 +95,7 @@ impl GrantsKey {
         let entry = match keyring::Entry::new(KEYRING_SERVICE, &self.plugin_id) {
             Ok(e) => e,
             Err(e) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     error = %e,
                     plugin_id = %self.plugin_id,
                     "BL-101: keyring entry construction failed; falling back to plaintext grants",
@@ -105,7 +105,7 @@ impl GrantsKey {
         };
         match entry.get_password() {
             Ok(hex) => decode_hex_key(&hex).or_else(|| {
-                tracing::warn!(
+                rusty_log::warn!(
                     plugin_id = %self.plugin_id,
                     "BL-101: keyring entry malformed; rotating to a fresh key",
                 );
@@ -113,7 +113,7 @@ impl GrantsKey {
             }),
             Err(keyring::Error::NoEntry) => self.generate_and_store(&entry),
             Err(e) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     error = %e,
                     plugin_id = %self.plugin_id,
                     "BL-101: keyring read failed; falling back to plaintext grants",
@@ -126,7 +126,7 @@ impl GrantsKey {
     fn generate_and_store(&self, entry: &keyring::Entry) -> Option<[u8; KEY_LEN]> {
         let mut key = [0u8; KEY_LEN];
         if let Err(e) = OsRng.try_fill_bytes(&mut key) {
-            tracing::warn!(
+            rusty_log::warn!(
                 error = %e,
                 plugin_id = %self.plugin_id,
                 "BL-101: OsRng failed; cannot generate grants key",
@@ -135,7 +135,7 @@ impl GrantsKey {
         }
         let hex = encode_hex_key(&key);
         if let Err(e) = entry.set_password(&hex) {
-            tracing::warn!(
+            rusty_log::warn!(
                 error = %e,
                 plugin_id = %self.plugin_id,
                 "BL-101: keyring write failed; falling back to plaintext grants",
@@ -148,7 +148,7 @@ impl GrantsKey {
 
 /// Encrypt `plaintext` using the plugin-scoped key. Returns `None`
 /// when the keyring path is unavailable; the caller should fall back
-/// to plaintext + a `tracing::warn!`.
+/// to plaintext + a `rusty_log::warn!`.
 pub(crate) fn encrypt_blob(key_src: &GrantsKey, plaintext: &[u8]) -> Option<Vec<u8>> {
     let key_bytes = key_src.fetch_key()?;
     let cipher = ChaCha20Poly1305::new(&Key::from(key_bytes));

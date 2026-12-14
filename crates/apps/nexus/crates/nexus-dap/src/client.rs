@@ -251,7 +251,7 @@ impl DapClient {
             use tokio::io::AsyncBufReadExt;
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                tracing::debug!(adapter = %adapter_label, "stderr: {}", line);
+                rusty_log::debug!(adapter = %adapter_label, "stderr: {}", line);
             }
         });
 
@@ -281,7 +281,7 @@ impl DapClient {
                         if let Some(tx) = map.remove(&resp.request_seq) {
                             let _ = tx.send(resp);
                         } else {
-                            tracing::warn!(
+                            rusty_log::warn!(
                                 adapter = %adapter_label,
                                 request_seq = resp.request_seq,
                                 "response for unknown request_seq"
@@ -303,7 +303,7 @@ impl DapClient {
                             }
                             Err(mpsc::error::TrySendError::Full(_)) => {
                                 if !event_dropped_warned {
-                                    tracing::warn!(
+                                    rusty_log::warn!(
                                         adapter = %adapter_label,
                                         event = %event_name,
                                         bound = DAP_EVENT_CHANNEL_BOUND,
@@ -340,7 +340,7 @@ impl DapClient {
                         });
                         let mut stdin = stdin_for_reader.lock().await;
                         if let Err(err) = write_message(&mut *stdin, &reply).await {
-                            tracing::warn!(
+                            rusty_log::warn!(
                                 adapter = %adapter_label,
                                 command = %req.command,
                                 error = %err,
@@ -350,7 +350,7 @@ impl DapClient {
                         drop(stdin);
                     }
                     Err(TransportError::Eof) => {
-                        tracing::info!(
+                        rusty_log::info!(
                             adapter = %adapter_label,
                             "adapter closed stdout — reader task exiting"
                         );
@@ -370,7 +370,7 @@ impl DapClient {
                         break;
                     }
                     Err(e) => {
-                        tracing::warn!(
+                        rusty_log::warn!(
                             adapter = %adapter_label,
                             error = %e,
                             "transport error — reader task exiting"
@@ -446,7 +446,7 @@ impl DapClient {
             }
         };
         let caps = AdapterCapabilities::from_response(resp.as_ref());
-        tracing::info!(
+        rusty_log::info!(
             adapter = %self.adapter_name,
             supports_configuration_done = caps.supports_configuration_done,
             supports_function_breakpoints = caps.supports_function_breakpoints,
@@ -593,18 +593,18 @@ impl DapClient {
         }
         if let Some(mut child) = self.child.take() {
             match timeout(Duration::from_secs(5), child.wait()).await {
-                Ok(Ok(status)) => tracing::info!(
+                Ok(Ok(status)) => rusty_log::info!(
                     adapter = %self.adapter_name,
                     code = ?status.code(),
                     "adapter exited"
                 ),
-                Ok(Err(e)) => tracing::warn!(
+                Ok(Err(e)) => rusty_log::warn!(
                     adapter = %self.adapter_name,
                     error = %e,
                     "wait failed"
                 ),
                 Err(_) => {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         adapter = %self.adapter_name,
                         "adapter did not exit in 5s — killing"
                     );
@@ -618,7 +618,7 @@ impl DapClient {
 impl Drop for DapClient {
     fn drop(&mut self) {
         if self.child.is_some() {
-            tracing::debug!(
+            rusty_log::debug!(
                 adapter = %self.adapter_name,
                 "DapClient dropped without explicit shutdown"
             );

@@ -250,7 +250,7 @@ pub fn apply_import(
                 } else {
                     // Should not happen for sane filesystems, but
                     // degrade gracefully: leave the conflict, log it.
-                    tracing::warn!(
+                    rusty_log::warn!(
                         relpath = %conflict.relpath,
                         "BL-083: unable to find a free `.imported.<n>` slot; treating as skipped"
                     );

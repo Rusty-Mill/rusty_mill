@@ -227,7 +227,7 @@ impl LspClient {
             use tokio::io::AsyncBufReadExt;
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                tracing::debug!(server = %server_label, "stderr: {}", line);
+                rusty_log::debug!(server = %server_label, "stderr: {}", line);
             }
         });
 
@@ -254,7 +254,7 @@ impl LspClient {
                 match read_message(&mut reader).await {
                     Ok(JsonRpcMessage::Response(resp)) => {
                         let Some(id) = resp.id.as_i64() else {
-                            tracing::warn!(
+                            rusty_log::warn!(
                                 server = %server_label,
                                 "response id is not an integer; ignoring"
                             );
@@ -269,7 +269,7 @@ impl LspClient {
                             };
                             let _ = tx.send(outcome);
                         } else {
-                            tracing::warn!(
+                            rusty_log::warn!(
                                 server = %server_label,
                                 id,
                                 "response for unknown request id"
@@ -292,7 +292,7 @@ impl LspClient {
                             }
                             Err(mpsc::error::TrySendError::Full(_)) => {
                                 if !notif_dropped_warned {
-                                    tracing::warn!(
+                                    rusty_log::warn!(
                                         server = %server_label,
                                         method = %method,
                                         bound = LSP_NOTIF_CHANNEL_BOUND,
@@ -331,14 +331,14 @@ impl LspClient {
                         // would back-pressure the whole client.
                         let mut stdin = stdin_for_reader.lock().await;
                         if let Err(err) = write_message(&mut *stdin, &resp_msg).await {
-                            tracing::warn!(
+                            rusty_log::warn!(
                                 server = %server_label,
                                 method = %req.method,
                                 error = %err,
                                 "failed to reply to server-initiated request"
                             );
                         } else {
-                            tracing::debug!(
+                            rusty_log::debug!(
                                 server = %server_label,
                                 method = %req.method,
                                 "replied to server-initiated request"
@@ -347,7 +347,7 @@ impl LspClient {
                         drop(stdin);
                     }
                     Err(TransportError::Eof) => {
-                        tracing::info!(
+                        rusty_log::info!(
                             server = %server_label,
                             "server closed stdout — reader task exiting"
                         );
@@ -364,7 +364,7 @@ impl LspClient {
                         break;
                     }
                     Err(e) => {
-                        tracing::warn!(
+                        rusty_log::warn!(
                             server = %server_label,
                             error = %e,
                             "transport error — reader task exiting"
@@ -444,7 +444,7 @@ impl LspClient {
         // Server's reply contains its capabilities; we don't constrain
         // by them today (the shell client validates). Just log so an
         // operator inspecting the server gets a breadcrumb.
-        tracing::info!(
+        rusty_log::info!(
             server = %self.server_name,
             "server initialized: {}",
             result.get("serverInfo")
@@ -685,18 +685,18 @@ impl LspClient {
         }
         if let Some(mut child) = self.child.take() {
             match timeout(Duration::from_secs(5), child.wait()).await {
-                Ok(Ok(status)) => tracing::info!(
+                Ok(Ok(status)) => rusty_log::info!(
                     server = %self.server_name,
                     code = ?status.code(),
                     "server exited"
                 ),
-                Ok(Err(e)) => tracing::warn!(
+                Ok(Err(e)) => rusty_log::warn!(
                     server = %self.server_name,
                     error = %e,
                     "wait failed"
                 ),
                 Err(_) => {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         server = %self.server_name,
                         "server did not exit in 5s — killing"
                     );
@@ -713,7 +713,7 @@ impl Drop for LspClient {
         // the runtime; we just emit a breadcrumb. Graceful shutdown
         // belongs in `shutdown()` which the pool calls explicitly.
         if self.child.is_some() {
-            tracing::debug!(
+            rusty_log::debug!(
                 server = %self.server_name,
                 "LspClient dropped without explicit shutdown"
             );

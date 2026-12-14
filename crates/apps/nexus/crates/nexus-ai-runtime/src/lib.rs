@@ -630,7 +630,7 @@ impl EventRing {
         match self.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => {
-                tracing::error!("ai-runtime event ring mutex poisoned — recovering (see #199)");
+                rusty_log::error!("ai-runtime event ring mutex poisoned — recovering (see #199)");
                 poisoned.into_inner()
             }
         }

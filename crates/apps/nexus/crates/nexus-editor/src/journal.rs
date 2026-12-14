@@ -137,7 +137,7 @@ impl EditJournal {
         let path = self.path_for(relpath);
         if let Err(err) = fs::remove_file(&path) {
             if err.kind() != io::ErrorKind::NotFound {
-                tracing::warn!(
+                rusty_log::warn!(
                     relpath,
                     path = %path.display(),
                     %err,

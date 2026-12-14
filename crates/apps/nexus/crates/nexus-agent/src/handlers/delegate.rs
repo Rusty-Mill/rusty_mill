@@ -423,7 +423,7 @@ async fn delegate_isolated(
     // The branch is always preserved; the worktree is disposable now that its
     // work is committed. Cleanup failure is non-fatal.
     if let Err(e) = remove_worktree(&ctx, &name).await {
-        tracing::warn!(worktree = %name, error = %e, "delegate: worktree cleanup failed");
+        rusty_log::warn!(worktree = %name, error = %e, "delegate: worktree cleanup failed");
     }
 
     Ok(build_isolated_result(
@@ -532,7 +532,7 @@ async fn apply_subagent_sandbox(
     if let Some(helper) = locate_sandbox_helper(runner.binary()) {
         runner.with_sandbox(helper, derive_subagent_policy(&parent, worktree))
     } else {
-        tracing::warn!(
+        rusty_log::warn!(
             "delegate: nexus-sandbox helper not found next to the nexus binary; \
              running the isolated subagent unconfined"
         );
@@ -559,7 +559,7 @@ async fn resolve_parent_policy(ctx: &KernelPluginContext) -> SandboxPolicy {
             .and_then(|p| serde_json::from_value::<SandboxPolicy>(p.clone()).ok())
             .unwrap_or_default(),
         Err(e) => {
-            tracing::warn!(error = %e, "delegate: sandbox_policy probe failed; defaulting to read-only");
+            rusty_log::warn!(error = %e, "delegate: sandbox_policy probe failed; defaulting to read-only");
             SandboxPolicy::default()
         }
     }

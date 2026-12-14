@@ -296,9 +296,9 @@ fn variant_name(event: &NexusEvent) -> &'static str {
 /// `Id::into_u64()` gives the underlying numeric id, which is what
 /// callers actually want to correlate spans across logs/events.
 fn current_span_id() -> Option<String> {
-    // tracing::Span::current() always returns a span, but it's the None span
+    // rusty_log::Span::current() always returns a span, but it's the None span
     // when no actual span is active. We use its metadata or None.
-    let span = tracing::Span::current();
+    let span = rusty_log::Span::current();
     if span.is_disabled() {
         None
     } else {

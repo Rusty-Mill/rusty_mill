@@ -319,7 +319,7 @@ pub(crate) async fn commit_after(
         )
         .await
         .map_err(|e| {
-            tracing::warn!(session_id, error = %e, "C29: snapshot trail persist failed");
+            rusty_log::warn!(session_id, error = %e, "C29: snapshot trail persist failed");
         });
 }
 

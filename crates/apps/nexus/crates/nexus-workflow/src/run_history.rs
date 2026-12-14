@@ -102,7 +102,7 @@ impl RunHistoryStore {
             Ok(raw) => match serde_json::from_str::<OnDisk>(&raw) {
                 Ok(doc) => doc.entries,
                 Err(err) => {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         path = %path.display(),
                         err = %err,
                         "workflow run_history: parse failed; starting empty",
@@ -112,7 +112,7 @@ impl RunHistoryStore {
             },
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(err) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     path = %path.display(),
                     err = %err,
                     "workflow run_history: read failed; starting empty",
@@ -135,7 +135,7 @@ impl RunHistoryStore {
         let mut guard = match self.inner.lock() {
             Ok(g) => g,
             Err(poison) => {
-                tracing::warn!("workflow run_history: mutex poisoned; recovering");
+                rusty_log::warn!("workflow run_history: mutex poisoned; recovering");
                 poison.into_inner()
             }
         };
@@ -148,7 +148,7 @@ impl RunHistoryStore {
         };
         drop(guard);
         if let Err(err) = self.write_to_disk(&snapshot) {
-            tracing::warn!(
+            rusty_log::warn!(
                 path = %self.path.display(),
                 err = %err,
                 "workflow run_history: write failed; entry held in memory only",

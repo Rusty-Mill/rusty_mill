@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use nexus_kernel::{Capability, CapabilitySet};
 use nexus_plugins::__testing::{register_host_fns, HOST_CAPABILITY_DENIED};
 use nexus_plugins::PluginData;
-use tracing_subscriber::layer::SubscriberExt;
+use rusty_log::tracing_subscriber::layer::SubscriberExt;
 use wasmtime::{Engine, Instance, Linker, Module, Store};
 
 const PROBE_WAT: &str = include_str!("fixtures/denial_probe.wat");
@@ -93,7 +93,7 @@ fn call_probe(store: &mut Store<PluginData>, instance: &Instance) -> i32 {
 
 /// `audit::test_support::with_captured_events` lives behind `pub(crate)`
 /// and is therefore unreachable from an integration test in another
-/// crate. Re-implement the same `tracing_subscriber::Layer` here so the
+/// crate. Re-implement the same `rusty_log::tracing_subscriber::Layer` here so the
 /// test can assert on emitted audit events.
 fn with_captured_events<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
     struct CaptureLayer {
@@ -102,28 +102,28 @@ fn with_captured_events<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
 
     struct StringVisitor(String);
 
-    impl tracing::field::Visit for StringVisitor {
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+    impl rusty_log::field::Visit for StringVisitor {
+        fn record_debug(&mut self, field: &rusty_log::field::Field, value: &dyn std::fmt::Debug) {
             use std::fmt::Write;
             let _ = write!(self.0, "{}={:?} ", field.name(), value);
         }
 
-        fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        fn record_bool(&mut self, field: &rusty_log::field::Field, value: bool) {
             use std::fmt::Write;
             let _ = write!(self.0, "{}={} ", field.name(), value);
         }
 
-        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        fn record_str(&mut self, field: &rusty_log::field::Field, value: &str) {
             use std::fmt::Write;
             let _ = write!(self.0, "{}={} ", field.name(), value);
         }
     }
 
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaptureLayer {
+    impl<S: rusty_log::Subscriber> rusty_log::tracing_subscriber::Layer<S> for CaptureLayer {
         fn on_event(
             &self,
-            event: &tracing::Event<'_>,
-            _ctx: tracing_subscriber::layer::Context<'_, S>,
+            event: &rusty_log::Event<'_>,
+            _ctx: rusty_log::tracing_subscriber::layer::Context<'_, S>,
         ) {
             let mut visitor = StringVisitor(String::new());
             event.record(&mut visitor);
@@ -135,8 +135,8 @@ fn with_captured_events<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
     let layer = CaptureLayer {
         events: Arc::clone(&events),
     };
-    let subscriber = tracing_subscriber::registry().with(layer);
-    let result = tracing::subscriber::with_default(subscriber, f);
+    let subscriber = rusty_log::tracing_subscriber::registry().with(layer);
+    let result = rusty_log::subscriber::with_default(subscriber, f);
     let captured = events.lock().unwrap().clone();
     (result, captured)
 }

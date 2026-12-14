@@ -181,17 +181,17 @@ impl RelayServer {
             tokio::select! {
                 biased;
                 _ = shutdown_rx.recv() => {
-                    tracing::debug!("nexus-collab: shutdown signal, aborting peer tasks");
+                    rusty_log::debug!("nexus-collab: shutdown signal, aborting peer tasks");
                     peers.shutdown().await;
                     return Ok(());
                 }
                 accept = listener.accept() => {
                     let (stream, addr) = accept?;
-                    tracing::debug!(peer = %addr, "nexus-collab: accepted TCP");
+                    rusty_log::debug!(peer = %addr, "nexus-collab: accepted TCP");
                     let server = Arc::clone(&self);
                     peers.spawn(async move {
                         if let Err(e) = server.handle_connection(stream).await {
-                            tracing::warn!(peer = %addr, error = ?e, "nexus-collab: connection ended with error");
+                            rusty_log::warn!(peer = %addr, error = ?e, "nexus-collab: connection ended with error");
                         }
                     });
                     // Reap completed tasks opportunistically so the
@@ -292,7 +292,7 @@ impl RelayServer {
                 display_name: display_name.clone(),
             });
         }
-        tracing::info!(
+        rusty_log::info!(
             peer = %peer_id,
             token = %token_name,
             "nexus-collab: peer authenticated"
@@ -351,13 +351,13 @@ impl RelayServer {
                     | tokio_tungstenite::tungstenite::Error::AlreadyClosed,
                 ) => break,
                 Ok(Message::Binary(_) | Message::Frame(_)) => {
-                    tracing::debug!(peer = %peer_id, "nexus-collab: ignoring non-text frame");
+                    rusty_log::debug!(peer = %peer_id, "nexus-collab: ignoring non-text frame");
                     continue;
                 }
                 Err(e) => return Err(HandleError::Ws(e)),
             };
             if text.len() > MAX_ENVELOPE_FRAME_BYTES {
-                tracing::warn!(
+                rusty_log::warn!(
                     peer = %peer_id,
                     len = text.len(),
                     "nexus-collab: frame exceeds practical size cap; force-dropping peer"
@@ -367,13 +367,13 @@ impl RelayServer {
             let msg: ClientMessage = match serde_json::from_str(&text) {
                 Ok(m) => m,
                 Err(e) => {
-                    tracing::debug!(peer = %peer_id, error = %e, "nexus-collab: dropping bad frame");
+                    rusty_log::debug!(peer = %peer_id, error = %e, "nexus-collab: dropping bad frame");
                     continue;
                 }
             };
             match msg {
                 ClientMessage::Hello { .. } => {
-                    tracing::debug!(peer = %peer_id, "nexus-collab: dropping extra Hello");
+                    rusty_log::debug!(peer = %peer_id, "nexus-collab: dropping extra Hello");
                 }
                 ClientMessage::Envelope { topic, payload } => {
                     let out = ServerMessage::Envelope {
@@ -396,7 +396,7 @@ impl RelayServer {
         let payload = match serde_json::to_string(msg) {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!(error = %e, "nexus-collab: failed to serialise broadcast");
+                rusty_log::warn!(error = %e, "nexus-collab: failed to serialise broadcast");
                 return;
             }
         };
@@ -441,7 +441,7 @@ async fn run_writer<S>(
             Ok(r) => r,
             Err(broadcast::error::RecvError::Closed) => break,
             Err(broadcast::error::RecvError::Lagged(n)) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     peer = %self_peer_id,
                     missed = n,
                     "nexus-collab: peer lagged past broadcast retention window; force-dropping"

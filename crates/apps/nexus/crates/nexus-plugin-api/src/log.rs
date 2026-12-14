@@ -1,4 +1,4 @@
-//! Plugin log level — independent of `tracing::Level` to avoid leaking the
+//! Plugin log level — independent of `rusty_log::Level` to avoid leaking the
 //! tracing crate into the stable plugin API surface.
 
 /// Log severity for plugin-emitted messages.

@@ -390,7 +390,7 @@ pub fn search(
     scored.truncate(limit);
 
     if other_dimension + unscorable > 0 {
-        tracing::debug!(
+        rusty_log::debug!(
             other_dimension,
             unscorable,
             "vector search excluded rows it cannot compare"

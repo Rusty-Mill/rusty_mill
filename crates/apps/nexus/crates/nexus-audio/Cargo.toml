@@ -18,7 +18,7 @@ nexus-security = { path = "../nexus-security" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = "2.0"
-tracing = { workspace = true }
+rusty_log = { workspace = true }
 toml = "1.1"
 base64 = { workspace = true }
 # Provider-routed backend talks to OpenAI's `/v1/audio/{transcriptions,speech}`

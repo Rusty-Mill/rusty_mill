@@ -34,7 +34,7 @@ pub(crate) async fn handle_run(
     // implied caller-cap surface is therefore constant: `ai.chat`.
     // Logging it here keeps `run_digest` consistent with
     // `workflow::run` for the audit-trail story (issue #77).
-    tracing::warn!(
+    rusty_log::warn!(
         audit = true,
         digest_kind = %kind_str,
         implied_caps = ?["ai.chat"],

@@ -372,7 +372,7 @@ impl NotificationsConfig {
                 if let Some(c) = channel_from_str(raw) {
                     channels.push(c);
                 } else {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         source = %name,
                         channel = %raw,
                         "notifications.toml: unknown channel name in [sources.{name}].route — dropped"

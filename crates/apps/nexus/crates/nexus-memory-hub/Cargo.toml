@@ -25,8 +25,7 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 anyhow = { workspace = true }
 thiserror = "2.0"
-tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
+rusty_log = { workspace = true, features = ["subscriber"] }
 clap = { workspace = true }
 
 [dev-dependencies]

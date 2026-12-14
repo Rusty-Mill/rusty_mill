@@ -12,7 +12,7 @@ use std::path::Path;
 
 /// Log a capability grant event.
 pub fn log_capability_granted(plugin_id: &str, capability: &str) {
-    tracing::info!(
+    rusty_log::info!(
         audit = true,
         plugin_id,
         capability,
@@ -34,7 +34,7 @@ pub fn log_capability_granted(plugin_id: &str, capability: &str) {
 /// `granted_caps.json` update and (when a context is wired) the
 /// in-memory cap set on the running plugin's `KernelPluginContext`.
 pub fn log_capability_revoked(plugin_id: &str, capability: &str) {
-    tracing::warn!(
+    rusty_log::warn!(
         audit = true,
         plugin_id,
         capability,
@@ -50,7 +50,7 @@ pub fn log_capability_revoked(plugin_id: &str, capability: &str) {
 
 /// Log a capability denial event.
 pub fn log_capability_denied(plugin_id: &str, capability: &str) {
-    tracing::warn!(
+    rusty_log::warn!(
         audit = true,
         plugin_id,
         capability,
@@ -69,7 +69,7 @@ pub fn log_capability_denied(plugin_id: &str, capability: &str) {
 
 /// Log a plugin lifecycle transition (e.g. "loaded", "initialized", "started", "stopped", "crashed").
 pub fn log_plugin_lifecycle(plugin_id: &str, transition: &str) {
-    tracing::info!(audit = true, plugin_id, transition, "plugin lifecycle");
+    rusty_log::info!(audit = true, plugin_id, transition, "plugin lifecycle");
     crate::audit_store::append(
         "plugin_lifecycle",
         Some(plugin_id),
@@ -79,7 +79,7 @@ pub fn log_plugin_lifecycle(plugin_id: &str, transition: &str) {
 
 /// Log a credential access event. The credential value is never logged.
 pub fn log_credential_access(credential_name: &str, action: &str) {
-    tracing::info!(audit = true, credential_name, action, "credential access");
+    rusty_log::info!(audit = true, credential_name, action, "credential access");
     crate::audit_store::append(
         "credential_access",
         None,
@@ -96,7 +96,7 @@ pub fn log_credential_access(credential_name: &str, action: &str) {
 /// when the call failed and is omitted from the structured event
 /// otherwise. The MCP server is responsible for wall-clock timing.
 pub fn log_mcp_tool_call(tool: &str, duration_ms: u64, result: &str, error: Option<&str>) {
-    tracing::info!(
+    rusty_log::info!(
         audit = true,
         tool,
         duration_ms,
@@ -118,7 +118,7 @@ pub fn log_mcp_tool_call(tool: &str, duration_ms: u64, result: &str, error: Opti
 /// Log an MCP resource read (DG-40 / PRD-14 §12.2). Companion to
 /// [`log_mcp_tool_call`] for the resource side of the MCP surface.
 pub fn log_mcp_resource_read(uri: &str, duration_ms: u64, result: &str, error: Option<&str>) {
-    tracing::info!(
+    rusty_log::info!(
         audit = true,
         uri,
         duration_ms,
@@ -139,7 +139,7 @@ pub fn log_mcp_resource_read(uri: &str, duration_ms: u64, result: &str, error: O
 
 /// Log a path traversal denial.
 pub fn log_path_traversal_denied(plugin_id: &str, requested_path: &Path, forge_root: &Path) {
-    tracing::warn!(
+    rusty_log::warn!(
         audit = true,
         plugin_id,
         requested_path = %requested_path.display(),
@@ -161,18 +161,18 @@ pub fn log_path_traversal_denied(plugin_id: &str, requested_path: &Path, forge_r
 /// gates route through `audit::*` rather than emitting ad-hoc warns.
 #[cfg(test)]
 pub(crate) mod test_support {
+    use rusty_log::tracing_subscriber::layer::SubscriberExt;
     use std::sync::{Arc, Mutex};
-    use tracing_subscriber::layer::SubscriberExt;
 
     struct CaptureLayer {
         events: Arc<Mutex<Vec<String>>>,
     }
 
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaptureLayer {
+    impl<S: rusty_log::Subscriber> rusty_log::tracing_subscriber::Layer<S> for CaptureLayer {
         fn on_event(
             &self,
-            event: &tracing::Event<'_>,
-            _ctx: tracing_subscriber::layer::Context<'_, S>,
+            event: &rusty_log::Event<'_>,
+            _ctx: rusty_log::tracing_subscriber::layer::Context<'_, S>,
         ) {
             let mut visitor = StringVisitor(String::new());
             event.record(&mut visitor);
@@ -182,18 +182,18 @@ pub(crate) mod test_support {
 
     struct StringVisitor(String);
 
-    impl tracing::field::Visit for StringVisitor {
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+    impl rusty_log::field::Visit for StringVisitor {
+        fn record_debug(&mut self, field: &rusty_log::field::Field, value: &dyn std::fmt::Debug) {
             use std::fmt::Write;
             let _ = write!(self.0, "{}={:?} ", field.name(), value);
         }
 
-        fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        fn record_bool(&mut self, field: &rusty_log::field::Field, value: bool) {
             use std::fmt::Write;
             let _ = write!(self.0, "{}={} ", field.name(), value);
         }
 
-        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        fn record_str(&mut self, field: &rusty_log::field::Field, value: &str) {
             use std::fmt::Write;
             let _ = write!(self.0, "{}={} ", field.name(), value);
         }
@@ -206,8 +206,8 @@ pub(crate) mod test_support {
         let layer = CaptureLayer {
             events: Arc::clone(&events),
         };
-        let subscriber = tracing_subscriber::registry().with(layer);
-        tracing::subscriber::with_default(subscriber, f);
+        let subscriber = rusty_log::tracing_subscriber::registry().with(layer);
+        rusty_log::subscriber::with_default(subscriber, f);
         let guard = events.lock().unwrap();
         guard.clone()
     }

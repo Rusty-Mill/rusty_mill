@@ -401,7 +401,7 @@ impl SessionManager {
             .min_by_key(|(_, entry)| entry.last_accessed.get())
             .map(|(id, _)| id.clone())?;
         let snapshot = self.remove(&victim)?;
-        tracing::debug!(
+        rusty_log::debug!(
             session_id = victim.as_str(),
             "evicted LRU stopped session to make room",
         );

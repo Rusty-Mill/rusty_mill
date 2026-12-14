@@ -22,7 +22,7 @@ chrono     = { workspace = true }
 csv        = { workspace = true }
 zip        = { workspace = true }
 uuid       = { workspace = true }
-tracing    = { workspace = true }
+rusty_log    = { workspace = true }
 nexus-plugins = { path = "../nexus-plugins" }
 nexus-types = { path = "../nexus-types" }
 ts-rs      = { workspace = true, optional = true, features = ["serde-json-impl"] }

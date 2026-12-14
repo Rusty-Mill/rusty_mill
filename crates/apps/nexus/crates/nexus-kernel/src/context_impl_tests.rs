@@ -191,7 +191,7 @@ async fn read_file_denied_without_capability() {
 }
 
 /// Coverage for OI-07: a denied capability gate routes through
-/// `audit::log_capability_denied`, not an ad-hoc `tracing::warn!`. Asserts
+/// `audit::log_capability_denied`, not an ad-hoc `rusty_log::warn!`. Asserts
 /// the structured `audit=true` field reaches the tracing channel so a
 /// security-stream filter can pick it up.
 #[test]

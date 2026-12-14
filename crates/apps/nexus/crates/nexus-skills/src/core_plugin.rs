@@ -240,7 +240,7 @@ impl SkillsCorePlugin {
         let registry = match SkillRegistry::load(&skills_dir) {
             Ok(reg) => reg,
             Err(SkillRegistryError::PartialParseFailure { count, first }) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     path = %skills_dir.display(),
                     count,
                     first = %first,
@@ -249,7 +249,7 @@ impl SkillsCorePlugin {
                 SkillRegistry::empty()
             }
             Err(err) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     path = %skills_dir.display(),
                     err = %err,
                     "com.nexus.skills: load failed; registry starts empty"
@@ -262,7 +262,7 @@ impl SkillsCorePlugin {
         // PRD-13 §3.1. Failures must not block plugin open.
         let index_path = skills_dir.join("REGISTRY.json");
         if let Err(err) = registry_index::write_index(&index_path, &skills_dir, &registry) {
-            tracing::warn!(
+            rusty_log::warn!(
                 path = %index_path.display(),
                 err = %err,
                 "com.nexus.skills: failed to persist REGISTRY.json on open"
@@ -458,7 +458,7 @@ impl SkillsCorePlugin {
 
     fn dispatch_reload(&self) -> Result<serde_json::Value, PluginError> {
         let reloaded = SkillRegistry::load(&self.root).unwrap_or_else(|err| {
-            tracing::warn!(
+            rusty_log::warn!(
                 path = %self.root.display(),
                 err = %err,
                 "com.nexus.skills reload: partial or full failure; old registry replaced with parsed subset"
@@ -481,7 +481,7 @@ impl SkillsCorePlugin {
         // walk. Failures log and do not abort the reload.
         let index_path = self.root.join("REGISTRY.json");
         if let Err(err) = registry_index::write_index(&index_path, &self.root, &reloaded) {
-            tracing::warn!(
+            rusty_log::warn!(
                 path = %index_path.display(),
                 err = %err,
                 "com.nexus.skills reload: failed to refresh REGISTRY.json"

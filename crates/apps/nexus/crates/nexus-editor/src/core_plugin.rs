@@ -457,7 +457,7 @@ impl Session {
         };
         let markdown = crate::markdown::MarkdownSerializer::serialize(&self.tree);
         if let Err(err) = journal.record(&self.relpath, &self.disk_hash, &markdown) {
-            tracing::warn!(
+            rusty_log::warn!(
                 plugin = PLUGIN_ID,
                 relpath = %self.relpath,
                 %err,
@@ -674,7 +674,7 @@ impl CorePlugin for EditorCorePlugin {
                 reason: format!("forge root '{}' does not exist", self.forge_root.display()),
             });
         }
-        tracing::debug!(
+        rusty_log::debug!(
             plugin = PLUGIN_ID,
             forge_root = %self.forge_root.display(),
             "editor core plugin initialized"
@@ -899,7 +899,7 @@ pub(crate) fn publish_changed(
     // meaningfully recover from inside a handler — log and move on
     // so the mutation itself still succeeds for the caller.
     if let Err(err) = bus.publish_plugin(PLUGIN_ID, &type_id, payload) {
-        tracing::warn!(
+        rusty_log::warn!(
             plugin = PLUGIN_ID,
             %err,
             relpath = %relpath,

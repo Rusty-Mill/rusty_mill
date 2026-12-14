@@ -18,7 +18,7 @@ serde_json = { workspace = true }
 thiserror = "2.0"
 tokio = { workspace = true }
 toml = "1.1"
-tracing = { workspace = true }
+rusty_log = { workspace = true }
 uuid = { workspace = true }
 nexus-kernel = { path = "../nexus-kernel" }
 nexus-plugins = { path = "../nexus-plugins" }

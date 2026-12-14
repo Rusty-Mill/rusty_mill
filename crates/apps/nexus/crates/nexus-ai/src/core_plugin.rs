@@ -390,9 +390,9 @@ impl CorePlugin for AiCorePlugin {
         let ai = detect_provider();
         let embed = detect_embedding_provider();
         if let Some(cfg) = &ai {
-            tracing::debug!(plugin_id = PLUGIN_ID, provider = %cfg.provider, "AI provider detected");
+            rusty_log::debug!(plugin_id = PLUGIN_ID, provider = %cfg.provider, "AI provider detected");
         } else {
-            tracing::debug!(
+            rusty_log::debug!(
                 plugin_id = PLUGIN_ID,
                 "no AI provider detected; AI features disabled"
             );
@@ -639,10 +639,10 @@ impl CorePlugin for AiCorePlugin {
                     *g = daemon.sender_handle();
                 }
                 self.indexing_daemon = Some(daemon);
-                tracing::debug!(plugin_id = PLUGIN_ID, "BL-041 indexing daemon started");
+                rusty_log::debug!(plugin_id = PLUGIN_ID, "BL-041 indexing daemon started");
             }
             Err(e) => {
-                tracing::error!(
+                rusty_log::error!(
                     plugin_id = PLUGIN_ID,
                     ?e,
                     "BL-041 indexing daemon failed to start"

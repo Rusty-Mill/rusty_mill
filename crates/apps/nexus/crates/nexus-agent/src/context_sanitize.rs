@@ -40,7 +40,7 @@
 //!    most recent rounds intact.
 //!
 //! Metrics for each pass surface through [`SanitizeMetrics`]; the
-//! session-loop hop logs them via `tracing::info` with target
+//! session-loop hop logs them via `rusty_log::info` with target
 //! `nexus_agent::context_sanitize`. Bus-event publishing is a
 //! documented follow-up — the session loop's pure-function shape has
 //! no kernel-context handle today.

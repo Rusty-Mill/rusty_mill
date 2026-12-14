@@ -16,7 +16,7 @@ thiserror = "2.0"
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = "1.1"
-tracing = { workspace = true }
+rusty_log = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
 notify = { workspace = true }

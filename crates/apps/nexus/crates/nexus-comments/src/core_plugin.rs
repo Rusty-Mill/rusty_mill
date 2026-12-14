@@ -147,7 +147,7 @@ fn mutation_topic(handler_id: u32) -> Option<&'static str> {
 /// not worth failing the IPC call that already committed to disk.
 fn publish_comments_event(bus: &EventBus, type_id: &str, payload: serde_json::Value) {
     if let Err(err) = bus.publish_plugin(PLUGIN_ID, type_id, payload) {
-        tracing::warn!(
+        rusty_log::warn!(
             plugin_id = PLUGIN_ID,
             event_type = type_id,
             %err,

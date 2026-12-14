@@ -764,7 +764,7 @@ impl CorePlugin for StorageCorePlugin {
                         );
                         match engine.reconcile_index_full() {
                             Ok(delta) => {
-                                tracing::info!(?delta, "C18: deferred startup reconcile done");
+                                rusty_log::info!(?delta, "C18: deferred startup reconcile done");
                                 publish_storage_event(
                                     &bus,
                                     "com.nexus.storage.indexing.completed",
@@ -778,7 +778,7 @@ impl CorePlugin for StorageCorePlugin {
                                 );
                             }
                             Err(err) => {
-                                tracing::warn!(%err, "C18: deferred startup reconcile failed");
+                                rusty_log::warn!(%err, "C18: deferred startup reconcile failed");
                                 publish_storage_event(
                                     &bus,
                                     "com.nexus.storage.indexing.completed",
@@ -791,7 +791,7 @@ impl CorePlugin for StorageCorePlugin {
                         }
                     });
                 if let Err(err) = spawned {
-                    tracing::warn!(%err, "C18: failed to spawn startup-reconcile thread");
+                    rusty_log::warn!(%err, "C18: failed to spawn startup-reconcile thread");
                 }
             }
         }
@@ -1155,7 +1155,7 @@ fn git_commit_loop(
                 Ok(Some(_)) => had_event = true,
                 Ok(None) => break,
                 Err(err) => {
-                    tracing::debug!(%err, "BL-114 git-commit subscriber recv error");
+                    rusty_log::debug!(%err, "BL-114 git-commit subscriber recv error");
                     break;
                 }
             }
@@ -1164,8 +1164,8 @@ fn git_commit_loop(
         if had_event {
             if let Some(engine) = engine.as_ref() {
                 match engine.reconcile_index() {
-                    Ok(delta) => tracing::debug!(?delta, "BL-114: reconcile after git.commit",),
-                    Err(err) => tracing::warn!(
+                    Ok(delta) => rusty_log::debug!(?delta, "BL-114: reconcile after git.commit",),
+                    Err(err) => rusty_log::warn!(
                         %err,
                         "BL-114: reconcile after git.commit failed",
                     ),
@@ -1218,12 +1218,12 @@ fn apply_index_update(engine: &StorageEngine, event: &StorageEvent) {
     match event {
         StorageEvent::FileCreated { path, .. } | StorageEvent::FileModified { path, .. } => {
             if let Err(err) = engine.index_external_change(path) {
-                tracing::warn!(%err, path, "C17: external-change index update failed");
+                rusty_log::warn!(%err, path, "C17: external-change index update failed");
             }
         }
         StorageEvent::FileDeleted { path } => {
             if let Err(err) = engine.index_external_delete(path) {
-                tracing::warn!(%err, path, "C17: external-delete index update failed");
+                rusty_log::warn!(%err, path, "C17: external-delete index update failed");
             }
         }
         StorageEvent::FileRenamed { from, to, .. } => {
@@ -1231,10 +1231,10 @@ fn apply_index_update(engine: &StorageEngine, event: &StorageEvent) {
             // create side re-indexes the new path, so only the old path
             // needs cleanup here.
             if let Err(err) = engine.index_external_delete(from) {
-                tracing::warn!(%err, from, "C17: rename-source index cleanup failed");
+                rusty_log::warn!(%err, from, "C17: rename-source index cleanup failed");
             }
             if let Err(err) = engine.index_external_change(to) {
-                tracing::warn!(%err, to, "C17: rename-target index update failed");
+                rusty_log::warn!(%err, to, "C17: rename-target index update failed");
             }
         }
         StorageEvent::ReconcileRequested { .. } => {
@@ -1242,7 +1242,7 @@ fn apply_index_update(engine: &StorageEngine, event: &StorageEvent) {
             // actual reconcile runs here so `indexing.completed` stops
             // firing without anything having been indexed.
             if let Err(err) = engine.reconcile_index() {
-                tracing::warn!(%err, "C17: watcher-requested reconcile failed");
+                rusty_log::warn!(%err, "C17: watcher-requested reconcile failed");
             }
         }
     }
@@ -1337,7 +1337,7 @@ fn publish_event(event: &StorageEvent, bus: &EventBus) {
 /// FTS reconciler, etc.) silently desync when a publish drops.
 fn publish_storage_event(bus: &EventBus, type_id: &str, payload: serde_json::Value) {
     if let Err(err) = bus.publish_plugin(PLUGIN_ID, type_id, payload) {
-        tracing::warn!(
+        rusty_log::warn!(
             plugin_id = PLUGIN_ID,
             event_type = type_id,
             %err,
@@ -1376,7 +1376,7 @@ fn publish_file_activity(bus: &EventBus, kind: &str, path: &str, extra_path: Opt
     };
     if let Ok(payload) = serde_json::to_value(&entry) {
         if let Err(err) = bus.publish_plugin(PLUGIN_ID, ACTIVITY_APPENDED_TOPIC, payload) {
-            tracing::debug!(
+            rusty_log::debug!(
                 plugin = PLUGIN_ID,
                 %err,
                 "failed to publish storage activity entry",

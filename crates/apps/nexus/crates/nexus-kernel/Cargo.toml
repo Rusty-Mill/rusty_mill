@@ -14,7 +14,7 @@ nexus-plugin-api = { workspace = true }
 nexus-types = { path = "../nexus-types" }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
-tracing = { workspace = true }
+rusty_log = { workspace = true, features = ["subscriber"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = "1.1"
@@ -26,7 +26,6 @@ async-trait = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true }
 tempfile = { workspace = true }
-tracing-subscriber = { workspace = true }
 criterion = { workspace = true }
 
 [[bench]]

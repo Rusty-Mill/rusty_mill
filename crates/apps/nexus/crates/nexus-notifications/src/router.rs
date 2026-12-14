@@ -92,7 +92,9 @@ impl Router {
         let mut state = match self.inner.write() {
             Ok(guard) => guard,
             Err(poisoned) => {
-                tracing::error!("notifications router state lock poisoned — recovering (see #199)");
+                rusty_log::error!(
+                    "notifications router state lock poisoned — recovering (see #199)"
+                );
                 poisoned.into_inner()
             }
         };
@@ -111,7 +113,9 @@ impl Router {
         let state = match self.inner.read() {
             Ok(guard) => guard,
             Err(poisoned) => {
-                tracing::error!("notifications router state lock poisoned — recovering (see #199)");
+                rusty_log::error!(
+                    "notifications router state lock poisoned — recovering (see #199)"
+                );
                 poisoned.into_inner()
             }
         };
@@ -141,7 +145,9 @@ impl Router {
         let state = match self.inner.read() {
             Ok(guard) => guard,
             Err(poisoned) => {
-                tracing::error!("notifications router state lock poisoned — recovering (see #199)");
+                rusty_log::error!(
+                    "notifications router state lock poisoned — recovering (see #199)"
+                );
                 poisoned.into_inner()
             }
         };

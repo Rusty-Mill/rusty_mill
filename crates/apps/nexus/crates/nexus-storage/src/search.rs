@@ -133,7 +133,7 @@ impl SearchIndex {
         match self.writer.lock() {
             Ok(guard) => guard,
             Err(poisoned) => {
-                tracing::error!("search index writer mutex poisoned — recovering (see #199)");
+                rusty_log::error!("search index writer mutex poisoned — recovering (see #199)");
                 poisoned.into_inner()
             }
         }

@@ -52,7 +52,7 @@ impl SandboxConfig {
         match toml::from_str(&text) {
             Ok(cfg) => cfg,
             Err(e) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     path = %path.display(),
                     error = %e,
                     "sandbox.toml parse failed; falling back to the closed defaults"

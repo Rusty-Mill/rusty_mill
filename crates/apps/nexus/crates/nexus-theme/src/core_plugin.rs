@@ -296,7 +296,7 @@ impl ThemeCorePlugin {
         let themes_dir = themes_dir.as_ref().to_path_buf();
         let snippets_dir = snippets_dir.as_ref().to_path_buf();
         let engine = ThemeEngine::with_dirs(&themes_dir, &snippets_dir).unwrap_or_else(|e| {
-            tracing::warn!(
+            rusty_log::warn!(
                 themes_dir = %themes_dir.display(),
                 snippets_dir = %snippets_dir.display(),
                 error = %e,
@@ -342,7 +342,7 @@ impl CorePlugin for ThemeCorePlugin {
                 // hot-reload, not a broken theme engine — the already-
                 // discovered themes/snippets from `with_dirs`'s initial
                 // scan still work. Never take down boot for this.
-                tracing::warn!(error = %e, "theme watcher failed to start; hot-reload disabled");
+                rusty_log::warn!(error = %e, "theme watcher failed to start; hot-reload disabled");
                 return Ok(());
             }
         };
@@ -359,7 +359,7 @@ impl CorePlugin for ThemeCorePlugin {
                 };
                 let cfg = {
                     let Ok(mut engine) = engine.lock() else {
-                        tracing::error!("theme engine mutex poisoned in watcher thread");
+                        rusty_log::error!("theme engine mutex poisoned in watcher thread");
                         return;
                     };
                     if let Err(e) = engine.reload() {
@@ -367,7 +367,7 @@ impl CorePlugin for ThemeCorePlugin {
                             ThemeReloadEvent::Theme { id, .. } => ("theme", id.as_str()),
                             ThemeReloadEvent::Snippet { id, .. } => ("snippet", id.as_str()),
                         };
-                        tracing::warn!(kind, id, error = %e, "theme hot-reload scan failed");
+                        rusty_log::warn!(kind, id, error = %e, "theme hot-reload scan failed");
                         continue;
                     }
                     engine.config()
@@ -390,7 +390,7 @@ impl CorePlugin for ThemeCorePlugin {
             // notices within one tick and exits, dropping the
             // ThemeWatcher (and its debouncer) with it.
             if handle.join.join().is_err() {
-                tracing::warn!("theme watcher thread panicked during shutdown");
+                rusty_log::warn!("theme watcher thread panicked during shutdown");
             }
         }
     }

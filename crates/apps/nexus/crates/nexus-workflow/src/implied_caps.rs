@@ -20,7 +20,7 @@
 //! set the caller of `run` *would* need to hold if the kernel
 //! enforced caller-cap parity through the dispatch chain.
 //!
-//! Consumer today: the run handler emits a `tracing::warn!(audit
+//! Consumer today: the run handler emits a `rusty_log::warn!(audit
 //! = true, …)` at workflow run entry with the implied set so
 //! operators can see the laundering surface in audit logs even
 //! without kernel-level enforcement.

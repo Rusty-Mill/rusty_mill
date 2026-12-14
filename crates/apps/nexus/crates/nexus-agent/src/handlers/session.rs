@@ -187,7 +187,7 @@ async fn record_session_memory(ctx: &KernelPluginContext, session: &crate::sessi
         return;
     }
     if let Err(e) = crate::memory::normalize_agent_id(agent_id) {
-        tracing::warn!(
+        rusty_log::warn!(
             plugin_id = PLUGIN_ID,
             archetype = agent_id,
             error = %e,
@@ -204,7 +204,7 @@ async fn record_session_memory(ctx: &KernelPluginContext, session: &crate::sessi
     let appended = match crate::memory::serialize_entries_jsonl(&events, &path) {
         Ok(b) => b,
         Err(e) => {
-            tracing::warn!(
+            rusty_log::warn!(
                 plugin_id = PLUGIN_ID,
                 error = %e,
                 "DG-33 auto-record: serialize failed; skipping",
@@ -216,7 +216,7 @@ async fn record_session_memory(ctx: &KernelPluginContext, session: &crate::sessi
     let mut combined = existing;
     combined.extend_from_slice(&appended);
     if let Err(e) = ctx.write_file(&path, &combined).await {
-        tracing::warn!(
+        rusty_log::warn!(
             plugin_id = PLUGIN_ID,
             path = %path.display(),
             error = %e,
@@ -224,7 +224,7 @@ async fn record_session_memory(ctx: &KernelPluginContext, session: &crate::sessi
         );
         return;
     }
-    tracing::debug!(
+    rusty_log::debug!(
         plugin_id = PLUGIN_ID,
         agent_id,
         entry_count = events.len(),
@@ -490,7 +490,7 @@ async fn run_and_persist_session(
         .map(crate::ManifestToolPolicy::from_manifest)
         .filter(|p| !p.is_noop());
     if manifest_policy.is_some() {
-        tracing::debug!(
+        rusty_log::debug!(
             plugin_id = PLUGIN_ID,
             archetype = req.archetype.as_deref().unwrap_or(""),
             "DG-36 follow-up: applying manifest tool allow/deny policy",
@@ -507,7 +507,7 @@ async fn run_and_persist_session(
         .map(SessionRestrictions::to_policy)
         .filter(|p| !p.is_noop());
     if skill_policy.is_some() {
-        tracing::debug!(
+        rusty_log::debug!(
             plugin_id = PLUGIN_ID,
             "gap-closing fix: applying skill-restriction tool policy",
         );
@@ -592,7 +592,7 @@ async fn persist_session_node(
     let path_str = path
         .to_str()
         .ok_or_else(|| exec_err("session: path not UTF-8".into()))?;
-    tracing::info!(
+    rusty_log::info!(
         session_id = %node.id,
         path = %path_str,
         bytes = bytes.len(),
@@ -607,7 +607,7 @@ async fn persist_session_node(
     )
     .await
     .map_err(|e| {
-        tracing::warn!(session_id = %node.id, error = %e, "session: persist failed");
+        rusty_log::warn!(session_id = %node.id, error = %e, "session: persist failed");
         exec_err(format!("session: persist: {e}"))
     })?;
     Ok(())
@@ -633,7 +633,7 @@ fn publish_session_completed(ctx: &KernelPluginContext, session: &crate::session
             "goal": session.goal,
         }),
     ) {
-        tracing::debug!(error = %e, "session: publish session_completed failed");
+        rusty_log::debug!(error = %e, "session: publish session_completed failed");
     }
 }
 
@@ -651,13 +651,13 @@ pub(crate) async fn handle_session_list(
     {
         Ok(v) => v,
         Err(e) => {
-            tracing::info!(error = %e, dir = SESSION_DIR, "session_list: list_dir errored, reporting empty");
+            rusty_log::info!(error = %e, dir = SESSION_DIR, "session_list: list_dir errored, reporting empty");
             return Ok(serde_json::json!([]));
         }
     };
 
     let Some(arr) = response.as_array() else {
-        tracing::warn!(
+        rusty_log::warn!(
             dir = SESSION_DIR,
             response = %response,
             "session_list: list_dir reply was not a JSON array"

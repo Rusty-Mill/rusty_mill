@@ -153,7 +153,7 @@ pub async fn query(
         // policy decision. Bus / activity-log wiring is a documented
         // follow-up in the BL-130 closure note.
         for f in &findings {
-            tracing::warn!(
+            rusty_log::warn!(
                 target: "nexus_ai::sanitize",
                 pattern_id = %f.pattern_id,
                 start = f.start,

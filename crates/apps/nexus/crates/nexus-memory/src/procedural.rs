@@ -161,7 +161,7 @@ impl ProceduralStore {
         match self.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => {
-                tracing::error!("procedural store mutex poisoned — recovering (see #199)");
+                rusty_log::error!("procedural store mutex poisoned — recovering (see #199)");
                 poisoned.into_inner()
             }
         }
@@ -176,7 +176,7 @@ impl ProceduralStore {
     pub fn register(&self, entry: ProceduralEntry) {
         if let Some(db) = &self.persist {
             if let Err(e) = db.procedural_upsert(&entry) {
-                tracing::warn!(error = %e, "procedural write-through failed; skill kept in-memory only");
+                rusty_log::warn!(error = %e, "procedural write-through failed; skill kept in-memory only");
             }
         }
         let mut g = self.lock_inner();
@@ -225,7 +225,7 @@ impl ProceduralStore {
     pub fn record_use(&self, id: ProceduralId) {
         if let Some(db) = &self.persist {
             if let Err(e) = db.procedural_record_use(id) {
-                tracing::warn!(error = %e, "procedural use-count write-through failed");
+                rusty_log::warn!(error = %e, "procedural use-count write-through failed");
             }
         }
         let mut g = self.lock_inner();
@@ -241,7 +241,7 @@ impl ProceduralStore {
     pub fn unregister(&self, id: ProceduralId) -> bool {
         if let Some(db) = &self.persist {
             if let Err(e) = db.procedural_delete(id) {
-                tracing::warn!(error = %e, "procedural delete write-through failed");
+                rusty_log::warn!(error = %e, "procedural delete write-through failed");
             }
         }
         self.lock_inner().remove(&id).is_some()

@@ -59,7 +59,7 @@ fn validate(w: &Workflow) -> Result<(), WorkflowParseError> {
     }
     for (i, step) in w.steps.iter().enumerate() {
         if step.step_type.trim().is_empty() {
-            tracing::warn!(index = i, "workflow step missing type");
+            rusty_log::warn!(index = i, "workflow step missing type");
             return Err(WorkflowParseError::MissingField("steps[].type"));
         }
     }

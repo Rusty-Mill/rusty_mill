@@ -68,7 +68,7 @@ pub struct KernelConfig {
 /// P1-09 — kernel-wide upper bounds for community-plugin WASM
 /// resource budgets. The plugin loader clamps each per-plugin
 /// `WasmConfig` against this ceiling at load time; values declared
-/// higher than the ceiling are silently lowered and a `tracing::warn!`
+/// higher than the ceiling are silently lowered and a `rusty_log::warn!`
 /// records the clamp.
 #[derive(Debug, Clone, Copy)]
 pub struct WasmCapsCeiling {

@@ -477,7 +477,7 @@ impl PluginLoader {
 
     /// P1-09 — return a `WasmConfig` clone with `memory_mb` / `fuel`
     /// / `max_execution_ms` clamped against `self.wasm_caps_ceiling`
-    /// when one is installed. Logs a `tracing::warn!` on every clamp
+    /// when one is installed. Logs a `rusty_log::warn!` on every clamp
     /// so an operator notices a manifest declaring more than the
     /// kernel allows.
     fn clamp_wasm_cfg(&self, declared: &WasmConfig, plugin_id: &str) -> WasmConfig {
@@ -505,7 +505,7 @@ impl PluginLoader {
             || clamped_fuel != declared.fuel
             || clamped_exec != declared.max_execution_ms
         {
-            tracing::warn!(
+            rusty_log::warn!(
                 plugin_id = %plugin_id,
                 declared_memory_mb = declared.memory_mb,
                 clamped_memory_mb = clamped_memory,
@@ -606,7 +606,7 @@ impl PluginLoader {
                     lp.quarantined.store(true, Ordering::Release);
                     let plugin_dir = lp.plugin_dir.clone();
                     let _ = crate::bump_crash_count(&plugin_dir);
-                    tracing::warn!(
+                    rusty_log::warn!(
                         audit = true,
                         plugin_id = %plugin_id,
                         consecutive_timeouts = next,
@@ -1326,7 +1326,7 @@ impl PluginLoader {
         if let Ok(mut guard) = lp.settings_cache.write() {
             *guard = serialized;
         } else {
-            tracing::warn!(
+            rusty_log::warn!(
                 plugin_id = %plugin_id,
                 "update_settings: settings cache lock poisoned; skipping in-memory refresh"
             );
@@ -1408,7 +1408,7 @@ impl PluginLoader {
                     .map_err(|_| PluginError::PluginNotFound(plugin_id.clone()))?
                     .dispatch(handler_id, &payload)
                     .map_err(|e| {
-                        tracing::warn!(plugin_id = %plugin_id, "event dispatch failed: {e}");
+                        rusty_log::warn!(plugin_id = %plugin_id, "event dispatch failed: {e}");
                         e
                     })?;
                 responses.push((plugin_id, response));
@@ -1948,7 +1948,7 @@ struct GrantedCapsFile {
 ///
 /// BL-101: when the file starts with the encrypted magic header,
 /// decrypt it via the plugin's keyring-stored AEAD key. Decryption
-/// failure → `tracing::warn!` + deny-all (forces re-consent).
+/// failure → `rusty_log::warn!` + deny-all (forces re-consent).
 fn load_granted_high_risk_caps(
     plugin_id: &str,
     plugin_dir: &Path,
@@ -1961,7 +1961,7 @@ fn load_granted_high_risk_caps(
     let json_bytes = if grants_crypto::looks_encrypted(&bytes) {
         let key = grants_crypto::GrantsKey::for_plugin(plugin_id);
         let Some(plain) = grants_crypto::decrypt_blob(&key, &bytes) else {
-            tracing::warn!(
+            rusty_log::warn!(
                 audit = true,
                 plugin_id,
                 path = %path.display(),
@@ -1976,7 +1976,7 @@ fn load_granted_high_risk_caps(
     let contents = match std::str::from_utf8(&json_bytes) {
         Ok(s) => s,
         Err(err) => {
-            tracing::warn!(
+            rusty_log::warn!(
                 audit = true,
                 plugin_id,
                 path = %path.display(),
@@ -1989,7 +1989,7 @@ fn load_granted_high_risk_caps(
     let parsed: GrantedCapsFile = match serde_json::from_str(contents) {
         Ok(f) => f,
         Err(err) => {
-            tracing::warn!(
+            rusty_log::warn!(
                 audit = true,
                 path = %path.display(),
                 error = %err,
@@ -1999,7 +1999,7 @@ fn load_granted_high_risk_caps(
         }
     };
     if parsed.version != plugin_version {
-        tracing::info!(
+        rusty_log::info!(
             audit = true,
             path = %path.display(),
             grants_version = %parsed.version,
@@ -2046,7 +2046,7 @@ fn publish_capability_activity(
     entry.prompt = format!("{kind} {capability} for {plugin_id}");
     if let Ok(payload) = serde_json::to_value(&entry) {
         if let Err(err) = bus.publish_plugin("com.nexus.kernel", ACTIVITY_APPENDED_TOPIC, payload) {
-            tracing::debug!(
+            rusty_log::debug!(
                 %err,
                 kind,
                 plugin_id,
@@ -2060,7 +2060,7 @@ fn publish_capability_activity(
 /// BL-101: when the OS keyring is reachable the rewritten file is an
 /// AEAD ciphertext blob (`grants_crypto`); otherwise (or when
 /// `NEXUS_NO_KEYRING=1`) it falls back to plain JSON with a
-/// `tracing::warn!` so the reduced security level is visible in logs.
+/// `rusty_log::warn!` so the reduced security level is visible in logs.
 fn write_grant(
     plugin_id: &str,
     plugin_dir: &Path,
@@ -2103,13 +2103,13 @@ fn write_grant(
             std::fs::write(&path, blob)?;
             return Ok(());
         }
-        tracing::warn!(
+        rusty_log::warn!(
             audit = true,
             plugin_id,
             "BL-101: encryption failed unexpectedly; falling back to plaintext grants",
         );
     } else {
-        tracing::warn!(
+        rusty_log::warn!(
             audit = true,
             plugin_id,
             "BL-101: keyring unavailable; writing granted_caps.json in plaintext (NEXUS_NO_KEYRING)",
@@ -2163,7 +2163,7 @@ fn build_capabilities(manifest: &PluginManifest, plugin_dir: &Path) -> Capabilit
             }
             if !denied.is_empty() {
                 let denied_strs: Vec<&str> = denied.iter().map(|c| c.as_str()).collect();
-                tracing::warn!(
+                rusty_log::warn!(
                     audit = true,
                     plugin_id = %manifest.id,
                     plugin_version = %manifest.version,
@@ -2207,7 +2207,7 @@ fn load_disabled_subscriptions(plugin_dir: &Path) -> std::collections::HashSet<S
                 .map_or(0, |d| d.as_secs());
             let backup = plugin_dir.join(format!("{SUBSCRIPTIONS_FILE}.corrupt-{ts}"));
             let rename_result = std::fs::rename(&path, &backup);
-            tracing::warn!(
+            rusty_log::warn!(
                 audit = true,
                 plugin_dir = %plugin_dir.display(),
                 error = %err,
@@ -2233,7 +2233,7 @@ fn save_disabled_subscriptions(plugin_dir: &Path, disabled: &[String]) {
         &path,
         serde_json::to_string_pretty(&json).unwrap_or_default(),
     ) {
-        tracing::warn!(
+        rusty_log::warn!(
             "failed to persist subscription state to {}: {e}",
             path.display()
         );
@@ -2630,7 +2630,7 @@ impl IpcDispatcher for SharedPluginLoader {
         let lock_wait = handler_start.saturating_duration_since(wait_start);
         let total = lock_wait.saturating_add(handler_elapsed);
         if total > nexus_types::constants::SLOW_SYNC_DISPATCH_WARN {
-            tracing::warn!(
+            rusty_log::warn!(
                 audit = true,
                 plugin_id = target_plugin_id,
                 command_id,

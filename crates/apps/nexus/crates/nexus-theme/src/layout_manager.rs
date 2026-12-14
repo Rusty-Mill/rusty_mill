@@ -93,7 +93,7 @@ impl LayoutManager {
 
     /// Return a summary of every saved layout in the directory.
     ///
-    /// Files that fail to parse are logged via `tracing::warn!` and
+    /// Files that fail to parse are logged via `rusty_log::warn!` and
     /// skipped — one bad file won't hide the rest.
     ///
     /// # Errors
@@ -114,7 +114,7 @@ impl LayoutManager {
                     name: layout.name,
                     last_modified: layout.metadata.last_modified,
                 }),
-                Err(e) => tracing::warn!(?path, %e, "skipping malformed layout"),
+                Err(e) => rusty_log::warn!(?path, %e, "skipping malformed layout"),
             }
         }
         out.sort_by(|a, b| a.id.cmp(&b.id));

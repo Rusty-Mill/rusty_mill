@@ -121,7 +121,7 @@ impl LocalWhisperStt {
         let parent = self.model_dir();
         std::fs::create_dir_all(&parent).map_err(AudioError::Io)?;
         let url = self.cfg.whisper_model_url_template.replace("{size}", size);
-        tracing::info!(
+        rusty_log::info!(
             %url,
             target = %path.display(),
             "BL-117 local-audio: downloading Whisper model (first launch)"

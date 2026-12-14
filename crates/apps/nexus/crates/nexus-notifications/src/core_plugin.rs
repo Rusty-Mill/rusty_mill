@@ -346,7 +346,7 @@ impl NotificationsCorePlugin {
         let inbox = inbox_path.and_then(|p| match Inbox::open(&p, max_rows, max_age) {
             Ok(i) => Some(Arc::new(i)),
             Err(err) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     path = %p.display(),
                     %err,
                     "inbox.db: open failed; notifications history disabled"
@@ -508,7 +508,7 @@ impl NotificationsCorePlugin {
         let mut guard = match self.config.write() {
             Ok(guard) => guard,
             Err(poisoned) => {
-                tracing::error!("notifications config lock poisoned — recovering (see #199)");
+                rusty_log::error!("notifications config lock poisoned — recovering (see #199)");
                 poisoned.into_inner()
             }
         };
@@ -581,7 +581,7 @@ impl NotificationsCorePlugin {
         }) {
             Ok(id) => id,
             Err(err) => {
-                tracing::warn!(%err, "inbox: insert failed");
+                rusty_log::warn!(%err, "inbox: insert failed");
                 return;
             }
         };
@@ -596,7 +596,7 @@ impl NotificationsCorePlugin {
                     "ts": chrono::Utc::now().timestamp(),
                 }),
             ) {
-                tracing::warn!(
+                rusty_log::warn!(
                     plugin_id = PLUGIN_ID,
                     event_type = INBOX_APPENDED_TOPIC,
                     inbox_id = id,
@@ -659,9 +659,9 @@ impl CorePlugin for NotificationsCorePlugin {
         // is amortised across inserts.
         if let Some(inbox) = self.inbox.as_ref() {
             match inbox.enforce_age_cap() {
-                Ok(n) if n > 0 => tracing::info!(deleted = n, "inbox: aged-out rows pruned"),
+                Ok(n) if n > 0 => rusty_log::info!(deleted = n, "inbox: aged-out rows pruned"),
                 Ok(_) => {}
-                Err(err) => tracing::warn!(%err, "inbox: age-cap sweep failed"),
+                Err(err) => rusty_log::warn!(%err, "inbox: age-cap sweep failed"),
             }
         }
 
@@ -719,7 +719,7 @@ impl CorePlugin for NotificationsCorePlugin {
                                             crate::NOTIFICATION_DELIVERED_TOPIC,
                                             body,
                                         ) {
-                                            tracing::warn!(
+                                            rusty_log::warn!(
                                                 plugin_id = PLUGIN_ID,
                                                 event_type = crate::NOTIFICATION_DELIVERED_TOPIC,
                                                 source = SOURCE_AI_RUNTIME,
@@ -955,14 +955,14 @@ fn spawn_config_watcher(path: &Path, router: Router, config: Arc<RwLock<Notifica
     // recreate the inode). Watch the parent and filter in the
     // callback.
     let Some(parent) = path.parent().map(std::path::Path::to_path_buf) else {
-        tracing::warn!(
+        rusty_log::warn!(
             path = %path.display(),
             "notifications.toml: cannot derive parent dir; live-reload disabled"
         );
         return;
     };
     let Some(filename) = path.file_name().map(std::ffi::OsStr::to_os_string) else {
-        tracing::warn!(
+        rusty_log::warn!(
             path = %path.display(),
             "notifications.toml: cannot derive file name; live-reload disabled"
         );
@@ -983,7 +983,7 @@ fn spawn_config_watcher(path: &Path, router: Router, config: Arc<RwLock<Notifica
                 match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                     if let Err(err) = tx.send(res) {
                         if !send_warned {
-                            tracing::warn!(
+                            rusty_log::warn!(
                                 %err,
                                 "notifications.toml: watcher event lost; \
                                  receiver thread has exited"
@@ -994,12 +994,12 @@ fn spawn_config_watcher(path: &Path, router: Router, config: Arc<RwLock<Notifica
                 }) {
                     Ok(w) => w,
                     Err(err) => {
-                        tracing::warn!(%err, "notifications.toml: watcher init failed");
+                        rusty_log::warn!(%err, "notifications.toml: watcher init failed");
                         return;
                     }
                 };
             if let Err(err) = watcher.watch(&parent, RecursiveMode::NonRecursive) {
-                tracing::warn!(
+                rusty_log::warn!(
                     parent = %parent.display(),
                     %err,
                     "notifications.toml: parent watch failed"
@@ -1032,30 +1032,30 @@ fn spawn_config_watcher(path: &Path, router: Router, config: Arc<RwLock<Notifica
                         match NotificationsConfig::load_from(&watch_path) {
                             Ok(new_cfg) => {
                                 if let Err(err) = router.swap_config(&new_cfg) {
-                                    tracing::warn!(%err, "notifications.toml: swap_config failed");
+                                    rusty_log::warn!(%err, "notifications.toml: swap_config failed");
                                     continue;
                                 }
                                 if let Ok(mut guard) = config.write() {
                                     *guard = new_cfg;
                                 }
-                                tracing::info!(
+                                rusty_log::info!(
                                     path = %watch_path.display(),
                                     "notifications.toml: reloaded"
                                 );
                             }
-                            Err(err) => tracing::warn!(
+                            Err(err) => rusty_log::warn!(
                                 path = %watch_path.display(),
                                 %err,
                                 "notifications.toml: reload failed; keeping previous config"
                             ),
                         }
                     }
-                    Err(err) => tracing::warn!(%err, "notifications.toml: watcher event error"),
+                    Err(err) => rusty_log::warn!(%err, "notifications.toml: watcher event error"),
                 }
             }
         });
     if let Err(err) = result {
-        tracing::warn!(%err, "notifications.toml: failed to spawn watcher thread");
+        rusty_log::warn!(%err, "notifications.toml: failed to spawn watcher thread");
     }
 }
 

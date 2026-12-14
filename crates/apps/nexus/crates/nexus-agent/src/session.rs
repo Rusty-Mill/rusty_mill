@@ -730,7 +730,7 @@ where
     // results the passes are mostly no-ops, but the wiring is in place
     // for when verbose payloads (base64 image data, browser snapshots)
     // land. Each pass is bounded by the configured budget; metrics emit
-    // through `tracing::info` (bus-event wiring deferred — see BL-131
+    // through `rusty_log::info` (bus-event wiring deferred — see BL-131
     // closure note).
     let sanitize_opts = crate::context_sanitize::SanitizeOptions {
         // Reuse the BL-119 / BL-120 context-token budget. Multiply
@@ -751,7 +751,7 @@ where
         // length) actually land.
         let metrics = sanitize_turns(&mut current_turns, &sanitize_opts);
         if metrics.any_fired() {
-            tracing::info!(
+            rusty_log::info!(
                 target: "nexus_agent::context_sanitize",
                 round = round_idx,
                 dedup_count = metrics.dedup_count,
@@ -789,7 +789,7 @@ where
         // signal in operator logs.
         let cap = config.max_tool_calls_per_iteration as usize;
         if proposal.tool_calls.len() > cap {
-            tracing::warn!(
+            rusty_log::warn!(
                 round = round_idx,
                 proposed = proposal.tool_calls.len(),
                 cap,
@@ -894,7 +894,7 @@ where
                         to_compress.len()
                     ),
                     Err(err) => {
-                        tracing::warn!(%err, "BL-120: compressor errored; using elision placeholder");
+                        rusty_log::warn!(%err, "BL-120: compressor errored; using elision placeholder");
                         format!(
                             "[{} earlier rounds elided — compressor error]",
                             to_compress.len()
@@ -1194,7 +1194,7 @@ async fn dispatch_one<T: ToolDispatcher + ?Sized>(
             // is surfaced as-is — re-dispatching could double-apply the
             // effect, so the model decides whether to retry itself.
             Err(e) if !retry_safe && e.is_retryable() => {
-                tracing::debug!(
+                rusty_log::debug!(
                     tool = %proposed.name,
                     error = %e,
                     "Phase 5.5: skipping retry of transient failure for non-idempotent tool",
@@ -1204,7 +1204,7 @@ async fn dispatch_one<T: ToolDispatcher + ?Sized>(
             Err(e) if retries < max_retries && e.is_retryable() => {
                 let factor = 1u64.checked_shl(retries).unwrap_or(u64::MAX);
                 let delay = backoff_ms.saturating_mul(factor);
-                tracing::warn!(
+                rusty_log::warn!(
                     tool = %proposed.name,
                     attempt = retries + 1,
                     max_retries,

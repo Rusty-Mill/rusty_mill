@@ -77,7 +77,7 @@ impl Ipc for KernelPluginContext {
             match err {
                 IpcError::CapabilityDenied { .. } => {}
                 IpcError::Cancelled { .. } => {
-                    tracing::debug!(
+                    rusty_log::debug!(
                         caller = %self.plugin_id,
                         target = target_plugin_id,
                         command = command_id,
@@ -86,7 +86,7 @@ impl Ipc for KernelPluginContext {
                     );
                 }
                 IpcError::PluginCrashedDuringCall { reason, .. } if reason.is_empty() => {
-                    tracing::error!(
+                    rusty_log::error!(
                         caller = %self.plugin_id,
                         target = target_plugin_id,
                         command = command_id,
@@ -96,7 +96,7 @@ impl Ipc for KernelPluginContext {
                     );
                 }
                 _ => {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         caller = %self.plugin_id,
                         target = target_plugin_id,
                         command = command_id,
@@ -154,7 +154,7 @@ where
     let depth = IN_FLIGHT_SYNC_DISPATCHES.fetch_add(1, Ordering::Relaxed) + 1;
     if depth >= KERNEL_BLOCKING_POOL_WARN_DEPTH && !HIGH_WATER_WARNED.swap(true, Ordering::Relaxed)
     {
-        tracing::warn!(
+        rusty_log::warn!(
             audit = true,
             depth,
             warn_threshold = KERNEL_BLOCKING_POOL_WARN_DEPTH,

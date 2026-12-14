@@ -149,7 +149,7 @@ impl ConnectionPool {
                 Ok(v) => return Ok(v),
                 Err(e) if !e.is_transient() => return Err(e),
                 Err(e) => {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         adapter = %adapter_name,
                         attempt,
                         error = %e,
@@ -190,7 +190,7 @@ impl ConnectionPool {
         let entries = std::mem::take(&mut *self.entries.write().await);
         for (name, entry) in entries {
             let mut client = entry.client.lock().await;
-            tracing::info!(adapter = %name, "shutting down DAP adapter");
+            rusty_log::info!(adapter = %name, "shutting down DAP adapter");
             client.shutdown().await;
         }
     }
@@ -217,7 +217,7 @@ async fn replay_breakpoints(
             "breakpoints": lines.iter().map(spec_to_wire).collect::<Vec<_>>(),
         });
         if let Err(err) = lock.send_request("setBreakpoints", Some(payload)).await {
-            tracing::warn!(
+            rusty_log::warn!(
                 source = %source,
                 error = %err,
                 "dap resync setBreakpoints failed — continuing"

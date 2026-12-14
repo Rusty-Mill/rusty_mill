@@ -235,7 +235,7 @@ fn refresh_code_symbols(conn: &Connection, rel_path: &str, content: &str) {
     };
     let symbols = code_index::extract_symbols(lang, content);
     if let Err(e) = code_index::upsert_file_symbols(conn, rel_path, lang, &symbols) {
-        tracing::warn!(
+        rusty_log::warn!(
             path = rel_path,
             error = %e,
             "BL-114: reconcile code-symbol upsert failed",
@@ -296,7 +296,7 @@ fn scan_dir_recursive(
         // we skip the entry without recursing.
         let file_type = entry.file_type()?;
         if file_type.is_symlink() {
-            tracing::info!(
+            rusty_log::info!(
                 path = %path.display(),
                 "BL-082: skipping symlink during reconcile (not followed, not indexed)",
             );
@@ -374,7 +374,7 @@ fn read_utf8_or_skip(abs_path: &Path, rel_path: &str) -> Option<String> {
     match std::fs::read_to_string(abs_path) {
         Ok(content) => Some(content),
         Err(err) => {
-            tracing::warn!(
+            rusty_log::warn!(
                 path = %rel_path,
                 error = %err,
                 "skipping file during reconcile (not valid UTF-8 or unreadable)",

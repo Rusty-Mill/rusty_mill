@@ -297,7 +297,7 @@ async fn run_one_session(
     let stream = match TcpStream::connect((params.host.as_str(), params.port)).await {
         Ok(s) => s,
         Err(e) => {
-            tracing::debug!(error = %e, "nexus-collab/reconnect: tcp connect failed");
+            rusty_log::debug!(error = %e, "nexus-collab/reconnect: tcp connect failed");
             return SessionOutcome::HandshakeFailed;
         }
     };
@@ -310,7 +310,7 @@ async fn run_one_session(
         {
             Ok(r) => r,
             Err(e) => {
-                tracing::debug!(error = %e, "nexus-collab/reconnect: ws handshake failed");
+                rusty_log::debug!(error = %e, "nexus-collab/reconnect: ws handshake failed");
                 return SessionOutcome::HandshakeFailed;
             }
         };
@@ -334,7 +334,7 @@ async fn run_one_session(
             Some(Ok(Message::Text(t))) => match serde_json::from_str::<ServerMessage>(t.as_ref()) {
                 Ok(m) => break m,
                 Err(e) => {
-                    tracing::debug!(error = %e, "nexus-collab/reconnect: bad hello reply");
+                    rusty_log::debug!(error = %e, "nexus-collab/reconnect: bad hello reply");
                     return SessionOutcome::HandshakeFailed;
                 }
             },
@@ -347,11 +347,11 @@ async fn run_one_session(
     match reply {
         ServerMessage::Hello { .. } => {}
         ServerMessage::Error { code, message } => {
-            tracing::warn!(%code, %message, "nexus-collab/reconnect: relay rejected handshake");
+            rusty_log::warn!(%code, %message, "nexus-collab/reconnect: relay rejected handshake");
             return SessionOutcome::HandshakeFailed;
         }
         other => {
-            tracing::warn!(reply = ?other, "nexus-collab/reconnect: unexpected handshake reply");
+            rusty_log::warn!(reply = ?other, "nexus-collab/reconnect: unexpected handshake reply");
             return SessionOutcome::HandshakeFailed;
         }
     }
@@ -374,7 +374,7 @@ async fn run_one_session(
     let local_site_id_owned = local_site_id.map(str::to_string);
     let inbound_outcome = run_inbound(stream, Arc::clone(bus), local_site_id_owned).await;
     drain_handle.abort();
-    tracing::debug!(?inbound_outcome, "nexus-collab/reconnect: session ended");
+    rusty_log::debug!(?inbound_outcome, "nexus-collab/reconnect: session ended");
 
     SessionOutcome::SessionEnded
 }
@@ -397,10 +397,10 @@ async fn run_feeder(bus: Arc<EventBus>, filter: EventFilter, buffer: Arc<Outboun
                 }
             }
             Err(RecvError::Lagged(n)) => {
-                tracing::warn!(lost = n, "nexus-collab/reconnect: feeder lagged");
+                rusty_log::warn!(lost = n, "nexus-collab/reconnect: feeder lagged");
             }
             Err(RecvError::Closed) => {
-                tracing::debug!("nexus-collab/reconnect: feeder bus closed");
+                rusty_log::debug!("nexus-collab/reconnect: feeder bus closed");
                 return;
             }
         }
@@ -425,7 +425,7 @@ async fn run_drain(
         let body = match serde_json::to_string(&frame) {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!(error = %e, "nexus-collab/reconnect: drain serialise failed");
+                rusty_log::warn!(error = %e, "nexus-collab/reconnect: drain serialise failed");
                 continue;
             }
         };
@@ -468,14 +468,14 @@ async fn run_inbound(
                 | tokio_tungstenite::tungstenite::Error::AlreadyClosed,
             ) => return InboundOutcome::PeerClosed,
             Err(e) => {
-                tracing::debug!(error = %e, "nexus-collab/reconnect: inbound read error");
+                rusty_log::debug!(error = %e, "nexus-collab/reconnect: inbound read error");
                 return InboundOutcome::Error;
             }
         };
         let msg: ServerMessage = match serde_json::from_str(text.as_ref()) {
             Ok(m) => m,
             Err(e) => {
-                tracing::debug!(error = %e, "nexus-collab/reconnect: bad inbound frame");
+                rusty_log::debug!(error = %e, "nexus-collab/reconnect: bad inbound frame");
                 continue;
             }
         };
@@ -501,10 +501,10 @@ async fn run_inbound(
                 );
             }
             ServerMessage::Hello { .. } => {
-                tracing::trace!("nexus-collab/reconnect: ignoring mid-stream Hello");
+                rusty_log::trace!("nexus-collab/reconnect: ignoring mid-stream Hello");
             }
             ServerMessage::Error { code, message } => {
-                tracing::warn!(%code, %message, "nexus-collab/reconnect: relay error frame");
+                rusty_log::warn!(%code, %message, "nexus-collab/reconnect: relay error frame");
             }
         }
     }
@@ -519,7 +519,7 @@ fn publish_state(bus: &EventBus, state: ConnectionState) {
         payload,
     };
     if let Err(e) = bus.publish_core(COLLAB_BRIDGE_PLUGIN_ID, event) {
-        tracing::warn!(error = %e, "nexus-collab/reconnect: publish connection-state failed");
+        rusty_log::warn!(error = %e, "nexus-collab/reconnect: publish connection-state failed");
     }
 }
 

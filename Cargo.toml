@@ -320,6 +320,42 @@ members = [
     "crates/apps/rusty_agent_gateway/crates/agentgateway-tls",
     "crates/apps/rusty_agent_gateway/crates/agentgateway-core",
     "crates/apps/rusty_agent_gateway/crates/agentgateway",
+    "crates/apps/nexus/crates/nexus-types",
+    "crates/apps/nexus/crates/nexus-plugin-api",
+    "crates/apps/nexus/crates/nexus-hashline",
+    "crates/apps/nexus/crates/nexus-kernel",
+    "crates/apps/nexus/crates/nexus-kv",
+    "crates/apps/nexus/crates/nexus-security",
+    "crates/apps/nexus/crates/nexus-storage",
+    "crates/apps/nexus/crates/nexus-plugins",
+    "crates/apps/nexus/crates/nexus-ai",
+    "crates/apps/nexus/crates/nexus-ai-runtime",
+    "crates/apps/nexus/crates/nexus-lsp",
+    "crates/apps/nexus/crates/nexus-dap",
+    "crates/apps/nexus/crates/nexus-acp",
+    "crates/apps/nexus/crates/nexus-git",
+    "crates/apps/nexus/crates/nexus-formats",
+    "crates/apps/nexus/crates/nexus-database",
+    "crates/apps/nexus/crates/nexus-theme",
+    "crates/apps/nexus/crates/nexus-editor",
+    "crates/apps/nexus/crates/nexus-vt",
+    "crates/apps/nexus/crates/nexus-terminal",
+    "crates/apps/nexus/crates/nexus-agent",
+    "crates/apps/nexus/crates/nexus-skills",
+    "crates/apps/nexus/crates/nexus-templates",
+    "crates/apps/nexus/crates/nexus-workflow",
+    "crates/apps/nexus/crates/nexus-linkpreview",
+    "crates/apps/nexus/crates/nexus-notifications",
+    "crates/apps/nexus/crates/nexus-comments",
+    "crates/apps/nexus/crates/nexus-panic-log",
+    "crates/apps/nexus/crates/nexus-crdt",
+    "crates/apps/nexus/crates/nexus-fuzz",
+    "crates/apps/nexus/crates/nexus-audio",
+    "crates/apps/nexus/crates/nexus-collab",
+    "crates/apps/nexus/crates/nexus-memory",
+    "crates/apps/nexus/crates/nexus-memory-hub",
+    "crates/apps/nexus/crates/nexus-context",
+    "crates/apps/nexus/crates/nexus-protocol",
 ]
 # cargo-fuzz needs nightly; kept out of ordinary workspace builds, same as
 # it was excluded from rusty_term's own workspace before the merge.
@@ -356,51 +392,13 @@ exclude = [
     # build` from the pnpm side, carries its own dependency graph (tauri
     # plugins, WebKitGTK), and is not a `cargo test` target.
     "crates/apps/nexus/shell",
-    # Nexus is FROZEN (2026-10-07): not in use, kept as a source to extract
-    # from or retire, not a target. Its 42 crates are excluded rather than
-    # deleted so nothing is lost and `git revert` of the freeze commit
-    # restores them as members. See crates/apps/nexus/FROZEN.md.
-    "crates/apps/nexus/crates/nexus-types",
-    "crates/apps/nexus/crates/nexus-plugin-api",
-    "crates/apps/nexus/crates/nexus-hashline",
-    "crates/apps/nexus/crates/nexus-kernel",
-    "crates/apps/nexus/crates/nexus-kv",
-    "crates/apps/nexus/crates/nexus-security",
-    "crates/apps/nexus/crates/nexus-storage",
-    "crates/apps/nexus/crates/nexus-plugins",
-    "crates/apps/nexus/crates/nexus-ai",
-    "crates/apps/nexus/crates/nexus-ai-runtime",
+    # Nexus Rust core restored (#1800, 2026-12-14). Only the five crates that
+    # need the old `rusty-mcp` server API stay frozen. See crates/apps/nexus/FROZEN.md.
     "crates/apps/nexus/crates/nexus-mcp",
-    "crates/apps/nexus/crates/nexus-lsp",
-    "crates/apps/nexus/crates/nexus-dap",
-    "crates/apps/nexus/crates/nexus-acp",
     "crates/apps/nexus/crates/nexus-remote",
     "crates/apps/nexus/crates/nexus-cli",
     "crates/apps/nexus/crates/nexus-tui",
-    "crates/apps/nexus/crates/nexus-git",
-    "crates/apps/nexus/crates/nexus-formats",
-    "crates/apps/nexus/crates/nexus-database",
-    "crates/apps/nexus/crates/nexus-theme",
     "crates/apps/nexus/crates/nexus-bootstrap",
-    "crates/apps/nexus/crates/nexus-editor",
-    "crates/apps/nexus/crates/nexus-vt",
-    "crates/apps/nexus/crates/nexus-terminal",
-    "crates/apps/nexus/crates/nexus-agent",
-    "crates/apps/nexus/crates/nexus-skills",
-    "crates/apps/nexus/crates/nexus-templates",
-    "crates/apps/nexus/crates/nexus-workflow",
-    "crates/apps/nexus/crates/nexus-linkpreview",
-    "crates/apps/nexus/crates/nexus-notifications",
-    "crates/apps/nexus/crates/nexus-comments",
-    "crates/apps/nexus/crates/nexus-panic-log",
-    "crates/apps/nexus/crates/nexus-crdt",
-    "crates/apps/nexus/crates/nexus-fuzz",
-    "crates/apps/nexus/crates/nexus-audio",
-    "crates/apps/nexus/crates/nexus-collab",
-    "crates/apps/nexus/crates/nexus-memory",
-    "crates/apps/nexus/crates/nexus-memory-hub",
-    "crates/apps/nexus/crates/nexus-context",
-    "crates/apps/nexus/crates/nexus-protocol",
 ]
 
 # Hoisted from rusty_search's own former `[workspace.package]`/
@@ -420,57 +418,25 @@ exclude = [
 # `tokio`'s feature set to the union both crates need.
 [workspace.metadata.cargo-shear]
 # Workspace dependencies no root member uses today, on purpose (ADR-0009):
-# the frozen nexus crates (crates/apps/nexus/FROZEN.md) inherit them when
-# they are moved back into `members`, and the crypto, RLBot and ADR-0007
+# the five nexus crates still frozen on nexus-mcp (crates/apps/nexus/FROZEN.md)
+# inherit them when they are moved back into `members`, and the crypto, RLBot and ADR-0007
 # plans pre-register their crates. `rush` is inherited only by rusty_boot,
 # which does not call it (see rusty_boot's own cargo-shear ignore). Remove a
 # name from this list when its reason is gone.
 ignored = [
-    "base64",
     "clap_complete",
     "comfy-table",
-    "comrak",
     "conformance",
-    "csv",
     "ctrlc",
-    "diffy",
-    "filetime",
-    "git2",
     "hmac",
-    "jsonschema",
-    "landlock",
-    "lettre",
-    "nexus-hashline",
-    "nexus-plugin-api",
-    "notify",
-    "notify-debouncer-mini",
-    "petgraph",
-    "r2d2",
-    "r2d2_sqlite",
-    "regex-lite",
     "rush",
     "rusty_bot",
     "rusty_pk",
     "rusty_routine",
     "rustyline",
-    "seccompiler",
-    "semver",
-    "serde_norway",
-    "streaming-iterator",
     "tauri-plugin-dialog",
-    "tokio-tungstenite",
     "tracing-appender",
-    "trash",
-    "tree-sitter",
-    "tree-sitter-go",
-    "tree-sitter-javascript",
-    "tree-sitter-python",
-    "tree-sitter-rust",
-    "tree-sitter-typescript",
     "ts-net",
-    "ts-rs",
-    "wasmtime",
-    "webpki-roots",
 ]
 
 [workspace.package]
@@ -1014,9 +980,9 @@ webpki-roots = "1"
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "rand_core"] }
 # OS credential storage
 keyring = "3"
-# SQLite connection pooling, tracking the root `rusqlite` entry's 0.39 major.
+# SQLite connection pooling, tracking the root `rusqlite` entry's 0.41 major.
 r2d2 = "0.8"
-r2d2_sqlite = "0.33"
+r2d2_sqlite = "0.36"
 # YAML frontmatter (serde_norway is the maintained fork of archived
 # serde_yaml; serde_yml, the prior fork, is unsound + unmaintained,
 # RUSTSEC-2025-0068). Distinct from this root's `serde_yaml` entry above,

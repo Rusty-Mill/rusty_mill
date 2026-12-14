@@ -99,7 +99,7 @@ impl AudioCorePlugin {
         match self.backends.lock() {
             Ok(guard) => guard,
             Err(poisoned) => {
-                tracing::error!("audio backends mutex poisoned — recovering (see #199)");
+                rusty_log::error!("audio backends mutex poisoned — recovering (see #199)");
                 poisoned.into_inner()
             }
         }

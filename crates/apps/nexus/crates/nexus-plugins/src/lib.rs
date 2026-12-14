@@ -539,7 +539,7 @@ impl PluginManager {
             // rather than discovered here, so `load_all` is a pure
             // community-plugin path — safe mode skips it wholesale.
             if self.safe_mode {
-                tracing::info!(
+                rusty_log::info!(
                     audit = true,
                     dir = %dir.display(),
                     "safe mode: skipping community plugin",
@@ -551,7 +551,7 @@ impl PluginManager {
                 if let Some(id) = peek_manifest_id(&dir) {
                     let crashes = load_crash_count(&dir);
                     if crashes >= self.max_crashes {
-                        tracing::warn!(
+                        rusty_log::warn!(
                             audit = true,
                             plugin_id = %id,
                             crashes,
@@ -565,7 +565,7 @@ impl PluginManager {
                 Ok(info) => infos.push(info),
                 Err(e) => {
                     let _ = bump_crash_count(&dir);
-                    tracing::warn!("failed to load plugin at {}: {e}", dir.display());
+                    rusty_log::warn!("failed to load plugin at {}: {e}", dir.display());
                 }
             }
         }
@@ -1136,7 +1136,7 @@ impl PluginManager {
             match self.reload_plugin(&event.plugin_id, &event.wasm_path) {
                 Ok(()) => completed.push(event.plugin_id),
                 Err(e) => {
-                    tracing::warn!("hot-reload failed for {}: {e}", event.plugin_id);
+                    rusty_log::warn!("hot-reload failed for {}: {e}", event.plugin_id);
                     self.loader
                         .set_status(&event.plugin_id, nexus_kernel::PluginStatus::Crashed);
                 }
@@ -1158,7 +1158,7 @@ impl PluginManager {
         ids.reverse();
         for id in ids {
             if let Err(e) = self.loader.unload(&id) {
-                tracing::warn!(
+                rusty_log::warn!(
                     audit = true,
                     plugin_id = %id,
                     "shutdown: unload failed: {e}"
@@ -1288,7 +1288,7 @@ impl PluginManager {
         let new_sandbox = match build_sandbox() {
             Ok(s) => s,
             Err(first) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     audit = true,
                     plugin_id = %plugin_id,
                     "hot-reload first attempt failed: {first}; retrying in 100ms"
@@ -1297,7 +1297,7 @@ impl PluginManager {
                 match build_sandbox() {
                     Ok(s) => s,
                     Err(second) => {
-                        tracing::warn!(
+                        rusty_log::warn!(
                             audit = true,
                             plugin_id = %plugin_id,
                             "hot-reload retry failed: {second}; keeping previous sandbox"

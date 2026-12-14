@@ -239,7 +239,7 @@ impl OllamaProvider {
     ) -> Result<OllamaFimOutput, AiError> {
         match self.run_generate(prefix, Some(suffix), max_tokens).await {
             Err(AiError::Provider(msg)) if is_unsupported_insert_error(&msg) => {
-                tracing::debug!(
+                rusty_log::debug!(
                     target: "nexus_ai::ollama",
                     model = %self.chat_model,
                     "model does not support FIM insert; retrying without suffix"

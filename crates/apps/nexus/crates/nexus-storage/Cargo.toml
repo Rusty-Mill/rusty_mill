@@ -24,7 +24,7 @@ serde_json = { workspace = true }
 trash = { workspace = true }
 serde_norway = { workspace = true }
 uuid = { workspace = true }
-tracing = { workspace = true }
+rusty_log = { workspace = true }
 rusqlite = { workspace = true }
 r2d2 = { workspace = true }
 r2d2_sqlite = { workspace = true }

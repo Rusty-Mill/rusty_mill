@@ -121,7 +121,7 @@ impl Drop for WorkerPool {
             // That only risks the original panic under the rare combo of
             // thread-exhaustion *and* being on a tokio worker thread —
             // strictly no worse than the pre-fix unconditional drop.
-            tracing::warn!(
+            rusty_log::warn!(
                 error = ?e,
                 "nexus-ai-runtime: pool-shutdown thread spawn failed; runtime dropped inline",
             );

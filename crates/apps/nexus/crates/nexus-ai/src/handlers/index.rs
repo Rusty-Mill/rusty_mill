@@ -68,7 +68,7 @@ pub(crate) async fn handle_index_trigger(
         }
     }
 
-    tracing::debug!(plugin_id = PLUGIN_ID, queued, "index_trigger fanned forge");
+    rusty_log::debug!(plugin_id = PLUGIN_ID, queued, "index_trigger fanned forge");
     Ok(serde_json::json!({ "queued": queued }))
 }
 

@@ -199,6 +199,42 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | coreutils | coreutils | Modular pure-Rust implementation of core GNU/POSIX utilities |
 | apps | coreutils-async | coreutils-async | Reference consumer for platform-async: arun, an async port of rustils' rrun. |
 | apps | mill-term | mill-term | Integrated terminal and environment launcher for Rusty Mill (MSYS2/Git Bash replacement) |
+| apps | nexus | nexus-acp | Nexus ACP host + server — outbound Agent Communication Protocol host for external agent processes (BL-144) and inbound JSON-RPC surface exposing Nexus's agent IPC to Hermes-compatible clients (BL-145) |
+| apps | nexus | nexus-agent | Nexus agent system: Agent trait, Plan/Step types, and PlanExecutor driving tool calls through kernel IPC (PRD-15 scaffold) |
+| apps | nexus | nexus-ai | Nexus AI engine: provider traits, embeddings, RAG pipeline |
+| apps | nexus | nexus-ai-runtime | Nexus unified AI/agent event loop (BL-134, ADR 0028): task scheduler, typed AiEvent channel, dedicated worker pool. |
+| apps | nexus | nexus-audio | Nexus audio subsystem: STT + TTS provider traits with local / provider-routed / platform backends (BL-117) |
+| apps | nexus | nexus-collab | Nexus live-collaboration network transport (BL-143 Phase 1) — WebSocket relay that ferries CRDT op + presence envelopes between peers |
+| apps | nexus | nexus-comments | Nexus side-margin comments subsystem (BL-050): persistent threads anchored to stable block ids |
+| apps | nexus | nexus-context | Typed context construction pipeline for Nexus AI sessions |
+| apps | nexus | nexus-crdt | Operation-based CRDT layer for collaborative editing (BL-074, PRD-08 §8) |
+| apps | nexus | nexus-dap | Nexus DAP host — spawns external Debug Adapter Protocol adapters and bridges them to the kernel IPC bus |
+| apps | nexus | nexus-database | Nexus database support library: property types, validation, formula language, CSV import/export. No SQL — SQL-backed query/schema lives in nexus-storage::bases. |
+| apps | nexus | nexus-editor | Nexus editor engine: block tree, annotations, transactions (PRD 08 §1/§2/§5) |
+| apps | nexus | nexus-formats | Nexus file-format library: markdown, canvas, bases, config parsing (PRD 06) |
+| apps | nexus | nexus-fuzz | Nexus security fuzz targets (BL-103). Stable-Rust smoke runner; libFuzzer/cargo-fuzz integration is operator-side. |
+| apps | nexus | nexus-git | Nexus git integration: read-only status, diff, blame, log via libgit2 |
+| apps | nexus | nexus-hashline | Hashline patch format for Nexus: content-hash-anchored edits with TAG hashing, an applier, and 3-way merge recovery (RFC 0005 Phase 5.1) |
+| apps | nexus | nexus-kernel | Nexus kernel: event bus, plugin lifecycle, capability system |
+| apps | nexus | nexus-kv | Nexus KV store backends (SQLite on disk, in-memory for tests) implementing nexus-kernel::KvStore |
+| apps | nexus | nexus-linkpreview | Nexus link-preview subsystem: best-effort OG/Twitter-card metadata fetch for canvas link nodes |
+| apps | nexus | nexus-lsp | Nexus LSP host — spawns external Language Server Protocol servers and bridges JSON-RPC to the kernel IPC bus |
+| apps | nexus | nexus-memory | AI-native memory layer for Nexus: episodic, semantic, and procedural stores |
+| apps | nexus | nexus-memory-hub | Central sync hub for Nexus memory — a standalone HTTP server that multiple Nexus instances push to and pull from. |
+| apps | nexus | nexus-notifications | Nexus multi-channel notification dispatcher (BL-133): desktop OS notifications + Discord webhooks + Telegram bot + SMTP email. |
+| apps | nexus | nexus-panic-log | Local panic hook that appends to ~/.nexus-shell/logs/panic.log with 1 MB rotation. |
+| apps | nexus | nexus-plugin-api | Stable plugin contract for Nexus — capability types, IPC abstractions, event types, and the versioned plugin ABI |
+| apps | nexus | nexus-plugins | Nexus plugin system: manifest parsing, WASM sandbox, host functions, plugin loader, settings, hot-reload |
+| apps | nexus | nexus-protocol | Speech-act protocol layer for Nexus agent communication |
+| apps | nexus | nexus-security | Nexus security: capability risk metadata, credential vault, audit logging, path validation |
+| apps | nexus | nexus-skills | Nexus skills subsystem: .skill.md parser + registry + activation (PRD-13 scaffold) |
+| apps | nexus | nexus-storage | Nexus storage engine: forge layout, atomic writes, SQLite index, markdown parsing, file watching, Tantivy search |
+| apps | nexus | nexus-templates | Page-template subsystem: .template.md files with parameterized bodies and target-path patterns. |
+| apps | nexus | nexus-terminal | Nexus terminal &amp; process manager: PTY sessions, shell detection, output capture (PRD-09) |
+| apps | nexus | nexus-theme | Nexus theming engine: CSS variable registry, theme packages, resolution cascade, CSS snippets |
+| apps | nexus | nexus-types | Shared types used by the Nexus kernel and plugins |
+| apps | nexus | nexus-vt | Headless VT engine for Nexus: a GUI-free, l13-free in-tree port of baileyrd/rusty_term's core/ (VT parser + grid + scrollback + OSC 133 command tracking), for server-side terminal screen introspection (RFC 0003 Track B). No GUI, no in-band channel. |
+| apps | nexus | nexus-workflow | Nexus workflow subsystem: .workflow.toml parser + typed model + registry (PRD-16 scaffold) |
 | apps | rocket_league | bc-clone | Reverse-engineered clone of ballchasing.com's replay analyzer: .replay -&gt; a ballchasing-shaped stats document, plus a field-by-field validator against the real API. |
 | apps | rocket_league | rb_capture_ingest | BakkesMod offline-capture ingestion adapter (RB-VERIFY-002): implements PhysicsStateSource by parsing the JSON-Lines capture format (ADR-0005). BakkesMod-side plugin that writes it not yet built. |
 | apps | rocket_league | rb_domain | Domain types and ports for rusty_bullet: physics frames, divergence scoring, and the PhysicsStateSource port that ingestion adapters implement. |

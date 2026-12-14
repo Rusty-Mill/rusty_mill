@@ -183,7 +183,7 @@ fn read_config(config: &RwLock<DapHostConfig>) -> std::sync::RwLockReadGuard<'_,
     match config.read() {
         Ok(guard) => guard,
         Err(poisoned) => {
-            tracing::error!("DapHostConfig RwLock poisoned — recovering (see #199)");
+            rusty_log::error!("DapHostConfig RwLock poisoned — recovering (see #199)");
             poisoned.into_inner()
         }
     }
@@ -194,7 +194,7 @@ fn write_config(config: &RwLock<DapHostConfig>) -> std::sync::RwLockWriteGuard<'
     match config.write() {
         Ok(guard) => guard,
         Err(poisoned) => {
-            tracing::error!("DapHostConfig RwLock poisoned — recovering (see #199)");
+            rusty_log::error!("DapHostConfig RwLock poisoned — recovering (see #199)");
             poisoned.into_inner()
         }
     }
@@ -360,7 +360,7 @@ impl CorePlugin for DapCorePlugin {
         let toml_path = self.forge_root.join(".forge").join("dap.toml");
         let loaded = match DapHostConfig::read_from(&toml_path) {
             Ok(cfg) => {
-                tracing::info!(
+                rusty_log::info!(
                     plugin_id = PLUGIN_ID,
                     adapters = cfg.adapters.len(),
                     "loaded dap.toml"
@@ -370,14 +370,14 @@ impl CorePlugin for DapCorePlugin {
             Err(DapConfigError::Io { source, .. })
                 if source.kind() == std::io::ErrorKind::NotFound =>
             {
-                tracing::debug!(
+                rusty_log::debug!(
                     plugin_id = PLUGIN_ID,
                     "no dap.toml found — DAP host has no adapters configured"
                 );
                 DapHostConfig::default()
             }
             Err(e) => {
-                tracing::warn!(
+                rusty_log::warn!(
                     plugin_id = PLUGIN_ID,
                     error = %e,
                     "failed to parse dap.toml — DAP host disabled"
@@ -398,7 +398,7 @@ impl CorePlugin for DapCorePlugin {
                 json!({ "configured_adapters": adapter_count }),
             );
         }
-        tracing::info!(
+        rusty_log::info!(
             plugin_id = PLUGIN_ID,
             configured_adapters = adapter_count,
             "DAP host started (connections are lazy)"
@@ -424,12 +424,12 @@ impl CorePlugin for DapCorePlugin {
         while start.elapsed() < SHUTDOWN_DEADLINE {
             if handle.is_finished() {
                 let _ = handle.join();
-                tracing::info!(plugin_id = PLUGIN_ID, "DAP host stopped");
+                rusty_log::info!(plugin_id = PLUGIN_ID, "DAP host stopped");
                 return;
             }
             std::thread::sleep(poll_interval);
         }
-        tracing::warn!(
+        rusty_log::warn!(
             audit = true,
             plugin_id = PLUGIN_ID,
             timeout_secs = SHUTDOWN_DEADLINE.as_secs(),
@@ -920,7 +920,7 @@ async fn republish_pending(client: &DapClient, bus: Option<&Arc<EventBus>>) {
     for e in pending {
         let topic = format!("com.nexus.dap.{}", e.event);
         if let Err(err) = bus.publish_plugin(PLUGIN_ID, &topic, e.body) {
-            tracing::warn!(
+            rusty_log::warn!(
                 plugin_id = PLUGIN_ID,
                 topic = %topic,
                 error = %err,

@@ -338,17 +338,17 @@ impl CorePlugin for GitCorePlugin {
         match GitWorker::spawn(&self.forge_root) {
             Ok(w) => {
                 self.worker = Some(w);
-                tracing::debug!(plugin_id = PLUGIN_ID, "git worker spawned");
+                rusty_log::debug!(plugin_id = PLUGIN_ID, "git worker spawned");
             }
             Err(GitError::NotARepo(_)) => {
-                tracing::info!(
+                rusty_log::info!(
                     plugin_id = PLUGIN_ID,
                     path = %self.forge_root.display(),
                     "forge root is not a git repository — git plugin is passive"
                 );
             }
             Err(e) => {
-                tracing::warn!(plugin_id = PLUGIN_ID, error = %e, "could not open git repo");
+                rusty_log::warn!(plugin_id = PLUGIN_ID, error = %e, "could not open git repo");
             }
         }
         Ok(())
@@ -376,7 +376,7 @@ impl CorePlugin for GitCorePlugin {
 
         self.poller_stop = Some(stop);
         self.poller_thread = Some(thread);
-        tracing::info!(plugin_id = PLUGIN_ID, "git state poller started");
+        rusty_log::info!(plugin_id = PLUGIN_ID, "git state poller started");
 
         // Spawn background auto-commit thread if enabled in forge config.
         if timing.auto_commit {
@@ -396,7 +396,7 @@ impl CorePlugin for GitCorePlugin {
                 })?;
             self.auto_commit_stop = Some(ac_stop);
             self.auto_commit_thread = Some(ac_thread);
-            tracing::info!(
+            rusty_log::info!(
                 plugin_id = PLUGIN_ID,
                 interval_secs = ac_interval,
                 "auto-commit thread started"
@@ -413,7 +413,7 @@ impl CorePlugin for GitCorePlugin {
         if let Some(t) = self.poller_thread.take() {
             let _ = t.join();
         }
-        tracing::info!(plugin_id = PLUGIN_ID, "git state poller stopped");
+        rusty_log::info!(plugin_id = PLUGIN_ID, "git state poller stopped");
 
         if let Some(stop) = self.auto_commit_stop.take() {
             stop.store(true, Ordering::Relaxed);
@@ -540,7 +540,7 @@ fn run_poller(
                 prev = Some(state);
             }
             Err(e) => {
-                tracing::debug!(plugin_id = PLUGIN_ID, error = %e, "git poll error");
+                rusty_log::debug!(plugin_id = PLUGIN_ID, error = %e, "git poll error");
             }
         }
 
@@ -667,7 +667,7 @@ fn publish_git_activity(bus: &EventBus, kind: &str, head: &str, branch: Option<&
     };
     if let Ok(payload) = serde_json::to_value(&entry) {
         if let Err(err) = bus.publish_plugin(PLUGIN_ID, ACTIVITY_APPENDED_TOPIC, payload) {
-            tracing::debug!(plugin_id = PLUGIN_ID, %err, "failed to publish git activity");
+            rusty_log::debug!(plugin_id = PLUGIN_ID, %err, "failed to publish git activity");
         }
     }
 }
@@ -721,7 +721,7 @@ fn run_auto_committer(
                 committer.reset_debounce();
                 match committer.check_and_commit() {
                     Ok(r) if r.commit_hash.is_some() => {
-                        tracing::info!(
+                        rusty_log::info!(
                             plugin_id = PLUGIN_ID,
                             hash = r.commit_hash.as_deref().unwrap_or(""),
                             files = r.files_changed,
@@ -767,7 +767,7 @@ fn run_auto_committer(
                         last_modified = None;
                     }
                     Err(e) => {
-                        tracing::debug!(plugin_id = PLUGIN_ID, error = %e, "auto-commit failed");
+                        rusty_log::debug!(plugin_id = PLUGIN_ID, error = %e, "auto-commit failed");
                     }
                     _ => {}
                 }

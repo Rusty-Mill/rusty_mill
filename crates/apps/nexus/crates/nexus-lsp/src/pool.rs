@@ -174,7 +174,7 @@ impl ConnectionPool {
                         .did_open(&doc.uri, &doc.language_id, doc.version, &doc.text)
                         .await
                     {
-                        tracing::warn!(
+                        rusty_log::warn!(
                             server = %server_name,
                             uri = %doc.uri,
                             error = %err,
@@ -187,7 +187,7 @@ impl ConnectionPool {
                 Ok(v) => return Ok(v),
                 Err(e) if !e.is_transient() => return Err(e),
                 Err(e) => {
-                    tracing::warn!(
+                    rusty_log::warn!(
                         server = %server_name,
                         attempt,
                         error = %e,
@@ -235,7 +235,7 @@ impl ConnectionPool {
         let entries = std::mem::take(&mut *self.entries.write().await);
         for (name, entry) in entries {
             let mut client = entry.client.lock().await;
-            tracing::info!(server = %name, "shutting down LSP server");
+            rusty_log::info!(server = %name, "shutting down LSP server");
             client.shutdown().await;
         }
     }

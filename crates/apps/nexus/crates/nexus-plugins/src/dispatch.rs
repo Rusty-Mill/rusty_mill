@@ -35,7 +35,7 @@ use crate::error::PluginError;
 /// command name; service crates that want richer context (path, key,
 /// etc.) include it in the reason verbatim.
 pub fn exec_err(plugin_id: &str, reason: String) -> PluginError {
-    tracing::warn!(
+    rusty_log::warn!(
         plugin_id = plugin_id,
         %reason,
         "handler returned ExecutionFailed",

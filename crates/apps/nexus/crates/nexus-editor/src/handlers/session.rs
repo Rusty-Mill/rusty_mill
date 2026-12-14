@@ -59,7 +59,7 @@ fn finish_open_with_undo(
     let disk_hash = content_hash_hex(source.as_bytes());
     let recovered = journal.recover(relpath, source.as_bytes());
     if recovered.is_some() {
-        tracing::info!(
+        rusty_log::info!(
             plugin = PLUGIN_ID,
             relpath,
             "edit journal: recovered unsaved edits from a previous session"
@@ -437,7 +437,7 @@ async fn try_restore_undo(
     let state: PersistedUndoState = match serde_json::from_slice(&resp.bytes) {
         Ok(s) => s,
         Err(err) => {
-            tracing::debug!(
+            rusty_log::debug!(
                 plugin = PLUGIN_ID,
                 relpath,
                 %err,
@@ -503,7 +503,7 @@ pub(crate) async fn persist_undo(
     let bytes = match serde_json::to_vec(&state) {
         Ok(b) => b,
         Err(err) => {
-            tracing::warn!(
+            rusty_log::warn!(
                 plugin = PLUGIN_ID,
                 relpath,
                 %err,
@@ -522,7 +522,7 @@ pub(crate) async fn persist_undo(
         )
         .await
     {
-        tracing::warn!(
+        rusty_log::warn!(
             plugin = PLUGIN_ID,
             relpath,
             %err,
