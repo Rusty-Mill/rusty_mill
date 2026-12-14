@@ -1,4 +1,4 @@
-use crate::modes::{Modes, paste_bytes};
+use crate::modes::{Action, Button, Modes, Mods, mouse_report, paste_bytes};
 use rusty_mux_core::{BlockId, ClientId, Event, Size};
 use rusty_mux_proto::{Features, Message, Takeover, VERSION, checkpoint::Receiver, decode, encode};
 use rusty_term_core::{AnsiParser, Grid};
@@ -167,6 +167,29 @@ impl View {
     pub fn paste(&mut self, text: &[u8]) -> Result<(), String> {
         let bytes = paste_bytes(text, self.modes());
         self.input(&bytes)
+    }
+
+    /// Report a mouse event at cell (`col`, `row`) to the program, if it asked
+    /// for mouse reports (`?1000`, `?1002`, `?1003`): returns whether bytes
+    /// were typed or queued. Presses, releases and wheel steps ask for the
+    /// lease like any typing; motion alone never does, it is dropped unless
+    /// the lease is held.
+    pub fn mouse(
+        &mut self,
+        action: Action,
+        button: Button,
+        mods: Mods,
+        col: u16,
+        row: u16,
+    ) -> Result<bool, String> {
+        let Some(bytes) = mouse_report(self.modes(), action, button, mods, col, row) else {
+            return Ok(false);
+        };
+        if action == Action::Move && self.lease != Lease::Held {
+            return Ok(false);
+        }
+        self.input(&bytes)?;
+        Ok(true)
     }
 
     /// The program's terminal modes; all off before [`ready`](Self::ready).

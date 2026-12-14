@@ -95,6 +95,42 @@ assert.equal(await width(), before, "the screen waits for the server");
 socket.send(fixture("resized.bin"));
 await waitFor(async () => (await width()) * 2 === before * 3, "the screen to follow the event (20 to 30 columns)");
 
+// Mouse: nothing is sent until the program asks; then presses, drags and the
+// wheel go as SGR reports, and Shift keeps the mouse for the page.
+const box = await page.locator("#screen").boundingBox();
+const [cw, ch] = await page.evaluate(() => [document.getElementById("screen").width / 30, 20]); // 30 columns after the resize
+const at = (col, row) => [box.x + col * cw + cw / 2, box.y + row * ch + ch / 2];
+const count = sent.length;
+await page.mouse.move(...at(3, 1));
+await page.mouse.down();
+await page.mouse.up();
+await new Promise((r) => setTimeout(r, 200));
+assert.equal(sent.length, count, "no reports while the program has not asked");
+
+socket.send(fixture("mouse_on.bin"));
+await new Promise((r) => setTimeout(r, 200));
+await page.mouse.move(...at(3, 1));
+await page.mouse.down();
+assert.match(await typed(count + 1), /\x1b\[<0;4;2M/, "press at column 4, row 2");
+await page.mouse.move(...at(5, 1));
+assert.match(await typed(count + 2), /\x1b\[<32;6;2M/, "drag");
+await page.mouse.up();
+assert.match(await typed(count + 3), /\x1b\[<0;6;2m/, "release");
+await page.mouse.move(...at(7, 2)); // no button at ?1002: nothing
+await page.keyboard.down("Shift");
+await page.mouse.down(); // Shift keeps the press for the page
+await page.mouse.up();
+await page.keyboard.up("Shift");
+await page.mouse.wheel(0, -100);
+assert.match(await typed(count + 4), /\x1b\[<64;8;3M/, "wheel up");
+assert.equal(sent.length, count + 4, "nothing else was sent");
+socket.send(fixture("mouse_off.bin"));
+await new Promise((r) => setTimeout(r, 200));
+await page.mouse.down();
+await page.mouse.up();
+await new Promise((r) => setTimeout(r, 200));
+assert.equal(sent.length, count + 4, "nothing once the program stops asking");
+
 assert.deepEqual(errors, []);
 await browser.close();
 server.close();

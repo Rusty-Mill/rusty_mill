@@ -73,3 +73,73 @@ pub(crate) fn paste_bytes(text: &[u8], modes: Modes) -> Vec<u8> {
     }
     [PASTE_START, &body, PASTE_END].concat()
 }
+
+/// A mouse button, or none (motion alone), or one wheel step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Left = 0,
+    Middle = 1,
+    Right = 2,
+    Hover = 3,
+    WheelUp = 4,
+    WheelDown = 5,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Press = 0,
+    Release = 1,
+    Move = 2,
+}
+
+/// Modifier keys held: bit 0 shift, 1 alt, 2 ctrl.
+pub type Mods = u8;
+
+/// The report for a mouse event at cell (`col`, `row`), 0-based, or `None`
+/// when the program asked for none: tracking is off, the event is outside
+/// its level (motion needs `?1002` with a button or `?1003`), it is a wheel
+/// release, or the cell cannot be written in the legacy form (past column or
+/// row 222; the program must ask for SGR, `?1006`, for more). Only the cell
+/// forms are made: `?1005`, `?1015` and `?1016` programs get the legacy or
+/// SGR form by `?1006`.
+pub fn mouse_report(
+    modes: Modes,
+    action: Action,
+    button: Button,
+    mods: Mods,
+    col: u16,
+    row: u16,
+) -> Option<Vec<u8>> {
+    let wheel = matches!(button, Button::WheelUp | Button::WheelDown);
+    let allowed = match (modes.tracking, action) {
+        (Tracking::Off, _) => false,
+        (_, Action::Release) if wheel => false,
+        (_, Action::Move) if wheel => false,
+        (Tracking::Click, Action::Move) => false,
+        (Tracking::Drag, Action::Move) => button != Button::Hover,
+        _ => true,
+    };
+    if !allowed {
+        return None;
+    }
+    let mut cb: u32 = match button {
+        Button::WheelUp => 64,
+        Button::WheelDown => 65,
+        b => b as u32,
+    };
+    cb |= u32::from(mods & 1) << 2 | u32::from(mods >> 1 & 1) << 3 | u32::from(mods >> 2 & 1) << 4;
+    if action == Action::Move {
+        cb |= 32;
+    }
+    let (x, y) = (u32::from(col) + 1, u32::from(row) + 1);
+    if modes.sgr {
+        let end = if action == Action::Release { 'm' } else { 'M' };
+        return Some(format!("\x1b[<{cb};{x};{y}{end}").into_bytes());
+    }
+    // Legacy: a release does not say which button, and each value is one byte.
+    if action == Action::Release {
+        cb = cb & !3 | 3;
+    }
+    let byte = |v: u32| u8::try_from(v + 32).ok();
+    Some(vec![0x1b, b'[', b'M', byte(cb)?, byte(x)?, byte(y)?])
+}

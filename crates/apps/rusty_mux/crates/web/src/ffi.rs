@@ -248,6 +248,55 @@ pub unsafe extern "C" fn mux_resize(view: *mut View, cols: u32, rows: u32) -> i3
     }
 }
 
+/// Report a mouse event at cell (`col`, `row`): `action` 0 press, 1 release,
+/// 2 move; `button` 0 left, 1 middle, 2 right, 3 none, 4 wheel up, 5 wheel
+/// down; `mods` bit 0 shift, 1 alt, 2 ctrl. Returns 1 if bytes were typed or
+/// queued (the lease is asked for as for [`mux_input`], except for motion),
+/// 0 if the program wants no such report, -1 on a bad argument or a local
+/// refusal (text in [`mux_error`]).
+///
+/// # Safety
+/// `view` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_mouse(
+    view: *mut View,
+    action: u32,
+    button: u32,
+    mods: u32,
+    col: u32,
+    row: u32,
+) -> i32 {
+    use crate::{Action, Button};
+    let Some(view) = (unsafe { view.as_mut() }) else {
+        return -1;
+    };
+    let action = match action {
+        0 => Action::Press,
+        1 => Action::Release,
+        2 => Action::Move,
+        _ => return -1,
+    };
+    let button = match button {
+        0 => Button::Left,
+        1 => Button::Middle,
+        2 => Button::Right,
+        3 => Button::Hover,
+        4 => Button::WheelUp,
+        5 => Button::WheelDown,
+        _ => return -1,
+    };
+    let (Ok(col), Ok(row)) = (u16::try_from(col), u16::try_from(row)) else {
+        return -1;
+    };
+    match view.mouse(action, button, (mods & 7) as u8, col, row) {
+        Ok(sent) => sent.into(),
+        Err(e) => {
+            view.set_last_error(e);
+            -1
+        }
+    }
+}
+
 /// The program's terminal modes, see [`crate::Modes::bits`].
 ///
 /// # Safety

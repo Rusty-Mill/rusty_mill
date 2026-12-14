@@ -162,6 +162,49 @@ addEventListener("resize", () => {
   fitTimer = setTimeout(fit, 150);
 });
 
+// Mouse: while the program asks for reports (?1000, ?1002, ?1003) the screen's
+// pointer events go to it as typing; Shift keeps them for the page (the usual
+// way to select text). A press or wheel step asks for the lease like a key;
+// motion alone never does.
+const tracking = () => (modes() >> 2) & 3; // 0 off, 1 click, 2 drag, 3 any
+let mousing = () => {}; // (action 0 press 1 release 2 move, button, mods, col, row)
+let held = 3; // the button pressed on the screen, 3 for none
+let lastCell = "";
+const modsOf = (e) => (e.altKey ? 2 : 0) | (e.ctrlKey ? 4 : 0);
+function report(e, action, button) {
+  const cv = $("screen"), r = cv.getBoundingClientRect();
+  const col = Math.min(Math.max(Math.floor((e.clientX - r.left) / cell.cw), 0), Math.floor(cv.width / cell.cw) - 1);
+  const row = Math.min(Math.max(Math.floor((e.clientY - r.top) / cell.ch), 0), Math.floor(cv.height / cell.ch) - 1);
+  if (action === 2 && lastCell === `${col},${row},${button}`) return;
+  lastCell = `${col},${row},${button}`;
+  mousing(action, button, modsOf(e), col, row);
+}
+const reporting = (e) => current && cell && tracking() > 0 && !e.shiftKey;
+$("screen").addEventListener("mousedown", (e) => {
+  if (!reporting(e) || e.button > 2) return;
+  e.preventDefault();
+  held = e.button;
+  lastCell = "";
+  report(e, 0, held);
+});
+addEventListener("mouseup", (e) => {
+  if (held === 3) return;
+  const button = held;
+  held = 3;
+  if (current && cell) report(e, 1, button); // a release closes its press even with Shift now down
+});
+addEventListener("mousemove", (e) => {
+  if (reporting(e) && (held !== 3 || e.target === $("screen"))) report(e, 2, held);
+});
+$("screen").addEventListener("wheel", (e) => {
+  if (!reporting(e)) return;
+  e.preventDefault();
+  report(e, 0, e.deltaY < 0 ? 4 : 5);
+}, { passive: false });
+$("screen").addEventListener("contextmenu", (e) => {
+  if (reporting(e)) e.preventDefault();
+});
+
 let retry = () => {};
 let flush = () => {};
 $("retry").addEventListener("click", () => retry());
@@ -193,6 +236,10 @@ function connect(resume, since) {
     flush();
   };
   modes = () => x.mux_modes(view);
+  mousing = (action, button, mods, col, row) => {
+    if (x.mux_mouse(view, action, button, mods, col, row) < 0) return fail(view, ws);
+    flush();
+  };
   resizing = (cols, rows) => {
     if (x.mux_resize(view, cols, rows) < 0) return fail(view, ws);
     flush();
@@ -246,7 +293,7 @@ function connect(resume, since) {
     x.mux_free(t, 16);
     const mine = current === ws;
     if (mine) {
-      typing = pasting = resizing = retry = flush = () => {}; // the view is about to be freed
+      typing = pasting = resizing = mousing = retry = flush = () => {}; // the view is about to be freed
       modes = () => 0;
       current = null;
       if (document.activeElement === $("keys")) $("screen").focus(); // never leave focus on a dead capture
@@ -284,7 +331,7 @@ $("f").addEventListener("submit", (e) => {
   }
   // The old connection's view is freed when its socket closes: nothing may
   // reach it from now on, Retry included.
-  typing = pasting = resizing = retry = flush = () => {};
+  typing = pasting = resizing = mousing = retry = flush = () => {};
   modes = () => 0;
   $("retry").hidden = true;
   connect(null, null);

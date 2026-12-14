@@ -2,7 +2,7 @@
 //! server holds (the wasm module runs this same code).
 use rusty_mux_core::{BlockId, ClientId, Event};
 use rusty_mux_proto::{Features, Message, decode, encode};
-use rusty_mux_web::{CELL_WORDS, Lease, Modes, Tracking, View, ffi};
+use rusty_mux_web::{Action, Button, CELL_WORDS, Lease, Modes, Tracking, View, ffi};
 use rusty_term_core::{AnsiParser, Grid, checkpoint};
 use rusty_uuid::Uuid;
 
@@ -261,7 +261,7 @@ fn the_wasm_fixture_is_current() {
 /// The recorded server streams `tests/input.mjs` plays to the page (a mock
 /// server on a mocked socket): `screen.bin` is a checkpoint and `Ready` for
 /// block `00..01`, with `modes_on.bin`, `done2.bin` (the answer to the
-/// first `AcquireLease`, request 2) and `resized.bin` (30 x 4) to follow. Run with `REGEN=1` to rewrite.
+/// first `AcquireLease`, request 2) and `resized.bin` (30 x 4), `mouse_on.bin` and `mouse_off.bin` to follow. Run with `REGEN=1` to rewrite.
 #[test]
 fn the_browser_fixtures_are_current() {
     let b = BlockId::from_uuid(Uuid::from_bytes([
@@ -295,6 +295,8 @@ fn the_browser_fixtures_are_current() {
         ("screen.bin", screen),
         ("modes_on.bin", output(b"\x1b[?1h\x1b[?2004h")),
         ("done2.bin", done),
+        ("mouse_on.bin", output(b"\x1b[?1002h\x1b[?1006h")),
+        ("mouse_off.bin", output(b"\x1b[?1002l\x1b[?1006l")),
         (
             "resized.bin",
             encode(&Message::Event {
@@ -759,4 +761,158 @@ fn the_c_abi_resizes() {
         assert_eq!(ffi::mux_resize(&mut view, 0, 8), -1);
     }
     assert!(matches!(&drain(&mut view)[..], [Message::Resize { .. }]));
+}
+
+fn report(
+    modes: &[u8],
+    action: Action,
+    button: Button,
+    mods: u8,
+    col: u16,
+    row: u16,
+) -> Option<String> {
+    let (mut view, _, _) = ready_view();
+    let block = BlockId::from_uuid(Uuid::from_bytes([1; 16]));
+    answer(
+        &mut view,
+        Message::Output {
+            block,
+            data: modes.to_vec(),
+        },
+    );
+    rusty_mux_web::mouse_report(view.modes(), action, button, mods, col, row)
+        .map(|b| b.iter().map(|&c| format!("{}", c as char)).collect())
+}
+
+#[test]
+fn mouse_reports_follow_the_level_and_the_encoding_the_program_asked_for() {
+    use {Action::*, Button::*};
+    // Nothing asked: nothing sent.
+    assert_eq!(report(b"", Press, Left, 0, 0, 0), None);
+    // SGR (1006): 1-based cells, `m` for release, which keeps its button.
+    let sgr = b"\x1b[?1000h\x1b[?1006h";
+    assert_eq!(
+        report(sgr, Press, Left, 0, 4, 9).as_deref(),
+        Some("\x1b[<0;5;10M")
+    );
+    assert_eq!(
+        report(sgr, Release, Left, 0, 4, 9).as_deref(),
+        Some("\x1b[<0;5;10m")
+    );
+    assert_eq!(
+        report(sgr, Press, Right, 0b101, 0, 0).as_deref(),
+        Some("\x1b[<22;1;1M"),
+        "shift+ctrl"
+    );
+    assert_eq!(
+        report(sgr, Press, Middle, 0b010, 0, 0).as_deref(),
+        Some("\x1b[<9;1;1M"),
+        "alt"
+    );
+    assert_eq!(
+        report(sgr, Press, WheelUp, 0, 1, 1).as_deref(),
+        Some("\x1b[<64;2;2M")
+    );
+    assert_eq!(
+        report(sgr, Press, WheelDown, 0, 1, 1).as_deref(),
+        Some("\x1b[<65;2;2M")
+    );
+    assert_eq!(
+        report(sgr, Release, WheelUp, 0, 1, 1),
+        None,
+        "a wheel step has no release"
+    );
+    // Levels: 1000 has no motion; 1002 only with a button; 1003 any.
+    assert_eq!(report(sgr, Move, Left, 0, 1, 1), None);
+    let drag = b"\x1b[?1002h\x1b[?1006h";
+    assert_eq!(
+        report(drag, Move, Left, 0, 1, 1).as_deref(),
+        Some("\x1b[<32;2;2M")
+    );
+    assert_eq!(report(drag, Move, Hover, 0, 1, 1), None);
+    let any = b"\x1b[?1003h\x1b[?1006h";
+    assert_eq!(
+        report(any, Move, Hover, 0, 1, 1).as_deref(),
+        Some("\x1b[<35;2;2M")
+    );
+    // Legacy: bytes + 32; a release says button 3; past column 222 nothing fits.
+    let legacy = b"\x1b[?1000h";
+    assert_eq!(
+        report(legacy, Press, Left, 0, 0, 0).as_deref(),
+        Some("\x1b[M !!")
+    );
+    assert_eq!(
+        report(legacy, Release, Right, 0, 0, 0).as_deref(),
+        Some("\x1b[M#!!")
+    );
+    assert_eq!(
+        report(legacy, Press, Left, 0, 222, 0).map(|s| s.chars().count()),
+        Some(6)
+    );
+    assert_eq!(report(legacy, Press, Left, 0, 223, 0), None);
+    assert_eq!(
+        report(b"\x1b[?1000h\x1b[?1006h", Press, Left, 0, 500, 300).as_deref(),
+        Some("\x1b[<0;501;301M"),
+        "SGR has no limit"
+    );
+}
+
+#[test]
+fn a_mouse_press_asks_for_the_lease_but_motion_alone_does_not() {
+    let (mut view, block, _) = ready_view();
+    answer(
+        &mut view,
+        Message::Output {
+            block,
+            data: b"\x1b[?1003h\x1b[?1006h".to_vec(),
+        },
+    );
+    assert!(
+        !view
+            .mouse(Action::Move, Button::Hover, 0, 3, 3)
+            .expect("mouse"),
+        "no lease: motion dropped"
+    );
+    assert!(
+        drain(&mut view).is_empty(),
+        "and the lease was not asked for"
+    );
+    assert!(
+        view.mouse(Action::Press, Button::Left, 0, 3, 3)
+            .expect("mouse")
+    );
+    let Some(Message::AcquireLease { req, .. }) = drain(&mut view).pop() else {
+        panic!("a press asks for the lease")
+    };
+    answer(&mut view, Message::Done { req, created: None });
+    assert!(
+        matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"\x1b[<0;4;4M")
+    );
+    assert!(
+        view.mouse(Action::Move, Button::Hover, 0, 4, 3)
+            .expect("mouse"),
+        "with the lease motion goes"
+    );
+    assert!(
+        matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"\x1b[<35;5;4M")
+    );
+}
+
+#[test]
+fn the_c_abi_reports_the_mouse() {
+    let (mut view, _) = leased_view_after(b"\x1b[?1000h\x1b[?1006h");
+    drain(&mut view);
+    unsafe {
+        assert_eq!(ffi::mux_mouse(&mut view, 0, 0, 0, 1, 2), 1);
+        assert_eq!(
+            ffi::mux_mouse(&mut view, 2, 0, 0, 1, 2),
+            0,
+            "no motion at 1000"
+        );
+        assert_eq!(ffi::mux_mouse(&mut view, 9, 0, 0, 1, 2), -1);
+        assert_eq!(ffi::mux_mouse(&mut view, 0, 9, 0, 1, 2), -1);
+    }
+    assert!(
+        matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"\x1b[<0;2;3M")
+    );
 }
