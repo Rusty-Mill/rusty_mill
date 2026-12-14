@@ -448,15 +448,25 @@ impl WasmSandbox {
             }
         })?;
 
+        // With epoch interruption on, a store's deadline starts at 0 and wasm
+        // traps at its first epoch check. Give instantiation (start
+        // function, data segments) the same wall-clock budget as a dispatch
+        // call instead of trapping `Interrupt` before any plugin code runs.
+        let watcher = EpochWatcher::new(engine.clone());
+        if config.max_execution_ms > 0 {
+            store.set_epoch_deadline(1);
+            watcher.arm(Instant::now() + std::time::Duration::from_millis(config.max_execution_ms));
+        }
+
         let instance =
             linker
                 .instantiate(&mut store, &module)
                 .map_err(|e| PluginError::WasmLoadFailed {
                     plugin_id: plugin_id.clone(),
                     reason: format!("instantiation failed: {e}"),
-                })?;
-
-        let watcher = EpochWatcher::new(engine);
+                });
+        watcher.cancel();
+        let instance = instance?;
 
         Ok(Self {
             store,
