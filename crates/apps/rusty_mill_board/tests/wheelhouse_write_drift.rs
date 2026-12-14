@@ -1,5 +1,5 @@
 //! Drift guard for the Wheelhouse tab's writes (card #1809, G2): the tab builds
-//! `card_comment`, `card_move` and `card_approve` arguments itself, so both
+//! `card_comment`, `card_move`, `card_approve` and `inbox_act` arguments itself, so both
 //! crates read the same golden calls. Each call must name an op `api::ops()`
 //! has, set no field its schema lacks, set every required field, and set each
 //! with the type the schema gives. A board rename or a new required field
@@ -47,9 +47,16 @@ fn the_wheelhouse_write_calls_fit_the_boards_schemas() {
             .find(|o| o.name == name)
             .unwrap_or_else(|| panic!("the board has no op `{name}`"));
         let args = call["args"].as_object().expect("args are an object");
-        let props = op.schema["properties"]
+        // A flattened enum (`inbox_act`'s `action`) puts its fields in `oneOf`.
+        let mut props = op.schema["properties"]
             .as_object()
-            .expect("schema properties");
+            .expect("schema properties")
+            .clone();
+        for v in ["oneOf", "anyOf"] {
+            for p in op.schema[v].as_array().into_iter().flatten() {
+                props.extend(p["properties"].as_object().cloned().unwrap_or_default());
+            }
+        }
         for (k, v) in args {
             let prop = props
                 .get(k)
@@ -65,7 +72,7 @@ fn the_wheelhouse_write_calls_fit_the_boards_schemas() {
             assert!(args.contains_key(r), "{name}: the board requires `{r}`");
         }
     }
-    let want = ["card_approve", "card_comment", "card_move"];
+    let want = ["card_approve", "card_comment", "card_move", "inbox_act"];
     assert_eq!(
         seen.into_iter().collect::<Vec<_>>(),
         want,

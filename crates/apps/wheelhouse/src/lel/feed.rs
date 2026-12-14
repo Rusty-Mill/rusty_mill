@@ -106,7 +106,9 @@ impl Board {
     pub(crate) fn args(&self, call: &Call) -> Vec<String> {
         match call {
             Call::Inbox => self.argv("inbox_list", None),
-            Call::Act(json) => self.argv("inbox_act", Some(json)),
+            Call::Act(args) => {
+                self.write_argv(&crate::board::Write::InboxAct { args: args.clone() })
+            }
         }
     }
 
@@ -143,7 +145,6 @@ impl Board {
     }
 
     /// The client's arguments for `write`: its op and JSON, nothing else.
-    #[allow(dead_code)] // see `run_write`
     pub(crate) fn write_argv(&self, write: &crate::board::Write) -> Vec<String> {
         self.argv(write.op(), Some(&write.args()))
     }
