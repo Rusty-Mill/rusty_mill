@@ -178,6 +178,7 @@ const tracking = () => (modes() >> 2) & 3; // 0 off, 1 click, 2 drag, 3 any
 let mousing = () => {}; // (action 0 press 1 release 2 move, button, mods, col, row)
 const down = []; // the buttons pressed on the screen, oldest first
 let lastCell = "";
+let lastAt = { col: 0, row: 0 }; // the cell of the last report, where a forced release goes
 const modsOf = (e) => (e.altKey ? 2 : 0) | (e.ctrlKey ? 4 : 0);
 function report(e, action, button) {
   const cv = $("screen"), r = cv.getBoundingClientRect();
@@ -185,7 +186,16 @@ function report(e, action, button) {
   const row = Math.min(Math.max(Math.floor((e.clientY - r.top) / cell.ch), 0), Math.floor(cv.height / cell.ch) - 1);
   if (action === 2 && lastCell === `${col},${row},${button}`) return;
   lastCell = `${col},${row},${button}`;
+  lastAt = { col, row };
   mousing(action, button, modsOf(e), col, row);
+}
+// Forget every pressed button. With `send`, the program is told each was
+// released first (the page lost the real release: blur, or the pointer let go
+// outside the window); a replaced view never is, its press belongs to the old one.
+function releaseAll(send) {
+  const held = down.splice(0).reverse();
+  lastCell = "";
+  if (send && current) for (const b of held) mousing(1, b, 0, lastAt.col, lastAt.row);
 }
 const reporting = (e) => current && cell && tracking() > 0 && !e.shiftKey;
 const dragging = () => down.at(-1) ?? 3; // the newest button held, 3 for none
@@ -202,7 +212,9 @@ addEventListener("mouseup", (e) => {
   down.splice(at, 1); // the button released, not the newest one
   if (current && cell) report(e, 1, e.button); // a release closes its press even with Shift now down
 });
+addEventListener("blur", () => releaseAll(true));
 addEventListener("mousemove", (e) => {
+  if (down.length && e.buttons === 0) releaseAll(true); // the release happened where the page could not see it
   if (reporting(e) && (down.length || e.target === $("screen"))) report(e, 2, dragging());
 });
 // Scrollback is local to this page: the wheel (when the program is not
@@ -238,6 +250,7 @@ function connect(resume, since) {
   const { block, url, token } = wanted;
   const ws = new WebSocket(url);
   current = ws;
+  releaseAll(false); // a press on the old view is not this view's
   ws.binaryType = "arraybuffer";
   const view = x.mux_new();
   flush = () => {
@@ -320,6 +333,7 @@ function connect(resume, since) {
       typing = pasting = resizing = mousing = scrolling = retry = flush = () => {}; // the view is about to be freed
       modes = () => 0;
       current = null;
+      releaseAll(false);
       if (document.activeElement === $("keys")) $("screen").focus(); // never leave focus on a dead capture
     }
     x.mux_drop(view);

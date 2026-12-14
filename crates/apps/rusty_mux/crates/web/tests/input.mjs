@@ -27,12 +27,14 @@ const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 const sent = []; // what the page sent after its token and Hello/Attach, in order
+let total = 0; // every message on every socket, the token and Hello included
 let socket;
 await page.routeWebSocket(/.*/, (ws) => {
   socket = ws;
   let n = 0;
   ws.onMessage((m) => {
     n++;
+    total++;
     const b = Buffer.from(m);
     if (n === 2) ws.send(WELCOME); // the Hello
     else if (n === 3) ws.send(fixture("screen.bin")); // the Attach
@@ -179,6 +181,54 @@ await wheel(-40);
 await waitFor(async () => (await note()).startsWith("Scrolled up "), "scrolled again");
 await page.keyboard.press("a");
 await waitFor(async () => (await note()) === "", "typing returns to the live screen");
+
+// Mouse lifecycle: a press the page never sees released must not linger.
+// (a) The window loses focus while a button is down, and the release happens
+// outside the page: the program is told, and later movement without a button
+// is not a drag.
+const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+socket.send(fixture("mouse_on.bin"));
+await nap(200);
+const n0 = sent.length;
+await page.mouse.move(...at(3, 1));
+await page.mouse.down();
+assert.match(await typed(n0 + 1), /\x1b\[<0;4;2M/, "press");
+await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+assert.match(await typed(n0 + 2), /\x1b\[<0;4;2m/, "blur releases what is held");
+await page.mouse.up(); // the real release arrives after the blur: nothing left to release
+await page.mouse.move(...at(6, 2));
+await page.mouse.move(...at(7, 3));
+await nap(300);
+assert.equal(sent.length, n0 + 2, "later movement without a button is not sent as a drag");
+
+// (b) The view is replaced (the socket drops and the page reconnects) between
+// press and release: the new view never hears of the old press.
+await page.mouse.move(...at(3, 1));
+await page.mouse.down();
+assert.match(await typed(n0 + 3), /\x1b\[<0;4;2M/, "press on the old view");
+const old = socket;
+old.close();
+await waitFor(() => socket !== old && socket, "the page to reconnect");
+await page.waitForFunction(() => document.getElementById("status").textContent.includes("Attached"));
+socket.send(fixture("mouse_on.bin"));
+await nap(200);
+const t0 = total;
+await page.mouse.up();
+await page.mouse.move(...at(5, 1));
+await nap(300);
+assert.equal(total, t0, "the replacement view reports nothing for the old press");
+// Ordinary press, drag and release still work on the new view (its screen is 20 columns wide).
+const box2 = await page.locator("#screen").boundingBox();
+const cw2 = (await width()) / 20;
+const at2 = (col, row) => [box2.x + col * cw2 + cw2 / 2, box2.y + row * 20 + 10];
+const n1 = sent.length;
+await page.mouse.move(...at2(3, 1));
+await page.mouse.down();
+assert.match(await typed(n1 + 1), /\x1b\[<0;4;2M/, "press on the new view");
+await page.mouse.move(...at2(5, 1));
+assert.match(await typed(n1 + 2), /\x1b\[<32;6;2M/, "drag");
+await page.mouse.up();
+assert.match(await typed(n1 + 3), /\x1b\[<0;6;2m/, "release");
 
 assert.deepEqual(errors, []);
 await browser.close();
