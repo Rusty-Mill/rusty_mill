@@ -1,16 +1,17 @@
 //! The Mill Board tab as the window hosts it: runs each read the controller
 //! asks for on a worker thread (the board client blocks), paints the result,
-//! and drops it all on close. Read-only: nothing here writes to the board,
-//! and the closed [`Read`] enum could not ask it to.
+//! and drops it all on close. The only write is Approve: the tab hands over
+//! one [`Write`] when Nano presses the confirm's Approve button, and the
+//! answer goes back to the tab, which never resends it.
 
 use std::any::Any;
 use std::time::{Duration, Instant};
 
-use super::Read;
 use super::paint::{INSET, STRIP_H, extra, paint, scroll, size, visible};
 use super::tab::{Key, Shown, Tab};
+use super::{Read, Write};
 use crate::lel::{Board, NO_BOARD, Reply};
-use rusty_term::gui::{Chrome, ExternalTab, Pixmap, Poster, TabKey, UiText};
+use rusty_term::gui::{Chrome, ExternalTab, Pixmap, Poster, TabConfirm, TabKey, UiText};
 
 /// How often a shown tab asks the board what changed.
 const POLL: Duration = Duration::from_secs(20);
@@ -49,6 +50,9 @@ impl Cover {
         self.held = None;
     }
 }
+
+/// The board's answer to the write out, tagged with its call number.
+struct Wrote(u64, Reply);
 
 /// What a painting was made for: colours, DPI scale, window size, scroll and content.
 type Look = (Chrome, f32, usize, usize, usize, Shown);
@@ -109,6 +113,24 @@ impl BoardHost {
     }
 }
 
+impl BoardHost {
+    /// Run the one `card_approve` on a worker thread. Its answer comes back
+    /// as [`Wrote`] and is read once by the tab.
+    fn send_write(&mut self, write: Write, poster: &Poster) {
+        self.cover.supersede();
+        self.seq += 1;
+        let seq = self.seq;
+        let Some(board) = self.board.clone() else {
+            self.out = None;
+            let next = self.tab.settle(&Reply::failed(NO_BOARD));
+            return self.send(next, poster);
+        };
+        self.out = Some(seq);
+        let poster = poster.clone();
+        std::thread::spawn(move || poster.post(Box::new(Wrote(seq, board.run_write(&write)))));
+    }
+}
+
 fn mapped(key: TabKey) -> Option<Key> {
     Some(match key {
         TabKey::Up => Key::Up,
@@ -118,6 +140,7 @@ fn mapped(key: TabKey) -> Option<Key> {
         TabKey::Refresh => Key::Refresh,
         TabKey::Cycle => Key::Cycle,
         TabKey::Enter => Key::Enter,
+        TabKey::Approve => Key::Approve,
         _ => return None,
     })
 }
@@ -176,7 +199,26 @@ impl ExternalTab for BoardHost {
         self.tab.cancel();
     }
 
+    /// The Approve confirm, while the tab has a readback waiting. Cancel is
+    /// first and has focus; Enter therefore never approves.
+    fn confirm(&self) -> Option<TabConfirm> {
+        let rb = self.tab.asking_to_approve()?;
+        Some(TabConfirm {
+            title: rb.title(),
+            body: rb.body().to_owned(),
+            buttons: vec!["Cancel".to_owned(), "Approve".to_owned()],
+            lead: 1,
+        })
+    }
+
     fn key(&mut self, key: TabKey, poster: &Poster) {
+        if let TabKey::Pick(button) = key {
+            self.painted = None;
+            if let Some(write) = self.tab.pick(button) {
+                self.send_write(write, poster);
+            }
+            return;
+        }
         let Some(key) = mapped(key) else {
             return;
         };
@@ -186,6 +228,20 @@ impl ExternalTab for BoardHost {
     }
 
     fn event(&mut self, payload: Box<dyn Any + Send>, poster: &Poster) {
+        let payload = match payload.downcast::<Wrote>() {
+            Ok(w) => {
+                let Wrote(seq, reply) = *w;
+                if self.out != Some(seq) {
+                    return;
+                }
+                self.out = None;
+                self.painted = None;
+                let next = self.tab.settle(&reply);
+                let next = self.cover.route(next);
+                return self.send(next, poster);
+            }
+            Err(other) => other,
+        };
         let Ok(reply) = payload.downcast::<(u64, Reply)>() else {
             return;
         };
@@ -271,7 +327,7 @@ mod tests {
     fn only_the_boards_keys_are_mapped() {
         assert_eq!(mapped(TabKey::Left), Some(Key::Left));
         assert_eq!(mapped(TabKey::Cycle), Some(Key::Cycle));
-        assert_eq!(mapped(TabKey::Approve), None);
+        assert_eq!(mapped(TabKey::Approve), Some(Key::Approve));
         assert_eq!(mapped(TabKey::Enter), Some(Key::Enter));
         assert_eq!(mapped(TabKey::Pick(1)), None);
     }

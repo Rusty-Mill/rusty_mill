@@ -1,0 +1,8 @@
+---
+category: Added
+changelog: Wheelhouse's Mill Board tab can approve a gate (W4): A on a card reads it back, the confirm's Approve button sends one digest-fenced card_approve.
+---
+## 2026-12-14 - Wheelhouse Approve with readback and digest (card #1812)
+
+- **Added:** `A` in the card detail reads `board_whoami` (hidden as "read-only" without `approve` or `admin`), then the card again, and opens a confirm that names the card and shows the readback. Only its Approve button (Cancel has focus; Enter never approves) sends the one `card_approve`, with that read's `text_digest`, a `verbatim` of the readback plus `Nano pressed Approve in Wheelhouse`, and `source` `wheelhouse:board:card-<n>:<digest>`. Offered only where the board's own `gate` flag marks exactly one move out of the card's column; `pr_head` comes only from the board's pending filing on the card, never guessed. Both stale-digest answers (refusal and `outcome: expired`) void the confirm and cause one re-read; a refusal is shown as the board said it; a timeout or lost pipe says the outcome is unknown and re-reads once. No bulk approve.
+- **Known limitations:** a card with a gate tag but no gate move from its column, or with several, is not offered Approve. Move and Comment are W3 and W2.

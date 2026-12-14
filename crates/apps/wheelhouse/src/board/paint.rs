@@ -86,15 +86,22 @@ pub(super) fn paint(
     let note = match &what.status {
         Status::Loading => format!("{}  ·  reading…", what.project),
         Status::Ready if what.detail.is_some() => {
-            format!("{}  ·  Left or Enter back, R refresh", what.project)
+            format!(
+                "{}  ·  Left or Enter back, A approve, R refresh",
+                what.project
+            )
         }
         Status::Ready => format!(
             "{}  ·  Enter opens a card, P next project, R refresh",
             what.project
         ),
         Status::Failed(why) => format!("{}  ·  read failed: {why}", what.project),
+        Status::Wrote { text, .. } => format!("{}  ·  {text}", what.project),
     };
-    let tone = if matches!(what.status, Status::Failed(_)) {
+    let tone = if matches!(
+        what.status,
+        Status::Failed(_) | Status::Wrote { ok: false, .. }
+    ) {
         c.accent
     } else {
         c.muted

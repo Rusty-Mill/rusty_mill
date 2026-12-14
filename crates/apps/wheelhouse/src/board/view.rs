@@ -31,6 +31,9 @@ pub(crate) struct Column {
     pub label: String,
     /// `backlog`, `queue`, `work`, `done` or `blocked`.
     pub kind: String,
+    /// Where the board's workflow marks a move out of here as a gate (an
+    /// owner's approval). Only the board's own `gate` flag counts.
+    pub gates: Vec<String>,
 }
 
 /// A card as a list row.
@@ -93,6 +96,18 @@ pub(crate) struct Detail {
     pub notes: Vec<Note>,
     /// Comments older than the recent ones, not returned.
     pub omitted: usize,
+    /// The `text_digest` of this read: what `card_approve` fences on.
+    pub digest: String,
+    /// Approvals the board holds pending on this card at its current column.
+    pub waiting: Vec<Waiting>,
+}
+
+/// An approval filed and waiting for the owner, from the card's own duties.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Waiting {
+    pub to: String,
+    /// The pull request head the filing was made for, if it named one.
+    pub pr_head: Option<String>,
 }
 
 /// What `board_events` said.
@@ -150,13 +165,29 @@ pub(crate) fn projects(text: &str) -> Res<Vec<String>> {
 
 /// Columns from `board_columns`, in the board's order.
 pub(crate) fn columns(text: &str) -> Res<Vec<Column>> {
-    list(&root(text)?, "columns")?
+    let v = root(text)?;
+    let gated: Vec<(&str, &str)> = v
+        .get("transitions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|t| t.get("gate").and_then(Value::as_bool) == Some(true))
+        .filter_map(|t| Some((t.get("from")?.as_str()?, t.get("to")?.as_str()?)))
+        .collect();
+    list(&v, "columns")?
         .iter()
         .map(|c| {
+            let id = str_of(c, "id")?;
+            let gates = gated
+                .iter()
+                .filter(|(from, _)| *from == id)
+                .map(|(_, to)| (*to).to_owned())
+                .collect();
             Ok(Column {
-                id: str_of(c, "id")?,
+                id,
                 label: str_of(c, "label")?,
                 kind: str_of(c, "kind")?,
+                gates,
             })
         })
         .collect()
@@ -296,7 +327,34 @@ pub(crate) fn detail(text: &str) -> Res<Detail> {
         tags: strings("tags"),
         notes,
         omitted,
+        digest: root
+            .get("text_digest")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        waiting: waiting(c),
     })
+}
+
+/// Pending, unexpired approvals the card's duties hold for its current column.
+fn waiting(c: &Value) -> Vec<Waiting> {
+    let at = c.get("column").and_then(Value::as_str).unwrap_or_default();
+    let text = |d: &Value, k: &str| d.get(k).and_then(Value::as_str).map(str::to_owned);
+    c.get("duties")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|d| d.get("duty").and_then(Value::as_str) == Some("approval"))
+        .filter(|d| d.get("pending").and_then(Value::as_bool) == Some(true))
+        .filter(|d| d.get("expired").and_then(Value::as_bool) != Some(true))
+        .filter(|d| d.get("from").and_then(Value::as_str) == Some(at))
+        .filter_map(|d| {
+            Some(Waiting {
+                to: text(d, "to")?,
+                pr_head: text(d, "pr_head").filter(|h| !h.is_empty()),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -417,5 +475,42 @@ mod tests {
         assert_eq!(d.claim.as_deref(), Some("a#1"));
         assert_eq!(d.notes[0].kind, "decision");
         assert_eq!(detail(r#"{"card":{}}"#), Err(Error::Field("title")));
+    }
+
+    #[test]
+    fn columns_carry_only_the_boards_gate_flags() {
+        let t = r#"{"columns":[{"id":"backlog","label":"B","kind":"backlog"},
+            {"id":"ready","label":"R","kind":"queue"}],
+            "transitions":[{"from":"backlog","to":"ready","cap":"approve","gate":true},
+            {"from":"backlog","to":"blocked","cap":"move"},
+            {"from":"ready","to":"done","cap":"close"}]}"#;
+        let c = columns(t).unwrap();
+        assert_eq!(c[0].gates, ["ready"]);
+        assert!(c[1].gates.is_empty());
+    }
+
+    #[test]
+    fn a_card_read_keeps_its_digest_and_live_pending_approvals_only() {
+        let t = r#"{"text_digest":"03e5680676b8a12c","card":{"title":"T","column":"review","duties":[
+            {"duty":"approval","pending":true,"from":"review","to":"done","pr_head":"abc"},
+            {"duty":"approval","pending":true,"expired":true,"from":"review","to":"done","pr_head":"old"},
+            {"duty":"approval","pending":true,"from":"other","to":"done"},
+            {"duty":"approval","pending":false,"from":"review","to":"done"},
+            {"duty":"review","pending":true,"from":"review","to":"done"}]}}"#;
+        let d = detail(t).unwrap();
+        assert_eq!(d.digest, "03e5680676b8a12c");
+        assert_eq!(
+            d.waiting,
+            [Waiting {
+                to: "done".into(),
+                pr_head: Some("abc".into())
+            }]
+        );
+        assert!(
+            detail(r#"{"card":{"title":"T"}}"#)
+                .unwrap()
+                .digest
+                .is_empty()
+        );
     }
 }
