@@ -266,6 +266,17 @@ struct EpochWatcher {
 impl EpochWatcher {
     /// Spawn the watcher thread for `engine`.
     fn new(engine: Engine) -> Self {
+        Self::with_fire(move || engine.increment_epoch())
+    }
+
+    /// Spawn the watcher thread; `fire` runs when an armed deadline elapses.
+    ///
+    /// `fire` runs while the state mutex is held, so [`cancel`](Self::cancel)
+    /// and [`arm`](Self::arm) cannot return between the watcher committing to
+    /// fire and the epoch actually advancing. A relative deadline set after
+    /// either call therefore never sees a late increment from the previous
+    /// phase. `fire` must be short and must not call back into the watcher.
+    fn with_fire<F: Fn() + Send + 'static>(fire: F) -> Self {
         let state = Arc::new((
             Mutex::new(EpochWatcherState {
                 deadline: None,
@@ -293,11 +304,7 @@ impl EpochWatcher {
                         let now = Instant::now();
                         if now >= deadline {
                             guard.deadline = None;
-                            drop(guard);
-                            engine.increment_epoch();
-                            guard = lock
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            fire();
                         } else {
                             let (g, _timed_out) = condvar
                                 .wait_timeout(guard, deadline - now)
@@ -1231,6 +1238,47 @@ mod tests {
             "expected WasmLoadFailed, got: {:?}",
             result.err()
         );
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let elapsed = started.elapsed();
+        // A genuine deadline, not the immediate trap of an unset one.
+        assert!(
+            elapsed >= std::time::Duration::from_millis(150),
+            "start function was interrupted after only {elapsed:?}"
+        );
+        assert!(elapsed < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn cancel_cannot_return_while_a_committed_increment_is_pending() {
+        // Deterministic: `fire` signals from inside the watcher thread, then
+        // blocks on a gate. While it is blocked the watcher has committed to
+        // incrementing, so the state mutex must still be held; `cancel` and
+        // `arm` would otherwise return before the epoch advanced.
+        use std::sync::mpsc;
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let log = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let fire_log = Arc::clone(&log);
+        let watcher = EpochWatcher::with_fire(move || {
+            entered_tx.send(()).unwrap();
+            // Bounded, so a failing assertion cannot hang `Drop`'s join.
+            let _ = release_rx.recv_timeout(std::time::Duration::from_secs(5));
+            fire_log.lock().unwrap().push("increment");
+        });
+
+        watcher.arm(Instant::now()); // already due
+        entered_rx.recv().unwrap(); // watcher is inside `fire`
+
+        assert!(
+            matches!(
+                watcher.state.0.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ),
+            "the mutex must stay held until the committed increment completes"
+        );
+
+        release_tx.send(()).unwrap();
+        watcher.cancel(); // blocks on the mutex until `fire` has returned
+        log.lock().unwrap().push("cancel returned");
+        assert_eq!(*log.lock().unwrap(), ["increment", "cancel returned"]);
     }
 }
