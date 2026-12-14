@@ -11,7 +11,7 @@
 # MILL_BOARD_BACKUP_UNIT (mill-board-backup.service), MILL_BOARD_HEALTH_URL
 # (http://127.0.0.1:8787/health), MILL_BOARD_HEALTH_TRIES (15, one per 2 s), MILL_BOARD_SUDO (sudo).
 # Nothing from board.env is read or printed.
-set -euo pipefail
+set -Eeuo pipefail # -E: the ERR trap (rollback) also fires inside run()
 shopt -s inherit_errexit
 
 die() {
@@ -45,7 +45,11 @@ run() {
 
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "run from a rusty_mill checkout"
 step "resolve $ref"
-git fetch --quiet origin || die "git fetch failed"
+if ((dry)); then
+    step "dry run: not fetching, so only refs already local resolve"
+else
+    git fetch --quiet origin || die "git fetch failed"
+fi
 sha=$(git rev-parse --verify --quiet "$ref^{commit}") || sha=$(git rev-parse --verify --quiet "origin/$ref^{commit}") ||
     die "cannot resolve '$ref'"
 step "commit ${sha:0:12}"
@@ -68,6 +72,7 @@ if [[ -f $live ]] || ((dry)); then
 fi
 
 rollback() {
+    trap - ERR
     echo "mill-board-deploy: FAILED, rolling back" >&2
     if ((had_live)); then
         $sudo install -m 755 "$live.prev" "$live" && $sudo systemctl restart "$unit" ||

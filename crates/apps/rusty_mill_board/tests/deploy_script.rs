@@ -139,6 +139,10 @@ fn dry_run_prints_every_step_and_changes_nothing() {
         assert!(t.contains(s), "missing {s}: {t}");
     }
     assert_eq!(rig.live(), "old");
+    assert!(
+        !rig.root.join("repo/.git/FETCH_HEAD").exists(),
+        "dry run must not fetch"
+    );
     assert!(rig.log().is_empty() && !rig.root.join("bin/rusty_mill_board.prev").exists());
 }
 
@@ -172,6 +176,21 @@ fn failed_health_check_restores_prev_and_exits_nonzero() {
         2,
         "restart, then restart after restore"
     );
+}
+
+#[test]
+fn failed_restart_restores_prev() {
+    let rig = Rig::new();
+    // The first restart (the new binary) fails; the restart after the restore succeeds.
+    exe(
+        &rig.root.join("stubs/systemctl"),
+        "echo \"$@\" >> \"$LOG\"; [ \"$1\" != restart ] || [ \"$(grep -c restart \"$LOG\")\" -gt 1 ]",
+    );
+    let out = rig.run(&["main"], "up");
+    assert!(!out.status.success());
+    assert!(text(&out).contains("rolling back"), "{}", text(&out));
+    assert_eq!(rig.live(), "old");
+    assert_eq!(rig.log().matches("restart mill-board").count(), 2);
 }
 
 #[test]
