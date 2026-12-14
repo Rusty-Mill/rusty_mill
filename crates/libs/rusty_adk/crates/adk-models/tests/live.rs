@@ -57,3 +57,17 @@ async fn a_non_json_body_is_a_malformed_response_error() {
         .unwrap_err();
     assert!(err.to_string().contains("malformed response"), "{err}");
 }
+
+#[rusty_tokio::test]
+async fn a_reply_over_one_mebibyte_is_not_cut_off() {
+    let text = "x".repeat(2 * 1024 * 1024);
+    let url = spawn(vec![MockResponse::ok(format!(
+        r#"{{"content":[{{"type":"text","text":"{text}"}}],"stop_reason":"end_turn"}}"#
+    ))]);
+    let model = AnthropicModel::new("claude", "key").with_endpoint(url);
+    let reply = model
+        .generate_content(LlmRequest::new("claude"))
+        .await
+        .unwrap();
+    assert_eq!(reply.text_content().len(), text.len());
+}

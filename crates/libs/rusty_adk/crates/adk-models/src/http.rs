@@ -4,6 +4,21 @@ use adk_core::{AdkError, Result};
 use rusty_request::Client;
 use serde_json::Value;
 
+/// Cap on a buffered provider reply. Model output (long text, reasoning, tool
+/// arguments) can pass `rusty_request`'s 1 MiB default; this still bounds a
+/// broken server.
+const MAX_REPLY_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The client both connectors use: no overall timeout (generation can take
+/// minutes, as with the `reqwest` default this replaced) and a reply cap
+/// sized for model output.
+pub(crate) fn client() -> Client {
+    Client::builder()
+        .no_timeout()
+        .max_response_body_len(MAX_REPLY_BYTES)
+        .build()
+}
+
 /// POSTs `body` as JSON and returns the parsed JSON reply.
 ///
 /// A non-2xx status becomes a model error carrying the provider's

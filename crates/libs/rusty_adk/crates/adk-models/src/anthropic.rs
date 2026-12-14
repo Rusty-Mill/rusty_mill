@@ -50,7 +50,7 @@ impl AnthropicModel {
             model: model.into(),
             api_key: api_key.into(),
             endpoint: DEFAULT_ENDPOINT.to_string(),
-            client: rusty_request::Client::new(),
+            client: crate::http::client(),
         }
     }
 
