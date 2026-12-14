@@ -31,6 +31,7 @@ rusty_request.workspace = true
 jsonwebtoken.workspace = true
 
 [dev-dependencies]
+futures-util.workspace = true
 # Test client for the HTTP endpoints; the server itself no longer uses reqwest.
 reqwest.workspace = true
 wiremock.workspace = true
