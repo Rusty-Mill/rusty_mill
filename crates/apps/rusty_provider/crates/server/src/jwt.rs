@@ -120,10 +120,14 @@ impl JwtVerifier {
             issuer: cfg.issuer.clone(),
             audience: cfg.audience.clone(),
             client_claim: cfg.client_claim.clone(),
-            // No connection pool: fetches are minutes apart, and a pooled
+            // The settings reqwest had here: at most 10 redirects and no cookie
+            // jar (a hostile `Set-Cookie` must not reach the jar). No
+            // connection pool: fetches are minutes apart, and a pooled
             // connection the issuer has since closed would fail the fetch.
             http: rusty_request::Client::builder()
                 .timeout(JWKS_HTTP_TIMEOUT)
+                .max_redirects(10)
+                .no_cookie_store()
                 .no_pool()
                 .max_response_body_len(MAX_JWKS_BODY_LEN)
                 .build(),
