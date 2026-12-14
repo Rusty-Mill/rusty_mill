@@ -4,14 +4,13 @@
 //! and provider name differ between them.
 
 use async_trait::async_trait;
-use eventsource_stream::Eventsource;
-use futures_util::StreamExt;
 use rp_core::{
     ChatChunk, ChatMessage, ChatMessageDelta, ChatRequest, ChatResponse, ChatStream, Choice,
     ChunkChoice, EmbeddingData, EmbeddingsInput, EmbeddingsRequest, EmbeddingsResponse,
     EmbeddingsUsage, MessageContent, Provider, ProviderError, ResponseFormat, Role, Tool, ToolCall,
     ToolCallDelta, Usage,
 };
+use rusty_stream::StreamExt;
 use serde::{Deserialize, Serialize};
 
 use crate::http::map_error_response;
@@ -393,7 +392,7 @@ impl Provider for OpenAiCompatibleProvider {
             .as_ref()
             .and_then(|r| r.exclude)
             .unwrap_or(false);
-        let stream = resp.into_byte_stream().eventsource().filter_map(move |ev| {
+        let stream = resp.into_events().filter_map(move |ev| {
             let full_model = full_model.clone();
             async move {
                 let ev = match ev {

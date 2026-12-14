@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use rp_core::ProviderError;
+use rusty_stream::{sse, stream::unfold, Stream};
 use rusty_tokio::time::{timeout_at, Instant};
 use serde::Serialize;
 
@@ -101,19 +102,19 @@ impl Upstream {
         }
     }
 
-    /// The body as a `futures` byte stream, for the SSE decoder.
-    pub(crate) fn into_byte_stream(
+    /// The body decoded as server-sent events. A read error or a passed
+    /// deadline is yielded once and ends the stream (the connection is unusable).
+    pub(crate) fn into_events(
         self,
-    ) -> impl futures_util::Stream<Item = Result<Vec<u8>, ProviderError>> + Send {
-        futures_util::stream::unfold(Some(self), |state| async move {
+    ) -> impl Stream<Item = Result<sse::Event, ProviderError>> + Send {
+        sse::events(unfold(Some(self), |state| async move {
             let mut upstream = state?;
             match upstream.chunk().await {
                 Ok(Some(chunk)) => Some((Ok(chunk), Some(upstream))),
                 Ok(None) => None,
-                // End the stream after an error: the connection is unusable.
                 Err(e) => Some((Err(e), None)),
             }
-        })
+        }))
     }
 
     fn content_length(&self) -> Option<u64> {
