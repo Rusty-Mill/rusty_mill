@@ -1,6 +1,6 @@
 # Web client (C15): plan
 
-Status: W1-W5 built; C15 and C16 done (exit met by W5). Card #284 (C15/C16). Decisions D440 to D442 and D443 (the browser-auth correction)
+Status: W1-W5 built; C15 done, C16 partial (W5 evidence is Linux-only and uses the test client). Card #284 (C15/C16). Decisions D440 to D442 and D443 (the browser-auth correction)
 and Q113 are in the rusty_term handoff pack (`[default]`, Proposed); D444 to D449 and Q114 to Q119 are reserved
 for this plan's later rows.
 
