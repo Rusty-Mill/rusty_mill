@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use skillopt_core::{ChatBackend, Message};
 use skillopt_model::ClaudeCliBackend;
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn chat_times_out_instead_of_hanging_forever_on_a_wedged_claude_process() {
     let scratch = tempfile::tempdir().expect("tempdir for the fake `claude` binary");
     let target_name = if cfg!(windows) {

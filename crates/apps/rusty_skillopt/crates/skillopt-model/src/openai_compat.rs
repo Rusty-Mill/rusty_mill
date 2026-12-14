@@ -19,7 +19,7 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 /// self-hosted servers, and local runners like Ollama (`base_url:
 /// http://localhost:11434/v1`) that don't check auth at all.
 pub struct OpenAiCompatBackend {
-    client: reqwest::Client,
+    client: rusty_request::Client,
     api_key: Option<String>,
     base_url: String,
     model: String,
@@ -39,7 +39,7 @@ impl OpenAiCompatBackend {
         max_tokens: u32,
     ) -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: crate::http::client(),
             api_key,
             base_url: base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string()),
             model,
@@ -114,14 +114,12 @@ impl ChatBackend for OpenAiCompatBackend {
 
         let mut req_builder = self
             .client
-            .post(format!("{}/chat/completions", self.base_url))
+            .post(&format!("{}/chat/completions", self.base_url))?
             .timeout(self.timeout);
         if let Some(api_key) = &self.api_key {
-            req_builder = req_builder.bearer_auth(api_key);
+            req_builder = req_builder.bearer_auth(api_key)?;
         }
-        let resp = req_builder.json(&req).send().await?;
-
-        let (status, body) = crate::http::read_capped_body(resp).await?;
+        let (status, body) = crate::http::send_json(req_builder, &req).await?;
         anyhow::ensure!(
             status.is_success(),
             "openai-compatible API error ({status}): {body}"
@@ -154,7 +152,7 @@ mod tests {
         OpenAiCompatBackend::new(None, Some(base_url), "test-model".into(), None, 64)
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn chat_times_out_on_stalled_server_instead_of_hanging() {
         let (addr_tx, addr_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -179,13 +177,13 @@ mod tests {
         );
         assert!(
             err.chain()
-                .filter_map(|e| e.downcast_ref::<reqwest::Error>())
-                .any(reqwest::Error::is_timeout),
+                .filter_map(|e| e.downcast_ref::<rusty_request::Error>())
+                .any(|e| matches!(e, rusty_request::Error::Timeout)),
             "expected a timeout error, got: {err:?}"
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn chat_rejects_oversized_response_instead_of_buffering_it() {
         let (addr_tx, addr_rx) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
@@ -207,7 +205,7 @@ mod tests {
         let backend = backend(format!("http://{addr}")).with_timeout(Duration::from_secs(5));
         let err = backend.chat(&[Message::user("hi")]).await.unwrap_err();
         assert!(
-            err.to_string().contains("cap"),
+            err.to_string().contains("maximum allowed size"),
             "expected an over-cap rejection, got: {err}"
         );
 

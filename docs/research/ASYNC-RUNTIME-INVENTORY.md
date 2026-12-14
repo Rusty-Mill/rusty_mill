@@ -157,13 +157,15 @@ runtime, and `serve_stream` takes `rusty_tokio::io` readers and writers.
 #911 tier A (2026-10-25): `skillopt-core`, `agentgateway-agui` and
 `rusty_mill_board` are on `rusty_tokio`, and `rk-mcp`'s tests are. `rk-mcp`'s
 connection lock, held across remote awaits, moved to `rusty_tokio::sync::Mutex`
-once #1066 made it cancellation-safe (#1064); `rk-mcp` no longer depends on tokio. Three tier A rows stay on tokio because
-of the runtime boundary (a fourth, `agentgateway-tls`, moved with the gateway in #885): `rusty_tokio`'s timers, I/O and processes need a
+once #1066 made it cancellation-safe (#1064); `rk-mcp` no longer depends on tokio. Two tier A rows stay on tokio because
+of the runtime boundary (a third, `agentgateway-tls`, moved with the gateway in #885): `rusty_tokio`'s timers, I/O and processes need a
 `rusty_tokio` runtime, and these crates run on a tokio one. `rk-compose`'s
-checks (`tokio::process`, `time::timeout`) run inside `rk-app` (tier C);
-`skillopt-cli` drives `skillopt-model`'s `reqwest`; and
+checks (`tokio::process`, `time::timeout`) run inside `rk-app` (tier C); and
 `rusty-hister-model`'s tests drive `sqlx` through `rusty-db`. Each moves with
 the tier C crate that holds it.
+`skillopt-model` and `skillopt-cli` (card #1283) left tokio and `reqwest`: HTTP
+is `rusty_request` (body cap via `max_response_body_len`), subprocesses and timers
+are `rusty_tokio`.
 `rusty_tonic` (tier B) builds its tonic-oracle test streams with
 `rusty_stream` through `Compat` instead of `futures-util`. `tokio` stays a
 dev-dependency only to host the tonic oracle server.
@@ -250,9 +252,9 @@ through `Cargo.lock`. The counts are not a vetted audit.
 | `rp-server` | `apps/rusty_provider/crates/server` | fu t | 6 | t::test×133, t::time::timeout×3, fu::StreamExt×2, t::sync::Semaphore::new×2, t::net::TcpListener::bind×2, t::spawn×2, +5 | axum, reqwest, tower-http | rp-core, rp-mcp, rp-router, rusty_mcp_axum, rusty_mcp_server | G1 G4 G7 G9 | C |
 | `remind_me_core` | `apps/rusty_remind_me/crates/remind_me_core` | t | 1 | t::runtime::Builder::new_current_thread×1 | aws-config, aws-sdk-s3, sha256 | — | G1 G9 | C |
 | `remind_me_remote` | `apps/rusty_remind_me/crates/remind_me_remote` | t | 4 | t::test×29, t::net::TcpListener::bind×4, t::spawn×3, t::runtime::Builder::new_multi_thread×1, t::sync::Mutex×1, t::sync::Mutex::const_new×1, +2 | axum, sha256 | remind_me_core, rusty_mcp_axum, rusty_mcp_server | G1 G2 G9 | C |
-| `skillopt-cli` | `apps/rusty_skillopt/crates/skillopt-cli` | t | 1 | t::main×1 | — | skillopt-core, skillopt-model | — | A |
+| `skillopt-cli` | `apps/rusty_skillopt/crates/skillopt-cli` | — | 0 | — (`#[rusty_tokio::main]`, card #1283) | — | skillopt-core, skillopt-model | — | done |
 | `skillopt-core` | `apps/rusty_skillopt/crates/skillopt-core` | t(dev) | 1 | t::test×3 | — | — | — | A |
-| `skillopt-model` | `apps/rusty_skillopt/crates/skillopt-model` | t | 11 | t::test×21, t::io::AsyncWriteExt×2, t::process::Command::new×2, t::time::timeout×2 | reqwest | skillopt-core | G9 | C |
+| `skillopt-model` | `apps/rusty_skillopt/crates/skillopt-model` | — | 0 | — (on `rusty_request` and `rusty_tokio`, card #1283) | — | skillopt-core | — | done |
 | `ts-cli` | `apps/rusty_tailscale/crates/ts-cli` | t | 2 | t::main×1, t::net::UnixStream×1 | — | rusty_http | G1 G4 | B |
 | `ts-control` | `apps/rusty_tailscale/crates/ts-control` | t | 6 | t::test×10, t::time::timeout×5, t::io::AsyncRead×4, t::io::AsyncWrite×4, t::io::AsyncReadExt×4, t::spawn×4, +11 | h2 | rusty_http | G1 G9 | C |
 | `ts-daemon` | `apps/rusty_tailscale/crates/ts-daemon` | t | 1 | t::signal::ctrl_c×2, t::signal::unix::SignalKind×1, t::signal::unix::signal×1, t::main×1, t::spawn×1, t::select!×1, +1 | — | ts-engine, ts-localapi | G1 G4 | B |

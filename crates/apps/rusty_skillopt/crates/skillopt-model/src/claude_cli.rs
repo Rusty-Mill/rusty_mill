@@ -3,8 +3,8 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use rusty_tokio::io::AsyncWriteExt;
 use skillopt_core::{ChatBackend, Message, Role};
-use tokio::io::AsyncWriteExt;
 
 /// Creates a fresh, randomly-named scratch file under the OS temp dir and
 /// writes `content` to it. Backed by `tempfile`'s atomic, exclusive-create
@@ -117,7 +117,7 @@ impl ChatBackend for ClaudeCliBackend {
     async fn chat(&self, messages: &[Message]) -> anyhow::Result<String> {
         let (system_prompt, user_prompt) = partition_messages(messages)?;
 
-        let mut cmd = tokio::process::Command::new("claude");
+        let mut cmd = rusty_tokio::process::Command::new("claude");
         cmd.arg("-p")
             .arg("--tools")
             .arg("")
@@ -151,7 +151,8 @@ impl ChatBackend for ClaudeCliBackend {
         stdin.write_all(user_prompt.as_bytes()).await?;
         drop(stdin); // close our end so claude -p's stdin read sees EOF
 
-        let output = match tokio::time::timeout(self.timeout, child.wait_with_output()).await {
+        let output = match rusty_tokio::time::timeout(self.timeout, child.wait_with_output()).await
+        {
             Ok(result) => result?,
             Err(_elapsed) => return Err(ClaudeCliError::Timeout(self.timeout).into()),
         };
@@ -224,7 +225,7 @@ mod tests {
         assert!(partition_messages(&messages).is_err());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn chat_reports_a_clear_error_when_claude_is_missing_from_path() {
         // Overriding PATH to something with no `claude` binary is the
         // simplest deterministic way to exercise the spawn-failure path

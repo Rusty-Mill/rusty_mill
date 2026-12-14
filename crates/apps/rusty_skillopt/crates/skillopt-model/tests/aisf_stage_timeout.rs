@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use skillopt_core::{prompts::executor_system_prompt, ChatBackend, Message, Skill};
 use skillopt_model::AisfStageBackend;
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn chat_times_out_instead_of_hanging_forever_on_a_wedged_eval_stage_process() {
     let hang_forever = PathBuf::from(env!("CARGO_BIN_EXE_hang_forever"));
     let backend = AisfStageBackend::new(hang_forever, "triage".to_string())

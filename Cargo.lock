@@ -12229,11 +12229,11 @@ dependencies = [
  "anyhow",
  "clap",
  "rusty_log",
+ "rusty_tokio",
  "serde_json",
  "skillopt-core",
  "skillopt-envs",
  "skillopt-model",
- "tokio",
 ]
 
 [[package]]
@@ -12268,13 +12268,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "reqwest 0.13.4",
+ "rusty_request",
+ "rusty_tokio",
  "serde",
  "serde_json",
  "skillopt-core",
  "tempfile",
  "thiserror 2.0.20",
- "tokio",
 ]
 
 [[package]]
