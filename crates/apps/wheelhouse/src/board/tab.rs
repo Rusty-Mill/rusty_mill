@@ -7,7 +7,7 @@
 //! tries again. Read-only: no key changes the board.
 
 use super::Read;
-use super::view::{self, Card, Column, Milestone};
+use super::view::{self, Card, Column, Detail, Milestone};
 
 /// The most card pages one read follows (100 cards each): a board that never
 /// stops paging fails the read instead of growing without end.
@@ -42,6 +42,8 @@ enum Step {
     Milestones,
     /// The change check.
     Events,
+    /// One card's detail.
+    Detail,
 }
 
 /// One line of the card list.
@@ -80,6 +82,8 @@ pub(crate) struct Shown {
     pub heads: Vec<Head>,
     pub lines: Vec<Line>,
     pub status: Status,
+    /// The open card as text lines; replaces the panels and cards.
+    pub detail: Option<Vec<String>>,
 }
 
 /// What is known of the board's event log.
@@ -118,6 +122,10 @@ pub(crate) struct Tab {
     log: Log,
     /// The board moved on since the snapshot: read it again until that works.
     stale: bool,
+    /// The card open in the detail view, if any.
+    open: Option<(String, Detail)>,
+    /// The id of the card whose detail is being read.
+    asking: Option<String>,
 }
 
 impl Tab {
@@ -134,6 +142,7 @@ impl Tab {
     /// Drop the read out (the tab was hidden); what was read stays.
     pub(crate) fn cancel(&mut self) {
         self.step = None;
+        self.open = None;
         self.drop_fresh();
     }
 
@@ -157,7 +166,11 @@ impl Tab {
 
     /// A key: `Some(read)` when it asks the board for something.
     pub(crate) fn key(&mut self, key: Key) -> Option<Read> {
+        if self.open.is_some() {
+            return self.key_in_detail(key);
+        }
         match key {
+            Key::Enter => return self.open_picked(),
             Key::Up => self.row = self.row.saturating_sub(1),
             Key::Down => self.row = (self.row + 1).min(self.in_column().saturating_sub(1)),
             Key::Left => self.go(self.col.saturating_sub(1)),
@@ -166,6 +179,60 @@ impl Tab {
             Key::Cycle => return self.cycle(),
         }
         None
+    }
+
+    /// Keys while a card is open: Left or Enter go back, Refresh reads all
+    /// again, a new project closes it; the rest do nothing.
+    fn key_in_detail(&mut self, key: Key) -> Option<Read> {
+        match key {
+            Key::Left | Key::Enter => self.close_detail(),
+            Key::Refresh => return self.start(),
+            Key::Cycle => {
+                self.close_detail();
+                return self.cycle();
+            }
+            Key::Up | Key::Down | Key::Right => {}
+        }
+        None
+    }
+
+    /// Go back to the list. A reread of the card still out is dropped, so its
+    /// reply cannot open the card again.
+    fn close_detail(&mut self) {
+        self.open = None;
+        if matches!(self.step, Some(Step::Detail)) {
+            self.step = None;
+            self.asking = None;
+        }
+    }
+
+    /// Read the picked card's detail. `None` with no card or a read out.
+    fn open_picked(&mut self) -> Option<Read> {
+        if self.busy() {
+            return None;
+        }
+        let card = self.column_cards(self.col).nth(self.row)?;
+        let id = match (card.id.is_empty(), card.number) {
+            (false, _) => card.id.clone(),
+            (true, Some(n)) => n.to_string(),
+            (true, None) => return None,
+        };
+        self.failed = None;
+        self.asking = Some(id.clone());
+        self.step = Some(Step::Detail);
+        Some(Read::Card { id })
+    }
+
+    fn got_detail(&mut self, body: &str) -> Option<Read> {
+        match view::detail(body) {
+            Ok(d) => {
+                let id = self.asking.take().unwrap_or_default();
+                self.open = Some((id, d));
+                self.step = None;
+                None
+            }
+            Err(e) => self.fail(e.to_string()),
+        }
     }
 
     fn go(&mut self, col: usize) {
@@ -217,6 +284,7 @@ impl Tab {
             Step::Needs(n) => self.got_needs(n, body),
             Step::Milestones => self.got_milestones(body),
             Step::Events => self.got_events(body),
+            Step::Detail => self.got_detail(body),
         }
     }
 
@@ -270,6 +338,11 @@ impl Tab {
     }
 
     fn fail(&mut self, why: String) -> Option<Read> {
+        // A failed reread of the open card leaves its old text up: read it
+        // all again at the next check.
+        if matches!(self.step, Some(Step::Detail)) && self.open.is_some() {
+            self.stale = true;
+        }
         self.step = None;
         self.drop_fresh();
         self.failed = Some(why);
@@ -382,7 +455,12 @@ impl Tab {
         self.step = None;
         self.col = self.col.min(self.columns.len().saturating_sub(1));
         self.row = self.row.min(self.in_column().saturating_sub(1));
-        None
+        // The open card is part of what a refresh brings up to date.
+        let (id, _) = self.open.as_ref()?;
+        let id = id.clone();
+        self.asking = Some(id.clone());
+        self.step = Some(Step::Detail);
+        Some(Read::Card { id })
     }
 
     /// Cards carrying either tag, once each by card id, as the board last
@@ -473,8 +551,49 @@ impl Tab {
             heads,
             lines,
             status,
+            detail: self.open.as_ref().map(|(_, d)| detail_lines(d)),
         }
     }
+}
+
+/// The open card as one-line texts: facts first, then recent comments.
+fn detail_lines(d: &Detail) -> Vec<String> {
+    let mut out = vec![match d.number {
+        Some(n) => format!("#{n}  {}", d.title),
+        None => d.title.clone(),
+    }];
+    let mut at = vec![d.column.clone(), d.project.clone()];
+    at.extend(d.claim.iter().map(|who| format!("claimed by {who}")));
+    at.retain(|p| !p.is_empty());
+    out.push(at.join("  ·  "));
+    for (label, text) in [
+        ("State", &d.state),
+        ("Summary", &d.summary),
+        ("Acceptance", &d.acceptance),
+    ] {
+        if !text.is_empty() {
+            out.push(format!("{label}: {}", text.replace('\n', " ")));
+        }
+    }
+    if !d.tags.is_empty() {
+        out.push(format!("Tags: {}", d.tags.join(", ")));
+    }
+    if !d.notes.is_empty() {
+        let more = match d.omitted {
+            0 => String::new(),
+            n => format!(" ({n} older not shown)"),
+        };
+        out.push(format!("Recent comments{more}"));
+        for n in &d.notes {
+            out.push(format!(
+                "{} ({}): {}",
+                n.by,
+                n.kind,
+                n.text.replace('\n', " ")
+            ));
+        }
+    }
+    out
 }
 
 fn line(c: &Card, picked: bool) -> Line {
@@ -508,6 +627,8 @@ pub(crate) enum Key {
     Right,
     Refresh,
     Cycle,
+    /// Open the picked card; closes the open one.
+    Enter,
 }
 
 #[cfg(test)]
@@ -929,6 +1050,98 @@ mod tests {
         assert!(matches!(s.status, Status::Failed(_)));
         assert_eq!(s.lines.len(), 2);
         assert!(t.poll().is_some(), "the next check tries again");
+    }
+
+    const CARD: &str = r#"{"card":{"id":"u1","number":1,"title":"One","project":"mill_board",
+        "column":"ready","claim":"a#1","state":"going","summary":"Sum","acceptance":"",
+        "tags":["x"],"comments":[{"by":"me","kind":"note","text":"hi"}]},"comments_omitted":3}"#;
+
+    #[test]
+    fn enter_reads_the_picked_card_and_left_or_enter_close_it() {
+        let mut t = loaded();
+        let read = t.key(Key::Enter);
+        assert!(matches!(&read, Some(Read::Card { id }) if id == "u1" || id == "1"));
+        assert!(t.busy());
+        assert_eq!(t.key(Key::Enter), None, "one read at a time");
+        assert_eq!(t.reply(Ok(CARD)), None);
+        let lines = t.shown().detail.expect("open");
+        assert_eq!(lines[0], "#1  One");
+        assert!(lines.contains(&"Recent comments (3 older not shown)".to_string()));
+        assert!(lines.contains(&"me (note): hi".to_string()));
+        assert_eq!(t.key(Key::Down), None, "the list does not move behind it");
+        t.key(Key::Left);
+        assert_eq!(t.shown().detail, None);
+        t.key(Key::Enter);
+        t.reply(Ok(CARD));
+        t.key(Key::Enter);
+        assert_eq!(t.shown().detail, None, "Enter closes too");
+    }
+
+    #[test]
+    fn a_refresh_reads_the_open_card_again_and_retries_it_if_that_fails() {
+        let mut t = loaded();
+        t.key(Key::Enter);
+        t.reply(Ok(CARD));
+        let first = t.key(Key::Refresh);
+        assert_eq!(first, Some(Read::Projects));
+        t.reply(Ok(PROJECTS));
+        t.reply(Ok(COLUMNS));
+        t.reply(Ok(PAGE1));
+        t.reply(Ok(PAGE2));
+        t.reply(Ok(NEEDS_A));
+        t.reply(Ok(NEEDS_B));
+        let again = t.reply(Ok(STONES));
+        assert!(matches!(&again, Some(Read::Card { .. })), "the open card");
+        let newer = CARD.replace("going", "done");
+        assert_eq!(t.reply(Ok(&newer)), None);
+        let lines = t.shown().detail.expect("still open");
+        assert!(lines.contains(&"State: done".to_string()));
+        t.key(Key::Refresh);
+        t.reply(Ok(PROJECTS));
+        t.reply(Ok(COLUMNS));
+        t.reply(Ok(PAGE1));
+        t.reply(Ok(PAGE2));
+        t.reply(Ok(NEEDS_A));
+        t.reply(Ok(NEEDS_B));
+        t.reply(Ok(STONES));
+        assert_eq!(t.reply(Err("down")), None, "the card read fails");
+        assert!(t.shown().detail.is_some(), "the old text stays up");
+        assert_eq!(
+            t.poll(),
+            Some(Read::Projects),
+            "and the next poll tries all again"
+        );
+    }
+
+    #[test]
+    fn going_back_drops_a_reread_of_the_card_still_out() {
+        let mut t = loaded();
+        t.key(Key::Enter);
+        t.reply(Ok(CARD));
+        t.key(Key::Refresh);
+        t.reply(Ok(PROJECTS));
+        t.reply(Ok(COLUMNS));
+        t.reply(Ok(PAGE1));
+        t.reply(Ok(PAGE2));
+        t.reply(Ok(NEEDS_A));
+        t.reply(Ok(NEEDS_B));
+        assert!(matches!(t.reply(Ok(STONES)), Some(Read::Card { .. })));
+        t.key(Key::Left);
+        assert!(!t.busy(), "the reread is dropped");
+        assert_eq!(t.reply(Ok(CARD)), None, "its late reply changes nothing");
+        assert_eq!(t.shown().detail, None, "still on the list");
+        t.key(Key::Down);
+        assert!(t.key(Key::Cycle).is_some(), "and nothing blocks the list");
+    }
+
+    #[test]
+    fn a_failed_card_read_stays_on_the_list_and_says_why() {
+        let mut t = loaded();
+        t.key(Key::Enter);
+        assert_eq!(t.reply(Err("gone")), None);
+        let s = t.shown();
+        assert!(s.detail.is_none() && matches!(s.status, Status::Failed(_)));
+        assert_eq!(s.lines.len(), 2);
     }
 
     #[test]

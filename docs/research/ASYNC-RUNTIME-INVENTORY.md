@@ -6,6 +6,16 @@ each uses, and what `rusty_tokio` lacks before those crates can switch. Issue
 #686. No code changes. This is the go/no-go gap list. The pilot migration and
 follow-up tickets come after it.
 
+## Ratchet
+
+The `dependency policy` CI job enforces the tokio family (`tokio`, `futures`,
+`futures-util`, `futures-core`, `async-stream`, `tokio-util`, `tokio-stream`,
+`tokio-test`, `reqwest`, `axum`, `eventsource-stream`, `wiremock`) with
+`TOKIO_FAMILY_ALLOWLIST` in `.github/scripts/check_workspace_deps.py`. A crate
+may depend on one (any kind) only while it has an entry naming the reason and
+the card that removes it. A new edge fails, and so does an entry whose edge is
+gone: the PR that removes a dependency deletes its entry.
+
 ## 0. Verdict
 
 - **`tokio` → `rusty_tokio`: go, in three tiers.** The compiler resolves every
@@ -231,7 +241,7 @@ through `Cargo.lock`. The counts are not a vetted audit.
 | `agentgateway` | `apps/rusty_agent_gateway/crates/agentgateway` | — | — | — (server on `rusty_axum`, `#[rusty_tokio::main]`, #885; integration tests on `#[rusty_tokio::test]` with `rusty_request`, `rusty_mcp_client_native` and `rusty_tls` clients and a `rusty_mcp_server` stdio mock, card #410; mock upstreams on `rusty_axum`/`rusty_hyper`) | — (tower gone, #886) | rusty_mcp_middleware | — | done |
 | `agentgateway-agui` | `apps/rusty_agent_gateway/crates/agentgateway-agui` | t(dev) | 1 | t::test×2 | — | — | — | A |
 | `agentgateway-auth` | `apps/rusty_agent_gateway/crates/agentgateway-auth` | — | 0 | — (moved to `rusty_tokio`, #885) | — | rusty_mcp_middleware | — | done |
-| `agentgateway-llm` | `apps/rusty_agent_gateway/crates/agentgateway-llm` | as | 1 | — (moved to `rusty_tokio`, #885; `async-stream` stays) | — | — | G7 | B |
+| `agentgateway-llm` | `apps/rusty_agent_gateway/crates/agentgateway-llm` | as | 1 | — (moved to `rusty_tokio`, #885; `async-stream` → `rusty_stream`, #1250) | — | — | G7 | B |
 | `agentgateway-mcp` | `apps/rusty_agent_gateway/crates/agentgateway-mcp` | — | — | — (moved to `rusty_tokio`, #885; tests host the scripted gRPC processor on `rusty_hyper`) | tonic, tonic-prost | rusty_mcp_middleware, rusty_mcp_client_native, rusty_mcp_server | — | done |
 | `agentgateway-proxy` | `apps/rusty_agent_gateway/crates/agentgateway-proxy` | — | 0 | — (moved to `rusty_tokio`, #885) | — | — | — | done |
 | `agentgateway-tls` | `apps/rusty_agent_gateway/crates/agentgateway-tls` | — | 0 | — (moved to `rusty_tokio`, the I/O bridge is gone, #885) | — | — | — | done |

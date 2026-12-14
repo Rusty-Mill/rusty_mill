@@ -36,7 +36,7 @@ bytes = { workspace = true }
 serde_json = { workspace = true }
 # Provider, moderation and webhook calls.
 rusty_request = { workspace = true }
-async-stream = { workspace = true }
+rusty_stream = { workspace = true, features = ["futures-core"] }
 # Retry waits and the deadline on a streamed answer.
 rusty_tokio = { workspace = true }
 thiserror = "2"
