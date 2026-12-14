@@ -8,8 +8,8 @@ the decisions themselves are card #1112.
 ## Read this first: these are model rows, not measurements of real stores
 
 No consumer's real store was available, and `examples/footprint.rs` opens only
-its own record types (owner decision D1107, 2026-12-14: synthetic shapes now,
-real backups later). So the table below measures the **engine** on synthetic
+its own record types (synthetic first: D1107, mem_5ebd1ff0999448cb99965436008b1f38).
+So the table below measures the **engine** on synthetic
 stores at four body sizes. Each consumer is then placed on that curve by its
 record type. A consumer's row is only as good as the body-size guess beside it.
 Real backups of the top one or two consumers replace the guesses (see
@@ -22,6 +22,12 @@ Real backups of the top one or two consumers replace the guesses (see
   copy of the generated store.
 - Bodies are a repeated sentence, so **full-text and compression-like effects
   are understated** (the same few tokens recur in every record).
+- Timing columns are narrower than the RSS columns. `reopen` and `compact`
+  time the core only for `tick` (the `Ordered` layers are not rebuilt) and
+  leave out the full-text rebuild for `memory`. The 1,000 appended writes always
+  carry a 1 KiB body, whatever body size the store was generated with, so the
+  64 KiB rows time a mixed-size store, not 1,000 more 64 KiB records. They are
+  not consumer-stack reopen times or same-shape write and compaction costs.
 - One run per row. Reopen and compact times vary a lot between single runs
   (the 1 KiB `core` reopen of 405 ms against 137 ms for `tick` has the same
   work), so read them as an order of magnitude only.
@@ -63,8 +69,12 @@ What it shows:
   `core`, and the `memory` stack's edges and sorted index add 17%.
 - The `Ordered` layers cost nothing visible at this precision (`tick` equals
   `core`): sorted `i64` keys are tiny next to bodies.
-- Full-text added 1.9 MiB at 1 KiB and 18 MiB at 8 KiB, but the text repeats,
-  so this is a floor.
+- The RSS step from "layers" to "full-text" (1.9 MiB at 1 KiB, 18 MiB at 8
+  KiB) is incremental process RSS, **not the size of the index**. The core was
+  dropped and reopened before indexing, so the allocator could reuse memory
+  already resident, and the index keeps an 8-byte occurrence per token (repeated
+  tokens included), so 15,000 documents need more than 1.9 MiB for occurrences
+  alone. These rows say nothing reliable about full-text size.
 - The design's draft-1 figure (110 MiB at 15,000 memories, about 800 B each)
   does not match this sandbox row (53 MiB at 1 KiB). Real memories carry tags,
   metadata and edges. Not reconciled; the hub is retired (#1111), so it is no
@@ -81,32 +91,35 @@ record count are guesses** until a real backup is measured, and are marked so.
 | rusty_tick | `Task` (title, notes, checklist items, tags), core plus two `Ordered`, plus `FullTextIndex` and a tag map in the store | `notes`, `items` | 256 B to 1 KiB (guess) | 256 B to 1 KiB rows of `tick`, plus the full-text delta from `memory` |
 | fair_play | `Card` (name, conception, planning, execution, standard-of-care list), person and card production stacks | the four text fields | about 1 KiB (guess) | 1 KiB rows |
 | rusty_multimodal_db server tables | `Memory`, `Entity`, relation stacks | `Memory.content`, `metadata_json` | about 800 B (design figure) | 1 KiB rows of `memory` |
-| orch-store | `AssignmentRecord` (id, revision, `Vec<AssignmentRow>`, `Vec<LinkRow>`), `ProbeRecord` (short strings); three stores per directory plus a legacy read-through | the row vectors, which grow with a task's claims | 1 to 8 KiB (guess) | 1 KiB to 8 KiB rows. Already moving under #1354 |
+| orch-store | `Store` (`lib.rs:228`) holds 13 tables plus 3 optional ones, each a `SegmentStore` opened with `open_segments`: **already on the segment layout at 9cadf2bf**. Body-bearing: `GoalRecord` (`tasks`, `entries`), `AssignmentRecord` (`assignments`, `links`) | goal tasks and board entries, assignment rows | 1 KiB to 8 KiB (guess) | not a map-layout consumer any more; a 1 to 8 KiB row here is a hypothetical map-layout estimate only |
 | rleval-app (`mmdb` feature) | `Blob { id, saved_at, payload: Vec<u8> }`, core only, the payload is the session as JSON | the whole payload | 8 KiB and up (guess) | 8 KiB to 64 KiB rows: body-dominated |
 
 ## What the numbers suggest (a recommendation for the owner, not a decision)
 
-1. **Rollout order, biggest body share first:** rleval-app, then orch-store
-   (already switching under #1354, so it is the first real data point), then
-   rusty_tick, then fair_play and the server tables, then the mux session
-   store last (too small to matter; it moves with the default flip).
+1. **Rollout order, biggest body share first:** rleval-app, then rusty_tick,
+   then fair_play and the server tables, then the mux session store last (too
+   small to matter; it moves with the default flip). orch-store is already on
+   segments at 9cadf2bf; its real segment-layout RSS is the first real data
+   point and this tool does not measure it.
 2. **G4 target:** keep the design's reference target (RSS at least 4x below the
    map layout at 1,000,000 records of 1 KiB with two indexes) for the
-   body-heavy consumers only: rleval-app, orch-store and rusty_tick. Set no
+   body-heavy consumers only: rleval-app and rusty_tick (check orch-store
+   against it after the fact). Set no
    per-consumer target for the rest; their RSS is a few tens of MiB at any
    plausible size. Final numbers need the serv rerun.
-3. **Phase 6 (persisted full-text):** do not start it before phase 4 finishes.
-   With the hub retired, rusty_tick is the only full-text consumer, and on
-   synthetic text full-text is 1.9 MiB of a 53 MiB row. This is the weakest
-   conclusion here, because repeated text understates the index; one real
-   tick backup would settle it.
+3. **Phase 6 (persisted full-text):** these rows give no basis for the timing.
+   The only code outside the engine that uses a full-text index is rusty_tick
+   (`store.rs`), so phase 6 matters to one consumer. Deciding when needs the
+   index's own size on real text (a count of its occurrences, not process RSS),
+   which this tool does not report yet.
 4. **remind-me:** no, do not migrate it in phase 4. The hub is retired and
    remind-me's store is moving to SQLite (R4); #1111 is superseded.
 
 ## What would change this
 
 - A real rleval-app or rusty_tick backup (quiescent, copied by the owner) with
-  its real body sizes: moves rows 1 and 3 and phase 6.
+  its real body sizes: moves rows 1 and 2 and the G4 scope.
+- Reporting the full-text index's own size: needed before phase 6 timing.
 - A rerun on serv: sets the G4 numbers.
 - agent-cloud ac-store (other repo): not measured; no backup is reachable.
 
