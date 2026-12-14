@@ -350,7 +350,8 @@ where
     // sentinel. Names come from the single contract SSOT.
     use crate::contract::event;
     let turn_id = format!("turn_{}", now_tag());
-    let (tx, rx) = futures::channel::mpsc::unbounded::<Result<Event, std::convert::Infallible>>();
+    let (tx, rx) =
+        rusty_stream::channel::mpsc::unbounded::<Result<Event, std::convert::Infallible>>();
 
     tokio::spawn(async move {
         let _ = tx.unbounded_send(Ok(Event::default()
