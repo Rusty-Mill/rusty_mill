@@ -1,16 +1,112 @@
 {
   "synthetic_only": true,
   "cases": [
-    {"name":"exact-bound-control","seed":"finality","edits":[],"expected":true,"correlation":"synthetic exact intent/entry/group attestation"},
-    {"name":"ui-timeline-only","seed":"finality","edits":[["original_intent",null]],"expected":false,"correlation":"unknown"},
-    {"name":"lost-ack-external-identical-head","seed":"finality","edits":[["original_intent",null]],"expected":false,"correlation":"unknown; matching head cannot identify our action"},
-    {"name":"same-head-reentry-ambiguous","seed":"finality","edits":[["original_intent",null]],"expected":false,"correlation":"two entry incarnations, no exact receipt"},
-    {"name":"group-rebuild-unbound","seed":"finality","edits":[["original_intent.operation.group","0000000000000000000000000000000000000000"]],"expected":false,"correlation":"old receipt cannot bind rebuilt group"},
-    {"name":"unsupported-group-parents","seed":"parents","edits":[],"expected":false,"correlation":"unsupported ordered parents"},
-    {"name":"authorized-newer-base","seed":"newer","edits":[],"expected":true,"correlation":"synthetic exact original intent and separate base grant"},
-    {"name":"unapproved-newer-base","seed":"newer","edits":[["base_advance.approved",false]],"expected":false,"correlation":"no permission for base advance"},
-    {"name":"stale-owner-scope","seed":"finality","edits":[["authorization.operation.head","0000000000000000000000000000000000000000"]],"expected":false,"correlation":"wrong source scope"},
-    {"name":"owner-ABA","seed":"owner-aba","edits":[],"expected":false,"correlation":"revision changed despite same holds"},
-    {"name":"board-ABA","seed":"board-aba","edits":[],"expected":false,"correlation":"revision changed despite same holds"}
+    {
+      "name": "exact-bound-control",
+      "seed": "finality",
+      "edits": [],
+      "expected": true,
+      "correlation": "synthetic exact intent/entry/group attestation"
+    },
+    {
+      "name": "ui-timeline-only",
+      "seed": "finality",
+      "edits": [
+        [
+          "original_intent.snapshot.state_evidence.origin",
+          "unknown"
+        ]
+      ],
+      "expected": false,
+      "correlation": "unknown"
+    },
+    {
+      "name": "group-rebuild-unbound",
+      "seed": "finality",
+      "edits": [
+        [
+          "original_intent.operation.group",
+          "0000000000000000000000000000000000000000"
+        ]
+      ],
+      "expected": false,
+      "correlation": "old receipt cannot bind rebuilt group"
+    },
+    {
+      "name": "unsupported-group-parents",
+      "seed": "parents",
+      "edits": [],
+      "expected": false,
+      "correlation": "unsupported ordered parents"
+    },
+    {
+      "name": "authorized-newer-base",
+      "seed": "newer",
+      "edits": [],
+      "expected": true,
+      "correlation": "synthetic exact original intent and separate base grant"
+    },
+    {
+      "name": "unapproved-newer-base",
+      "seed": "newer",
+      "edits": [
+        [
+          "base_advance.approved",
+          false
+        ]
+      ],
+      "expected": false,
+      "correlation": "no permission for base advance"
+    },
+    {
+      "name": "stale-owner-scope",
+      "seed": "finality",
+      "edits": [
+        [
+          "authorization.operation.head",
+          "0000000000000000000000000000000000000000"
+        ]
+      ],
+      "expected": false,
+      "correlation": "wrong source scope"
+    },
+    {
+      "name": "owner-ABA",
+      "seed": "owner-aba",
+      "edits": [],
+      "expected": false,
+      "correlation": "revision changed despite same holds"
+    },
+    {
+      "name": "board-ABA",
+      "seed": "board-aba",
+      "edits": [],
+      "expected": false,
+      "correlation": "revision changed despite same holds"
+    },
+    {
+      "name": "absent-original-reference",
+      "seed": "finality",
+      "edits": [
+        [
+          "original_intent.reference",
+          ""
+        ]
+      ],
+      "expected": false,
+      "correlation": "absent reference in structurally valid evidence"
+    },
+    {
+      "name": "malformed-original-intent",
+      "seed": "finality",
+      "edits": [
+        [
+          "original_intent",
+          null
+        ]
+      ],
+      "expected": false,
+      "correlation": "malformed input; not a lost acknowledgement"
+    }
   ]
 }

@@ -62,24 +62,44 @@ live test is proposed. A successful sample would still not authorize a writer.
 
 ## Synthetic qualification and limits
 
-`cases.json` freezes eleven rows: two positive controls, nine negatives/unknowns.
+`cases.json` freezes eleven adapter rows: two positive controls and nine
+negatives/unknowns, explicitly separating absent references, malformed input and
+structurally valid unknown original-intent evidence. `lost-ack.json` separately
+freezes a valid pending pre-enqueue intent, its lost-reply outcome, and two
+externally attributed same-head group receipts with distinct synthetic entry IDs.
 All evidence is synthetic, including original scope and owner decisions.
-`test_integration_queue_contracts.py` reuses the existing service-fixture builder,
-sealing helper, adapter CLI and canonical evaluator, without changing any runtime
-code or adding policy/normalization. Unknown correlation is represented by an
-unavailable exact original-intent link, not guessed permission. Native IDs are
-not represented/enforced by today's evaluator: these fixtures do not prove a
-production native receipt verifier exists. The positive is the existing evaluator's
-fully supplied exact-scope synthetic control, not observed queue correlation.
 
-Results include every row's input hash, immutable decision receipt, gaps and
-reasons. Re-entry ambiguity and lost ack cannot manufacture original scope.
-Rebuild/wrong parents, stale scope, Board/owner revision ABA and unapproved base
-advance fail closed. Separate CLI tests persist a pending intent across restart,
-mark a lost reply unknown, replay identical delivery without another intent or
-retry, append a later synthetic discovery prospectively without rewriting old
-results, and reject a conflicting same-ID receipt. Existing collision/crash tests
-continue to exercise immutable group identity and transaction boundaries.
+The tests reuse existing fixture builders and CLI entry points without adding
+normalization or policy. The local intent remains valid and retained after the
+reply is lost; its outcome is UNKNOWN and not actionable. External group receipts
+are unmatched to that local identity, so neither the first same-head entry nor
+re-entry can acknowledge it or create another operation. Native entry names are
+fixture provenance only, not fields today's evaluator verifies. No production
+native receipt verifier or automatic attribution is claimed.
+
+`results.json` records adapter rows/hashes/decisions. Timeline-only evidence now
+uses a structurally valid but unknown original snapshot; absence of a reference
+is an explicit gap, while malformed null intent remains a separately named input
+error. Lost acknowledgment and external re-entry are tested as actual ledger
+histories rather than null snapshots or generic TypeErrors.
+
+The recovery test uses SQLite's backup API to freeze a consistent disposable
+checkpoint while the valid intent is still pending. It then delivers the lost-reply
+and both external-entry receipts to the current DB, restores the older checkpoint
+to a different DB file, proves its inbox predates those deliveries, and replays the
+retained input history through the existing replay CLI. Both databases converge
+to the same single UNKNOWN, non-actionable intent. Original inbox results and
+immutable operation decision bytes stay unchanged. Identical delivery is
+idempotent; conflicting same-ID receipt is rejected. A later exact synthetic local
+acknowledgment is appended prospectively, preserving all previous event results.
+
+This establishes recovery only with a consistent checkpoint AND retained input
+history. Losing the lost-reply record or the entire ledger/history leaves outcome
+and attribution UNKNOWN. A blank DB or pending-only checkpoint cannot establish
+that an action never happened or justify retrying it; the existing offline model
+is not a production restore controller. No full-history-loss safety guarantee or
+automatic retry permission is claimed. Existing collision/crash tests continue to
+exercise immutable group identity and transactional boundaries.
 
 Reproduce from repo root (standard library, disposable databases):
 

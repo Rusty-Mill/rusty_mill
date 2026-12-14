@@ -11,67 +11,12 @@
   {
     "case": "ui-timeline-only",
     "expected": false,
-    "gaps": [
-      "malformed_source:TypeError"
-    ],
-    "input_hash": "9b3df1692d06b9915e0ed4f30c2d1f08dd8694d8d33e1293eb955c7a06bf51cb",
+    "gaps": [],
+    "input_hash": "152bfffbaa2707556a7fbf5d199371c03cc1623926af720e16b8aff7233f22b2",
     "reasons": [
-      "state_provenance",
-      "closed_draft_conflicted_or_unknown",
-      "unknown_principals",
-      "hold_blocker_or_unknown",
-      "independent_current_head_review",
-      "current_trusted_authorization",
-      "dependency_unsatisfied_or_unknown",
-      "original_intent_link_missing",
-      "merge_group_required_ci_provenance",
-      "pull_request_required_ci_provenance"
+      "original_intent_not_eligible"
     ],
-    "receipt": "e3249d1e4886bc9d386a2a31db0a74a9d1bd743be27ff51d9c28075c4afe6f9b",
-    "would_admit": false
-  },
-  {
-    "case": "lost-ack-external-identical-head",
-    "expected": false,
-    "gaps": [
-      "malformed_source:TypeError"
-    ],
-    "input_hash": "9b3df1692d06b9915e0ed4f30c2d1f08dd8694d8d33e1293eb955c7a06bf51cb",
-    "reasons": [
-      "state_provenance",
-      "closed_draft_conflicted_or_unknown",
-      "unknown_principals",
-      "hold_blocker_or_unknown",
-      "independent_current_head_review",
-      "current_trusted_authorization",
-      "dependency_unsatisfied_or_unknown",
-      "original_intent_link_missing",
-      "merge_group_required_ci_provenance",
-      "pull_request_required_ci_provenance"
-    ],
-    "receipt": "e3249d1e4886bc9d386a2a31db0a74a9d1bd743be27ff51d9c28075c4afe6f9b",
-    "would_admit": false
-  },
-  {
-    "case": "same-head-reentry-ambiguous",
-    "expected": false,
-    "gaps": [
-      "malformed_source:TypeError"
-    ],
-    "input_hash": "9b3df1692d06b9915e0ed4f30c2d1f08dd8694d8d33e1293eb955c7a06bf51cb",
-    "reasons": [
-      "state_provenance",
-      "closed_draft_conflicted_or_unknown",
-      "unknown_principals",
-      "hold_blocker_or_unknown",
-      "independent_current_head_review",
-      "current_trusted_authorization",
-      "dependency_unsatisfied_or_unknown",
-      "original_intent_link_missing",
-      "merge_group_required_ci_provenance",
-      "pull_request_required_ci_provenance"
-    ],
-    "receipt": "e3249d1e4886bc9d386a2a31db0a74a9d1bd743be27ff51d9c28075c4afe6f9b",
+    "receipt": "3fbe0b7ef6a00a4776df59dd99bf89cc21486458c4a80e1a39fdadcb95c4e58b",
     "would_admit": false
   },
   {
@@ -182,6 +127,50 @@
       "pull_request_required_ci_provenance"
     ],
     "receipt": "b9bdecc1ca80483fa5d64baed45e131be60ba212807e215a6acbaf4f91455203",
+    "would_admit": false
+  },
+  {
+    "case": "absent-original-reference",
+    "expected": false,
+    "gaps": [
+      "missing_original_reference"
+    ],
+    "input_hash": "199797c0b32aadde9a19f4d2057ea723ca0418ed9b059f721f1ccc9673c29b55",
+    "reasons": [
+      "state_provenance",
+      "closed_draft_conflicted_or_unknown",
+      "unknown_principals",
+      "hold_blocker_or_unknown",
+      "independent_current_head_review",
+      "current_trusted_authorization",
+      "dependency_unsatisfied_or_unknown",
+      "original_intent_link_missing",
+      "merge_group_required_ci_provenance",
+      "pull_request_required_ci_provenance"
+    ],
+    "receipt": "1bd020647bfec2a07ddabcd123351179019726572549576c52d17ee47f75a319",
+    "would_admit": false
+  },
+  {
+    "case": "malformed-original-intent",
+    "expected": false,
+    "gaps": [
+      "malformed_source:TypeError"
+    ],
+    "input_hash": "9b3df1692d06b9915e0ed4f30c2d1f08dd8694d8d33e1293eb955c7a06bf51cb",
+    "reasons": [
+      "state_provenance",
+      "closed_draft_conflicted_or_unknown",
+      "unknown_principals",
+      "hold_blocker_or_unknown",
+      "independent_current_head_review",
+      "current_trusted_authorization",
+      "dependency_unsatisfied_or_unknown",
+      "original_intent_link_missing",
+      "merge_group_required_ci_provenance",
+      "pull_request_required_ci_provenance"
+    ],
+    "receipt": "e3249d1e4886bc9d386a2a31db0a74a9d1bd743be27ff51d9c28075c4afe6f9b",
     "would_admit": false
   }
 ]

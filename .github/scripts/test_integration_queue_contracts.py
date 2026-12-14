@@ -3,6 +3,7 @@ import copy
 import json
 from pathlib import Path
 import subprocess
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -22,6 +23,8 @@ def fixture(row: dict) -> dict:
         parts=path.split('.')
         for part in parts[:-1]:target=target[part]
         target[parts[-1]]=value
+    if private['original_intent'] is not None:
+        private['original_intent']['snapshot_hash']=core.digest(private['original_intent']['snapshot'])
     if row['seed']=='parents':existing.record(data,'github.queue')['parents'].reverse()
     if row['seed']=='owner-aba':existing.record(data,'owner.fence')['sequence']=3
     if row['seed']=='board-aba':existing.record(data,'board.card',1)['revision']=3
@@ -45,36 +48,66 @@ class QueueContracts(unittest.TestCase):
                     would_admit=decision['would_admit'],receipt=decision['id'],reasons=decision['reasons'],gaps=result['gaps']))
         self.assertEqual(report,json.loads((HOME/'results.json').read_text()))
 
-    def test_pending_restart_lost_reply_and_prospective_discovery(self) -> None:
-        doc=json.loads((ROOT/'docs/integration-replay/pre-enqueue-replay.json').read_text())
-        snapshot=doc['events'][0]
-        receipt=dict(id='synthetic-lost-reply',kind='receipt',data=dict(identity=snapshot['data']['identity'],outcome='unknown'))
-        doc['events']=[snapshot]
+    def test_valid_intent_external_same_head_reentry_and_checkpoint_restore(self) -> None:
+        scenario=json.loads((HOME/'lost-ack.json').read_text())
+        doc=copy.deepcopy(scenario['document'])
+        local=core.record(core.Identity,doc['events'][0]['data']['identity'])
         with tempfile.TemporaryDirectory() as temp:
-            path=Path(temp)/'input.json';db=Path(temp)/'ledger.db'
-            def run() -> dict:
+            path=Path(temp)/'input.json';db=Path(temp)/'current.db'
+            checkpoint=Path(temp)/'checkpoint.db';restored=Path(temp)/'restored.db'
+            def run(target: Path = db, code: int = 0) -> dict:
                 path.write_text(json.dumps(doc))
-                proc=subprocess.run([sys.executable,str(ROOT/'.github/scripts/integration_replay.py'),str(path),'--db',str(db)],capture_output=True,text=True,check=True)
-                return json.loads(proc.stdout)
-            pending=run();restart=run()
-            self.assertEqual(pending,restart)
+                proc=subprocess.run([sys.executable,str(ROOT/'.github/scripts/integration_replay.py'),str(path),
+                                     '--db',str(target)],capture_output=True,text=True)
+                self.assertEqual(proc.returncode,code,proc.stderr)
+                return json.loads(proc.stdout) if code==0 else {}
+            pending=run()
             self.assertEqual(pending['operations'][0]['state'],'pending')
-            doc['events'].append(receipt)
-            before=run();again=run()
-            self.assertEqual(before,again)
-            self.assertEqual(len(before['operations']),1)
-            self.assertEqual(before['operations'][0]['state'],'unknown')
-            self.assertFalse(before['operations'][0]['simulated_actionable'])
-            discovered=copy.deepcopy(receipt);discovered['id']='synthetic-later-exact-discovery';discovered['data']['outcome']='acknowledged'
-            doc['events'].append(discovered)
-            after=run()
-            self.assertEqual(before['results'],after['results'][:-1])
+            # A real consistent SQLite backup predates the lost-reply receipt and external deliveries.
+            with sqlite3.connect(db) as source, sqlite3.connect(checkpoint) as destination:
+                source.backup(destination)
+            with sqlite3.connect(checkpoint) as saved:
+                frozen=saved.execute('SELECT id,result FROM inbox ORDER BY id').fetchall()
+                original_decision=saved.execute('SELECT decision FROM operations').fetchall()
+                self.assertEqual(len(frozen),1)
+            doc['events'].append(scenario['lost_reply'])
+            unknown=run()
+            self.assertTrue(unknown['results'][0]['eligible'])
+            self.assertEqual(unknown['operations'][0]['key'],local.key)
+            self.assertEqual(unknown['operations'][0]['state'],'unknown')
+            self.assertFalse(unknown['operations'][0]['simulated_actionable'])
+            for entry in scenario['external_entries']:
+                identity=core.record(core.Identity,entry['receipt']['data']['identity'])
+                self.assertEqual(identity.head,local.head)
+                self.assertNotEqual(identity.key,local.key)
+                doc['events'].append(entry['receipt'])
+                output=run()
+                self.assertEqual(output['results'][-1]['status'],'unmatched_receipt')
+                self.assertEqual(output['operations'],unknown['operations'])
+                self.assertEqual(output['results'][:2],unknown['results'])
+                self.assertEqual(output,run())
+            # Restore the older backup to a different file, not the current DB.
+            with sqlite3.connect(checkpoint) as source, sqlite3.connect(restored) as destination:
+                source.backup(destination)
+            with sqlite3.connect(restored) as saved:
+                self.assertEqual(saved.execute('SELECT count(*) FROM inbox').fetchone()[0],1)
+            recovered=run(restored)
+            self.assertEqual(recovered,output)
+            with sqlite3.connect(restored) as saved:
+                for event_id,result in frozen:
+                    self.assertEqual(saved.execute('SELECT result FROM inbox WHERE id=?',(event_id,)).fetchone()[0],result)
+                self.assertEqual(saved.execute('SELECT decision FROM operations').fetchall(),original_decision)
+                self.assertEqual(saved.execute('SELECT state FROM receipts WHERE key=?',(local.key,)).fetchone(),('unknown',))
+                self.assertEqual(saved.execute('SELECT count(*) FROM operations').fetchone()[0],1)
+            # Exact later discovery is prospective, not inferred from external entries.
+            discovered=copy.deepcopy(scenario['lost_reply']);discovered['id']='synthetic-later-exact-discovery'
+            discovered['data']['outcome']='acknowledged';doc['events'].append(discovered)
+            after=run(restored)
+            self.assertEqual(recovered['results'],after['results'][:-1])
             self.assertEqual(len(after['operations']),1)
-            self.assertEqual(after['operations'][0]['state'],'acknowledged')
-            conflict=copy.deepcopy(discovered);conflict['data']['outcome']='failed'
-            doc['events'].append(conflict);path.write_text(json.dumps(doc))
-            proc=subprocess.run([sys.executable,str(ROOT/'.github/scripts/integration_replay.py'),str(path),'--db',str(db)],capture_output=True,text=True)
-            self.assertEqual(proc.returncode,2)
+            self.assertFalse(after['operations'][0]['simulated_actionable'])
+            conflict=copy.deepcopy(discovered);conflict['data']['outcome']='failed';doc['events'].append(conflict)
+            run(restored,2)
 
 
 if __name__=='__main__':unittest.main()
