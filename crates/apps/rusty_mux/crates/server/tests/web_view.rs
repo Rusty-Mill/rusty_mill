@@ -13,7 +13,8 @@ use std::os::unix::net::UnixStream;
 use std::time::Instant;
 
 use common::{Client, PATIENCE, block_for, connect, read_again, run_and_wait, start_server};
-use rusty_mux_core::BlockId;
+use rusty_mux_core::{BlockId, Size};
+use rusty_mux_proto::Message;
 use rusty_mux_web::{CELL_WORDS, View};
 
 /// A `View` pumped over a socket, as the page pumps it over a WebSocket.
@@ -50,6 +51,23 @@ impl Web {
             assert!(
                 start.elapsed() < PATIENCE,
                 "{needle:?} never showed:\n{text}"
+            );
+            let mut chunk = [0u8; 65536];
+            let n = read_again(&mut self.stream, &mut chunk).expect("read");
+            assert!(n > 0, "the server closed the connection");
+            self.view.push(&chunk[..n]).expect("push");
+            self.flush();
+        }
+    }
+
+    /// Reads until the screen is `cols` x `rows`.
+    fn wait_for_size(&mut self, cols: usize, rows: usize) {
+        let start = Instant::now();
+        while self.view.size() != (cols, rows) {
+            assert!(
+                start.elapsed() < PATIENCE,
+                "never became {cols}x{rows}, is {:?}",
+                self.view.size()
             );
             let mut chunk = [0u8; 65536];
             let n = read_again(&mut self.stream, &mut chunk).expect("read");
@@ -127,4 +145,35 @@ fn the_web_view_converges_with_a_native_client_and_survives_a_reconnect() {
         trimmed(&owner.text(block)),
         "same screen after reconnect"
     );
+}
+
+#[test]
+fn the_web_view_follows_a_resize_and_resizes_when_it_holds_the_lease() {
+    let path = start_server();
+    let mut owner = Client::connect(&path);
+    let block = block_for(&mut owner);
+    let first = run_and_wait(&mut owner, block, 1);
+    let mut web = Web::open(&path, block, None);
+    web.wait_for(&first);
+    let (cols, rows) = web.view.size();
+
+    // Another client's resize reaches the page; the page may not resize
+    // while the owner holds the lease, and does not ask for it.
+    assert!(!web.view.resize(60, 10).expect("resize"), "no lease");
+    owner.request(|req| Message::Resize {
+        req,
+        block,
+        size: Size::new(50, 12).expect("size"),
+    });
+    web.wait_for_size(50, 12);
+    assert_ne!((cols, rows), (50, 12));
+
+    // With the lease it resizes the block for everyone.
+    owner.request(|req| Message::ReleaseLease { req, block });
+    web.view.input(b"echo held\r").expect("input");
+    web.flush();
+    web.wait_for("held");
+    assert!(web.view.resize(60, 10).expect("resize"));
+    web.flush();
+    web.wait_for_size(60, 10);
 }

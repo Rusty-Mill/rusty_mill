@@ -34,11 +34,14 @@ function fail(view, ws) {
   ws.close();
 }
 
+let cell = null; // the last painted cell size in px, what the window is divided by
+
 function paint(view) {
   const cv = $("screen"), g = cv.getContext("2d");
   const size = x.mux_size(view), cols = size >>> 16, rows = size & 0xffff;
   g.font = FONT;
   const cw = Math.ceil(g.measureText("M").width), ch = 20;
+  cell = { cw, ch };
   if (cv.width !== cols * cw || cv.height !== rows * ch) {
     cv.width = cols * cw;
     cv.height = rows * ch;
@@ -142,6 +145,23 @@ $("keys").addEventListener("paste", (e) => {
   pasting(e.clipboardData.getData("text"));
 });
 
+// Window resize: the block has one size for all clients, so only the lease
+// holder asks for it, and only when the window changes (never at attach).
+// The screen follows the server's BlockResized event, not this request.
+let resizing = () => {};
+let fitTimer = 0;
+function fit() {
+  if (!current || !cell) return;
+  const cv = $("screen"), M = 4096;
+  const cols = Math.floor((innerWidth - cv.offsetLeft - 8) / cell.cw);
+  const rows = Math.floor((innerHeight - cv.offsetTop - 8) / cell.ch);
+  resizing(Math.min(Math.max(cols, 1), M), Math.min(Math.max(rows, 1), M));
+}
+addEventListener("resize", () => {
+  clearTimeout(fitTimer);
+  fitTimer = setTimeout(fit, 150);
+});
+
 let retry = () => {};
 let flush = () => {};
 $("retry").addEventListener("click", () => retry());
@@ -173,6 +193,10 @@ function connect(resume, since) {
     flush();
   };
   modes = () => x.mux_modes(view);
+  resizing = (cols, rows) => {
+    if (x.mux_resize(view, cols, rows) < 0) return fail(view, ws);
+    flush();
+  };
   pasting = (text) => {
     const bytes = new TextEncoder().encode(text), p = put(bytes);
     const r = x.mux_paste(view, p, bytes.length); // wrapped when the program asked (?2004)
@@ -222,7 +246,7 @@ function connect(resume, since) {
     x.mux_free(t, 16);
     const mine = current === ws;
     if (mine) {
-      typing = pasting = retry = flush = () => {}; // the view is about to be freed
+      typing = pasting = resizing = retry = flush = () => {}; // the view is about to be freed
       modes = () => 0;
       current = null;
       if (document.activeElement === $("keys")) $("screen").focus(); // never leave focus on a dead capture
@@ -260,7 +284,7 @@ $("f").addEventListener("submit", (e) => {
   }
   // The old connection's view is freed when its socket closes: nothing may
   // reach it from now on, Retry included.
-  typing = pasting = retry = flush = () => {};
+  typing = pasting = resizing = retry = flush = () => {};
   modes = () => 0;
   $("retry").hidden = true;
   connect(null, null);

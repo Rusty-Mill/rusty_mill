@@ -1,5 +1,5 @@
 use crate::modes::{Modes, paste_bytes};
-use rusty_mux_core::{BlockId, ClientId, Event};
+use rusty_mux_core::{BlockId, ClientId, Event, Size};
 use rusty_mux_proto::{Features, Message, Takeover, VERSION, checkpoint::Receiver, decode, encode};
 use rusty_term_core::{AnsiParser, Grid};
 use rusty_uuid::Uuid;
@@ -176,6 +176,22 @@ impl View {
             .map_or_else(Modes::default, |(g, _)| Modes::of(g))
     }
 
+    /// Ask the server to make the block `cols` x `rows`. A block has one
+    /// size for every client, and the server lets only the lease holder
+    /// change it, so this sends nothing (and returns `false`) unless this
+    /// connection holds the lease: resizing never asks for it. The screen
+    /// changes when the server's `BlockResized` event arrives.
+    pub fn resize(&mut self, cols: u16, rows: u16) -> Result<bool, String> {
+        let block = self.block.ok_or("resize before start")?;
+        let size = Size::new(cols, rows).map_err(|e| e.to_string())?;
+        if !self.ready() || self.lease != Lease::Held || self.size() == (cols.into(), rows.into()) {
+            return Ok(false);
+        }
+        let req = self.req();
+        self.send(&Message::Resize { req, block, size })?;
+        Ok(true)
+    }
+
     /// Whether the connection holds the input lease.
     pub fn lease(&self) -> Lease {
         self.lease
@@ -291,6 +307,15 @@ impl View {
                 let mine = holder.map(|h| *h.uuid().as_bytes()) == self.client;
                 if !mine && self.lease == Lease::Held {
                     self.lease = Lease::None;
+                }
+                Ok(())
+            }
+            Message::Event {
+                event: Event::BlockResized { block, size },
+                ..
+            } if Some(block) == self.block => {
+                if let Some((grid, _)) = &mut self.screen {
+                    grid.resize(size.cols().into(), size.rows().into());
                 }
                 Ok(())
             }

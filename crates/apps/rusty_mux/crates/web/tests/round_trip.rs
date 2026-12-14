@@ -260,8 +260,8 @@ fn the_wasm_fixture_is_current() {
 
 /// The recorded server streams `tests/input.mjs` plays to the page (a mock
 /// server on a mocked socket): `screen.bin` is a checkpoint and `Ready` for
-/// block `00..01`, with `modes_on.bin` and `done2.bin` (the answer to the
-/// first `AcquireLease`, request 2) to follow. Run with `REGEN=1` to rewrite.
+/// block `00..01`, with `modes_on.bin`, `done2.bin` (the answer to the
+/// first `AcquireLease`, request 2) and `resized.bin` (30 x 4) to follow. Run with `REGEN=1` to rewrite.
 #[test]
 fn the_browser_fixtures_are_current() {
     let b = BlockId::from_uuid(Uuid::from_bytes([
@@ -295,6 +295,17 @@ fn the_browser_fixtures_are_current() {
         ("screen.bin", screen),
         ("modes_on.bin", output(b"\x1b[?1h\x1b[?2004h")),
         ("done2.bin", done),
+        (
+            "resized.bin",
+            encode(&Message::Event {
+                seq: None,
+                event: Event::BlockResized {
+                    block: b,
+                    size: rusty_mux_core::Size::new(30, 4).expect("size"),
+                },
+            })
+            .expect("frame"),
+        ),
     ];
     for (name, bytes) in files {
         let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -690,4 +701,62 @@ fn the_c_abi_reports_modes_and_pastes() {
     assert!(
         matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"\x1b[200~z\x1b[201~")
     );
+}
+
+fn resized(block: BlockId, cols: u16, rows: u16) -> Message {
+    Message::Event {
+        seq: None,
+        event: Event::BlockResized {
+            block,
+            size: rusty_mux_core::Size::new(cols, rows).expect("size"),
+        },
+    }
+}
+
+#[test]
+fn resize_is_sent_only_under_the_lease_and_never_asks_for_it() {
+    let (mut view, block, _) = ready_view();
+    assert!(!view.resize(30, 8).expect("resize"), "no lease: nothing");
+    assert!(drain(&mut view).is_empty(), "and no lease was asked for");
+    typed_under_lease(&mut view);
+    drain(&mut view);
+    assert!(!view.resize(20, 5).expect("resize"), "the size it has");
+    assert!(view.resize(30, 8).expect("resize"));
+    let sent = drain(&mut view);
+    let [Message::Resize { block: b, size, .. }] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert_eq!((*b, size.cols(), size.rows()), (block, 30, 8));
+    assert_eq!(
+        view.size(),
+        (20, 5),
+        "the screen waits for the server's event"
+    );
+    assert!(view.resize(0, 8).is_err(), "a zero size is refused locally");
+}
+
+#[test]
+fn the_screen_follows_the_servers_resize_event() {
+    let (mut view, block, _) = ready_view();
+    answer(&mut view, resized(block, 30, 8));
+    assert_eq!(view.size(), (30, 8));
+    assert_eq!(view.cells().len(), 30 * 8 * CELL_WORDS);
+    answer(&mut view, resized(self_other(), 40, 9));
+    assert_eq!(view.size(), (30, 8), "another block's resize is not ours");
+}
+
+fn self_other() -> BlockId {
+    BlockId::from_uuid(Uuid::from_bytes([9; 16]))
+}
+
+#[test]
+fn the_c_abi_resizes() {
+    let (mut view, _) = leased_view_after(b"");
+    drain(&mut view);
+    unsafe {
+        assert_eq!(ffi::mux_resize(&mut view, 30, 8), 1);
+        assert_eq!(ffi::mux_resize(&mut view, 70_000, 8), -1);
+        assert_eq!(ffi::mux_resize(&mut view, 0, 8), -1);
+    }
+    assert!(matches!(&drain(&mut view)[..], [Message::Resize { .. }]));
 }

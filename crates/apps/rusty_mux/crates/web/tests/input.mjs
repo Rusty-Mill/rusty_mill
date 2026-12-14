@@ -85,6 +85,16 @@ assert.match(await typed(4), /\x1bOH/);
 await paste("ls\n");
 assert.match(await typed(5), /\x1b\[200~ls\n\x1b\[201~/);
 
+// Resize: the lease holder asks when the window changes; the screen follows
+// the server's event, not the request.
+const width = () => page.evaluate(() => document.getElementById("screen").width);
+const before = await width();
+await page.setViewportSize({ width: 500, height: 400 });
+await waitFor(() => sent.length === 6, "a Resize after the window changed");
+assert.equal(await width(), before, "the screen waits for the server");
+socket.send(fixture("resized.bin"));
+await waitFor(async () => (await width()) * 2 === before * 3, "the screen to follow the event (20 to 30 columns)");
+
 assert.deepEqual(errors, []);
 await browser.close();
 server.close();

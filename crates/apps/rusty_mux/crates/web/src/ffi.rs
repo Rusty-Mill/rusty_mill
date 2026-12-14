@@ -224,6 +224,30 @@ pub unsafe extern "C" fn mux_paste(view: *mut View, data: *const u8, len: usize)
     }
 }
 
+/// Ask for the block to be `cols` x `rows`. Returns 1 if a `Resize` was
+/// queued, 0 if not (no screen, no lease, or no change), -1 on a bad size
+/// (text in [`mux_error`]). Resizing never asks for the lease.
+///
+/// # Safety
+/// `view` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_resize(view: *mut View, cols: u32, rows: u32) -> i32 {
+    let Some(view) = (unsafe { view.as_mut() }) else {
+        return -1;
+    };
+    let (Ok(cols), Ok(rows)) = (u16::try_from(cols), u16::try_from(rows)) else {
+        view.set_last_error("size out of range".into());
+        return -1;
+    };
+    match view.resize(cols, rows) {
+        Ok(sent) => sent.into(),
+        Err(e) => {
+            view.set_last_error(e);
+            -1
+        }
+    }
+}
+
 /// The program's terminal modes, see [`crate::Modes::bits`].
 ///
 /// # Safety
