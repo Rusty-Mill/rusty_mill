@@ -6,6 +6,16 @@ each uses, and what `rusty_tokio` lacks before those crates can switch. Issue
 #686. No code changes. This is the go/no-go gap list. The pilot migration and
 follow-up tickets come after it.
 
+## Ratchet
+
+The `dependency policy` CI job enforces the tokio family (`tokio`, `futures`,
+`futures-util`, `futures-core`, `async-stream`, `tokio-util`, `tokio-stream`,
+`tokio-test`, `reqwest`, `axum`, `eventsource-stream`, `wiremock`) with
+`TOKIO_FAMILY_ALLOWLIST` in `.github/scripts/check_workspace_deps.py`. A crate
+may depend on one (any kind) only while it has an entry naming the reason and
+the card that removes it. A new edge fails, and so does an entry whose edge is
+gone: the PR that removes a dependency deletes its entry.
+
 ## 0. Verdict
 
 - **`tokio` → `rusty_tokio`: go, in three tiers.** The compiler resolves every
@@ -174,8 +184,10 @@ dev-dependency only to host the tonic oracle server.
 
 #910 (in part): `rp-core`'s `ChatStream` is a `rusty_stream::BoxStream`, so
 `rp-core` has no async dependency and `rp-router` drops `futures`. The
-`futures-core` edges are `rp-providers` (the `eventsource-stream` SSE decoder)
-and `rp-server` (`rusty_axum`'s `Sse`), each through `rusty_stream::Compat`.
+`futures-core` edge is `rp-server` (`rusty_axum`'s `Sse`), through
+`rusty_stream::Compat`. `rp-providers` decodes SSE with `rusty_stream::sse` (#1254,
+G7) and has neither `eventsource-stream` nor `futures-util`; `adk-models`,
+`rusty_a2a` and `rusty-ibm-acp` still use `eventsource-stream` until M3.
 `rp-mcp` is off tokio (#910): its native tools and gateway block on a
 `rusty_tokio` handle, the caller's runtime or the fallback.
 
@@ -230,7 +242,7 @@ through `Cargo.lock`. The counts are not a vetted audit.
 | `agentgateway` | `apps/rusty_agent_gateway/crates/agentgateway` | — | — | — (server on `rusty_axum`, `#[rusty_tokio::main]`, #885; integration tests on `#[rusty_tokio::test]` with `rusty_request`, `rusty_mcp_client_native` and `rusty_tls` clients and a `rusty_mcp_server` stdio mock, card #410; mock upstreams on `rusty_axum`/`rusty_hyper`) | — (tower gone, #886) | rusty_mcp_middleware | — | done |
 | `agentgateway-agui` | `apps/rusty_agent_gateway/crates/agentgateway-agui` | t(dev) | 1 | t::test×2 | — | — | — | A |
 | `agentgateway-auth` | `apps/rusty_agent_gateway/crates/agentgateway-auth` | — | 0 | — (moved to `rusty_tokio`, #885) | — | rusty_mcp_middleware | — | done |
-| `agentgateway-llm` | `apps/rusty_agent_gateway/crates/agentgateway-llm` | as | 1 | — (moved to `rusty_tokio`, #885; `async-stream` stays) | — | — | G7 | B |
+| `agentgateway-llm` | `apps/rusty_agent_gateway/crates/agentgateway-llm` | as | 1 | — (moved to `rusty_tokio`, #885; `async-stream` → `rusty_stream`, #1250) | — | — | G7 | B |
 | `agentgateway-mcp` | `apps/rusty_agent_gateway/crates/agentgateway-mcp` | — | — | — (moved to `rusty_tokio`, #885; tests host the scripted gRPC processor on `rusty_hyper`) | tonic, tonic-prost | rusty_mcp_middleware, rusty_mcp_client_native, rusty_mcp_server | — | done |
 | `agentgateway-proxy` | `apps/rusty_agent_gateway/crates/agentgateway-proxy` | — | 0 | — (moved to `rusty_tokio`, #885) | — | — | — | done |
 | `agentgateway-tls` | `apps/rusty_agent_gateway/crates/agentgateway-tls` | — | 0 | — (moved to `rusty_tokio`, the I/O bridge is gone, #885) | — | — | — | done |
@@ -246,7 +258,7 @@ through `Cargo.lock`. The counts are not a vetted audit.
 | `rusty_mill_board` | `apps/rusty_mill_board` | t | 2 | t::signal::ctrl_c×2, t::runtime::Builder::new_current_thread×1, t::signal::unix::signal×1, t::signal::unix::SignalKind::terminate×1, t::select!×1, t::runtime::Builder×1, +1 | — | rusty_http, rusty_mcp_server, rusty_request | G1 | A |
 | `rp-core` | `apps/rusty_provider/crates/core` | — | 0 | — (moved to `rusty_stream`, #910) | — | — | — | done |
 | `rp-mcp` | `apps/rusty_provider/crates/mcp` | — | — | — (on `rusty_tokio`, #910) | — | rp-core, rp-router, rusty-mcp-client, rusty_mcp_server | — | done |
-| `rp-providers` | `apps/rusty_provider/crates/providers` | fu t(dev) | 7 | t::test×110, fu::StreamExt×6 | — (rusty_request, #687) | rp-core | G7 | B |
+| `rp-providers` | `apps/rusty_provider/crates/providers` | t(dev) | 7 | t::test×110 | — (rusty_request, #687) | rp-core | G7 | B |
 | `rp-router` | `apps/rusty_provider/crates/router` | f t | 5 | t::test×156, t::time::sleep×33, t::spawn×7, t::task::spawn_blocking×4, f::stream::StreamExt×1, f::stream×1, +2 | tokio-postgres, tokio-postgres-rustls | rp-core, rp-providers | G1 G5 G7 G9 | C |
 | `rp-server` | `apps/rusty_provider/crates/server` | fu t | 6 | t::test×133, t::time::timeout×3, fu::StreamExt×2, t::sync::Semaphore::new×2, t::net::TcpListener::bind×2, t::spawn×2, +5 | axum, tower-http | rp-core, rp-mcp, rp-router, rusty_mcp_axum, rusty_mcp_server | G1 G4 G7 G9 | C |
 | `remind_me_core` | `apps/rusty_remind_me/crates/remind_me_core` | t | 1 | t::runtime::Builder::new_current_thread×1 | aws-config, aws-sdk-s3, sha256 | — | G1 G9 | C |
