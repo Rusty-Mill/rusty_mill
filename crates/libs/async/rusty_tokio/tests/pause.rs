@@ -447,3 +447,30 @@ fn auto_advance_skips_timers_whose_sleep_was_dropped() {
         assert_eq!(start.elapsed(), Duration::from_secs(1));
     });
 }
+
+/// A `resume()` landing while `advance` is parked at its yield must end
+/// the advance, not panic it and poison the clock for later readers.
+#[test]
+fn resume_during_advance_stops_it_without_poisoning_the_clock() {
+    let rt = Builder::new_current_thread().build().unwrap();
+    rt.block_on(async {
+        time::pause();
+        rusty_tokio::spawn(async {
+            time::sleep(Duration::from_secs(10)).await;
+            time::resume();
+        });
+        rusty_tokio::spawn(async {
+            time::sleep(Duration::from_secs(20)).await;
+        });
+        rusty_tokio::task::yield_now().await;
+
+        // Fires the 10 s sleep, whose task resumes the clock while we
+        // yield; the 20 s deadline is still inside the span.
+        time::advance(Duration::from_secs(30)).await;
+
+        // Each of these panics on a poisoned clock.
+        let _ = rusty_tokio::time::Instant::now();
+        time::pause();
+        time::resume();
+    });
+}
