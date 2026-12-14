@@ -31,6 +31,8 @@ futures-util = { version = "0.3", optional = true }
 eventsource-stream = { workspace = true, optional = true }
 
 # server feature
+# Adapts the futures streams the engine yields to rusty_axum's `Sse` (#1253).
+rusty_stream = { workspace = true, optional = true, features = ["futures-core"] }
 # The HTTP transport runs on `rusty_tokio`; `rusty_axum_tokio` enters the application's `tokio`
 # runtime around each request, where the engine runs.
 rusty_axum = { workspace = true, optional = true }
@@ -69,6 +71,7 @@ client = [
 server = [
   "dep:rusty_ip",
   "dep:rusty_axum",
+  "dep:rusty_stream",
   "dep:rusty_axum_tokio",
   "dep:rusty_tokio",
   "dep:tokio",
