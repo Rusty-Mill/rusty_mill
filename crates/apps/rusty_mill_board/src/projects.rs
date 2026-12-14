@@ -606,14 +606,33 @@ impl Projects {
         Self::from_repos(listed)
     }
 
-    /// This registry with the facts (GitHub slugs) of `old`'s repositories that it still has.
-    /// A listing carries only names and paths, so a rebuild from one would otherwise drop them.
+    /// This registry with the facts (GitHub slugs) of `old`'s repositories that it still has,
+    /// and the aliases and stage of `old`'s projects that it still has (an alias that now
+    /// collides with a name is dropped). A listing carries only names and paths, so a rebuild
+    /// from one would otherwise drop them.
     #[must_use]
     pub fn keeping_facts_of(mut self, old: &Self) -> Self {
         for (repo, info) in &mut self.repos {
             if let Some(kept) = old.repos.get(repo) {
                 *info = kept.clone();
             }
+        }
+        let mut taken: std::collections::BTreeSet<String> = self
+            .projects
+            .keys()
+            .map(|n| n.to_ascii_lowercase())
+            .collect();
+        for (name, project) in &mut self.projects {
+            let Some(kept) = old.projects.get(name) else {
+                continue;
+            };
+            project.stage = kept.stage;
+            project.aliases = kept
+                .aliases
+                .iter()
+                .filter(|a| taken.insert(a.to_ascii_lowercase()))
+                .cloned()
+                .collect();
         }
         self
     }
@@ -755,13 +774,14 @@ impl Projects {
     }
 
     /// The project `name` stands for: a project name, or an alias of one (ignoring case).
+    /// Names and aliases are unique ignoring case, so at most one project matches.
     pub fn resolve(&self, name: &str) -> Option<&str> {
-        if let Some((canonical, _)) = self.projects.get_key_value(name) {
-            return Some(canonical);
-        }
         self.projects
             .iter()
-            .find(|(_, p)| p.aliases.iter().any(|a| a.eq_ignore_ascii_case(name)))
+            .find(|(n, p)| {
+                n.eq_ignore_ascii_case(name)
+                    || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(name))
+            })
             .map(|(canonical, _)| canonical.as_str())
     }
 
@@ -984,6 +1004,8 @@ mod tests {
         assert_eq!(info.stage, Some(Stage::Built));
         assert_eq!(p.resolve("remind_me"), Some("remind_me"));
         assert_eq!(p.resolve("REMIND ME"), Some("remind_me"));
+        assert_eq!(p.resolve("REMIND_ME"), Some("remind_me"));
+        assert_eq!(p.resolve("Mill"), Some("mill"));
         assert_eq!(p.resolve("nope"), None);
         // Aliases and stage survive an edit and a save, and force the version 2 file.
         let edited = p
@@ -995,6 +1017,32 @@ mod tests {
         assert_eq!(
             saved.info("remind_me").expect("info").stage,
             Some(Stage::Built)
+        );
+    }
+
+    #[test]
+    fn a_listing_rebuild_keeps_aliases_and_stage() {
+        let old = Projects::parse(
+            r#"{"version": 2, "repos": {"mill": {}},
+            "projects": {"a": {"repos": {"mill": ["x"]}, "aliases": ["Alpha", "b2"], "stage": "idea"}}}"#,
+        )
+        .expect("parse");
+        let listed: BTreeMap<String, Paths> =
+            serde_json::from_value(serde_json::to_value(&old).expect("json")).expect("map");
+        let mut listed = listed;
+        listed
+            .get_mut("mill")
+            .expect("repo")
+            .insert("b2".to_owned(), vec!["y".to_owned()]);
+        let rebuilt = Projects::from_listing(listed)
+            .expect("rebuild")
+            .keeping_facts_of(&old);
+        let info = rebuilt.info("a").expect("info");
+        assert_eq!(info.stage, Some(Stage::Idea));
+        assert_eq!(
+            info.aliases,
+            ["Alpha"],
+            "b2 is a project now, so it is no longer an alias"
         );
     }
 
