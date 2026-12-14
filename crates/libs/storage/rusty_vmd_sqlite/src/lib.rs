@@ -33,7 +33,11 @@
 //!   every commit the main file alone is the whole database and its header
 //!   stays authoritative for the early check.
 //! - **Read-only open.** [`SqliteStore::open_read_only`] and
-//!   [`SqliteReports::open_read_only`] open an existing database with SQLite's
+//!   [`SqliteReports::open_read_only`] require a database that stays in
+//!   rollback-journal mode, as this crate leaves it. The WAL check runs once,
+//!   before SQLite opens the file: if another program switches the database to
+//!   WAL after that check, `-wal` and `-shm` sidecars can be created. Given that
+//!   precondition, they open an existing database with SQLite's
 //!   read-only flag and never create, initialise or migrate one. They refuse,
 //!   leaving the bytes as they were and adding no file: a missing or empty file,
 //!   anything that is not this crate's database of that kind, an unexpected

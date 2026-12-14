@@ -40,6 +40,54 @@ pub(crate) fn open(path: &Path, schema: &Schema) -> Result<Connection, Error> {
         .map_err(io)?;
     conn.busy_timeout(OpenOptions::default().busy_timeout)
         .map_err(io)?;
-    check_schema(&conn, schema)?;
+    validate(&conn, schema)?;
     Ok(conn)
+}
+
+/// The authoritative identity check, on the opened connection. The header check
+/// above is only an early refusal: another connection may have changed the
+/// format since. One read transaction, so the two pragmas and the tables are
+/// read from the same commit.
+fn validate(conn: &Connection, schema: &Schema) -> Result<(), Error> {
+    let tx = conn.unchecked_transaction().map_err(io)?;
+    let pragma = |name: &str| {
+        tx.pragma_query_value(None, name, |r| r.get::<_, i64>(0))
+            .map_err(io)
+    };
+    if pragma("application_id")? != i64::from(schema.app_id) || pragma("user_version")? != 1 {
+        return Err(Error::Io(
+            "not opened: not an initialised vmd database of this kind".into(),
+        ));
+    }
+    check_schema(&tx, schema)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCHEMA: Schema = Schema {
+        app_id: 42,
+        tables: &[("t", "CREATE TABLE t (x);")],
+    };
+
+    /// The format may change between the header read and the open, so the
+    /// opened connection is checked for it too.
+    #[test]
+    fn the_opened_connection_is_checked_for_the_format_identity() {
+        let cases = [
+            ("PRAGMA application_id = 42; PRAGMA user_version = 1;", true),
+            (
+                "PRAGMA application_id = 42; PRAGMA user_version = 2;",
+                false,
+            ),
+            ("PRAGMA application_id = 7; PRAGMA user_version = 1;", false),
+        ];
+        for (pragmas, accepted) in cases {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch("CREATE TABLE t (x);").unwrap();
+            conn.execute_batch(pragmas).unwrap();
+            assert_eq!(validate(&conn, &SCHEMA).is_ok(), accepted, "{pragmas}");
+        }
+    }
 }
