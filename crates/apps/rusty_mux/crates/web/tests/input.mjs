@@ -140,18 +140,24 @@ assert.equal(await note(), "", "at the live screen");
 await page.mouse.move(...at(2, 1));
 await page.mouse.wheel(0, -60); // 3 lines of 20 px up
 await waitFor(async () => (await note()).startsWith("Scrolled up 3 of "), "the wheel to scroll 3 lines");
+// Wheel events made by hand: CI's browser coalesces real ones in ways that vary.
+const wheel = (deltaY) =>
+  page.evaluate((dy) => {
+    const cv = document.getElementById("screen"), r = cv.getBoundingClientRect();
+    cv.dispatchEvent(new WheelEvent("wheel", { deltaY: dy, deltaMode: 0, clientX: r.left + 5, clientY: r.top + 5, bubbles: true, cancelable: true }));
+  }, deltaY);
 const count2 = sent.length;
 await page.keyboard.press("Shift+PageUp");
 await new Promise((r) => setTimeout(r, 300));
 await waitFor(async () => (await note()).startsWith("Scrolled up 6 of "), "Shift+PageUp to scroll a page minus one (3)");
-await page.mouse.wheel(0, 20); // wheel down: nearer the live screen (by how much is the browser's call)
+await wheel(20); // wheel down: nearer the live screen
 await waitFor(async () => Number((await note()).match(/up (\d+) of/)?.[1] ?? 99) < 6, "wheel down");
 await page.keyboard.press("Shift+Home");
 await waitFor(async () => /Scrolled up (\d+) of \1 lines/.test(await note()), "the oldest line");
 await page.keyboard.press("Shift+End");
 await waitFor(async () => (await note()) === "", "Shift+End to the live screen");
 assert.equal(sent.length, count2, "scrolling sends nothing to the program");
-await page.mouse.wheel(0, -40);
+await wheel(-40);
 await waitFor(async () => (await note()).startsWith("Scrolled up "), "scrolled again");
 await page.keyboard.press("a");
 await waitFor(async () => (await note()) === "", "typing returns to the live screen");
