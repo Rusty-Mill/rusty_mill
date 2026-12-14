@@ -151,10 +151,8 @@ impl ChatBackend for ClaudeCliBackend {
         stdin.write_all(user_prompt.as_bytes()).await?;
         drop(stdin); // close our end so claude -p's stdin read sees EOF
 
-        let output = match rusty_tokio::time::timeout(self.timeout, child.wait_with_output()).await
-        {
-            Ok(result) => result?,
-            Err(_elapsed) => return Err(ClaudeCliError::Timeout(self.timeout).into()),
+        let Some(output) = crate::child::output_within(child, self.timeout).await? else {
+            return Err(ClaudeCliError::Timeout(self.timeout).into());
         };
         anyhow::ensure!(
             output.status.success(),

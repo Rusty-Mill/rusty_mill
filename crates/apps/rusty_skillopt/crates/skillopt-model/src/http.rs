@@ -20,7 +20,15 @@ pub(crate) const MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// `rusty_request` checks a declared `Content-Length` before reading and a
 /// running total while streaming, failing the request past the cap.
 pub(crate) fn client() -> rusty_request::Client {
-    rusty_request::Client::builder()
+    // `proxy_from_env` keeps reqwest's behaviour of honouring HTTP(S)_PROXY,
+    // ALL_PROXY-style variables and NO_PROXY. A malformed variable is ignored
+    // rather than failing construction, so `new()` stays infallible.
+    let builder = rusty_request::Client::builder();
+    let builder = match builder.proxy_from_env() {
+        Ok(b) => b,
+        Err(_) => rusty_request::Client::builder(),
+    };
+    builder
         .max_response_body_len(MAX_RESPONSE_BODY_BYTES as u64)
         .build()
 }

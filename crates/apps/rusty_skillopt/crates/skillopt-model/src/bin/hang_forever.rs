@@ -5,5 +5,9 @@
 //! `AisfStageBackend::chat` recover (rather than hang forever) when the
 //! real `claude`/AISF child process never exits.
 fn main() {
+    // Lets a test check the process is really gone after its timeout fires.
+    if let Some(path) = std::env::var_os("HANG_PID_FILE") {
+        let _ = std::fs::write(path, std::process::id().to_string());
+    }
     std::thread::sleep(std::time::Duration::from_secs(3600));
 }

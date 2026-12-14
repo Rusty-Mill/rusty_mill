@@ -149,10 +149,8 @@ impl ChatBackend for AisfStageBackend {
         stdin.write_all(messages[1].content.as_bytes()).await?;
         drop(stdin); // close our end so eval-stage's stdin read sees EOF
 
-        let output = match rusty_tokio::time::timeout(self.timeout, child.wait_with_output()).await
-        {
-            Ok(result) => result?,
-            Err(_elapsed) => return Err(AisfStageError::Timeout(self.timeout).into()),
+        let Some(output) = crate::child::output_within(child, self.timeout).await? else {
+            return Err(AisfStageError::Timeout(self.timeout).into());
         };
         anyhow::ensure!(
             output.status.success(),
