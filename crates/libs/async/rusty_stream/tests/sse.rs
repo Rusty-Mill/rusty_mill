@@ -98,3 +98,27 @@ async fn transport_error_is_yielded_then_ends() {
     let got: Vec<_> = events(iter(chunks)).collect().await;
     assert_eq!(got, vec![Ok(ev("message", "a", "", None)), Err("boom")]);
 }
+
+#[test]
+fn parser_stops_at_the_first_event_so_output_stays_bounded() {
+    use rusty_stream::sse::Parser;
+    // A large persistent id, then many tiny events in one chunk: each poll
+    // must consume only up to the next event, never queue them all.
+    let mut input = format!("id: {}\n\n", "x".repeat(1 << 20)).into_bytes();
+    input.extend(b"data\n\n".repeat(1000));
+    let mut rest = &input[..];
+    let mut p = Parser::new();
+    // The id-only block dispatches nothing; the first event is the first `data`.
+    let first = p.next_event(&mut rest).expect("event");
+    assert_eq!(first.id.len(), 1 << 20);
+    assert_eq!(rest.len(), 999 * b"data\n\n".len());
+    let mut taken = 0;
+    while taken < 3 {
+        let before = rest.len();
+        let e = p.next_event(&mut rest).expect("event");
+        assert_eq!(e.id.len(), 1 << 20);
+        assert_eq!(before - rest.len(), b"data\n\n".len());
+        taken += 1;
+    }
+    assert_eq!(rest.len(), 996 * b"data\n\n".len());
+}

@@ -11,7 +11,6 @@
 //! is dropped, as the spec says. A trailing event the body ends in the middle
 //! of is discarded. A transport error is yielded once and ends the stream.
 
-use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -51,16 +50,22 @@ impl Parser {
         Self::default()
     }
 
-    /// Consumes `chunk`, pushing every event it completes onto `out`.
-    pub fn feed(&mut self, chunk: &[u8], out: &mut VecDeque<Event>) {
-        for &b in chunk {
+    /// Consumes bytes from the front of `input` up to and including the one
+    /// that completes the next event, and returns it; `None` once `input` is
+    /// used up without completing one. Stopping at the first event keeps the
+    /// pending output to one event (an `id` persists, so each is a copy of it).
+    pub fn next_event(&mut self, input: &mut &[u8]) -> Option<Event> {
+        while let Some((&b, rest)) = input.split_first() {
+            *input = rest;
             // `\n`, `\r` and `\r\n` never occur inside a UTF-8 multibyte
             // sequence, so splitting on bytes is safe.
             match b {
                 b'\n' if self.after_cr => self.after_cr = false,
                 b'\n' | b'\r' => {
                     self.after_cr = b == b'\r';
-                    self.end_line(out);
+                    if let Some(event) = self.end_line() {
+                        return Some(event);
+                    }
                 }
                 _ => {
                     self.after_cr = false;
@@ -68,9 +73,10 @@ impl Parser {
                 }
             }
         }
+        None
     }
 
-    fn end_line(&mut self, out: &mut VecDeque<Event>) {
+    fn end_line(&mut self) -> Option<Event> {
         let raw = std::mem::take(&mut self.line);
         let mut line = String::from_utf8_lossy(&raw);
         if !self.started {
@@ -80,10 +86,10 @@ impl Parser {
             }
         }
         if line.is_empty() {
-            return self.dispatch(out);
+            return self.dispatch();
         }
         if line.starts_with(':') {
-            return;
+            return None;
         }
         let (field, value) = line.split_once(':').unwrap_or((&line, ""));
         let value = value.strip_prefix(' ').unwrap_or(value);
@@ -100,17 +106,18 @@ impl Parser {
             }
             _ => {}
         }
+        None
     }
 
-    fn dispatch(&mut self, out: &mut VecDeque<Event>) {
+    fn dispatch(&mut self) -> Option<Event> {
         let event = std::mem::take(&mut self.event);
         let mut data = std::mem::take(&mut self.data);
         let retry = self.retry.take();
         if !std::mem::take(&mut self.has_data) {
-            return;
+            return None;
         }
         data.pop(); // the `\n` after the last data line
-        out.push_back(Event {
+        Some(Event {
             event: if event.is_empty() {
                 "message".into()
             } else {
@@ -119,12 +126,12 @@ impl Parser {
             data,
             id: self.last_id.clone(),
             retry,
-        });
+        })
     }
 }
 
 /// Decodes `bytes` into SSE [`Event`]s. See the [module docs](self).
-pub fn events<S, B, E>(bytes: S) -> Events<S>
+pub fn events<S, B, E>(bytes: S) -> Events<S, B>
 where
     S: Stream<Item = Result<B, E>> + Unpin,
     B: AsRef<[u8]>,
@@ -132,42 +139,55 @@ where
     Events {
         bytes,
         parser: Parser::new(),
-        ready: VecDeque::new(),
+        chunk: None,
+        pos: 0,
         done: false,
     }
 }
 
-/// The stream returned by [`events`].
+/// The stream returned by [`events`]. Decodes one event per poll.
 #[must_use = "streams do nothing unless polled"]
 #[derive(Debug)]
-pub struct Events<S> {
+pub struct Events<S, B> {
     bytes: S,
     parser: Parser,
-    ready: VecDeque<Event>,
+    /// The chunk being decoded, and how much of it is consumed.
+    chunk: Option<B>,
+    pos: usize,
     done: bool,
 }
 
-impl<S: Unpin> Unpin for Events<S> {}
+impl<S: Unpin, B> Unpin for Events<S, B> {}
 
-impl<S, B, E> Stream for Events<S>
+impl<S, B, E> Stream for Events<S, B>
 where
     S: Stream<Item = Result<B, E>> + Unpin,
-    B: AsRef<[u8]>,
+    B: AsRef<[u8]> + Unpin,
 {
     type Item = Result<Event, E>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
         loop {
-            if let Some(event) = this.ready.pop_front() {
-                return Poll::Ready(Some(Ok(event)));
+            if let Some(chunk) = &this.chunk {
+                let mut rest = &chunk.as_ref()[this.pos..];
+                let before = rest.len();
+                let event = this.parser.next_event(&mut rest);
+                this.pos += before - rest.len();
+                if let Some(event) = event {
+                    return Poll::Ready(Some(Ok(event)));
+                }
+                this.chunk = None;
             }
             if this.done {
                 return Poll::Ready(None);
             }
             match Pin::new(&mut this.bytes).poll_next(cx) {
                 Poll::Pending => return Poll::Pending,
-                Poll::Ready(Some(Ok(chunk))) => this.parser.feed(chunk.as_ref(), &mut this.ready),
+                Poll::Ready(Some(Ok(chunk))) => {
+                    this.chunk = Some(chunk);
+                    this.pos = 0;
+                }
                 Poll::Ready(Some(Err(e))) => {
                     this.done = true;
                     return Poll::Ready(Some(Err(e)));
