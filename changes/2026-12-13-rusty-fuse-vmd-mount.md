@@ -17,4 +17,7 @@ changelog: rusty_fuse_vmd serves a virtualized markdown store read-only, and the
   and only opening it fails; a store that cannot be read is still an error (owner decision
   2026-12-14, D1099). To let such a file be queried, the WinFsp adapter now asks a backend to open a file
   only when data access is requested.
+- **Added:** `SqliteStore::open_read_only` and `SqliteReports::open_read_only` in
+  `rusty_vmd_sqlite`, used by `mount_vmd`: nothing is created, initialised, migrated or
+  checkpointed, and a file that is not already a store of that kind is refused unchanged.
 - **Known limitations:** read-only; writing through the mount is card #1795 (D1108), not part of this change.

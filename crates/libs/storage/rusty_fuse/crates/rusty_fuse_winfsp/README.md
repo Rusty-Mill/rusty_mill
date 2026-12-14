@@ -27,8 +27,10 @@ cargo run -p rusty_fuse_winfsp --example mount_vmd -- documents.db X: --reports 
 
 A report that cannot render yet is listed with size 0, and opening it fails.
 
-The database files must exist. Nothing can be written through the mount. The store adapter
-still opens its files read-write.
+Both databases are opened read-only. A file that is missing, empty, in WAL mode, left with a hot
+journal or not already a store of its kind is refused and not touched. Nothing can be written
+through the mount. Another process may keep writing the store: a read sees its last commit, and
+one that meets a commit in progress waits up to five seconds, then fails.
 
 Symlinks, names Windows cannot spell, and names Windows would read as another name (a trailing
 dot or space, a bare device name such as `NUL` or `CON`) are not listed; `Mount::skipped` says

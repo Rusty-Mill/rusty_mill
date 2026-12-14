@@ -5,8 +5,9 @@
 //! ```
 //!
 //! The mount point is a free drive letter (`X:`) or a directory that does not
-//! exist yet. Nothing can be written through the mount; the store adapter still
-//! opens its database file read-write.
+//! exist yet. Nothing can be written through the mount, and the databases are
+//! opened read-only (`open_read_only` in `rusty_vmd_sqlite` says what that
+//! refuses and how it behaves beside a writer).
 //!
 //! WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos,
 //! <https://github.com/winfsp/winfsp>.
@@ -19,6 +20,7 @@ use std::process::ExitCode;
 
 // The notice carries the link to the WinFsp repository.
 use rusty_fuse_winfsp::ATTRIBUTION;
+use rusty_vmd_sqlite::{SqliteReports, SqliteStore};
 
 const USAGE: &str =
     "usage: mount_vmd <documents.db> <mount point> [--reports <reports.db>] | --about";
@@ -49,14 +51,16 @@ fn parse(args: &[String]) -> Result<Command, String> {
     })
 }
 
-/// Refuses a database that is not there: opening one would create an empty store,
-/// and a mistyped path would mount as an empty drive.
-fn existing(db: &Path) -> Result<&Path, String> {
-    match std::fs::metadata(db) {
-        Ok(meta) if meta.is_file() && meta.len() > 0 => Ok(db),
-        Ok(_) => Err(format!("{}: not a database file", db.display())),
-        Err(e) => Err(format!("{}: {e}", db.display())),
-    }
+/// Opens both databases read-only, before anything is mounted. A file that is
+/// missing, empty or not already a store of its kind is refused and left alone.
+fn open_stores(
+    documents: &Path,
+    reports: Option<&Path>,
+) -> Result<(SqliteStore, Option<SqliteReports>), String> {
+    let text = |e: rusty_vmd::Error| e.to_string();
+    let documents = SqliteStore::open_read_only(documents).map_err(text)?;
+    let reports = reports.map(SqliteReports::open_read_only).transpose();
+    Ok((documents, reports.map_err(text)?))
 }
 
 fn about() {
@@ -68,24 +72,15 @@ fn about() {
 
 #[cfg(all(windows, feature = "winfsp"))]
 fn mount(documents: &Path, point: &str, reports: Option<&Path>) -> Result<(), String> {
-    use rusty_vmd_sqlite::{SqliteReports, SqliteStore};
-
-    let text = |e: rusty_vmd::Error| e.to_string();
-    let docs = SqliteStore::open(existing(documents)?).map_err(text)?;
+    let (docs, reports) = open_stores(documents, reports)?;
     match reports {
-        Some(db) => {
-            let reports = SqliteReports::open(existing(db)?).map_err(text)?;
-            serve(rusty_vmd::Vmd::new(docs, reports), point)
-        }
+        Some(reports) => serve(rusty_vmd::Vmd::new(docs, reports), point),
         None => serve(rusty_vmd::Vmd::new(docs, rusty_vmd::MemStore::new()), point),
     }
 }
 
 #[cfg(all(windows, feature = "winfsp"))]
-fn serve<R>(
-    vmd: rusty_vmd::Vmd<rusty_vmd_sqlite::SqliteStore, R>,
-    point: &str,
-) -> Result<(), String>
+fn serve<R>(vmd: rusty_vmd::Vmd<SqliteStore, R>, point: &str) -> Result<(), String>
 where
     R: rusty_vmd::ReportStore + Send + 'static,
 {
@@ -170,15 +165,23 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_or_empty_database_is_refused_and_not_created() {
+    fn a_database_that_is_not_an_existing_store_is_refused_and_untouched() {
         let dir = std::env::temp_dir().join(format!("mount_vmd-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("scratch");
         let (missing, empty) = (dir.join("none.db"), dir.join("empty.db"));
+        let (invalid, good) = (dir.join("invalid.db"), dir.join("good.db"));
         std::fs::write(&empty, b"").expect("empty file");
-        assert!(existing(&missing).is_err());
-        assert!(existing(&empty).is_err());
-        assert!(existing(&dir).is_err());
+        std::fs::write(&invalid, b"not a database").expect("invalid file");
+        drop(SqliteStore::open(&good).expect("a store"));
+        for bad in [&missing, &empty, &invalid, &dir] {
+            assert!(open_stores(bad, None).is_err(), "documents {bad:?}");
+            assert!(open_stores(&good, Some(bad)).is_err(), "reports {bad:?}");
+        }
+        assert!(open_stores(&good, None).is_ok());
         assert!(!missing.exists());
+        assert_eq!(std::fs::read(&empty).expect("read"), b"");
+        assert_eq!(std::fs::read(&invalid).expect("read"), b"not a database");
+        assert_eq!(std::fs::read_dir(&dir).expect("list").count(), 3);
         std::fs::remove_dir_all(&dir).expect("clean up");
     }
 
