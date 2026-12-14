@@ -64,6 +64,11 @@ pub use crate::fold::Folded;
 /// What `dst` records about the run that made it.
 const MIGRATION_FILE: &str = "migration.json";
 
+/// The session tokens' directory and the gateway's revoked list sit in the
+/// state dir beside the store (D362 item 9). It is not a table: `migrate`
+/// and `rollback` leave it where it is and do not copy it.
+const TOKENS_DIR: &str = "tokens";
+
 /// The body layout a command writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
@@ -363,7 +368,7 @@ fn refuse_non_empty(dst: &Path) -> Result<(), StoreError> {
 }
 
 /// The tables `src` holds. Every other name must be the lock, an earlier
-/// run's record, a retired v1 file, or a companion file of a table
+/// run's record, the `tokens/` directory, a retired v1 file, or a companion file of a table
 /// (`<table>.<suffix>`). For `migrate`, the v1 file and its companions are
 /// accepted too, the fold's inputs, but only while the v1 main file exists:
 /// stray companions are refused. Runs before the fold writes anything.
@@ -371,7 +376,12 @@ fn classify(src: &Path, to: Layout) -> Result<Vec<&'static str>, StoreError> {
     let foldable = to == Layout::Segments && src.join(LEGACY_ASSIGNMENTS_FILE).is_file();
     let mut present = Vec::new();
     for entry in fs::read_dir(src).map_err(io_error)? {
-        let name = entry.map_err(io_error)?.file_name();
+        let entry = entry.map_err(io_error)?;
+        // A real directory only: a file or a symlink by that name is not it.
+        if entry.file_name() == TOKENS_DIR && entry.file_type().map_err(io_error)?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
         let name = name.to_string_lossy();
         if foldable && is_legacy(&name) {
             continue;

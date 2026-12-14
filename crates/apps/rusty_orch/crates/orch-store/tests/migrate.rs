@@ -439,6 +439,49 @@ fn a_bad_legacy_table_and_unknown_files_are_refused() {
 }
 
 #[test]
+fn a_tokens_dir_beside_the_store_is_left_alone_and_not_copied() {
+    let root = dir("tokens");
+    let src = map_store(&root, true);
+    let tokens = src.join("tokens");
+    std::fs::create_dir_all(tokens.join("1")).expect("tokens");
+    std::fs::write(tokens.join("revoked.jsonl"), b"{}\n").expect("revoked");
+    let before = names(&src);
+
+    let seg = root.join("seg");
+    migrate::to_segments(&src, &seg).expect("migrate");
+    assert_populated(&seg);
+    assert!(!seg.join("tokens").exists(), "not copied");
+    assert_eq!(names(&src), before, "source untouched");
+    assert_eq!(
+        std::fs::read(tokens.join("revoked.jsonl")).expect("read"),
+        b"{}\n"
+    );
+
+    // Rolling back from a segment store that also holds tokens/ works too.
+    std::fs::create_dir(seg.join("tokens")).expect("tokens");
+    let back = root.join("back");
+    migrate::to_map(&seg, &back).expect("rollback");
+    assert!(!back.join("tokens").exists(), "not copied back");
+}
+
+#[test]
+fn a_tokens_file_or_link_is_still_an_unknown_name() {
+    let root = dir("tokens_other");
+    let src = map_store(&root, false);
+    std::fs::write(src.join("tokens"), b"x").expect("file");
+    assert!(refused(migrate::to_segments(&src, &root.join("a"))).contains("tokens"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tokens_symlink_is_still_an_unknown_name() {
+    let root = dir("tokens_link");
+    let src = map_store(&root, false);
+    std::os::unix::fs::symlink(&root, src.join("tokens")).expect("link");
+    assert!(refused(migrate::to_segments(&src, &root.join("b"))).contains("tokens"));
+}
+
+#[test]
 fn an_interrupted_copy_is_closed_to_every_entry_point() {
     let root = dir("interrupted");
     let (src, dst) = (map_store(&root, true), root.join("out"));
