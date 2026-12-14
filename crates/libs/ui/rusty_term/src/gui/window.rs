@@ -7038,8 +7038,37 @@ impl WindowState<'_> {
     fn tab_key(&mut self, key: &Key, repeat: bool) {
         let m = self.mods;
         let plain = !(m.control_key() || m.alt_key() || m.super_key());
+        if self.tab_captures() {
+            match typed(key, plain, repeat) {
+                Some(Typed::Text(t)) => self.tab_text(&t),
+                Some(Typed::Key(k)) => self.tab_send(k),
+                None => {}
+            }
+            return;
+        }
         if let Some(mapped) = tab_key_for(key, plain, repeat) {
             self.tab_send(mapped);
+        }
+    }
+
+    /// Whether the open hosted tab is taking typed text.
+    fn tab_captures(&self) -> bool {
+        self.open_tab()
+            .and_then(|n| self.hosted.get(n))
+            .is_some_and(|t| t.captures_text())
+    }
+
+    /// Give the open tab typed, pasted or composed text, then repaint.
+    fn tab_text(&mut self, text: &str) {
+        let Some(n) = self.open_tab() else {
+            return;
+        };
+        let Some(poster) = self.poster(n) else {
+            return;
+        };
+        self.hosted[n].text(text, &poster);
+        if let Some(window) = &self.window {
+            window.request_redraw();
         }
     }
 
@@ -7826,7 +7855,8 @@ impl WindowState<'_> {
                     return;
                 }
                 // The hosted tab takes arrows and drops the rest (D105: Esc does
-                // nothing); the prefix still reaches its handler.
+                // nothing unless the tab captures text, D1130); the prefix
+                // still reaches its handler.
                 if self.tab_open()
                     && self.overlay.is_none()
                     && !self.popover_open()
@@ -8028,6 +8058,10 @@ impl WindowState<'_> {
                         self.palette.set_preedit("");
                         let out = self.palette.key(palette::Key::Char(text.to_string()));
                         self.palette_out(out);
+                        return;
+                    }
+                    if self.tab_open() && self.tab_captures() && !self.popover_open() {
+                        self.tab_text(&text);
                         return;
                     }
                     if self.popover_open() || self.explorer.owns_keys() || self.tab_open() {
@@ -9642,8 +9676,58 @@ fn tab_key_for(key: &Key, plain: bool, repeat: bool) -> Option<TabKey> {
     }
 }
 
+/// What a key is while a hosted tab captures text.
+#[derive(Debug, PartialEq, Eq)]
+enum Typed {
+    Text(String),
+    Key(TabKey),
+}
+
+/// The meaning of `key` for a tab that takes typed text: printable keys are
+/// text (Shift allowed; Ctrl, Alt and Cmd chords are dropped), Enter, Esc,
+/// Backspace and the arrows are keys. A held Enter is dropped (`repeat`).
+fn typed(key: &Key, plain: bool, repeat: bool) -> Option<Typed> {
+    use winit::keyboard::NamedKey;
+    match key {
+        Key::Named(NamedKey::Escape) => Some(Typed::Key(TabKey::Escape)),
+        Key::Named(NamedKey::Backspace) => Some(Typed::Key(TabKey::Backspace)),
+        Key::Named(NamedKey::Space) if plain => Some(Typed::Text(" ".into())),
+        Key::Character(c) if plain => Some(Typed::Text(c.to_string())),
+        Key::Named(NamedKey::Enter) => (plain && !repeat).then_some(Typed::Key(TabKey::Enter)),
+        _ => tab_key_for(key, false, repeat).map(Typed::Key),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_capturing_tab_gets_letters_as_text_and_editing_keys_as_keys() {
+        use super::{Typed, typed};
+        use winit::keyboard::{Key, NamedKey};
+        let text = |s: &str| Some(Typed::Text(s.into()));
+        assert_eq!(typed(&Key::Character("a".into()), true, false), text("a"));
+        assert_eq!(typed(&Key::Named(NamedKey::Space), true, false), text(" "));
+        assert_eq!(typed(&Key::Character("a".into()), false, false), None);
+        let key = |k| Some(Typed::Key(k));
+        assert_eq!(
+            typed(&Key::Named(NamedKey::Escape), true, false),
+            key(super::TabKey::Escape)
+        );
+        assert_eq!(
+            typed(&Key::Named(NamedKey::Backspace), true, false),
+            key(super::TabKey::Backspace)
+        );
+        assert_eq!(
+            typed(&Key::Named(NamedKey::Enter), true, false),
+            key(super::TabKey::Enter)
+        );
+        assert_eq!(typed(&Key::Named(NamedKey::Enter), true, true), None);
+        assert_eq!(
+            typed(&Key::Named(NamedKey::ArrowUp), true, false),
+            key(super::TabKey::Up)
+        );
+    }
+
     #[test]
     fn read_shader_reads_small_files_and_bounds_big_ones() {
         let dir = std::env::temp_dir().join(format!("rt-shader-{}", std::process::id()));
