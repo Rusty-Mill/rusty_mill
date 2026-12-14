@@ -18,7 +18,7 @@ Promotion steps: [PROMOTION-PLAN.md](PROMOTION-PLAN.md).
 
 Wheelhouse owns no data. Each tab reads from the system beneath it and that system keeps
 its own authority and store. Wheelhouse never writes around them: any action goes through
-the owning system's own interface.
+the owning system's own interface. Tab writes: [WRITE-ACTIONS.md](WRITE-ACTIONS.md) (#1798).
 
 ## Tabs
 

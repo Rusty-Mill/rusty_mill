@@ -8,7 +8,7 @@
 //! # Example
 //!
 //! ```
-//! # tokio_test::block_on(async {
+//! # rusty_tokio::Runtime::new()?.block_on(async {
 //! use adk_models::{LlmRequest, MockModel, Model};
 //!
 //! let model = MockModel::new().push_text("Paris");
@@ -17,11 +17,14 @@
 //! assert_eq!(response.text_content(), "Paris");
 //! assert_eq!(model.call_count(), 1);
 //! # });
+//! # Ok::<(), std::io::Error>(())
 //! ```
 
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
+#[cfg(feature = "http")]
+mod http;
 pub mod mock;
 pub mod model;
 pub mod request;

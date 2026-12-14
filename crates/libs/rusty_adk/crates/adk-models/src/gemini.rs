@@ -19,7 +19,7 @@ pub struct GeminiModel {
     model: String,
     api_key: String,
     base_url: String,
-    client: reqwest::Client,
+    client: rusty_request::Client,
 }
 
 impl GeminiModel {
@@ -40,7 +40,7 @@ impl GeminiModel {
             model: model.into(),
             api_key: api_key.into(),
             base_url: DEFAULT_BASE_URL.to_string(),
-            client: reqwest::Client::new(),
+            client: crate::http::client(),
         }
     }
 
@@ -261,33 +261,14 @@ impl Model for GeminiModel {
         }
         let body = self.build_body(&request);
 
-        let response = self
-            .client
-            .post(self.endpoint(&request.model))
-            .header("x-goog-api-key", &self.api_key)
-            .header("content-type", "application/json")
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| AdkError::model(&self.model, e.to_string()))?;
-
-        let status = response.status();
-        let payload: Value = response
-            .json()
-            .await
-            .map_err(|e| AdkError::model(&self.model, format!("malformed response: {e}")))?;
-
-        if !status.is_success() {
-            let message = payload
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .unwrap_or("request failed");
-            return Err(AdkError::model(
-                &self.model,
-                format!("HTTP {status}: {message}"),
-            ));
-        }
-
+        let payload = crate::http::post_json(
+            &self.client,
+            &self.model,
+            &self.endpoint(&request.model),
+            &[("x-goog-api-key", &self.api_key)],
+            &body,
+        )
+        .await?;
         self.parse_response(&payload)
     }
 }

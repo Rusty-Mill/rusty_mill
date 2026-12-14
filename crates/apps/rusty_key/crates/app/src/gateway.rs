@@ -393,7 +393,7 @@ where
         // `tx` and the token sender drop here, terminating the SSE stream.
     });
 
-    Sse::new(rx).into_response()
+    Sse::new(rusty_stream::Compat::new(rx)).into_response()
 }
 
 async fn verify<M>(State(gw): Gw<M>, headers: HeaderMap) -> impl IntoResponse

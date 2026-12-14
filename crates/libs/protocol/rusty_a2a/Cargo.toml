@@ -55,6 +55,8 @@ rusty_prost = { workspace = true, optional = true }
 rusty_tonic = { workspace = true, optional = true, features = ["rusty-tokio"] }
 rusty_hyper = { path = "../../net/rusty_hyper", optional = true, features = ["rusty-tokio"] }
 rusty_tokio = { workspace = true, optional = true }
+# `rusty_axum::Sse` takes a `rusty_stream`; the engine's `futures_core` streams cross via `Compat` until #1285/#1323.
+rusty_stream = { workspace = true, optional = true, features = ["futures-core"] }
 
 [features]
 default = []
@@ -71,6 +73,7 @@ server = [
   "dep:rusty_axum",
   "dep:rusty_axum_tokio",
   "dep:rusty_tokio",
+  "dep:rusty_stream",
   "dep:tokio",
   "dep:async-trait",
   "dep:tokio-stream",
