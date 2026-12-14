@@ -2,6 +2,7 @@
 //! wire, `rusty_stream::sse` for server-sent events.
 
 use std::pin::Pin;
+use std::time::Duration;
 
 use rusty_request::{Client, RequestBuilder, StreamingResponse};
 use rusty_stream::{sse, try_stream, BoxStream, Stream, StreamExt};
@@ -21,9 +22,19 @@ pub(super) fn ensure_runtime() -> Result<()> {
         .map_err(|e| ClientError::Transport(rusty_request::Error::Io(e)))
 }
 
-/// A client with no overall timeout: an SSE call outlives any fixed deadline.
+/// The largest response body a default client buffers (task results can carry base64 artifacts).
+const MAX_BODY: u64 = 64 << 20;
+
+/// How long an error or fallback body may take to arrive once its headers have.
+const BODY_DEADLINE: Duration = Duration::from_secs(60);
+
+/// A client with no overall timeout (an SSE call outlives any fixed deadline) and a
+/// 64 MiB body cap, in place of `rusty_request`'s 1 MiB default.
 pub(super) fn default_client() -> Client {
-    Client::builder().no_timeout().build()
+    Client::builder()
+        .no_timeout()
+        .max_response_body_len(MAX_BODY)
+        .build()
 }
 
 /// A POST of `body` as JSON.
@@ -41,13 +52,24 @@ pub(super) fn is_event_stream(resp: &StreamingResponse) -> bool {
         .is_some_and(|ct| ct.starts_with("text/event-stream"))
 }
 
-/// The rest of the body, read whole.
+/// The rest of a finite body, read whole: at most `MAX_BODY` bytes in `BODY_DEADLINE`, since
+/// `send_streaming` bounds neither. (An SSE body is open-ended and is not read this way.)
 pub(super) async fn read_all(mut resp: StreamingResponse) -> Result<Vec<u8>> {
-    let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await? {
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
+    let read = async {
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            if (body.len() + chunk.len()) as u64 > MAX_BODY {
+                return Err(ClientError::Stream(format!(
+                    "response body over {MAX_BODY} bytes"
+                )));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    };
+    rusty_tokio::time::timeout(BODY_DEADLINE, read)
+        .await
+        .map_err(|_| ClientError::Transport(rusty_request::Error::Timeout))?
 }
 
 fn chunks(
