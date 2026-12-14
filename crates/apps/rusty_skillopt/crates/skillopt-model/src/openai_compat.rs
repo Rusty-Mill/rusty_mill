@@ -19,7 +19,6 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 /// self-hosted servers, and local runners like Ollama (`base_url:
 /// http://localhost:11434/v1`) that don't check auth at all.
 pub struct OpenAiCompatBackend {
-    client: rusty_request::Client,
     api_key: Option<String>,
     base_url: String,
     model: String,
@@ -39,7 +38,6 @@ impl OpenAiCompatBackend {
         max_tokens: u32,
     ) -> Self {
         Self {
-            client: crate::http::client(),
             api_key,
             base_url: base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string()),
             model,
@@ -112,8 +110,7 @@ impl ChatBackend for OpenAiCompatBackend {
             temperature: self.temperature,
         };
 
-        let mut req_builder = self
-            .client
+        let mut req_builder = crate::http::client()?
             .post(&format!("{}/chat/completions", self.base_url))?
             .timeout(self.timeout);
         if let Some(api_key) = &self.api_key {

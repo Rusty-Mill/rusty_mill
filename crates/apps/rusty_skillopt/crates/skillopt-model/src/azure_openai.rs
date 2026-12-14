@@ -23,7 +23,6 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 /// resource endpoint and the deployment name rather than taking a model in
 /// the request body - `{endpoint}/openai/deployments/{deployment}/chat/completions?api-version=...`.
 pub struct AzureOpenAiBackend {
-    client: rusty_request::Client,
     api_key: String,
     /// The resource endpoint, e.g. `https://my-resource.openai.azure.com`
     /// (trailing slash tolerated).
@@ -47,7 +46,6 @@ impl AzureOpenAiBackend {
         max_tokens: u32,
     ) -> Self {
         Self {
-            client: crate::http::client(),
             api_key,
             endpoint: endpoint.trim_end_matches('/').to_string(),
             deployment,
@@ -124,8 +122,7 @@ impl ChatBackend for AzureOpenAiBackend {
             self.endpoint, self.deployment, self.api_version
         );
 
-        let builder = self
-            .client
+        let builder = crate::http::client()?
             .post(&url)?
             .header("api-key", &self.api_key)?
             .timeout(self.timeout);

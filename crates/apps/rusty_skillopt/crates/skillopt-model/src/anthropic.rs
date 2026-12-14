@@ -16,7 +16,6 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub struct AnthropicBackend {
-    client: rusty_request::Client,
     api_key: String,
     base_url: String,
     model: String,
@@ -34,7 +33,6 @@ impl AnthropicBackend {
         max_tokens: u32,
     ) -> Self {
         Self {
-            client: crate::http::client(),
             api_key,
             base_url: base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string()),
             model,
@@ -115,8 +113,7 @@ impl ChatBackend for AnthropicBackend {
             temperature: self.temperature,
         };
 
-        let builder = self
-            .client
+        let builder = crate::http::client()?
             .post(&format!("{}/v1/messages", self.base_url))?
             .header("x-api-key", &self.api_key)?
             .header("anthropic-version", ANTHROPIC_VERSION)?

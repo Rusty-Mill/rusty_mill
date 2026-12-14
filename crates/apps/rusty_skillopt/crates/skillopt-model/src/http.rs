@@ -19,18 +19,16 @@ pub(crate) const MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// A client whose response bodies are capped at [`MAX_RESPONSE_BODY_BYTES`]:
 /// `rusty_request` checks a declared `Content-Length` before reading and a
 /// running total while streaming, failing the request past the cap.
-pub(crate) fn client() -> rusty_request::Client {
-    // `proxy_from_env` keeps reqwest's behaviour of honouring HTTP(S)_PROXY,
-    // ALL_PROXY-style variables and NO_PROXY. A malformed variable is ignored
-    // rather than failing construction, so `new()` stays infallible.
-    let builder = rusty_request::Client::builder();
-    let builder = match builder.proxy_from_env() {
-        Ok(b) => b,
-        Err(_) => rusty_request::Client::builder(),
-    };
-    builder
+///
+/// Honours `HTTP(S)_PROXY`, `ALL_PROXY` and `NO_PROXY` as reqwest did. An
+/// unusable proxy variable is an error rather than a silent direct
+/// connection: where a proxy is required, bypassing it would leak traffic.
+pub(crate) fn client() -> anyhow::Result<rusty_request::Client> {
+    Ok(rusty_request::Client::builder()
+        .proxy_from_env()
+        .map_err(|e| anyhow::anyhow!("invalid proxy environment variable: {e}"))?
         .max_response_body_len(MAX_RESPONSE_BODY_BYTES as u64)
-        .build()
+        .build())
 }
 
 /// Sends `req` as a JSON body and returns the status with the (capped) body
