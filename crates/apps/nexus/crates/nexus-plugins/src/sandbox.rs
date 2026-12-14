@@ -1230,19 +1230,31 @@ mod tests {
     fn instantiation_still_times_out_a_hung_start_function() {
         // The time limit covers instantiation too: a start function that never
         // returns is interrupted instead of hanging the loader.
-        let wasm = start_probe("(loop $inf br $inf)");
+        //
+        // `new` also compiles the module and registers host functions before
+        // the deadline is armed, so slow setup must not be able to satisfy the
+        // lower bound. Time the same setup with a start function that returns
+        // at once, and require the hung one to take at least that long plus
+        // most of the limit: an immediate interrupt (unset deadline) cannot.
+        let limit_ms = 200;
+        let quick = start_probe("");
+        let setup_started = Instant::now();
+        WasmSandbox::new(&quick, &timed_config(5_000), test_plugin_data())
+            .expect("a trivial start function loads");
+        let setup = setup_started.elapsed();
+
+        let hung = start_probe("(loop $inf br $inf)");
         let started = Instant::now();
-        let result = WasmSandbox::new(&wasm, &timed_config(200), test_plugin_data());
+        let result = WasmSandbox::new(&hung, &timed_config(limit_ms), test_plugin_data());
+        let elapsed = started.elapsed();
         assert!(
             matches!(result, Err(PluginError::WasmLoadFailed { .. })),
             "expected WasmLoadFailed, got: {:?}",
             result.err()
         );
-        let elapsed = started.elapsed();
-        // A genuine deadline, not the immediate trap of an unset one.
         assert!(
-            elapsed >= std::time::Duration::from_millis(150),
-            "start function was interrupted after only {elapsed:?}"
+            elapsed >= setup + std::time::Duration::from_millis(limit_ms * 3 / 4),
+            "start function was interrupted after {elapsed:?}; setup alone takes {setup:?}"
         );
         assert!(elapsed < std::time::Duration::from_secs(5));
     }
