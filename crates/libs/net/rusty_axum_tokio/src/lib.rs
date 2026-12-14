@@ -29,7 +29,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use futures_core::Stream;
+use rusty_stream::Stream;
 use rusty_axum::middleware::{Middleware, Next};
 use rusty_axum::{BodyStream, BoxError, BoxFuture, Request, Response};
 use tokio::runtime::Handle;

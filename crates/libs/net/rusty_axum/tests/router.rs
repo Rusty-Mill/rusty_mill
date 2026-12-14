@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use futures_core::Stream;
+use rusty_stream::Stream;
 use rusty_axum::middleware::{from_fn, Next};
 use rusty_axum::response::sse::{Event, Sse};
 use rusty_axum::routing::{any, get, post};

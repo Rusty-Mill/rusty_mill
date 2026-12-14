@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use futures_core::Stream;
+use rusty_stream::Stream;
 use rusty_axum::response::sse::{Event, Sse};
 use rusty_axum::routing::get;
 use rusty_axum::{IntoResponse, Method, Request, Router, State};

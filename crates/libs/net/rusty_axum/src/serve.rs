@@ -612,7 +612,7 @@ mod tests {
     use std::pin::Pin;
     use std::task::{Context, Poll};
 
-    use futures_core::Stream;
+    use rusty_stream::Stream;
     use rusty_http::body::response_framing;
     use rusty_http::head::RequestHead;
     use rusty_http::HeaderMap;

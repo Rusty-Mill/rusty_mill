@@ -36,6 +36,7 @@ rusty_axum = { workspace = true, optional = true }
 rusty_axum_tokio = { workspace = true, optional = true }
 rusty_tokio = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
+rusty_stream = { workspace = true, optional = true, features = ["futures-core"] }
 
 [features]
 # MCP server mode (`rusty-keys --mcp`): expose Session::send() over JSON-RPC
@@ -46,7 +47,7 @@ futures = { workspace = true, optional = true }
 mcp-server = ["dep:rusty_mcp_server", "rk-mcp/rmcp", "dep:rusty_tokio"]
 # Web gateway (`rusty-keys --gateway`): HTTP/SSE over Session::send()
 # (PRD 06). Off by default; enable for web/desktop clients.
-gateway = ["dep:rusty_axum", "dep:rusty_axum_tokio", "dep:rusty_tokio", "dep:futures"]
+gateway = ["dep:rusty_axum", "dep:rusty_axum_tokio", "dep:rusty_tokio", "dep:futures", "dep:rusty_stream"]
 
 [[bin]]
 name = "rusty-keys"

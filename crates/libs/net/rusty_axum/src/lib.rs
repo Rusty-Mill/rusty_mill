@@ -36,8 +36,8 @@ mod stop;
 pub use body::{Body, BodyStream, BoxError};
 pub use extract::{ConnectInfo, Form, FromRequest, Json, Path, Query, Rejection, State};
 /// The trait [`Body::from_stream`] takes, so a consumer can implement it
-/// without depending on `futures-core` itself.
-pub use futures_core::Stream;
+/// without depending on `rusty_stream` itself.
+pub use rusty_stream::Stream;
 pub use handler::Handler;
 pub use request::Request;
 pub use response::{IntoResponse, Response};

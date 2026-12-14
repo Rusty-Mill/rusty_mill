@@ -1672,7 +1672,7 @@ async fn chat_completions_dispatch(
         match state.router.dispatch_stream_traced(&req).await {
             Ok((chunk_stream, trace)) => {
                 let router = state.router.clone();
-                // `ChatStream` is a `rusty_stream`; SSE takes a `futures_core::Stream`.
+                // `futures_util` combinators run on `Compat`; `Sse` takes the `rusty_stream` back.
                 let events = Compat::new(chunk_stream)
                     .map(move |item| {
                         let event = match item {
@@ -1701,7 +1701,7 @@ async fn chat_completions_dispatch(
                     })
                     .chain(stream::once(async { Ok(Event::default().data("[DONE]")) }));
 
-                let mut resp = Sse::new(events)
+                let mut resp = Sse::new(Compat::new(events.boxed()))
                     .keep_alive(KeepAlive::default())
                     .into_response();
                 apply_decision_headers(&mut resp, &trace);

@@ -130,7 +130,6 @@ impl Stream for Failed {
 mod tests {
     use super::*;
 
-    use http_body_util::StreamBody;
 
     fn request_to(target: &str) -> rusty_axum::Request {
         rusty_axum::Request::new(rusty_axum::Method::Post, target)
@@ -190,7 +189,7 @@ mod tests {
                 chunk.as_bytes(),
             )))
         });
-        let body = Body::new(StreamBody::new(Iter(chunks.into_iter())));
+        let body = Body::new(Chunks(chunks.into_iter()));
         let sent = super::response(http::Response::new(body)).await;
         assert!(sent.body.as_bytes().is_none(), "a stream is not buffered");
         assert_eq!(sent.body.collect().await.expect("whole"), b"onetwo");
@@ -204,13 +203,20 @@ mod tests {
         assert_eq!(sent.body.collect().await.expect("whole"), large.to_vec());
     }
 
-    /// An iterator as a stream, ready at every poll.
-    struct Iter<I>(I);
+    /// An iterator of frames as a body of unknown size, ready at every poll.
+    struct Chunks<I>(I);
 
-    impl<I: Iterator + Unpin> Stream for Iter<I> {
-        type Item = I::Item;
+    impl<I> http_body::Body for Chunks<I>
+    where
+        I: Iterator<Item = Result<http_body::Frame<Bytes>, std::convert::Infallible>> + Unpin,
+    {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
 
-        fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<I::Item>> {
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
             Poll::Ready(self.0.next())
         }
     }
