@@ -400,9 +400,15 @@ pub(crate) fn paint(
     }
     // The open tab's narrowest drawable form: padding and an ellipsis.
     let cut = (TAB_PAD.0 + TAB_PAD.1) * s + font.width("…", Weight::Medium, TEXT_PX * s);
-    // "+" yields to the open tab.
-    let keep = open.map_or(0.0, |_| TAB_GAP * s + cut);
-    if x + ADD_BOX * s + keep <= right {
+    // "+" yields to the open tab and to the chip that lists the others.
+    let listed = if widths.len() > 1 {
+        cut + TAB_GAP * s + more_width(font, widths.len() - 1, s)
+    } else {
+        cut
+    };
+    let after = right - x - (ADD_BOX + TAB_GAP) * s;
+    let spare = open.is_none() || after >= listed || (right - x < listed && after >= cut);
+    if spare && x + ADD_BOX * s <= right {
         let r = Rect {
             x,
             y: mid - ADD_BOX * s / 2.0,
@@ -1397,8 +1403,13 @@ mod tests {
                     let captions = spot_rect(&strip, Spot::Minimize).expect("minimize").x;
                     let session_end = spot_rect(&strip, Spot::Session).map(|r| r.x + r.w);
                     // Room past the session chip for a tab each side.
-                    if captions - session_end.expect("session chip") < 200.0 {
+                    let room = captions - session_end.expect("session chip");
+                    if room < 200.0 {
                         continue;
+                    }
+                    if room >= 280.0 {
+                        let chip = spot_rect(&strip, Spot::More).is_some();
+                        assert!(strip.hidden.is_empty() || chip, "{at}: the others");
                     }
                     let back = strip.spots.iter().find(|s| matches!(s.1, Spot::Tab(_)));
                     let back = back.unwrap_or_else(|| panic!("{at}: no terminal tab")).0;
