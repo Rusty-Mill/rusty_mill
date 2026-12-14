@@ -235,6 +235,11 @@ thread_local! {
     /// regardless of dispatch frequency.
     pub(crate) static EPOCH_WATCHER_THREADS_SPAWNED: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
+
+    /// When `WasmSandbox::new` last armed the instantiation deadline on this
+    /// thread, so a test can measure from arming rather than from setup.
+    pub(crate) static INSTANTIATION_ARMED_AT: std::cell::Cell<Option<Instant>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Shared mutable state guarded by [`EpochWatcher`]'s condvar.
@@ -462,7 +467,10 @@ impl WasmSandbox {
         let watcher = EpochWatcher::new(engine.clone());
         if config.max_execution_ms > 0 {
             store.set_epoch_deadline(1);
-            watcher.arm(Instant::now() + std::time::Duration::from_millis(config.max_execution_ms));
+            let armed_at = Instant::now();
+            #[cfg(test)]
+            INSTANTIATION_ARMED_AT.with(|c| c.set(Some(armed_at)));
+            watcher.arm(armed_at + std::time::Duration::from_millis(config.max_execution_ms));
         }
 
         let instance =
@@ -1229,34 +1237,32 @@ mod tests {
     #[test]
     fn instantiation_still_times_out_a_hung_start_function() {
         // The time limit covers instantiation too: a start function that never
-        // returns is interrupted instead of hanging the loader.
-        //
-        // `new` also compiles the module and registers host functions before
-        // the deadline is armed, so slow setup must not be able to satisfy the
-        // lower bound. Time the same setup with a start function that returns
-        // at once, and require the hung one to take at least that long plus
-        // most of the limit: an immediate interrupt (unset deadline) cannot.
-        let limit_ms = 200;
-        let quick = start_probe("");
-        let setup_started = Instant::now();
-        WasmSandbox::new(&quick, &timed_config(5_000), test_plugin_data())
-            .expect("a trivial start function loads");
-        let setup = setup_started.elapsed();
-
-        let hung = start_probe("(loop $inf br $inf)");
-        let started = Instant::now();
-        let result = WasmSandbox::new(&hung, &timed_config(limit_ms), test_plugin_data());
-        let elapsed = started.elapsed();
+        // returns is interrupted instead of hanging the loader. Measured from
+        // the moment the deadline is armed, so engine creation, compilation
+        // and host-function setup (which precede arming) cannot satisfy the
+        // bound: an immediate interrupt from an unset deadline returns far
+        // sooner than the configured limit.
+        let limit_ms: u64 = 200;
+        let wasm = start_probe("(loop $inf br $inf)");
+        INSTANTIATION_ARMED_AT.with(|c| c.set(None));
+        let result = WasmSandbox::new(&wasm, &timed_config(limit_ms), test_plugin_data());
+        let finished = Instant::now();
+        let armed_at = INSTANTIATION_ARMED_AT
+            .with(std::cell::Cell::get)
+            .expect("instantiation arms the deadline when max_execution_ms > 0");
+        let waited = finished.duration_since(armed_at);
         assert!(
             matches!(result, Err(PluginError::WasmLoadFailed { .. })),
             "expected WasmLoadFailed, got: {:?}",
             result.err()
         );
+        // Lower bound is the configured deadline (minus timer slack), not a
+        // wall-clock guess; the upper bound only catches a hang.
         assert!(
-            elapsed >= setup + std::time::Duration::from_millis(limit_ms * 3 / 4),
-            "start function was interrupted after {elapsed:?}; setup alone takes {setup:?}"
+            waited >= std::time::Duration::from_millis(limit_ms * 3 / 4),
+            "start function was interrupted {waited:?} after arming; limit is {limit_ms} ms"
         );
-        assert!(elapsed < std::time::Duration::from_secs(5));
+        assert!(waited < std::time::Duration::from_secs(5));
     }
 
     #[test]
