@@ -1,5 +1,4 @@
 use rp_core::{ChatChunk, ChatStream, ProviderError};
-use rusty_stream::Compat;
 
 /// Picks a reasoning/thinking-token budget from `max_tokens` directly if
 /// set, else derives one from `effort` as a fraction of the request's own
@@ -44,11 +43,10 @@ pub fn gen_id(prefix: &str) -> String {
     format!("{prefix}-{nanos:x}")
 }
 
-/// Adapts a `futures` stream (the decoded SSE body) into the `rusty_stream`
-/// [`ChatStream`] the router consumes -- the provider-side `futures-core` interop edge.
+/// Boxes the decoded SSE stream as the [`ChatStream`] the router consumes.
 pub fn chat_stream<S>(stream: S) -> ChatStream
 where
-    S: futures_util::Stream<Item = Result<ChatChunk, ProviderError>> + Send + 'static,
+    S: rusty_stream::Stream<Item = Result<ChatChunk, ProviderError>> + Send + 'static,
 {
-    Box::pin(Compat::new(Box::pin(stream)))
+    Box::pin(stream)
 }

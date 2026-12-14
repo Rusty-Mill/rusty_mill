@@ -84,13 +84,16 @@ impl Clock {
         Some(next)
     }
 
-    /// Moves the frozen virtual clock directly to `instant`.
-    ///
-    /// # Panics
-    /// Panics if not currently paused.
-    pub(crate) fn set(&self, instant: Instant) {
-        let mut guard = self.paused.lock().unwrap();
-        assert!(guard.is_some(), "time is not paused");
+    /// Moves the frozen virtual clock directly to `instant`. Returns
+    /// `false`, and changes nothing, if the clock is not paused (a
+    /// `resume()` raced the caller). The caller decides what that means;
+    /// asserting here would poison `paused` for every later reader.
+    pub(crate) fn set(&self, instant: Instant) -> bool {
+        let mut guard = self.paused.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.is_none() {
+            return false;
+        }
         *guard = Some(instant);
+        true
     }
 }

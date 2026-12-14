@@ -457,7 +457,6 @@ version = "0.1.0"
 dependencies = [
  "agentgateway-config",
  "agentgateway-core",
- "async-stream",
  "bytes",
  "cel",
  "http",
@@ -467,6 +466,7 @@ dependencies = [
  "regex",
  "rusty_log",
  "rusty_request",
+ "rusty_stream",
  "rusty_tokio",
  "serde_json",
  "thiserror 2.0.20",
@@ -9196,8 +9196,6 @@ name = "rp-providers"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "eventsource-stream",
- "futures-util",
  "percent-encoding",
  "rp-core",
  "rusty_request",
@@ -9257,6 +9255,7 @@ dependencies = [
  "rusty_log",
  "rusty_mcp_server",
  "rusty_oauth",
+ "rusty_request",
  "rusty_stream",
  "rusty_tokio",
  "serde",

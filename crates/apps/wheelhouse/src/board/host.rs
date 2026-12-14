@@ -34,9 +34,19 @@ impl Cover {
         None
     }
 
-    /// The kept read, once the tab is uncovered.
-    fn release(&mut self) -> Option<Read> {
-        if self.on { None } else { self.held.take() }
+    /// The kept read, once the tab is uncovered and still wants its reply
+    /// (`wanted`): one the tab dropped meanwhile is forgotten.
+    fn release(&mut self, wanted: bool) -> Option<Read> {
+        if self.on {
+            return None;
+        }
+        self.held.take().filter(|_| wanted)
+    }
+
+    /// A newer read went out: the kept one is superseded and must not follow
+    /// it, or its reply would be taken for the newer read's.
+    fn supersede(&mut self) {
+        self.held = None;
     }
 }
 
@@ -83,6 +93,7 @@ impl BoardHost {
     /// at once, and whatever it asks next is handled the same way.
     fn send(&mut self, mut read: Option<Read>, poster: &Poster) {
         while let Some(r) = read {
+            self.cover.supersede();
             self.seq += 1;
             let seq = self.seq;
             let Some(board) = self.board.clone() else {
@@ -106,6 +117,7 @@ fn mapped(key: TabKey) -> Option<Key> {
         TabKey::Right => Key::Right,
         TabKey::Refresh => Key::Refresh,
         TabKey::Cycle => Key::Cycle,
+        TabKey::Enter => Key::Enter,
         _ => return None,
     })
 }
@@ -122,7 +134,7 @@ impl ExternalTab for BoardHost {
     /// While shown, check the board's event log every [`POLL`]; hidden, never.
     fn tick(&mut self, now: Instant, poster: &Poster) -> Option<Instant> {
         let due = self.due?;
-        if let Some(held) = self.cover.release() {
+        if let Some(held) = self.cover.release(self.tab.busy()) {
             self.send(Some(held), poster);
         }
         if now < due {
@@ -230,12 +242,29 @@ mod tests {
         assert_eq!(c.route(Some(read.clone())), Some(read.clone()), "uncovered");
         c.on = true;
         assert_eq!(c.route(Some(read.clone())), None, "covered: held");
-        assert_eq!(c.release(), None, "still covered");
+        assert_eq!(c.release(true), None, "still covered");
         c.on = false;
-        assert_eq!(c.release(), Some(read), "uncovered: sent once");
-        assert_eq!(c.release(), None);
+        assert_eq!(c.release(true), Some(read), "uncovered: sent once");
+        assert_eq!(c.release(true), None);
         c.on = true;
         assert_eq!(c.route(None), None, "the chain ended: nothing to hold");
+    }
+
+    #[test]
+    fn a_held_read_is_not_sent_after_the_tab_dropped_it_or_a_newer_read_went_out() {
+        let card = |id: &str| Read::Card { id: id.into() };
+        let mut c = Cover {
+            on: true,
+            ..Cover::default()
+        };
+        c.route(Some(card("old")));
+        c.on = false;
+        assert_eq!(c.release(false), None, "the tab went back to the list");
+        c.on = true;
+        c.route(Some(card("old")));
+        c.on = false;
+        c.supersede();
+        assert_eq!(c.release(true), None, "a newer pick went out first");
     }
 
     #[test]
@@ -243,7 +272,7 @@ mod tests {
         assert_eq!(mapped(TabKey::Left), Some(Key::Left));
         assert_eq!(mapped(TabKey::Cycle), Some(Key::Cycle));
         assert_eq!(mapped(TabKey::Approve), None);
-        assert_eq!(mapped(TabKey::Enter), None);
+        assert_eq!(mapped(TabKey::Enter), Some(Key::Enter));
         assert_eq!(mapped(TabKey::Pick(1)), None);
     }
 

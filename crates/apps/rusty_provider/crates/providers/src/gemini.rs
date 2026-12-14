@@ -7,8 +7,6 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use eventsource_stream::Eventsource;
-use futures_util::StreamExt;
 use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
 use rp_core::{
     ChatChunk, ChatMessage, ChatMessageDelta, ChatRequest, ChatResponse, ChatStream, Choice,
@@ -16,6 +14,7 @@ use rp_core::{
     FunctionCallDelta, InputAudio, MessageContent, Provider, ProviderError, ReasoningConfig,
     ResponseFormat, Role, Tool, ToolCall, ToolCallDelta, Usage,
 };
+use rusty_stream::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -633,7 +632,7 @@ impl Provider for GeminiProvider {
         }
 
         let full_model = format!("gemini/{model}");
-        let stream = resp.into_byte_stream().eventsource().filter_map(move |ev| {
+        let stream = resp.into_events().filter_map(move |ev| {
             let full_model = full_model.clone();
             async move {
                 let ev = match ev {

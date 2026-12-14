@@ -70,6 +70,31 @@ pub(crate) struct Milestone {
     pub closed: bool,
 }
 
+/// One comment on a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Note {
+    pub by: String,
+    pub kind: String,
+    pub text: String,
+}
+
+/// One card as `card_get` returns it, with its recent comments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Detail {
+    pub number: Option<u64>,
+    pub title: String,
+    pub project: String,
+    pub column: String,
+    pub claim: Option<String>,
+    pub state: String,
+    pub summary: String,
+    pub acceptance: String,
+    pub tags: Vec<String>,
+    pub notes: Vec<Note>,
+    /// Comments older than the recent ones, not returned.
+    pub omitted: usize,
+}
+
 /// What `board_events` said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Changes {
@@ -221,6 +246,59 @@ pub(crate) fn changes(text: &str) -> Res<Changes> {
     })
 }
 
+/// The card from `card_get`: its fields and recent comments.
+pub(crate) fn detail(text: &str) -> Res<Detail> {
+    let root = root(text)?;
+    let c = root.get("card").unwrap_or(&root);
+    let opt = |k: &str| {
+        c.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let strings = |k: &str| -> Vec<String> {
+        c.get(k)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let notes = c
+        .get("comments")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .map(|n| Note {
+                    by: str_of(n, "by").unwrap_or_default(),
+                    kind: str_of(n, "kind").unwrap_or_else(|_| "note".into()),
+                    text: str_of(n, "text").unwrap_or_default(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let omitted = [c, &root]
+        .iter()
+        .find_map(|v| v.get("comments_omitted").and_then(Value::as_u64))
+        .unwrap_or(0) as usize;
+    Ok(Detail {
+        number: c.get("number").and_then(Value::as_u64),
+        title: str_of(c, "title")?,
+        project: opt("project"),
+        column: opt("column"),
+        claim: c.get("claim").and_then(Value::as_str).map(str::to_owned),
+        state: opt("state"),
+        summary: opt("summary"),
+        acceptance: opt("acceptance"),
+        tags: strings("tags"),
+        notes,
+        omitted,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,5 +405,17 @@ mod tests {
     fn replies_that_are_not_json_are_named() {
         assert!(matches!(cards("nope"), Err(Error::Json(_))));
         assert_eq!(changes("{}"), Err(Error::Field("events")));
+    }
+
+    #[test]
+    fn a_card_reads_with_its_recent_comments() {
+        let t = r#"{"card":{"number":7,"title":"T","project":"p","column":"ready","claim":"a#1",
+            "state":"going","summary":"S","acceptance":"A","tags":["x"],
+            "comments":[{"by":"me","kind":"decision","text":"yes"}]},"comments_omitted":2}"#;
+        let d = detail(t).unwrap();
+        assert_eq!((d.number, d.title.as_str(), d.omitted), (Some(7), "T", 2));
+        assert_eq!(d.claim.as_deref(), Some("a#1"));
+        assert_eq!(d.notes[0].kind, "decision");
+        assert_eq!(detail(r#"{"card":{}}"#), Err(Error::Field("title")));
     }
 }

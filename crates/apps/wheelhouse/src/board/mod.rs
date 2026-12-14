@@ -36,6 +36,8 @@ pub(crate) enum Read {
     Milestones { project: String },
     /// `board_events`: what changed since `after`, or the log's end.
     Events { after: Option<String> },
+    /// `card_get`: one card with its recent comments.
+    Card { id: String },
 }
 
 /// Cards per `board_list` page.
@@ -50,6 +52,7 @@ impl Read {
             Self::Cards { .. } => "board_list",
             Self::Milestones { .. } => "board_milestones",
             Self::Events { .. } => "board_events",
+            Self::Card { .. } => "card_get",
         }
     }
 
@@ -78,6 +81,10 @@ impl Read {
             }
             Self::Events { after: Some(a) } => {
                 put("after", a.as_str().into());
+            }
+            Self::Card { id } => {
+                put("id", id.as_str().into());
+                put("history", "recent".into());
             }
             Self::Events { after: None } => {
                 put("tail", true.into());
@@ -131,6 +138,15 @@ mod tests {
         };
         let a = Value::parse(&r.args().unwrap()).unwrap();
         assert_eq!(a.get("project").and_then(Value::as_str), Some("a\"b"));
+    }
+
+    #[test]
+    fn a_card_read_asks_for_recent_history() {
+        let r = Read::Card { id: "u1".into() };
+        assert_eq!(r.op(), "card_get");
+        let a = Value::parse(&r.args().unwrap()).unwrap();
+        assert_eq!(a.get("id").and_then(Value::as_str), Some("u1"));
+        assert_eq!(a.get("history").and_then(Value::as_str), Some("recent"));
     }
 
     #[test]

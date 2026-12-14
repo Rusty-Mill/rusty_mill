@@ -1,0 +1,12 @@
+[
+ {
+  "files": [
+   "a/clip.mp4",
+   "b/clip.mp4",
+   "c/clip.mp4"
+  ],
+  "keeper_in_group": true,
+  "kind": "bytes",
+  "reason_given": true
+ }
+]
