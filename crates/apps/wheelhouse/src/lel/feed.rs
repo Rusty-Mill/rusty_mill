@@ -61,7 +61,21 @@ impl Reply {
             body: why.into(),
         }
     }
+
+    /// Whether this failure leaves a write's outcome unknown: the board may
+    /// have applied it before the client gave up. The text of a refusal, or
+    /// of a client that never started, means nothing was written.
+    pub(crate) fn outcome_unknown(&self) -> bool {
+        !self.ok && UNKNOWN.iter().any(|p| self.body.starts_with(p))
+    }
 }
+
+/// The starts of the failures [`finish`] reports after the call went out.
+const UNKNOWN: [&str; 3] = [
+    "The board did not answer",
+    "The board client left its output open",
+    "The board's reply is over",
+];
 
 impl Board {
     /// The board the config names, if it names one (`[lel]`).
@@ -111,6 +125,20 @@ impl Board {
     /// keeps this to reads.
     pub(crate) fn run_read(&self, read: &crate::board::Read) -> Reply {
         self.exec(self.argv(read.op(), read.args().as_deref()), LIMIT)
+    }
+
+    /// Runs a Mill Board tab write, at most [`LIMIT`]: one call, never
+    /// repeated here. The closed [`Write`](crate::board::Write) enum is what
+    /// keeps this to the tab's writes.
+    #[allow(dead_code)] // called by the tab in W2 (#1810)
+    pub(crate) fn run_write(&self, write: &crate::board::Write) -> Reply {
+        self.exec(self.write_argv(write), LIMIT)
+    }
+
+    /// The client's arguments for `write`: its op and JSON, nothing else.
+    #[allow(dead_code)] // see `run_write`
+    pub(crate) fn write_argv(&self, write: &crate::board::Write) -> Vec<String> {
+        self.argv(write.op(), Some(&write.args()))
     }
 
     #[cfg(test)]
@@ -700,5 +728,28 @@ mod tests {
         );
         wait_readers();
         reap_marked(&flood_pid);
+    }
+
+    #[test]
+    fn only_a_failure_after_the_call_went_out_leaves_the_outcome_unknown() {
+        for why in [
+            "The board did not answer in time",
+            "The board did not answer within 40 s",
+            "The board client left its output open",
+            "The board's reply is over 4 MiB",
+        ] {
+            assert!(Reply::failed(why).outcome_unknown(), "{why}");
+        }
+        for why in [
+            "Could not start the board client `x`: not found",
+            "card_move: HTTP 403: requires capability Admin",
+        ] {
+            assert!(!Reply::failed(why).outcome_unknown(), "{why}");
+        }
+        let ok = Reply {
+            ok: true,
+            body: "The board did not answer".into(),
+        };
+        assert!(!ok.outcome_unknown());
     }
 }
