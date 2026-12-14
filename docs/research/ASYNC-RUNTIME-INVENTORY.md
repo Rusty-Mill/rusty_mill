@@ -185,9 +185,10 @@ dev-dependency only to host the tonic oracle server.
 `AsyncBufRead for io::Take` and `Debug for Notify`, now in `rusty_tokio`.
 
 #910 (in part): `rp-core`'s `ChatStream` is a `rusty_stream::BoxStream`, so
-`rp-core` has no async dependency and `rp-router` drops `futures`. The
-`futures-core` edge is `rp-server` (`rusty_axum`'s `Sse`), through
-`rusty_stream::Compat`. `rp-providers` decodes SSE with `rusty_stream::sse` (#1254,
+`rp-core` has no async dependency and `rp-router` drops `futures`. `rusty_axum`'s
+streamed bodies and `Sse` take `rusty_stream::Stream` (#1253), so `rusty_axum` and
+`rusty_axum_tokio` have no `futures-core` and `rp-server` has no `Compat` edge or
+`futures-util` (#1257). `rp-providers` decodes SSE with `rusty_stream::sse` (#1254,
 G7) and has neither `eventsource-stream` nor `futures-util`; `adk-models`,
 `rusty_a2a` and `rusty-ibm-acp` still use `eventsource-stream` until M3.
 `rp-mcp` is off tokio (#910): its native tools and gateway block on a
@@ -262,7 +263,7 @@ through `Cargo.lock`. The counts are not a vetted audit.
 | `rp-mcp` | `apps/rusty_provider/crates/mcp` | — | — | — (on `rusty_tokio`, #910) | — | rp-core, rp-router, rusty-mcp-client, rusty_mcp_server | — | done |
 | `rp-providers` | `apps/rusty_provider/crates/providers` | t(dev) | 7 | t::test×110 | — (rusty_request, #687) | rp-core | G7 | B |
 | `rp-router` | `apps/rusty_provider/crates/router` | f t | 5 | t::test×156, t::time::sleep×33, t::spawn×7, t::task::spawn_blocking×4, f::stream::StreamExt×1, f::stream×1, +2 | tokio-postgres, tokio-postgres-rustls | rp-core, rp-providers | G1 G5 G7 G9 | C |
-| `rp-server` | `apps/rusty_provider/crates/server` | fu t | 6 | t::test×133, t::time::timeout×3, fu::StreamExt×2, t::sync::Semaphore::new×2, t::net::TcpListener::bind×2, t::spawn×2, +5 | axum, tower-http | rp-core, rp-mcp, rp-router, rusty_mcp_axum, rusty_mcp_server | G1 G4 G7 G9 | C |
+| `rp-server` | `apps/rusty_provider/crates/server` | t | 6 | t::test×133, t::time::timeout×3, t::sync::Semaphore::new×2, t::net::TcpListener::bind×2, t::spawn×2, +5 | axum, tower-http | rp-core, rp-mcp, rp-router, rusty_mcp_axum, rusty_mcp_server | G1 G4 G7 G9 | C |
 | `remind_me_core` | `apps/rusty_remind_me/crates/remind_me_core` | t | 1 | t::runtime::Builder::new_current_thread×1 | aws-config, aws-sdk-s3, sha256 | — | G1 G9 | C |
 | `remind_me_remote` | `apps/rusty_remind_me/crates/remind_me_remote` | t | 4 | t::test×29, t::net::TcpListener::bind×4, t::spawn×3, t::runtime::Builder::new_multi_thread×1, t::sync::Mutex×1, t::sync::Mutex::const_new×1, +2 | axum, sha256 | remind_me_core, rusty_mcp_axum, rusty_mcp_server | G1 G2 G9 | C |
 | `skillopt-cli` | `apps/rusty_skillopt/crates/skillopt-cli` | — | 0 | — (`#[rusty_tokio::main]`, card #1283) | — | skillopt-core, skillopt-model | — | done |

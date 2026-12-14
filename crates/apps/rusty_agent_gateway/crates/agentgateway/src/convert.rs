@@ -190,7 +190,9 @@ mod tests {
                 chunk.as_bytes(),
             )))
         });
-        let body = Body::new(StreamBody::new(Iter(chunks.into_iter())));
+        let body = Body::new(StreamBody::new(rusty_stream::Compat::new(
+            rusty_stream::stream::iter(chunks),
+        )));
         let sent = super::response(http::Response::new(body)).await;
         assert!(sent.body.as_bytes().is_none(), "a stream is not buffered");
         assert_eq!(sent.body.collect().await.expect("whole"), b"onetwo");
@@ -202,16 +204,5 @@ mod tests {
         let sent = super::response(http::Response::new(Body::from(large.clone()))).await;
         assert!(sent.body.as_bytes().is_none());
         assert_eq!(sent.body.collect().await.expect("whole"), large.to_vec());
-    }
-
-    /// An iterator as a stream, ready at every poll.
-    struct Iter<I>(I);
-
-    impl<I: Iterator + Unpin> Stream for Iter<I> {
-        type Item = I::Item;
-
-        fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<I::Item>> {
-            Poll::Ready(self.0.next())
-        }
     }
 }

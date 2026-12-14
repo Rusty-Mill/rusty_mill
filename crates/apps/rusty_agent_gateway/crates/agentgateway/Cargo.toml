@@ -62,6 +62,7 @@ anyhow = { workspace = true }
 rusty_log = { workspace = true, features = ["subscriber"] }
 
 [dev-dependencies]
+rusty_stream = { workspace = true, features = ["futures-core"] }
 # The HTTP client the suites drive the gateway with, behind `tests/common/http.rs`.
 rusty_request = { workspace = true }
 # The MCP client they drive it with, behind `tests/common/mcp.rs`.

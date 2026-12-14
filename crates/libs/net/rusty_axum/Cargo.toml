@@ -27,9 +27,8 @@ rusty_percent = { workspace = true }
 # every consumer already derives with serde.
 serde = { workspace = true }
 serde_json = { workspace = true }
-# The `Stream` trait for streamed bodies and SSE: the interop trait every
-# consumer's streams already implement. The trait only, not `futures`.
-futures-core = { workspace = true }
+# The `Stream` trait for streamed bodies and SSE (#1253).
+rusty_stream = { workspace = true }
 # Optional (feature `http2`): HTTP/2 on a TLS connection that negotiates
 # ALPN `h2`, served by rusty_hyper's per-connection loop (#885). It needs
 # rustc 1.88 (rusty_hyper and rusty_h2); the declared 1.87 covers the
