@@ -17,6 +17,7 @@
 //! [`copy_documents`] moves documents between adapters, which with a file tree
 //! is export to and import from plain markdown files, offline.
 
+mod doc_source;
 mod error;
 mod mem;
 mod path;
@@ -26,6 +27,7 @@ mod view;
 mod vmd;
 mod watch;
 
+pub use doc_source::DocSource;
 pub use error::Error;
 pub use mem::MemStore;
 pub use path::{conflicts, DocPath, ReportPath, REPORTS_PREFIX};
