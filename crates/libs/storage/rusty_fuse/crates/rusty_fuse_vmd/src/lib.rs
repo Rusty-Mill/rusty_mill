@@ -1,8 +1,10 @@
-//! A read-only rusty_fuse backend over [`rusty_vmd::Vmd`]: documents at their
-//! paths, rendered reports under `reports/`.
+//! A rusty_fuse backend over [`rusty_vmd::Vmd`]: documents at their paths,
+//! rendered reports under `reports/`.
 //!
 //! [`VmdFs`] implements [`rusty_fuse::Filesystem`], so any adapter can mount a
-//! virtualized markdown store. `rusty_vmd` knows nothing about mounts.
+//! virtualized markdown store. `rusty_vmd` knows nothing about mounts. It is
+//! read-only; [`VmdFs::writable`] makes a [`WritableVmdFs`], which also takes
+//! writes to existing documents (card #1795).
 //!
 //! # Behaviour
 //! - **Directories are implied by path prefixes.** A directory exists while at
@@ -25,7 +27,8 @@
 //! - **Names.** A path with a segment longer than [`NAME_MAX`] bytes cannot be
 //!   a port name. It is left out and recorded in [`VmdFs::unnameable`]. Names a
 //!   particular OS cannot spell are its adapter's concern.
-//! - **Read-only.** Opening for writing fails with [`Errno::ReadOnly`].
+//! - **Read-only.** Opening a [`VmdFs`] for writing fails with
+//!   [`Errno::ReadOnly`].
 //!
 //! Every call that resolves a directory lists the whole store, which suits
 //! stores of the expected size, not very large ones.
@@ -36,6 +39,9 @@
 
 mod table;
 mod tree;
+mod write;
+
+pub use write::{Rejected, WritableVmdFs};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -80,6 +86,15 @@ fn time(ms: u64) -> SystemTime {
     UNIX_EPOCH
         .checked_add(Duration::from_millis(ms))
         .unwrap_or(UNIX_EPOCH)
+}
+
+/// Copies from `content` at `offset` into `buf`, returning the bytes copied.
+fn copy_at(content: &[u8], offset: u64, buf: &mut [u8]) -> usize {
+    let start = usize::try_from(offset).map_or(content.len(), |o| o.min(content.len()));
+    let rest = &content[start..];
+    let count = rest.len().min(buf.len());
+    buf[..count].copy_from_slice(&rest[..count]);
+    count
 }
 
 fn attr(node: &Node) -> Attr {
@@ -344,11 +359,7 @@ where
                 _ => return Err(Errno::BadHandle),
             }
         };
-        let start = usize::try_from(offset).map_or(content.len(), |o| o.min(content.len()));
-        let rest = &content[start..];
-        let count = rest.len().min(buf.len());
-        buf[..count].copy_from_slice(&rest[..count]);
-        Ok(count)
+        Ok(copy_at(&content, offset, buf))
     }
 
     // `release` and `forget` cannot report errors; a lock is only poisoned

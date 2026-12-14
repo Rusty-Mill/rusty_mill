@@ -29,6 +29,10 @@ pub enum Errno {
     ReadOnly,
     /// The backend does not implement the operation.
     NotSupported,
+    /// The file changed elsewhere since it was opened, so the change was refused.
+    Conflict,
+    /// The file would be larger than the backend holds.
+    FileTooLarge,
     /// An I/O error the backend could not classify.
     Io,
 }
@@ -47,6 +51,8 @@ impl fmt::Display for Errno {
             Self::BadHandle => "bad file handle",
             Self::ReadOnly => "read-only filesystem",
             Self::NotSupported => "operation not supported",
+            Self::Conflict => "changed elsewhere since it was opened",
+            Self::FileTooLarge => "file too large",
             Self::Io => "input/output error",
         };
         f.write_str(text)

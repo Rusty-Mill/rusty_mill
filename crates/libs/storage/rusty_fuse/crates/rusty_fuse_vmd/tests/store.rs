@@ -6,12 +6,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 use rusty_fuse::{
-    Cookie, Entry, Errno, Filesystem, Handle, Name, NodeId, NodeKind, OpenFlags, Verifier, NAME_MAX,
+    Cookie, Entry, Errno, Filesystem, Handle, Name, NodeId, NodeKind, OpenFlags, Verifier,
+    Writable, NAME_MAX,
 };
 use rusty_fuse_conformance::{
-    assert_text_fixture, collect_dir, fixture, text_big_contents, CappedSink, FixtureItem,
+    assert_text_fixture, assert_writable, collect_dir, fixture, text_big_contents, CappedSink,
+    FixtureItem,
 };
-use rusty_fuse_vmd::VmdFs;
+use rusty_fuse_vmd::{Rejected, VmdFs, WritableVmdFs};
 use rusty_json::Value;
 use rusty_vmd::{
     DocPath, DocStore, Document, Error, MemStore, Query, Report, ReportPath, ReportStore, Rev,
@@ -26,6 +28,7 @@ struct Faults {
     list: bool,
     read: Option<&'static str>,
     snapshot: bool,
+    write: bool,
 }
 
 /// A `MemStore` the test keeps a hand on after the backend owns it.
@@ -86,7 +89,12 @@ impl DocStore for Shared {
         base: Option<RevId>,
         now: Ts,
     ) -> Result<Rev, Error> {
-        self.with(|store, _| store.write(path, body, base, now))
+        self.with(|store, faults| {
+            if faults.write {
+                return Err(Error::Io("write broke".into()));
+            }
+            store.write(path, body, base, now)
+        })
     }
 
     fn history(&self, path: &DocPath) -> Result<Vec<Rev>, Error> {
@@ -431,4 +439,234 @@ fn boundaries_writes_handles_and_names_that_match_nothing() {
         assert_eq!(fs.lookup(NodeId::ROOT, odd), Err(Errno::NoEnt));
         assert_eq!(fs.lookup(file.id, odd), Err(Errno::NotDir));
     }
+}
+
+/// A writable mount of `store` whose clock is always 7 000.
+fn writable_of(store: &Shared) -> WritableVmdFs<Shared, Shared> {
+    VmdFs::writable(Vmd::new(store.clone(), store.clone()), || 7_000)
+}
+
+/// Opens `path` to write and replaces its content with `body`.
+fn rewrite(fs: &impl Writable, path: &str, body: &[u8]) -> (NodeId, Handle) {
+    let id = walk(fs, path).expect("lookup").id;
+    let fh = fs.open(id, OpenFlags::WRITE).expect("open to write");
+    fs.set_len(id, fh, 0).expect("truncate");
+    fs.write(id, fh, 0, body).expect("write");
+    (id, fh)
+}
+
+/// The revisions of `path`, oldest first, and the head's body.
+fn saved(store: &impl DocStore, path: &str) -> (usize, String) {
+    let path = DocPath::parse(path).expect("test path");
+    let revs = store.history(&path).expect("history").len();
+    (revs, store.read(&path, None).expect("head").body)
+}
+
+/// A document store on disk, a second connection to it, and a writable mount.
+fn sqlite_mount() -> (
+    tempfile::TempDir,
+    SqliteStore,
+    WritableVmdFs<SqliteStore, SqliteReports>,
+) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("docs.db");
+    let mut other = SqliteStore::open(&db).expect("create");
+    load_fixture(&mut other);
+    let reports = SqliteReports::open_in_memory().expect("reports");
+    let docs = SqliteStore::open(&db).expect("open");
+    let fs = VmdFs::writable(Vmd::new(docs, reports), || 7_000);
+    (dir, other, fs)
+}
+
+#[test]
+fn memory_and_sqlite_stores_pass_the_write_assertions() {
+    let mut store = MemStore::new();
+    load_fixture(&mut store);
+    let fs = VmdFs::writable(Vmd::new(store, MemStore::new()), || 7_000);
+    assert_text_fixture(&fs);
+    assert_writable(&fs);
+
+    let (_dir, other, fs) = sqlite_mount();
+    assert_text_fixture(&fs);
+    assert_writable(&fs);
+    assert_eq!(saved(&other, "hello.txt"), (2, "saved\n".into()));
+}
+
+#[test]
+fn a_write_makes_exactly_one_new_revision() {
+    let (_dir, other, fs) = sqlite_mount();
+    let (id, fh) = rewrite(&fs, "hello.txt", b"new text");
+    assert_eq!(saved(&other, "hello.txt").0, 1, "nothing before the flush");
+    assert_eq!(fs.flush(id, fh), Ok(()));
+    assert_eq!(fs.flush(id, fh), Ok(()));
+    fs.release(id, fh);
+    assert_eq!(saved(&other, "hello.txt"), (2, "new text".into()));
+    let attr = fs.getattr(id).expect("getattr");
+    assert_eq!(attr.perm, 0o644);
+    assert_eq!(attr.mtime, UNIX_EPOCH + Duration::from_secs(7));
+    assert!(fs.rejected().is_empty());
+
+    // Saving what is already there, and release without a flush.
+    let (id, fh) = rewrite(&fs, "hello.txt", b"new text");
+    fs.release(id, fh);
+    assert_eq!(saved(&other, "hello.txt").0, 2, "unchanged content");
+    let (id, fh) = rewrite(&fs, "hello.txt", b"on release");
+    fs.release(id, fh);
+    assert_eq!(saved(&other, "hello.txt"), (3, "on release".into()));
+}
+
+#[test]
+fn a_stale_base_is_rejected_and_the_save_is_kept() {
+    let (_dir, mut other, fs) = sqlite_mount();
+    let path = DocPath::parse("hello.txt").expect("path");
+    let (id, fh) = rewrite(&fs, "hello.txt", b"mine");
+    let head = other.read(&path, None).expect("head").rev.id;
+    other
+        .write(&path, "theirs", Some(head), 2_000)
+        .expect("write");
+
+    assert_eq!(fs.flush(id, fh), Err(Errno::Conflict));
+    assert_eq!(fs.flush(id, fh), Err(Errno::Conflict), "still stale");
+    assert_eq!(saved(&other, "hello.txt"), (2, "theirs".into()));
+    assert_eq!(text(&fs, id, fh), "mine", "kept while open");
+    assert_eq!(fs.getattr(id).expect("getattr").size, 4);
+    assert!(matches!(fs.failures()[0].1, Error::Conflict { .. }));
+    assert!(fs.rejected().is_empty());
+
+    fs.release(id, fh);
+    let kept = Rejected {
+        path: "hello.txt".into(),
+        body: b"mine".to_vec(),
+        reason: Errno::Conflict,
+    };
+    assert_eq!(fs.rejected(), [kept]);
+    assert_eq!(saved(&other, "hello.txt"), (2, "theirs".into()));
+    assert_eq!(text(&fs, id, Handle::NONE), "theirs", "the head again");
+
+    // Opened after the change, the next save goes through.
+    let (id, fh) = rewrite(&fs, "hello.txt", b"mine, again");
+    assert_eq!(fs.flush(id, fh), Ok(()));
+    assert_eq!(saved(&other, "hello.txt"), (3, "mine, again".into()));
+}
+
+#[test]
+fn the_base_is_the_head_at_open_and_a_matching_head_is_no_conflict() {
+    let store = Shared::default();
+    store.put("a.md", "one", 1);
+    let fs = writable_of(&store);
+    let id = walk(&fs, "a.md").expect("lookup").id;
+    let fh = fs.open(id, OpenFlags::WRITE).expect("open");
+    store.put("a.md", "two", 2);
+    // Nothing written, so there is nothing to refuse.
+    assert_eq!(fs.flush(id, fh), Ok(()));
+    fs.write(id, fh, 0, b"two").expect("write");
+    assert_eq!(fs.flush(id, fh), Ok(()), "the head already says this");
+    assert_eq!(saved(&store, "a.md"), (2, "two".into()));
+    fs.write(id, fh, 3, b"!").expect("write");
+    assert_eq!(fs.flush(id, fh), Ok(()), "now based on that head");
+    assert_eq!(saved(&store, "a.md"), (3, "two!".into()));
+}
+
+#[test]
+fn content_that_is_not_text_is_refused_until_it_is() {
+    let store = Shared::default();
+    store.put("a.md", "text", 1);
+    let fs = writable_of(&store);
+    let (id, fh) = rewrite(&fs, "a.md", b"\xff\xfe");
+    assert_eq!(fs.flush(id, fh), Err(Errno::Inval));
+    fs.set_len(id, fh, 0).expect("truncate");
+    fs.write(id, fh, 0, b"fixed").expect("write");
+    assert_eq!(fs.flush(id, fh), Ok(()));
+    fs.release(id, fh);
+    assert!(fs.rejected().is_empty());
+
+    let (id, fh) = rewrite(&fs, "a.md", b"\xff");
+    fs.release(id, fh);
+    assert_eq!(fs.rejected()[0].reason, Errno::Inval);
+    assert_eq!(fs.rejected()[0].body, b"\xff");
+    assert_eq!(saved(&store, "a.md"), (2, "fixed".into()));
+}
+
+#[test]
+fn a_store_that_cannot_write_loses_nothing() {
+    let store = Shared::default();
+    store.put("a.md", "old", 1);
+    let fs = writable_of(&store);
+    let (id, fh) = rewrite(&fs, "a.md", b"new");
+    store.with(|_, faults| faults.write = true);
+    assert_eq!(fs.flush(id, fh), Err(Errno::Io));
+    store.with(|_, faults| faults.write = false);
+    assert_eq!(fs.flush(id, fh), Ok(()), "a retry lands");
+    assert_eq!(saved(&store, "a.md"), (2, "new".into()));
+
+    fs.write(id, fh, 0, b"end").expect("write");
+    store.with(|_, faults| faults.write = true);
+    fs.release(id, fh);
+    assert_eq!(fs.rejected()[0].reason, Errno::Io);
+    assert_eq!(fs.rejected()[0].body, b"end");
+}
+
+#[test]
+fn handles_on_one_document_share_its_draft() {
+    let store = Shared::default();
+    store.put("a.md", "abc", 1);
+    let fs = writable_of(&store);
+    let id = walk(&fs, "a.md").expect("lookup").id;
+    let one = fs.open(id, OpenFlags::WRITE).expect("open");
+    let before = fs.open(id, OpenFlags::READ).expect("open");
+    let two = fs.open(id, OpenFlags::WRITE).expect("open");
+    fs.write(id, one, 3, b"1").expect("write");
+    let during = fs.open(id, OpenFlags::READ).expect("open");
+    fs.write(id, two, 4, b"2").expect("write");
+    assert_eq!(text(&fs, id, one), "abc12");
+    assert_eq!(text(&fs, id, before), "abc", "pinned before the change");
+    assert_eq!(text(&fs, id, during), "abc1", "pinned with the draft");
+    assert_eq!(walk(&fs, "a.md").expect("lookup").attr.size, 5);
+    fs.release(id, one);
+    assert_eq!(saved(&store, "a.md").0, 1, "another writer is still open");
+    fs.release(id, two);
+    assert_eq!(saved(&store, "a.md"), (2, "abc12".into()));
+}
+
+#[test]
+fn what_cannot_be_written_is_refused() {
+    let store = Shared::default();
+    store.put("d/a.md", "abc", 1);
+    store.report("reports/r.md", TEMPLATE);
+    store.snapshot(1, &["one"]);
+    let fs = writable_of(&store);
+    let report = walk(&fs, "reports/r.md").expect("report");
+    assert_eq!(report.attr.perm, 0o444);
+    assert_eq!(fs.open(report.id, OpenFlags::WRITE), Err(Errno::ReadOnly));
+    let dir = walk(&fs, "d").expect("dir");
+    assert_eq!(fs.open(dir.id, OpenFlags::WRITE), Err(Errno::IsDir));
+
+    let file = walk(&fs, "d/a.md").expect("file").id;
+    let read = fs.open(file, OpenFlags::READ).expect("open");
+    assert_eq!(fs.write(file, read, 0, b"x"), Err(Errno::BadHandle));
+    assert_eq!(fs.set_len(file, Handle::NONE, 0), Err(Errno::BadHandle));
+    assert_eq!(fs.flush(file, read), Err(Errno::BadHandle));
+    let fh = fs.open(file, OpenFlags::WRITE).expect("open");
+    assert_eq!(fs.write(dir.id, fh, 0, b"x"), Err(Errno::BadHandle));
+    fs.release(file, fh);
+    assert_eq!(fs.write(file, fh, 0, b"x"), Err(Errno::BadHandle), "gone");
+    assert_eq!(saved(&store, "d/a.md").0, 1);
+}
+
+#[test]
+fn a_draft_stops_at_64_mib() {
+    const MAX: u64 = 64 * 1024 * 1024;
+    let store = Shared::default();
+    store.put("a.md", "abc", 1);
+    let fs = writable_of(&store);
+    let id = walk(&fs, "a.md").expect("lookup").id;
+    let fh = fs.open(id, OpenFlags::WRITE).expect("open");
+    assert_eq!(fs.set_len(id, fh, MAX + 1), Err(Errno::FileTooLarge));
+    assert_eq!(fs.write(id, fh, MAX, b"x"), Err(Errno::FileTooLarge));
+    assert_eq!(fs.write(id, fh, u64::MAX, b"x"), Err(Errno::FileTooLarge));
+    assert_eq!(fs.write(id, fh, MAX - 1, b"x"), Ok(1), "at the limit");
+    assert_eq!(fs.getattr(id).expect("getattr").size, MAX);
+    fs.set_len(id, fh, 3).expect("back");
+    fs.release(id, fh);
+    assert_eq!(saved(&store, "a.md"), (1, "abc".into()));
 }

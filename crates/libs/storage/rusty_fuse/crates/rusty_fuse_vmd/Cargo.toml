@@ -1,6 +1,6 @@
 [package]
 name = "rusty_fuse_vmd"
-description = "Read-only rusty_fuse backend over the rusty_vmd document and report surface: documents at their paths, rendered reports under reports/."
+description = "rusty_fuse backend over the rusty_vmd document and report surface: documents at their paths, rendered reports under reports/; read-only unless made writable."
 version.workspace = true
 edition.workspace = true
 rust-version = "1.98.1"

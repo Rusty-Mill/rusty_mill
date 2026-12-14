@@ -114,7 +114,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | libs | rusty_fuse | rusty_fuse | rusty_fuse port: the backend-agnostic Filesystem trait and its types. No I/O, no unsafe, no OS calls. |
 | libs | rusty_fuse | rusty_fuse_conformance | Test support for rusty_fuse: an in-memory memfs backend, a shared fixture tree and assertions every backend must pass. |
 | libs | rusty_fuse | rusty_fuse_passthrough | Read-only rusty_fuse reference backend that mirrors a plain host directory (NTFS, ext4, APFS) through the Filesystem port. |
-| libs | rusty_fuse | rusty_fuse_vmd | Read-only rusty_fuse backend over the rusty_vmd document and report surface: documents at their paths, rendered reports under reports/. |
+| libs | rusty_fuse | rusty_fuse_vmd | rusty_fuse backend over the rusty_vmd document and report surface: documents at their paths, rendered reports under reports/; read-only unless made writable. |
 | libs | rusty_fuse | rusty_fuse_winfsp | rusty_fuse read-only Windows adapter for the WinFsp driver (Tier A, ADR-0014). Binds winfsp-x64.dll at run time; no external crates. |
 | libs | rusty_git | rusty_git | Pure Rust implementation of Git object model, index, refs, and CLI binary |
 | libs | rusty_gpu | rusty_gpu | A #![no_std] + alloc sovereign CPU software framebuffer presenter and SIMD vector rasterizer |

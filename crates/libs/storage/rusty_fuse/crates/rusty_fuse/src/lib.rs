@@ -1,13 +1,14 @@
-//! The rusty_fuse port: one inode-based, read-only `Filesystem` trait and the
-//! types it speaks.
+//! The rusty_fuse port: one inode-based `Filesystem` trait (the read core), a
+//! `Writable` trait for backends that take writes, and the types they speak.
 //!
 //! A backend implements [`Filesystem`] once; an OS adapter (FUSE on Linux,
 //! ProjFS on Windows, FSKit on macOS) translates kernel requests into calls on
 //! it. This crate holds no adapter, makes no OS call and contains no `unsafe`
 //! (design.md § Port, DECISIONS D6, D9).
 //!
-//! Only the read core exists so far. `Writable`, `Projected` and the `mount_*`
-//! functions arrive with the adapters that need them.
+//! `Writable` covers changing existing files only; creating, removing and
+//! renaming arrive with the slices that need them, as do `Projected` and the
+//! `mount_*` functions.
 
 #![forbid(unsafe_code)]
 
@@ -59,7 +60,7 @@ pub trait Filesystem: Send + Sync {
         sink: &mut dyn DirSink,
     ) -> Result<Verifier, Errno>;
 
-    /// Opens `id` for reading. The default needs no per-open state.
+    /// Opens `id`. The default needs no per-open state.
     ///
     /// # Errors
     /// Backend-specific; a read-only backend refuses write access with `ReadOnly`.
@@ -93,4 +94,34 @@ pub trait Filesystem: Send + Sync {
     fn forget(&self, id: NodeId, nlookup: u64) {
         let _ = (id, nlookup);
     }
+}
+
+/// A backend that takes changes to existing files (design.md § Port).
+///
+/// Every call names a handle from [`Filesystem::open`] with
+/// [`OpenFlags::WRITE`]. A method added here later has a default body, so
+/// adding it breaks no backend.
+pub trait Writable: Filesystem {
+    /// Writes all of `data` at `offset`, extending the file with zeros if
+    /// `offset` is past its end, and returns `data.len()`.
+    ///
+    /// # Errors
+    /// `IsDir`, `BadHandle`, `Stale`, `ReadOnly`, `FileTooLarge`, `Io`.
+    fn write(&self, id: NodeId, fh: Handle, offset: u64, data: &[u8]) -> Result<usize, Errno>;
+
+    /// Truncates or zero-extends the file to `len` bytes.
+    ///
+    /// # Errors
+    /// As [`Writable::write`].
+    fn set_len(&self, id: NodeId, fh: Handle, len: u64) -> Result<(), Errno>;
+
+    /// Makes the handle's changes permanent; may be called any number of
+    /// times. This is the call that can report a refused save:
+    /// [`Filesystem::release`] cannot, so an adapter flushes first wherever
+    /// its OS lets it return the error.
+    ///
+    /// # Errors
+    /// `Conflict` when the file changed elsewhere since it was opened, `Inval`
+    /// when the backend cannot hold the content, `BadHandle`, `Io`.
+    fn flush(&self, id: NodeId, fh: Handle) -> Result<(), Errno>;
 }
