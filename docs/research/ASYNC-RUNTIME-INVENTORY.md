@@ -6,6 +6,16 @@ each uses, and what `rusty_tokio` lacks before those crates can switch. Issue
 #686. No code changes. This is the go/no-go gap list. The pilot migration and
 follow-up tickets come after it.
 
+## Ratchet
+
+The `dependency policy` CI job enforces the tokio family (`tokio`, `futures`,
+`futures-util`, `futures-core`, `async-stream`, `tokio-util`, `tokio-stream`,
+`tokio-test`, `reqwest`, `axum`, `eventsource-stream`, `wiremock`) with
+`TOKIO_FAMILY_ALLOWLIST` in `.github/scripts/check_workspace_deps.py`. A crate
+may depend on one (any kind) only while it has an entry naming the reason and
+the card that removes it. A new edge fails, and so does an entry whose edge is
+gone: the PR that removes a dependency deletes its entry.
+
 ## 0. Verdict
 
 - **`tokio` → `rusty_tokio`: go, in three tiers.** The compiler resolves every
