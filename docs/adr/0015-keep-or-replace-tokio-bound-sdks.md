@@ -37,7 +37,7 @@ Tier changes: sqlx adapters stay Tier A; the other three move to Tier T with the
 
 ## Owner decision
 
-Nano approved the recommendation above as written on 2026-12-14, by choosing "Approve as recommended" on the decision card in the Rusty Tokio project thread (card message `cmsg_01L66uenuMCZYcNXkJpbB63zE4doNvom9EFbkpN1vkgU1t`). The decision is not yet in the remind-me log: the write was refused because no project is registered for this work (see Mill Board #1237, `UNLOGGED:` comment). Cite its D-number here once logged.
+Nano approved the recommendation above as written on 2026-12-14, by choosing "Approve as recommended" on the decision card in the Rusty Tokio project thread (card message `cmsg_01L66uenuMCZYcNXkJpbB63zE4doNvom9EFbkpN1vkgU1t`). The decision is logged as D1098 (mem_3ecf19a57cbc4a968772114aebde99d1).
 
 ## Consequences
 
