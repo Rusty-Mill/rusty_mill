@@ -13,5 +13,8 @@ changelog: rusty_fuse_vmd serves a virtualized markdown store read-only, and the
   and imply their directories.
 - **Fixed:** the WinFsp adapter listed names Windows reads as something else (`a.` opened `a`,
   `NUL` the null device). It now leaves them out and records them.
-- **Known limitations:** read-only; writing through the mount is not approved (card #1795). A report
-  that cannot render makes the listing of its folder fail; how it should appear is undecided.
+- **Added:** a report that cannot render (never refreshed, or a bad template) is listed with size 0
+  and only opening it fails; a store that cannot be read is still an error (owner decision
+  2026-12-14, D1099). To let such a file be queried, the WinFsp adapter now asks a backend to open a file
+  only when data access is requested.
+- **Known limitations:** read-only; writing through the mount is not approved (card #1795).

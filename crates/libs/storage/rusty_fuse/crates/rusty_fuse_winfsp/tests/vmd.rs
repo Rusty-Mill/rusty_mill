@@ -80,6 +80,27 @@ fn put(store: &mut SqliteStore, path: &str, body: &str) {
     store.write(&path, body, head, 1_000).expect("write");
 }
 
+/// The query behind the report whose operation is `op`.
+fn query(op: &str) -> Query {
+    Query {
+        source: "mill_board".into(),
+        op: op.into(),
+        args: "x".into(),
+    }
+}
+
+/// Pushes one row for `op` through another connection to the report database.
+fn refresh(dir: &std::path::Path, op: &str, row: &str) {
+    let mut reports = SqliteReports::open(dir.join("reports.db")).expect("open reports");
+    let snap = Snapshot {
+        at: 5_000,
+        rows: vec![row.into()],
+    };
+    reports
+        .put_snapshot(&query(op).key(), snap)
+        .expect("snapshot");
+}
+
 /// The conformance fixture as documents, plus one rendered report and one that
 /// has no snapshot.
 fn stores(dir: &std::path::Path) -> (SqliteStore, Counting) {
@@ -97,11 +118,6 @@ fn stores(dir: &std::path::Path) -> (SqliteStore, Counting) {
         put(&mut writer, path, &String::from_utf8(data).expect("text"));
     }
     let mut reports = SqliteReports::open(dir.join("reports.db")).expect("create reports");
-    let query = |op: &str| Query {
-        source: "mill_board".into(),
-        op: op.into(),
-        args: "x".into(),
-    };
     for (path, op) in [("reports/ok/r.md", "ran"), ("reports/stale/r.md", "never")] {
         let def = ViewDef {
             template: "rows: {% for r in rows %}{{ r }}{% endfor %}".into(),
@@ -111,13 +127,7 @@ fn stores(dir: &std::path::Path) -> (SqliteStore, Counting) {
         let path = ReportPath::parse(path).expect("report path");
         reports.put_report(Report { path, def }).expect("put");
     }
-    let snap = Snapshot {
-        at: 5_000,
-        rows: vec!["one".into()],
-    };
-    reports
-        .put_snapshot(&query("ran").key(), snap)
-        .expect("snapshot");
+    refresh(dir, "ran", "one");
     let docs = SqliteStore::open(&db).expect("open documents");
     let counting = Counting {
         inner: VmdFs::new(Vmd::new(docs, reports)),
@@ -162,16 +172,31 @@ fn documents_and_reports_are_read_and_changes_show_on_the_next_open() {
     put(&mut writer, "new/added.md", "added");
     assert_eq!(read("new\\added.md"), b"added");
 
-    // A report that cannot render is an error, never an absence.
+    // A report that cannot render lists and stats at size 0; only opening it fails.
     assert_eq!(names(&mounted.path("reports")), ["ok", "stale"]);
+    let listed: Vec<_> = std::fs::read_dir(mounted.path("reports\\stale"))
+        .expect("the folder lists")
+        .map(|e| {
+            let e = e.expect("entry");
+            let len = e.metadata().expect("entry metadata").len();
+            (e.file_name().to_string_lossy().into_owned(), len)
+        })
+        .collect();
+    assert_eq!(listed, [("r.md".to_owned(), 0)]);
     let stale = mounted.path("reports\\stale\\r.md");
+    let meta = std::fs::metadata(&stale).expect("stat");
+    assert!(meta.is_file() && meta.len() == 0);
     assert_eq!(open_read(&stale).status, ntstatus(Errno::Io));
-    assert!(listing_fails(&mounted.path("reports\\stale")));
+    assert!(std::fs::read(&stale).is_err(), "not an empty file");
     assert!(fs
         .inner
         .failures()
         .iter()
         .any(|(path, _)| path == "reports/stale/r.md"));
+
+    refresh(&dir, "never", "late");
+    assert_eq!(read("reports\\stale\\r.md"), b"rows: late");
+    assert_eq!(std::fs::metadata(&stale).expect("stat").len(), 10);
 
     let denied = ntstatus(Errno::Access);
     for (label, outcome) in changes(&mounted.path("")) {
@@ -225,9 +250,4 @@ fn names_that_cannot_be_files_are_left_out_and_recorded() {
     drop(mounted);
     drop((fs, writer));
     std::fs::remove_dir_all(dir).expect("clean up");
-}
-
-/// Whether listing `dir` fails, when it starts or on a later entry.
-fn listing_fails(dir: &std::path::Path) -> bool {
-    std::fs::read_dir(dir).map_or(true, |mut entries| entries.any(|e| e.is_err()))
 }

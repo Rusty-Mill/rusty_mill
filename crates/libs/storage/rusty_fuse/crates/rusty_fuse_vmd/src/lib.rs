@@ -15,10 +15,13 @@
 //!   can differ from the pinned content.
 //! - **Times.** A document's is its revision time. A report's is the newest
 //!   time one of its snapshots was observed.
-//! - **Failures are errors.** A store that cannot be read, and a report that
-//!   cannot render (no snapshot, bad template), answer `Errno::Io`; they are
-//!   never shown as absent. `readdir` itself lists such a report; the `lookup`
-//!   of it fails. [`VmdFs::failures`] keeps the cause.
+//! - **A report that cannot render** (no snapshot, bad template) is a file of
+//!   size 0 dated the Unix epoch: it lists and stats, and only opening or reading
+//!   it fails, with `Errno::Io` (D1099, owner decision 2026-12-14). It renders once
+//!   the cause is gone.
+//! - **Store failures are errors.** A store that cannot be read answers
+//!   `Errno::Io` wherever it is met, never an absent entry or an empty file.
+//!   [`VmdFs::failures`] keeps the cause of both kinds.
 //! - **Names.** A path with a segment longer than [`NAME_MAX`] bytes cannot be
 //!   a port name. It is left out and recorded in [`VmdFs::unnameable`]. Names a
 //!   particular OS cannot spell are its adapter's concern.
@@ -82,6 +85,7 @@ fn time(ms: u64) -> SystemTime {
 fn attr(node: &Node) -> Attr {
     let (kind, size, perm, nlink, mtime) = match node {
         Node::Dir => (NodeKind::Dir, 0, 0o555, 2, UNIX_EPOCH),
+        Node::Unrendered(_) => (NodeKind::File, 0, 0o444, 1, UNIX_EPOCH),
         Node::File { content, at } => {
             let size = content.len() as u64;
             (NodeKind::File, size, 0o444, 1, time(*at))
@@ -123,8 +127,8 @@ where
         self.record().unnameable.iter().cloned().collect()
     }
 
-    /// Why reads of the store failed: the latest cause for each path, sorted by
-    /// path. An empty path means the store could not be listed.
+    /// Why store reads and report renders failed: the latest cause for each
+    /// path, sorted by path. An empty path means the store could not be listed.
     #[must_use]
     pub fn failures(&self) -> Vec<(String, rusty_vmd::Error)> {
         let record = self.record();
@@ -139,15 +143,19 @@ where
 
     /// Records the cause, says so once without naming the path, and answers `Io`.
     fn fail(&self, path: &str, error: rusty_vmd::Error) -> Errno {
+        self.note(path, error);
+        Errno::Io
+    }
+
+    fn note(&self, path: &str, error: rusty_vmd::Error) {
         let mut record = self.record();
         let first = record.failures.is_empty();
         if record.failures.len() < RECORD_MAX || record.failures.contains_key(path) {
             record.failures.insert(path.to_owned(), error);
         }
         if first {
-            eprintln!("rusty_fuse_vmd: a store read failed; see VmdFs::failures");
+            eprintln!("rusty_fuse_vmd: a read or render failed; see VmdFs::failures");
         }
-        Errno::Io
     }
 
     fn leave_out(&self, path: &str) {
@@ -202,7 +210,12 @@ where
         // A file is read directly. Anything else is a directory if something
         // listable is below it, whatever the adapter said when asked to read it.
         let error = match tree::read(&vmd, path) {
-            Ok(Some(file)) => return Ok(file),
+            Ok(Some(node)) => {
+                if let Node::Unrendered(cause) = &node {
+                    self.note(path, cause.clone());
+                }
+                return Ok(node);
+            }
             Ok(None) => None,
             Err(e) => Some(e),
         };
@@ -218,7 +231,7 @@ where
     /// Why `parent/…` was not found: `NotDir` below a file, `NoEnt` otherwise.
     fn missing_under(&self, parent: &str) -> Errno {
         match self.resolve(parent) {
-            Ok(Node::File { .. }) => Errno::NotDir,
+            Ok(Node::File { .. } | Node::Unrendered(_)) => Errno::NotDir,
             Ok(Node::Dir) => Errno::NoEnt,
             Err(e) => e,
         }
@@ -229,6 +242,8 @@ where
         match self.resolve(&self.path(id)?)? {
             Node::File { content, .. } => Ok(content),
             Node::Dir => Err(Errno::IsDir),
+            // `resolve` recorded why.
+            Node::Unrendered(_) => Err(Errno::Io),
         }
     }
 }
@@ -284,7 +299,7 @@ where
         })?;
         if children.is_empty() && !path.is_empty() {
             return Err(match self.resolve(&path) {
-                Ok(Node::File { .. }) => Errno::NotDir,
+                Ok(Node::File { .. } | Node::Unrendered(_)) => Errno::NotDir,
                 Ok(Node::Dir) => Errno::Stale,
                 Err(e) => e,
             });

@@ -25,6 +25,7 @@ use rusty_vmd_sqlite::{SqliteReports, SqliteStore};
 struct Faults {
     list: bool,
     read: Option<&'static str>,
+    snapshot: bool,
 }
 
 /// A `MemStore` the test keeps a hand on after the backend owns it.
@@ -107,7 +108,12 @@ impl ReportStore for Shared {
     }
 
     fn snapshot(&self, key: &str) -> Result<Option<Snapshot>, Error> {
-        self.with(|store, _| store.snapshot(key))
+        self.with(|store, faults| {
+            if faults.snapshot {
+                return Err(Error::Io("snapshot broke".into()));
+            }
+            store.snapshot(key)
+        })
     }
 
     fn put_snapshot(&mut self, key: &str, snap: Snapshot) -> Result<(), Error> {
@@ -252,22 +258,63 @@ fn reports_render_under_reports_with_the_newest_snapshot_time() {
 }
 
 #[test]
-fn a_report_that_cannot_render_is_listed_and_fails_as_an_error() {
+fn a_report_that_cannot_render_lists_empty_and_fails_only_to_open() {
     let store = Shared::default();
     store.report("reports/r.md", TEMPLATE);
+    let other = Query {
+        op: "other".into(),
+        ..query()
+    };
+    let mut good = report("reports/good.md", "fine");
+    good.def.queries = BTreeMap::from([("rows".into(), other.clone())]);
+    store.with(|mem, _| {
+        mem.put_report(good).expect("put");
+        let snap = Snapshot {
+            at: 1,
+            rows: Vec::new(),
+        };
+        mem.put_snapshot(&other.key(), snap).expect("snapshot");
+    });
     let fs = mount_of(&store);
     let reports = walk(&fs, "reports").expect("the directory is there");
-    assert_eq!(names(&fs, reports.id), ["r.md"]);
-    assert_eq!(walk(&fs, "reports/r.md"), Err(Errno::Io), "no snapshot");
+    assert_eq!(names(&fs, reports.id), ["good.md", "r.md"]);
+    assert_eq!(walk(&fs, "reports/good.md").expect("renders").attr.size, 4);
+
+    let entry = walk(&fs, "reports/r.md").expect("lookup");
+    assert_eq!((entry.attr.kind, entry.attr.size), (NodeKind::File, 0));
+    assert_eq!(fs.getattr(entry.id).expect("getattr").mtime, UNIX_EPOCH);
+    assert_eq!(fs.open(entry.id, OpenFlags::READ), Err(Errno::Io));
+    let read = fs.read(entry.id, Handle::NONE, 0, &mut [0; 4]);
+    assert_eq!(read, Err(Errno::Io), "not an empty file");
+    assert_eq!(fs.lookup(entry.id, name("x")), Err(Errno::NotDir));
     assert!(matches!(
         fs.failures().as_slice(),
         [(path, Error::MissingSnapshot { .. })] if path == "reports/r.md"
     ));
-    store.snapshot(1, &[]);
-    assert_eq!(walk(&fs, "reports/r.md").expect("renders").attr.size, 0);
+
+    store.snapshot(1, &["now"]);
+    assert_eq!(fs.getattr(entry.id).expect("getattr").size, 6);
+    let fh = fs.open(entry.id, OpenFlags::READ).expect("renders now");
+    assert_eq!(text(&fs, entry.id, fh), "- now\n");
 
     store.report("reports/r.md", "{% for %}");
-    assert_eq!(walk(&fs, "reports/r.md"), Err(Errno::Io), "bad template");
+    assert_eq!(walk(&fs, "reports/r.md").expect("lookup").attr.size, 0);
+    assert_eq!(fs.open(entry.id, OpenFlags::READ), Err(Errno::Io));
+    assert!(matches!(fs.failures()[0].1, Error::Template(_)));
+}
+
+#[test]
+fn a_report_store_failure_is_not_an_empty_report() {
+    let store = Shared::default();
+    store.report("reports/r.md", TEMPLATE);
+    store.snapshot(1, &["one"]);
+    let fs = mount_of(&store);
+    let entry = walk(&fs, "reports/r.md").expect("renders");
+    store.with(|_, faults| faults.snapshot = true);
+    assert_eq!(walk(&fs, "reports/r.md"), Err(Errno::Io));
+    assert_eq!(fs.getattr(entry.id), Err(Errno::Io));
+    assert_eq!(fs.open(entry.id, OpenFlags::READ), Err(Errno::Io));
+    assert!(matches!(fs.failures()[0].1, Error::Io(_)));
 }
 
 #[test]
@@ -303,7 +350,7 @@ fn a_failing_store_is_an_error_never_a_missing_entry() {
     store.with(|_, faults| {
         *faults = Faults {
             list: true,
-            read: None,
+            ..Faults::default()
         }
     });
     assert_eq!(walk(&fs, "d"), Err(Errno::Io));

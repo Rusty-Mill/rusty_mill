@@ -25,6 +25,9 @@ pub(crate) const STATUS_END_OF_FILE: Ntstatus = 0xC000_0011;
 /// The create option asking for the node to be deleted when its handle closes.
 pub(crate) const FILE_DELETE_ON_CLOSE: u32 = 0x1000;
 
+/// The access rights that let a handle read content: `FILE_READ_DATA` and `FILE_EXECUTE`.
+pub(crate) const DATA_ACCESS: u32 = 0x1 | 0x20;
+
 /// How many left-out entries a mount remembers.
 const SKIPPED_MAX: usize = 1000;
 
@@ -135,7 +138,9 @@ struct OpenNode {
     /// reference is held as long as this open, or a backend that reclaims nodes would
     /// drop it.
     parent: Option<Found>,
-    fh: Handle,
+    /// The backend's handle; `None` for a directory, or a file opened for its
+    /// information only, where the backend was never asked to open it.
+    fh: Option<Handle>,
     /// The snapshot a paged listing walks, taken when the listing starts.
     listing: Mutex<Option<Arc<Vec<Listed>>>>,
 }
@@ -268,20 +273,30 @@ impl Volume {
     }
 
     /// Opens `path` for reading, returning the context value and the node's information.
-    /// `options` are the NT create options of the request.
-    pub(crate) fn open(&self, path: &[u16], options: u32) -> Result<(u64, FileInfo), Ntstatus> {
+    /// `options` are the NT create options of the request and `access` the rights granted.
+    /// The backend opens a file only when those rights can read it, so a file whose
+    /// content cannot be had can still be queried.
+    pub(crate) fn open(
+        &self,
+        path: &[u16],
+        options: u32,
+        access: u32,
+    ) -> Result<(u64, FileInfo), Ntstatus> {
         if options & FILE_DELETE_ON_CLOSE != 0 {
             return Err(ntstatus(Errno::ReadOnly));
         }
         let (found, mut parent) = self.resolve(path)?;
-        let fh = if found.attr.kind == NodeKind::Dir {
-            Ok(Handle::NONE)
-        } else {
-            // Only a directory lists `..`.
+        let file = found.attr.kind != NodeKind::Dir;
+        // Only a directory lists `..`.
+        if file {
             if let Some(parent) = parent.take() {
                 self.forget(&parent);
             }
-            self.fs.open(found.id, OpenFlags::READ)
+        }
+        let fh = if file && access & DATA_ACCESS != 0 {
+            self.fs.open(found.id, OpenFlags::READ).map(Some)
+        } else {
+            Ok(None)
         };
         let fh = fh.map_err(|e| {
             self.forget_both(&found, parent.as_ref());
@@ -311,8 +326,8 @@ impl Volume {
     }
 
     fn release(&self, node: &OpenNode) {
-        if node.found.attr.kind != NodeKind::Dir {
-            self.fs.release(node.found.id, node.fh);
+        if let Some(fh) = node.fh {
+            self.fs.release(node.found.id, fh);
         }
         self.forget_both(&node.found, node.parent.as_ref());
     }
@@ -357,7 +372,7 @@ impl Volume {
         let node = self.node(context)?;
         let read = self
             .fs
-            .read(node.found.id, node.fh, offset, buf)
+            .read(node.found.id, node.fh.unwrap_or(Handle::NONE), offset, buf)
             .map_err(ntstatus)?;
         if read == 0 && !buf.is_empty() {
             return Err(STATUS_END_OF_FILE);

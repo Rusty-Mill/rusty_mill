@@ -25,6 +25,8 @@ report database under `reports/`, through `rusty_fuse_vmd`, until Enter is press
 cargo run -p rusty_fuse_winfsp --example mount_vmd -- documents.db X: --reports reports.db
 ```
 
+A report that cannot render yet is listed with size 0, and opening it fails.
+
 The database files must exist. Nothing can be written through the mount. The store adapter
 still opens its files read-write.
 

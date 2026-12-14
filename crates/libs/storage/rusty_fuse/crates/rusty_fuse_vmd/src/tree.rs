@@ -17,6 +17,8 @@ pub(crate) enum Node {
         content: Arc<[u8]>,
         at: u64,
     },
+    /// A report that is defined but cannot render, and why.
+    Unrendered(Error),
 }
 
 fn file(body: String, at: u64) -> Node {
@@ -26,7 +28,8 @@ fn file(body: String, at: u64) -> Node {
     }
 }
 
-/// The document or rendered report at `path`, `None` if there is none there.
+/// The document or report at `path`, `None` if there is none there. An error is
+/// the store failing; a report that cannot render is a node.
 pub(crate) fn read<D: DocStore, R: ReportStore>(
     vmd: &Vmd<D, R>,
     path: &str,
@@ -42,6 +45,10 @@ pub(crate) fn read<D: DocStore, R: ReportStore>(
     };
     match found {
         Ok(node) => Ok(Some(node)),
+        // Only these two come from rendering. Anything else is the store's.
+        Err(e @ (Error::MissingSnapshot { .. } | Error::Template(_))) => {
+            Ok(Some(Node::Unrendered(e)))
+        }
         Err(Error::NotFound(_) | Error::BadPath(_)) => Ok(None),
         Err(e) => Err(e),
     }
