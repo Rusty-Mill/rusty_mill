@@ -131,7 +131,7 @@ approval. None starts before he approves this note.
 | P0 | Spike, thrown away: compile `rusty_term::gui`'s pixel layer plus the Mill Board view to wasm, report size, timings, golden-hash match. Settles section 2. |
 | P1 | Extract `rusty_pixels`; `rusty_term::gui` re-exports; native tests unchanged and green. |
 | P2 | Extract `rusty_board_ui` from `wheelhouse/src/board`; Wheelhouse keeps `host.rs`. No behaviour change. |
-| P3 | `rusty_board_web`: columns for one project in a browser against a local board, token in the shim, board serves the files (Q-RU1). |
+| P3 | `rusty_board_web`: columns for one project in a browser against a local board, token in the shim, board serves the files (Q1015). |
 | P4 | S3 to S5 parity in the browser: needs-Nano and progress, polling by `board_events`, card detail. |
 | P5 | Accessibility mirror and find-in-page. |
 | P6 | Review for Nano: keep, fold into the web UI plan with #1798, or stop. |
