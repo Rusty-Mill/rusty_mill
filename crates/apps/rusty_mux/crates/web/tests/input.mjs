@@ -1,0 +1,91 @@
+// Browser regression for what the page sends (C15 follow-ups): cursor keys and
+// paste follow the program's modes (DECCKM, bracketed paste). The server is a
+// mock that plays recorded streams (`fixtures/`, kept current by
+// `round_trip.rs::the_browser_fixtures_are_current`) over a mocked socket.
+// Needs the `playwright` package and a Chromium. Usage: node input.mjs
+import { createRequire } from "node:module";
+import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
+import assert from "node:assert/strict";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const WELCOME = Buffer.from("0000002981148080300b1002020202020202020202020202020202491003030303030303030303030303030303", "hex");
+const fixture = (n) => readFileSync(new URL("fixtures/" + n, import.meta.url));
+
+const here = new URL("../", import.meta.url);
+const wasm = new URL("../../../../../../target/wasm32-unknown-unknown/release/rusty_mux_web.wasm", import.meta.url);
+const files = { "/index.html": ["index.html", "text/html"], "/mux.js": ["mux.js", "text/javascript"] };
+const server = createServer((q, r) => {
+  const f = files[q.url === "/" ? "/index.html" : q.url];
+  if (q.url === "/rusty_mux_web.wasm") return r.writeHead(200, { "content-type": "application/wasm" }).end(readFileSync(wasm));
+  if (!f) return r.writeHead(404).end();
+  r.writeHead(200, { "content-type": f[1] }).end(readFileSync(new URL("www/" + f[0], here)));
+}).listen(0);
+
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
+const errors = [];
+page.on("pageerror", (e) => errors.push(e.message));
+const sent = []; // what the page sent after its token and Hello/Attach, in order
+let socket;
+await page.routeWebSocket(/.*/, (ws) => {
+  socket = ws;
+  let n = 0;
+  ws.onMessage((m) => {
+    n++;
+    const b = Buffer.from(m);
+    if (n === 2) ws.send(WELCOME); // the Hello
+    else if (n === 3) ws.send(fixture("screen.bin")); // the Attach
+    else if (n === 4) ws.send(fixture("done2.bin")); // the first AcquireLease
+    else if (n > 4) sent.push(b);
+  });
+});
+await page.goto(`http://127.0.0.1:${server.address().port}/`);
+const waitFor = async (cond, what) => {
+  for (let i = 0; i < 100; i++) {
+    if (await cond()) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error("timed out: " + what);
+};
+// The bytes of the `Input` the page sent last, as text, once there are `count`.
+const typed = async (count) => {
+  await waitFor(() => sent.length >= count, `${count} inputs`);
+  return sent[count - 1].toString("latin1");
+};
+
+await page.fill("#url", "wss://127.0.0.1:1");
+await page.fill("#token", "ab".repeat(32));
+await page.fill("#block", "00000000-0000-0000-0000-000000000001");
+await page.click("form button:first-of-type");
+await page.waitForFunction(() => document.getElementById("status").textContent.includes("Attached"));
+await page.click("#screen"); // capture the keyboard
+const paste = (text) =>
+  page.evaluate((t) => {
+    const data = new DataTransfer();
+    data.setData("text", t);
+    document.getElementById("keys").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, text);
+
+// Modes off: normal cursor keys, plain paste. (The first typing asks for the lease.)
+await page.keyboard.press("ArrowUp");
+assert.match(await typed(1), /\x1b\[A/);
+await paste("a\nb");
+assert.match(await typed(2), /a\nb$/);
+assert.doesNotMatch(await typed(2), /\x1b\[200~/);
+
+// DECCKM and ?2004 on: SS3 cursor keys, bracketed paste.
+socket.send(fixture("modes_on.bin"));
+await waitFor(() => page.evaluate(() => [...document.querySelectorAll("canvas")].length), "canvas"); // the page is alive
+await new Promise((r) => setTimeout(r, 200));
+await page.keyboard.press("ArrowUp");
+assert.match(await typed(3), /\x1bOA/);
+await page.keyboard.press("Home");
+assert.match(await typed(4), /\x1bOH/);
+await paste("ls\n");
+assert.match(await typed(5), /\x1b\[200~ls\n\x1b\[201~/);
+
+assert.deepEqual(errors, []);
+await browser.close();
+server.close();
+console.log("input ok");

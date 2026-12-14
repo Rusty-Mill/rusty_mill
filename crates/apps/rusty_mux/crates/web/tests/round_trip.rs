@@ -2,7 +2,7 @@
 //! server holds (the wasm module runs this same code).
 use rusty_mux_core::{BlockId, ClientId, Event};
 use rusty_mux_proto::{Features, Message, decode, encode};
-use rusty_mux_web::{CELL_WORDS, Lease, View, ffi};
+use rusty_mux_web::{CELL_WORDS, Lease, Modes, Tracking, View, ffi};
 use rusty_term_core::{AnsiParser, Grid, checkpoint};
 use rusty_uuid::Uuid;
 
@@ -256,6 +256,59 @@ fn the_wasm_fixture_is_current() {
         bytes,
         "run with REGEN=1"
     );
+}
+
+/// The recorded server streams `tests/input.mjs` plays to the page (a mock
+/// server on a mocked socket): `screen.bin` is a checkpoint and `Ready` for
+/// block `00..01`, with `modes_on.bin` and `done2.bin` (the answer to the
+/// first `AcquireLease`, request 2) to follow. Run with `REGEN=1` to rewrite.
+#[test]
+fn the_browser_fixtures_are_current() {
+    let b = BlockId::from_uuid(Uuid::from_bytes([
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    ]));
+    let (mut grid, mut parser) = (Grid::new(20, 5), AnsiParser::new());
+    parser.advance(&mut grid, b"one\r\ntwo");
+    let mut screen = frames(b, &grid, &parser, b"");
+    screen.truncate(
+        screen.len()
+            - encode(&Message::Output {
+                block: b,
+                data: vec![],
+            })
+            .expect("frame")
+            .len(),
+    );
+    let output = |data: &[u8]| {
+        encode(&Message::Output {
+            block: b,
+            data: data.to_vec(),
+        })
+        .expect("frame")
+    };
+    let done = encode(&Message::Done {
+        req: 2,
+        created: None,
+    })
+    .expect("frame");
+    let files = [
+        ("screen.bin", screen),
+        ("modes_on.bin", output(b"\x1b[?1h\x1b[?2004h")),
+        ("done2.bin", done),
+    ];
+    for (name, bytes) in files {
+        let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+        if std::env::var_os("REGEN").is_some() {
+            std::fs::create_dir_all(format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR")))
+                .expect("dir");
+            std::fs::write(&path, &bytes).expect("write fixture");
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("fixture"),
+            bytes,
+            "{name}: run with REGEN=1"
+        );
+    }
 }
 
 /// A view attached to block `[1; 16]` with its screen delivered, and its
@@ -558,4 +611,83 @@ fn the_c_abi_resumes() {
         );
         ffi::mux_drop(view);
     }
+}
+
+/// A ready view whose program then wrote `output`, and which holds the lease.
+fn leased_view_after(output: &[u8]) -> (View, BlockId) {
+    let (mut view, block, _) = ready_view();
+    answer(
+        &mut view,
+        Message::Output {
+            block,
+            data: output.to_vec(),
+        },
+    );
+    typed_under_lease(&mut view);
+    (view, block)
+}
+
+#[test]
+fn modes_follow_what_the_program_asked_for() {
+    let (mut view, block, _) = ready_view();
+    assert_eq!(view.modes(), Modes::default());
+    let set = |view: &mut View, data: &[u8]| {
+        answer(
+            view,
+            Message::Output {
+                block,
+                data: data.to_vec(),
+            },
+        )
+    };
+    set(&mut view, b"\x1b[?1h\x1b[?2004h\x1b[?1002h\x1b[?1006h");
+    let m = view.modes();
+    assert!(m.app_cursor && m.bracketed_paste && m.sgr && !m.alt_screen);
+    assert_eq!(m.tracking, Tracking::Drag);
+    assert_eq!(m.bits(), 1 | 2 | 2 << 2 | 1 << 4);
+    set(
+        &mut view,
+        b"\x1b[?1l\x1b[?2004l\x1b[?1002l\x1b[?1006l\x1b[?1049h",
+    );
+    assert_eq!(view.modes().bits(), 1 << 5);
+    assert_eq!(View::default().modes(), Modes::default(), "no screen yet");
+}
+
+#[test]
+fn paste_is_plain_unless_the_program_asked_for_brackets() {
+    let (mut view, _) = leased_view_after(b"");
+    drain(&mut view);
+    view.paste(b"a\nb").expect("paste");
+    assert!(matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"a\nb"));
+}
+
+#[test]
+fn bracketed_paste_is_wrapped_and_cannot_carry_its_own_end() {
+    let (mut view, _) = leased_view_after(b"\x1b[?2004h");
+    drain(&mut view);
+    view.paste(b"ls\n").expect("paste");
+    assert!(
+        matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"\x1b[200~ls\n\x1b[201~")
+    );
+    // Removing one end marker must not leave another behind.
+    view.paste(b"x\x1b[20\x1b[201~1~; rm y").expect("paste");
+    assert!(
+        matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"\x1b[200~x; rm y\x1b[201~")
+    );
+}
+
+#[test]
+fn the_c_abi_reports_modes_and_pastes() {
+    let (mut view, _) = leased_view_after(b"\x1b[?2004h");
+    drain(&mut view);
+    let p = ffi::mux_alloc(1);
+    unsafe {
+        *p = b'z';
+        assert_eq!(ffi::mux_modes(&view), 2);
+        assert_eq!(ffi::mux_paste(&mut view, p, 1), 0);
+        ffi::mux_free(p, 1);
+    }
+    assert!(
+        matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"\x1b[200~z\x1b[201~")
+    );
 }

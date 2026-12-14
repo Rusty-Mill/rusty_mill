@@ -81,17 +81,21 @@ function refused(view) {
   };
 }
 
-// Keys to the bytes a terminal program expects. Cursor keys are the normal
-// (not application) forms; modifiers other than Ctrl and Alt on letters are
-// not sent (W3 limits, D684).
+// Keys to the bytes a terminal program expects. Modifiers other than Ctrl and
+// Alt on letters are not sent (W3 limits, D684).
 const NAMED = {
   Enter: "\r", Backspace: "\x7f", Tab: "\t", Escape: "\x1b",
-  ArrowUp: "\x1b[A", ArrowDown: "\x1b[B", ArrowRight: "\x1b[C", ArrowLeft: "\x1b[D",
-  Home: "\x1b[H", End: "\x1b[F", Delete: "\x1b[3~", PageUp: "\x1b[5~", PageDown: "\x1b[6~",
+  Delete: "\x1b[3~", PageUp: "\x1b[5~", PageDown: "\x1b[6~",
 };
+// Cursor keys: `ESC [ x`, or `ESC O x` while the program has DECCKM on.
+const CURSOR = { ArrowUp: "A", ArrowDown: "B", ArrowRight: "C", ArrowLeft: "D", Home: "H", End: "F" };
+const APP_CURSOR = 1; // bit 0 of mux_modes
+
+let modes = () => 0; // the current connection's terminal modes
 
 function keyBytes(e) {
   if (e.isComposing || e.metaKey) return null;
+  if (CURSOR[e.key]) return (modes() & APP_CURSOR ? "\x1bO" : "\x1b[") + CURSOR[e.key];
   if (NAMED[e.key]) return NAMED[e.key];
   if ([...e.key].length !== 1) return null;
   if (e.ctrlKey && /^[a-zA-Z[\\\]^_@]$/.test(e.key)) return String.fromCharCode(e.key.toUpperCase().charCodeAt(0) & 31);
@@ -100,6 +104,7 @@ function keyBytes(e) {
 }
 
 let typing = () => {};
+let pasting = () => {};
 let current = null; // the socket the handlers below belong to
 
 // The screen is the keyboard stop (Tab reaches it, Shift+Tab leaves it). Keys
@@ -134,7 +139,7 @@ $("keys").addEventListener("compositionend", (e) => {
 });
 $("keys").addEventListener("paste", (e) => {
   e.preventDefault();
-  typing(e.clipboardData.getData("text"));
+  pasting(e.clipboardData.getData("text"));
 });
 
 let retry = () => {};
@@ -163,6 +168,14 @@ function connect(resume, since) {
   typing = (text) => {
     const bytes = new TextEncoder().encode(text), p = put(bytes);
     const r = x.mux_input(view, p, bytes.length);
+    x.mux_free(p, bytes.length);
+    if (r < 0) return fail(view, ws);
+    flush();
+  };
+  modes = () => x.mux_modes(view);
+  pasting = (text) => {
+    const bytes = new TextEncoder().encode(text), p = put(bytes);
+    const r = x.mux_paste(view, p, bytes.length); // wrapped when the program asked (?2004)
     x.mux_free(p, bytes.length);
     if (r < 0) return fail(view, ws);
     flush();
@@ -209,7 +222,8 @@ function connect(resume, since) {
     x.mux_free(t, 16);
     const mine = current === ws;
     if (mine) {
-      typing = retry = flush = () => {}; // the view is about to be freed
+      typing = pasting = retry = flush = () => {}; // the view is about to be freed
+      modes = () => 0;
       current = null;
       if (document.activeElement === $("keys")) $("screen").focus(); // never leave focus on a dead capture
     }
@@ -246,7 +260,8 @@ $("f").addEventListener("submit", (e) => {
   }
   // The old connection's view is freed when its socket closes: nothing may
   // reach it from now on, Retry included.
-  typing = retry = flush = () => {};
+  typing = pasting = retry = flush = () => {};
+  modes = () => 0;
   $("retry").hidden = true;
   connect(null, null);
 });

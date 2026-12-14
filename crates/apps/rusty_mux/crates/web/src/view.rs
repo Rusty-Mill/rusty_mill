@@ -1,3 +1,4 @@
+use crate::modes::{Modes, paste_bytes};
 use rusty_mux_core::{BlockId, ClientId, Event};
 use rusty_mux_proto::{Features, Message, Takeover, VERSION, checkpoint::Receiver, decode, encode};
 use rusty_term_core::{AnsiParser, Grid};
@@ -158,6 +159,21 @@ impl View {
             return self.send(&Message::AcquireLease { req, block });
         }
         Ok(())
+    }
+
+    /// Paste `text`: typed as written, or wrapped in the paste markers when
+    /// the program turned on bracketed paste (`?2004`). Same lease rules as
+    /// [`input`](Self::input).
+    pub fn paste(&mut self, text: &[u8]) -> Result<(), String> {
+        let bytes = paste_bytes(text, self.modes());
+        self.input(&bytes)
+    }
+
+    /// The program's terminal modes; all off before [`ready`](Self::ready).
+    pub fn modes(&self) -> Modes {
+        self.screen
+            .as_ref()
+            .map_or_else(Modes::default, |(g, _)| Modes::of(g))
     }
 
     /// Whether the connection holds the input lease.

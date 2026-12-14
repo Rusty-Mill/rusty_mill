@@ -205,6 +205,34 @@ pub unsafe extern "C" fn mux_input(view: *mut View, data: *const u8, len: usize)
     }
 }
 
+/// Paste `len` bytes at `data`: like [`mux_input`], wrapped in the paste
+/// markers when the program turned on bracketed paste.
+///
+/// # Safety
+/// `view` is live; `data` points at `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_paste(view: *mut View, data: *const u8, len: usize) -> i32 {
+    let (Some(view), true) = (unsafe { view.as_mut() }, !data.is_null()) else {
+        return -1;
+    };
+    match view.paste(unsafe { std::slice::from_raw_parts(data, len) }) {
+        Ok(()) => 0,
+        Err(e) => {
+            view.set_last_error(e);
+            -1
+        }
+    }
+}
+
+/// The program's terminal modes, see [`crate::Modes::bits`].
+///
+/// # Safety
+/// `view` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_modes(view: *const View) -> u32 {
+    unsafe { view.as_ref() }.map_or(0, |v| v.modes().bits())
+}
+
 /// The input lease: 0 none, 1 being asked for, 2 held.
 ///
 /// # Safety
