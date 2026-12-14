@@ -317,7 +317,17 @@ pub(crate) fn paint(
 
     // "+" and the hosted tab keep their room: the hosted tab is the only way in.
     // With several hosted tabs the chip yields before one overflows (D1088).
-    let reserve = plus + all + if look.tabs.len() > 1 { terminal } else { 0.0 };
+    // The terminal tab that stays beside hosted tabs.
+    let back = match session.windows.first() {
+        Some(tab) if !look.tabs.is_empty() => Some(compact_tab(tab, font, s)),
+        _ => None,
+    };
+    let kept = if look.tabs.len() > 1 {
+        terminal
+    } else {
+        back.as_ref().map_or(0.0, |b| b.w + TAB_GAP * s)
+    };
+    let reserve = plus + all + kept;
     // The inbox chip yields first: its count alone, then nothing (D129).
     if let Some(badge) = &look.badge {
         let count = badge.count.to_string();
@@ -349,13 +359,9 @@ pub(crate) fn paint(
         None => widths.first().copied().unwrap_or(0.0),
     };
     let reserve = plus + all.min((right - x - plus - KEEP_TAB * s).max(least));
-    // With a page open, a terminal tab is the way back to the terminal: one
-    // stays, compact if need be, whatever else must yield.
+    // Beside hosted tabs, a terminal tab stays, compact if need be, whatever
+    // else must yield: with a page open it is the way back to the terminal.
     let mut limit = right - reserve;
-    let back = match session.windows.first() {
-        Some(tab) if open.is_some() => Some(compact_tab(tab, font, s)),
-        _ => None,
-    };
     if let Some(back) = &back {
         limit = limit.max((x + back.w).min(right));
     }
@@ -401,13 +407,18 @@ pub(crate) fn paint(
     // The open tab's narrowest drawable form: padding and an ellipsis.
     let cut = (TAB_PAD.0 + TAB_PAD.1) * s + font.width("…", Weight::Medium, TEXT_PX * s);
     // "+" yields to the open tab and to the chip that lists the others.
-    let listed = if widths.len() > 1 {
-        cut + TAB_GAP * s + more_width(font, widths.len() - 1, s)
-    } else {
-        cut
+    // `listed` keeps every tab reachable; `least` is what must survive.
+    let n = widths.len();
+    let listed = match open {
+        Some(_) if n > 1 => cut + TAB_GAP * s + more_width(font, n - 1, s),
+        Some(_) => cut,
+        None if n > 1 => more_width(font, n, s),
+        None => widths.first().copied().unwrap_or(0.0),
     };
-    let after = right - x - (ADD_BOX + TAB_GAP) * s;
-    let spare = open.is_none() || after >= listed || (right - x < listed && after >= cut);
+    let least = open.map_or(listed, |_| cut);
+    let room = right - x;
+    let after = room - (ADD_BOX + TAB_GAP) * s;
+    let spare = n == 0 || after >= listed || (room < listed && (after >= least || room < least));
     if spare && x + ADD_BOX * s <= right {
         let r = Rect {
             x,
@@ -1396,10 +1407,10 @@ mod tests {
         let mut long = session(3);
         long.windows[0].name = "a very long window name that will be cut".into();
         for session in [session(1), session(12), long] {
-            for open in 0..3 {
+            for open in [None, Some(0), Some(1), Some(2)] {
                 for width in (300..1400).rev() {
-                    let strip = paint(&session, &[], &three(Some(open)), width, &mut f);
-                    let at = format!("{width}px, open {open}");
+                    let strip = paint(&session, &[], &three(open), width, &mut f);
+                    let at = format!("{width}px, open {open:?}");
                     let captions = spot_rect(&strip, Spot::Minimize).expect("minimize").x;
                     let session_end = spot_rect(&strip, Spot::Session).map(|r| r.x + r.w);
                     // Room past the session chip for a tab each side.
@@ -1414,6 +1425,7 @@ mod tests {
                     let back = strip.spots.iter().find(|s| matches!(s.1, Spot::Tab(_)));
                     let back = back.unwrap_or_else(|| panic!("{at}: no terminal tab")).0;
                     assert!(back.x + back.w <= captions, "{at}: terminal tab");
+                    let Some(open) = open else { continue };
                     let tab = spot_rect(&strip, Spot::Hosted(open));
                     let tab = tab.unwrap_or_else(|| panic!("{at}: the open tab"));
                     assert!(tab.x + tab.w <= captions + 0.5, "{at}: open tab");
