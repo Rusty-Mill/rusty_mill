@@ -16,14 +16,17 @@
 //! it, and the launch's generation moves on, so the launcher's next fenced
 //! step or save is refused. The BBP slot and the credentials the launch
 //! held die with its process (the slot lock is the process's descriptor, and
-//! a token is revoked when its process ends); a launcher that is alive but
-//! hung is stopped by the fence, not killed.
+//! a token is revoked when its process ends). A launcher that is alive but
+//! hung is sent SIGTERM after its row is aborted, when the launch recorded
+//! its pid and start time (`builder_pids`); a bare pid is never signalled, and
+//! the fence stops one that survives the signal.
 
 use orch_bbp::mux::{Ctl, Keyed};
 use orch_lens::launch::{self, Launch, Verdict};
 use orch_store::Store;
 use rusty_bbp::MsgId;
 
+use super::launcher::{Os, Procs, Stopped};
 use super::{with_store, ReconcileOptions};
 
 /// Where a launch's key is looked up: the mux, or a double in a test.
@@ -48,6 +51,7 @@ pub fn pass(
     board: &str,
     now: u64,
     mux: &mut dyn Lookup,
+    procs: &mut dyn Procs,
 ) -> Result<Vec<String>, String> {
     let sessions = store
         .load_builder_sessions(board)
@@ -87,6 +91,7 @@ pub fn pass(
             found,
             keyed.contains(&(claim, n)),
             now,
+            procs,
         )?);
     }
     Ok(lines)
@@ -100,6 +105,7 @@ fn apply(
     found: Option<Keyed>,
     keyed: bool,
     now: u64,
+    procs: &mut dyn Procs,
 ) -> Result<String, String> {
     let sessions = store
         .load_builder_sessions(board)
@@ -166,7 +172,28 @@ fn apply(
         None if found.is_some() => "the mux holds no block under its key".to_owned(),
         None => "it was never opened and passed launch_by".to_owned(),
     };
-    Ok(line(&claim, n, "aborted", &why))
+    let stop = stop_launcher(store, board, (claim, n), procs)?;
+    Ok(line(&claim, n, "aborted", &format!("{why}{stop}")))
+}
+
+/// Stop the aborted launch's recorded launcher, after its row is saved, so a
+/// launcher that wakes finds its generation stale either way. A failure to
+/// signal is reported, never fatal: the row is already aborted.
+fn stop_launcher(
+    store: &Store,
+    board: &str,
+    (claim, n): (MsgId, u32),
+    procs: &mut dyn Procs,
+) -> Result<&'static str, String> {
+    let pids = store.load_builder_pids(board).map_err(|e| e.to_string())?;
+    let Some(l) = pids.iter().find(|l| l.claim == claim && l.n == n) else {
+        return Ok("");
+    };
+    Ok(match procs.stop(l) {
+        Ok(Stopped::Signalled) => "; its launcher was sent SIGTERM",
+        Ok(Stopped::Gone) => "",
+        Err(_) => "; its launcher could not be signalled",
+    })
 }
 
 fn find(launches: &[Launch], claim: MsgId, n: u32) -> Option<&Launch> {
@@ -191,7 +218,7 @@ pub fn run(o: &ReconcileOptions) -> Result<String, String> {
         socket: o.mux_socket.clone(),
     };
     let lines = with_store(&o.state, |store| {
-        pass(store, &board, super::live::now_ms()?, &mut ctl)
+        pass(store, &board, super::live::now_ms()?, &mut ctl, &mut Os)
     })?;
     Ok(lines.join("\n"))
 }
@@ -260,6 +287,90 @@ mod tests {
         )
     }
 
+    /// Nothing is recorded as running, so nothing is signalled.
+    struct NoProcs;
+    impl Procs for NoProcs {
+        fn stop(&mut self, _: &orch_store::Launcher) -> Result<Stopped, String> {
+            Ok(Stopped::Gone)
+        }
+    }
+
+    /// Records every launcher it is asked to stop.
+    struct Spy(Vec<(u32, u64)>, Result<Stopped, String>);
+    impl Procs for Spy {
+        fn stop(&mut self, l: &orch_store::Launcher) -> Result<Stopped, String> {
+            self.0.push((l.pid, l.start));
+            self.1.clone()
+        }
+    }
+
+    fn launcher() -> orch_store::Launcher {
+        orch_store::Launcher {
+            claim: MsgId(7),
+            n: 1,
+            pid: 4242,
+            start: 777,
+        }
+    }
+
+    #[test]
+    fn an_aborted_launch_has_its_recorded_launcher_stopped() {
+        let (mut store, d) = store("kill", false);
+        store.save_builder_pids(BOARD, &[launcher()]).expect("pids");
+        let mut spy = Spy(Vec::new(), Ok(Stopped::Signalled));
+        let lines = pass(
+            &mut store,
+            BOARD,
+            1_101,
+            &mut mux(Ok(Keyed::None)),
+            &mut spy,
+        )
+        .expect("pass");
+        assert_eq!(spy.0, [(4242, 777)]);
+        assert!(
+            lines[0].contains("aborted") && lines[0].contains("SIGTERM"),
+            "{lines:?}"
+        );
+        assert!(!row(&store).0.live());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_launcher_that_cannot_be_signalled_is_reported_and_the_row_stays_aborted() {
+        let (mut store, d) = store("killfail", false);
+        store.save_builder_pids(BOARD, &[launcher()]).expect("pids");
+        let mut spy = Spy(Vec::new(), Err("denied".into()));
+        let lines = pass(
+            &mut store,
+            BOARD,
+            1_101,
+            &mut mux(Ok(Keyed::None)),
+            &mut spy,
+        )
+        .expect("pass");
+        assert!(lines[0].contains("could not be signalled"), "{lines:?}");
+        assert!(!row(&store).0.live());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_row_left_alone_stops_nothing() {
+        let (mut store, d) = store("keepkill", false);
+        store.save_builder_pids(BOARD, &[launcher()]).expect("pids");
+        let mut spy = Spy(Vec::new(), Ok(Stopped::Signalled));
+        // Before launch_by: nothing to decide, nothing to stop.
+        pass(
+            &mut store,
+            BOARD,
+            1_100,
+            &mut mux(Ok(Keyed::None)),
+            &mut spy,
+        )
+        .expect("pass");
+        assert!(spy.0.is_empty());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     fn mux(found: Result<Keyed, String>) -> Mux {
         Mux(found, Vec::new())
     }
@@ -268,7 +379,7 @@ mod tests {
     fn an_unopened_session_past_launch_by_is_aborted_and_its_generation_moves() {
         let (mut store, d) = store("unopened", false);
         let mut m = mux(Ok(Keyed::None));
-        let lines = pass(&mut store, BOARD, 1_101, &mut m).expect("pass");
+        let lines = pass(&mut store, BOARD, 1_101, &mut m, &mut NoProcs).expect("pass");
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].contains("aborted"), "{lines:?}");
         assert!(m.1.is_empty(), "no lookup for a launch that never opened");
@@ -287,7 +398,14 @@ mod tests {
     #[test]
     fn a_session_before_its_deadline_is_untouched() {
         let (mut store, d) = store("young", false);
-        let lines = pass(&mut store, BOARD, 1_100, &mut mux(Ok(Keyed::None))).expect("pass");
+        let lines = pass(
+            &mut store,
+            BOARD,
+            1_100,
+            &mut mux(Ok(Keyed::None)),
+            &mut NoProcs,
+        )
+        .expect("pass");
         assert!(lines.is_empty());
         assert!(row(&store).0.live());
         let _ = std::fs::remove_dir_all(d);
@@ -296,7 +414,14 @@ mod tests {
     #[test]
     fn a_late_launcher_is_refused_after_the_abort() {
         let (mut store, d) = store("late", false);
-        pass(&mut store, BOARD, 1_101, &mut mux(Ok(Keyed::None))).expect("pass");
+        pass(
+            &mut store,
+            BOARD,
+            1_101,
+            &mut mux(Ok(Keyed::None)),
+            &mut NoProcs,
+        )
+        .expect("pass");
         let late = admitted();
         let err = fence::save(&mut store, BOARD, &late, 1, None).expect_err("fenced");
         assert!(err.contains("fenced"), "{err}");
@@ -310,10 +435,10 @@ mod tests {
         let (mut store, d) = store("legacy", true);
         store.save_builder_keyed(BOARD, &[]).expect("unkeyed");
         let mut m = mux(Ok(Keyed::None));
-        assert!(pass(&mut store, BOARD, 1_500, &mut m)
+        assert!(pass(&mut store, BOARD, 1_500, &mut m, &mut NoProcs)
             .expect("pass")
             .is_empty());
-        let lines = pass(&mut store, BOARD, 1_501, &mut m).expect("pass");
+        let lines = pass(&mut store, BOARD, 1_501, &mut m, &mut NoProcs).expect("pass");
         assert!(
             lines[0].contains("left") && lines[0].contains("predates"),
             "{lines:?}"
@@ -329,10 +454,10 @@ mod tests {
     fn an_opened_keyed_row_with_no_block_under_its_key_is_aborted() {
         let (mut store, d) = store("keyed", true);
         let mut m = mux(Ok(Keyed::None));
-        assert!(pass(&mut store, BOARD, 1_500, &mut m)
+        assert!(pass(&mut store, BOARD, 1_500, &mut m, &mut NoProcs)
             .expect("pass")
             .is_empty());
-        let lines = pass(&mut store, BOARD, 1_501, &mut m).expect("pass");
+        let lines = pass(&mut store, BOARD, 1_501, &mut m, &mut NoProcs).expect("pass");
         assert!(
             lines[0].contains("aborted") && lines[0].contains("under its key"),
             "{lines:?}"
@@ -367,12 +492,12 @@ mod tests {
         let (mut store, d) = store("shared", true);
         let mut mux = Shared(launch::key("boardA", MsgId(7), 1, 1));
         // Board A's own pass finds its block (live, so left).
-        let a = pass(&mut store, "boardA", 1_501, &mut mux).expect("pass");
+        let a = pass(&mut store, "boardA", 1_501, &mut mux, &mut NoProcs).expect("pass");
         assert!(a.is_empty(), "boardA has no rows here: {a:?}");
         // The rows sit under BOARD; its key differs from A's, so it finds
         // nothing of A's: its own launch has no block under its key, and it
         // is not bound to A's.
-        let lines = pass(&mut store, BOARD, 1_501, &mut mux).expect("pass");
+        let lines = pass(&mut store, BOARD, 1_501, &mut mux, &mut NoProcs).expect("pass");
         assert!(
             lines[0].contains("aborted") && !lines[0].contains("BA"),
             "{lines:?}"
@@ -389,6 +514,7 @@ mod tests {
             BOARD,
             1_501,
             &mut mux(Ok(Keyed::Ended("B9".into()))),
+            &mut NoProcs,
         )
         .expect("pass");
         assert!(
@@ -399,7 +525,14 @@ mod tests {
         assert!(!s.live());
         assert_eq!(l.block.as_deref(), Some("B9"));
         // Bound and ended: the next pass has nothing to decide.
-        let again = pass(&mut store, BOARD, 9_999, &mut mux(Ok(Keyed::None))).expect("pass");
+        let again = pass(
+            &mut store,
+            BOARD,
+            9_999,
+            &mut mux(Ok(Keyed::None)),
+            &mut NoProcs,
+        )
+        .expect("pass");
         assert!(again.is_empty(), "{again:?}");
         let _ = std::fs::remove_dir_all(d);
     }
@@ -408,7 +541,8 @@ mod tests {
     fn a_live_block_or_an_unreachable_mux_leaves_the_row_for_the_next_pass() {
         let (mut store, d) = store("left", true);
         for found in [Ok(Keyed::Live("B9".into())), Err("no socket".to_owned())] {
-            let lines = pass(&mut store, BOARD, 1_501, &mut mux(found)).expect("pass");
+            let lines =
+                pass(&mut store, BOARD, 1_501, &mut mux(found), &mut NoProcs).expect("pass");
             assert!(lines[0].contains("left"), "{lines:?}");
             let (s, l) = row(&store);
             assert!(s.live());
