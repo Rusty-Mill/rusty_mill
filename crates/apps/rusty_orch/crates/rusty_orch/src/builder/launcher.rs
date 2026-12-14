@@ -35,13 +35,17 @@ impl Procs for Os {
     fn stop(&mut self, l: &Launcher) -> Result<Stopped, String> {
         let me = rusty_libc::process::getpid();
         let pid = i32::try_from(l.pid).map_err(|_| "pid out of range".to_owned())?;
-        if pid <= 1 || pid == me || boot().as_deref() != Some(l.boot.as_str()) {
+        if !candidate(l, me, boot().as_deref()) {
             return Ok(Stopped::Gone);
         }
         // Open first: the fd names the process that holds the pid now, and
         // keeps naming it if it exits. Only then is the identity checked.
-        let Ok(fd) = rusty_libc::process::pidfd_open(pid, 0) else {
-            return Ok(Stopped::Gone);
+        // No such process is the one answer that means gone; any other
+        // failure leaves it unknown, so it is reported, never read as gone.
+        let fd = match rusty_libc::process::pidfd_open(pid, 0) {
+            Ok(fd) => fd,
+            Err(rusty_libc::Errno::ESRCH) => return Ok(Stopped::Gone),
+            Err(e) => return Err(format!("pidfd_open {pid}: {e:?}")),
         };
         let sent = if start_of(l.pid) == Some(l.start) {
             rusty_libc::process::pidfd_send_signal(fd, rusty_libc::signal::SIGTERM)
@@ -53,6 +57,13 @@ impl Procs for Os {
         let _ = rusty_libc::fd::close(fd);
         sent
     }
+}
+
+/// Whether `l` can still be this launcher before its process is looked at: a
+/// real pid that is not init or the caller, from the boot the ticks count
+/// from. Pure, so each refusal is tested alone.
+fn candidate(l: &Launcher, me: i32, boot_now: Option<&str>) -> bool {
+    i32::try_from(l.pid).is_ok_and(|p| p > 1 && p != me) && boot_now == Some(l.boot.as_str())
 }
 
 /// This process as a launcher of `(claim, n)`; `None` when its start time cannot be read.
@@ -101,18 +112,61 @@ mod tests {
         assert_eq!(start_of(l.pid), Some(l.start));
     }
 
+    fn launcher(pid: u32, boot: &str) -> Launcher {
+        Launcher {
+            claim: MsgId(1),
+            n: 1,
+            pid,
+            start: 5,
+            boot: boot.to_owned(),
+        }
+    }
+
     #[test]
-    fn a_reused_pid_or_a_stale_start_is_gone_and_never_signalled() {
-        let mut l = this(MsgId(1), 1).expect("readable");
-        l.start += 1;
+    fn each_identity_refusal_stands_alone() {
+        assert!(candidate(&launcher(42, "b"), 7, Some("b")));
+        assert!(!candidate(&launcher(7, "b"), 7, Some("b")), "the caller");
+        assert!(!candidate(&launcher(1, "b"), 7, Some("b")), "init");
+        assert!(!candidate(&launcher(0, "b"), 7, Some("b")), "pid 0");
+        assert!(!candidate(&launcher(u32::MAX, "b"), 7, Some("b")), "range");
+        assert!(!candidate(&launcher(42, "b"), 7, Some("c")), "another boot");
+        assert!(!candidate(&launcher(42, "b"), 7, None), "boot unreadable");
+    }
+
+    #[test]
+    fn a_live_process_with_a_stale_start_or_other_boot_is_left_running() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn");
+        let mut l = Launcher {
+            claim: MsgId(1),
+            n: 1,
+            pid: child.id(),
+            start: start_of(child.id()).expect("start") + 1,
+            boot: boot().expect("boot"),
+        };
         assert_eq!(Os.stop(&l), Ok(Stopped::Gone));
-        // A start time from another boot is never trusted.
-        let mut other = this(MsgId(1), 1).expect("readable");
-        other.boot = "another-boot".to_owned();
-        assert_eq!(Os.stop(&other), Ok(Stopped::Gone));
-        // Never the caller itself, even with a matching start.
-        let me = this(MsgId(1), 1).expect("readable");
-        assert_eq!(Os.stop(&me), Ok(Stopped::Gone));
+        l.start -= 1;
+        l.boot = "another-boot".to_owned();
+        assert_eq!(Os.stop(&l), Ok(Stopped::Gone));
+        assert!(child.try_wait().expect("wait").is_none(), "still running");
+        child.kill().expect("kill");
+        child.wait().expect("reap");
+    }
+
+    #[test]
+    fn a_process_that_is_gone_is_gone() {
+        let mut child = std::process::Command::new("true").spawn().expect("spawn");
+        let l = Launcher {
+            claim: MsgId(1),
+            n: 1,
+            pid: child.id(),
+            start: 1,
+            boot: boot().expect("boot"),
+        };
+        child.wait().expect("reap");
+        assert_eq!(Os.stop(&l), Ok(Stopped::Gone));
     }
 
     #[test]

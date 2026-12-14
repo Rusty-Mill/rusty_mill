@@ -22,6 +22,7 @@
 //! the fence stops one that survives the signal.
 
 use orch_bbp::mux::{Ctl, Keyed};
+use orch_lens::builder::{End, Phase};
 use orch_lens::launch::{self, Launch, Verdict};
 use orch_store::Store;
 use rusty_bbp::MsgId;
@@ -91,9 +92,9 @@ pub fn pass(
             found,
             keyed.contains(&(claim, n)),
             now,
-            procs,
         )?);
     }
+    lines.extend(sweep(store, board, procs)?);
     Ok(lines)
 }
 
@@ -105,7 +106,6 @@ fn apply(
     found: Option<Keyed>,
     keyed: bool,
     now: u64,
-    procs: &mut dyn Procs,
 ) -> Result<String, String> {
     let sessions = store
         .load_builder_sessions(board)
@@ -172,28 +172,60 @@ fn apply(
         None if found.is_some() => "the mux holds no block under its key".to_owned(),
         None => "it was never opened and passed launch_by".to_owned(),
     };
-    let stop = stop_launcher(store, board, (claim, n), procs)?;
-    Ok(line(&claim, n, "aborted", &format!("{why}{stop}")))
+    Ok(line(&claim, n, "aborted", &why))
 }
 
-/// Stop the aborted launch's recorded launcher, after its row is saved, so a
-/// launcher that wakes finds its generation stale either way. A failure to
-/// signal is reported, never fatal: the row is already aborted.
-fn stop_launcher(
-    store: &Store,
-    board: &str,
-    (claim, n): (MsgId, u32),
-    procs: &mut dyn Procs,
-) -> Result<&'static str, String> {
+/// Stop the recorded launcher of every aborted session, after the abort is
+/// saved, so a launcher that wakes finds its generation stale either way.
+/// The record is kept until the launcher is confirmed gone, so a pass cut
+/// short, a failed signal or a launcher that outlives its SIGTERM is retried
+/// by the next pass; a signal failure is reported, never fatal.
+fn sweep(store: &mut Store, board: &str, procs: &mut dyn Procs) -> Result<Vec<String>, String> {
+    let sessions = store
+        .load_builder_sessions(board)
+        .map_err(|e| e.to_string())?;
     let pids = store.load_builder_pids(board).map_err(|e| e.to_string())?;
-    let Some(l) = pids.iter().find(|l| l.claim == claim && l.n == n) else {
-        return Ok("");
-    };
-    Ok(match procs.stop(l) {
-        Ok(Stopped::Signalled) => "; its launcher was sent SIGTERM",
-        Ok(Stopped::Gone) => "",
-        Err(_) => "; its launcher could not be signalled",
-    })
+    let mut lines = Vec::new();
+    let mut kept = Vec::new();
+    for l in pids {
+        let aborted = sessions.iter().any(|s| {
+            s.claim == l.claim
+                && s.n == l.n
+                && matches!(
+                    s.phase,
+                    Phase::Ended {
+                        end: End::Aborted,
+                        ..
+                    }
+                )
+        });
+        if !aborted {
+            kept.push(l);
+            continue;
+        }
+        let (claim, n) = (l.claim, l.n);
+        match procs.stop(&l) {
+            // Gone is the quiet end: the record is dropped, nothing to report.
+            Ok(Stopped::Gone) => {}
+            Ok(Stopped::Signalled) => {
+                lines.push(line(&claim, n, "stopped", "its launcher was sent SIGTERM"));
+                kept.push(l);
+            }
+            Err(why) => {
+                lines.push(line(
+                    &claim,
+                    n,
+                    "left",
+                    &format!("its launcher could not be signalled: {why}"),
+                ));
+                kept.push(l);
+            }
+        }
+    }
+    store
+        .save_builder_pids(board, &kept)
+        .map_err(|e| e.to_string())?;
+    Ok(lines)
 }
 
 fn find(launches: &[Launch], claim: MsgId, n: u32) -> Option<&Launch> {
@@ -329,7 +361,7 @@ mod tests {
         .expect("pass");
         assert_eq!(spy.0, [(4242, 777)]);
         assert!(
-            lines[0].contains("aborted") && lines[0].contains("SIGTERM"),
+            lines[0].contains("aborted") && lines[1].contains("SIGTERM"),
             "{lines:?}"
         );
         assert!(!row(&store).0.live());
@@ -349,8 +381,53 @@ mod tests {
             &mut spy,
         )
         .expect("pass");
-        assert!(lines[0].contains("could not be signalled"), "{lines:?}");
+        assert!(lines[1].contains("could not be signalled"), "{lines:?}");
         assert!(!row(&store).0.live());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_launcher_not_yet_gone_is_retried_by_the_next_pass_then_forgotten() {
+        let (mut store, d) = store("retry", false);
+        store.save_builder_pids(BOARD, &[launcher()]).expect("pids");
+        let mut spy = Spy(Vec::new(), Ok(Stopped::Signalled));
+        pass(
+            &mut store,
+            BOARD,
+            1_101,
+            &mut mux(Ok(Keyed::None)),
+            &mut spy,
+        )
+        .expect("pass");
+        // Still there after the SIGTERM: the record stays and the next pass asks again.
+        pass(
+            &mut store,
+            BOARD,
+            1_102,
+            &mut mux(Ok(Keyed::None)),
+            &mut spy,
+        )
+        .expect("pass");
+        assert_eq!(spy.0.len(), 2);
+        spy.1 = Ok(Stopped::Gone);
+        pass(
+            &mut store,
+            BOARD,
+            1_103,
+            &mut mux(Ok(Keyed::None)),
+            &mut spy,
+        )
+        .expect("pass");
+        assert!(store.load_builder_pids(BOARD).expect("pids").is_empty());
+        pass(
+            &mut store,
+            BOARD,
+            1_104,
+            &mut mux(Ok(Keyed::None)),
+            &mut spy,
+        )
+        .expect("pass");
+        assert_eq!(spy.0.len(), 3);
         let _ = std::fs::remove_dir_all(d);
     }
 
