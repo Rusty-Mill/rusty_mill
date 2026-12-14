@@ -776,7 +776,7 @@ impl LlmBackend {
         let mut translator = self.provider.stream_translator(now());
         let mut reported = false;
 
-        let stream = async_stream::stream! {
+        let stream = rusty_stream::stream! {
             loop {
                 let chunk = match response.chunk().await {
                     Ok(Some(chunk)) => chunk,
@@ -836,7 +836,7 @@ impl LlmBackend {
             }
         };
 
-        let body = BodyExt::boxed(StreamBody::new(stream));
+        let body = BodyExt::boxed(StreamBody::new(rusty_stream::Compat::new(stream)));
         Response::builder()
             .status(status)
             .header(header::CONTENT_TYPE, "text/event-stream")
