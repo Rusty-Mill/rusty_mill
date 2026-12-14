@@ -11,6 +11,57 @@ use crate::api::{CallError, Identity, Shared, ops};
 use crate::drain::InFlight;
 use crate::settings::{Settings, tools};
 
+/// Tools that change nothing, marked `readOnlyHint`.
+const READ_ONLY: &[&str] = &[
+    "board_columns",
+    "board_events",
+    "board_list",
+    "board_metrics",
+    "board_milestones",
+    "board_owns",
+    "board_project_spellings",
+    "board_projects",
+    "board_reconcile",
+    "board_roadmap",
+    "board_roles",
+    "board_where",
+    "board_whoami",
+    "card_get",
+    "card_trace",
+    "inbox_list",
+    "lel_claims",
+    "lel_spend",
+    "settings_audit",
+    "settings_get",
+    "settings_history",
+];
+
+/// Tools that only add something, marked `destructiveHint: false`. A tool that can replace,
+/// remove or end anything, or that grants an approval, belongs in neither list: MCP then
+/// treats it as destructive, which is also what a new tool gets until it is listed here.
+const ADDITIVE: &[&str] = &[
+    "agent_register",
+    "board_number_cards",
+    "board_stale",
+    "card_add",
+    "card_claim",
+    "card_evidence",
+    "milestone_add",
+    "project_add",
+];
+
+/// The MCP behaviour hints of the tool `name`.
+fn annotations(name: &str) -> WireValue {
+    let read_only = READ_ONLY.contains(&name);
+    let mut hints = WireValue::object();
+    hints.insert("readOnlyHint", WireValue::from(read_only));
+    hints.insert(
+        "destructiveHint",
+        WireValue::from(!read_only && !ADDITIVE.contains(&name)),
+    );
+    hints
+}
+
 /// Build the MCP server over `board`.
 ///
 /// # Errors
@@ -58,6 +109,7 @@ pub fn server_with(
             .unwrap_or_else(|_| WireValue::object());
         let mut tool = Tool::new(op.name, input);
         tool.description = Some(op.description.to_owned());
+        tool.annotations = Some(annotations(op.name));
         let board = Arc::clone(&board);
         let refusals = settings.clone();
         builder = add(builder, tool, &flight, move |i, a| {
@@ -74,6 +126,7 @@ pub fn server_with(
                 .unwrap_or_else(|_| WireValue::object());
             let mut tool = Tool::new(t.name, input);
             tool.description = Some(t.description.to_owned());
+            tool.annotations = Some(annotations(t.name));
             let settings = Arc::clone(settings);
             builder = add(builder, tool, &flight, move |i, a| {
                 settings
@@ -131,4 +184,23 @@ fn add(
             }),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_listed_tool_exists_and_is_listed_once() {
+        let names: Vec<&str> = ops()
+            .iter()
+            .map(|op| op.name)
+            .chain(tools().iter().map(|t| t.name))
+            .collect();
+        let listed: Vec<&str> = READ_ONLY.iter().chain(ADDITIVE).copied().collect();
+        for (i, name) in listed.iter().enumerate() {
+            assert!(names.contains(name), "{name} is not a tool");
+            assert!(!listed[i + 1..].contains(name), "{name} is listed twice");
+        }
+    }
 }
