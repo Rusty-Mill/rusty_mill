@@ -25,6 +25,14 @@ fn main() -> ExitCode {
         Some("watch") => return watch(argv),
         Some("workspace") => {
             use rusty_orch::builder;
+            let argv: Vec<String> = argv.collect();
+            if argv.first().map(String::as_str) == Some("refresh") {
+                return lens_command(
+                    builder::REFRESH_USAGE,
+                    builder::refresh_options(argv),
+                    builder::refresh,
+                );
+            }
             return lens_command(builder::GC_USAGE, builder::gc_options(argv), builder::gc);
         }
         Some("builder") => {

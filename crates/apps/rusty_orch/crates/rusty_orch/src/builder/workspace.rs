@@ -710,6 +710,52 @@ mod tests {
     }
 
     #[test]
+    fn the_refresh_command_fetches_builds_and_refuses_another_source() {
+        use crate::builder::{refresh, RefreshOptions};
+        let root = tmp("cmd");
+        let (r, head) = repo(&root);
+        let ws_dir = root.join("lel").join("p");
+        let opts = |repo: &Path, commit: &str, script: &str| RefreshOptions {
+            workspace: ws_dir.clone(),
+            repo: repo.to_owned(),
+            commit: commit.to_owned(),
+            build: sh_argv(script),
+        };
+        let out = refresh(&opts(&r, &head, "echo one > \"$CARGO_TARGET_DIR/v\"")).unwrap();
+        assert!(out.contains(&head), "{out}");
+        let ws = Workspace::at(&ws_dir).unwrap();
+        assert_eq!(
+            fs::read_to_string(ws.base_target().join("v")).unwrap(),
+            "one\n"
+        );
+
+        // Another source is refused before any build; the cache stays.
+        let other = root.join("other");
+        fs::create_dir_all(&other).unwrap();
+        sh(
+            &other,
+            "git init -q . && echo z > z && git add z && git commit -qm z",
+        );
+        let head2 = sh(&other, "git rev-parse HEAD");
+        let err = refresh(&opts(&other, &head2, "echo two > \"$CARGO_TARGET_DIR/v\"")).unwrap_err();
+        assert!(err.contains("mirrors"), "{err}");
+        assert_eq!(
+            fs::read_to_string(ws.base_target().join("v")).unwrap(),
+            "one\n"
+        );
+
+        // A short commit is refused, a failed build keeps the cache.
+        assert!(refresh(&opts(&r, "abc", "true")).is_err());
+        assert!(refresh(&opts(&r, &head, "exit 3")).is_err());
+        assert_eq!(
+            fs::read_to_string(ws.base_target().join("v")).unwrap(),
+            "one\n"
+        );
+        let _ = make_writable(&root);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn a_good_build_replaces_the_base_target_and_a_failed_one_keeps_it() {
         let root = tmp("refresh");
         let (r, head) = repo(&root);
