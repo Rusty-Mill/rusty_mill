@@ -37,7 +37,7 @@ Tier changes: sqlx adapters stay Tier A; the other three move to Tier T with the
 
 ## Owner decision
 
-Nano approved the recommendation above as written on 2026-12-14, by choosing "Approve as recommended" on the decision card in the Rusty Tokio project thread (card message `cmsg_01L66uenuMCZYcNXkJpbB63zE4doNvom9EFbkpN1vkgU1t`). The decision is logged as D1098 (mem_3ecf19a57cbc4a968772114aebde99d1).
+The owner approved the recommendation above as written on 2026-12-14. The decision is rusty_mill D1098 (mem_3ecf19a57cbc4a968772114aebde99d1); its text is in remind-me and is not restated here.
 
 ## Consequences
 
