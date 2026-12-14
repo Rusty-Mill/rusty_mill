@@ -17,23 +17,27 @@
 //! [`copy_documents`] moves documents between adapters, which with a file tree
 //! is export to and import from plain markdown files, offline.
 
+mod doc_source;
 mod error;
 mod mem;
 mod path;
 mod store;
+mod subscribe;
 mod transfer;
 mod view;
 mod vmd;
 mod watch;
 
+pub use doc_source::DocSource;
 pub use error::Error;
 pub use mem::MemStore;
 pub use path::{conflicts, DocPath, ReportPath, REPORTS_PREFIX};
 pub use store::{DocStore, Document, ReportStore, Rev, RevId};
+pub use subscribe::{spawn_watch, Subscription};
 pub use transfer::{copy_documents, PathAliases, Transfer};
 pub use view::{render, Query, Report, Snapshot, Source, ViewDef};
 pub use vmd::{Described, Entry, QueryState, Vmd};
-pub use watch::{Change, ChangeKind, Differ};
+pub use watch::{Change, ChangeKind, Differ, ReportChange};
 
 /// Milliseconds since the Unix epoch, supplied by the caller.
 pub type Ts = u64;
