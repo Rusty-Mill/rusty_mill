@@ -348,6 +348,12 @@ impl View {
                 self.refusal = Some(reason);
                 Ok(())
             }
+            // Before the lease arms: a resize sent under the lease has a request
+            // number inside the range of inputs sent under it.
+            Message::Failed { req, reason, .. } if req == self.resize_req => {
+                self.resize_refusal = Some(reason);
+                Ok(())
+            }
             Message::Done { req, .. } if self.lease == Lease::Asking(req) => self.leased(req),
             // The lease ask, or typing under the held lease, was refused: the
             // next typing asks again. Late answers to older requests are
@@ -358,10 +364,6 @@ impl View {
                 self.lease = Lease::None;
                 self.waiting.clear();
                 self.typing_refusal = Some(reason);
-                Ok(())
-            }
-            Message::Failed { req, reason, .. } if req == self.resize_req => {
-                self.resize_refusal = Some(reason);
                 Ok(())
             }
             Message::Event {

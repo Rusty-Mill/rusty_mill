@@ -1079,3 +1079,31 @@ fn a_refused_resize_is_reported_once_and_the_screen_keeps_its_size() {
         "a size the server never accepts is not sent"
     );
 }
+
+#[test]
+fn a_refused_resize_between_inputs_keeps_the_lease() {
+    let (mut view, _, _) = ready_view();
+    typed_under_lease(&mut view);
+    drain(&mut view);
+    assert!(view.resize(30, 8).expect("resize"));
+    let Some(Message::Resize { req, .. }) = drain(&mut view).pop() else {
+        panic!("resize")
+    };
+    view.input(b"x").expect("input"); // a later request number under the same lease
+    drain(&mut view);
+    answer(
+        &mut view,
+        Message::Failed {
+            req,
+            reason: "no wake".into(),
+            code: None,
+        },
+    );
+    assert_eq!(
+        view.lease(),
+        Lease::Held,
+        "the lease is not the resize's to lose"
+    );
+    assert_eq!(view.typing_refusal(), None);
+    assert_eq!(view.take_resize_refusal().as_deref(), Some("no wake"));
+}
