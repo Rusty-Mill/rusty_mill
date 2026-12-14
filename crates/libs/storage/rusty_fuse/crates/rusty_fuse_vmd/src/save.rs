@@ -1,5 +1,6 @@
 //! Where a draft ends up: a revision, a conflict copy or a recovery file.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -58,11 +59,41 @@ pub(crate) struct Draft {
     /// Handles open for writing.
     pub(crate) writers: usize,
     pub(crate) copy: Option<ConflictCopy>,
-    /// The content last put in the recovery folder.
+    /// The content last put in the recovery folder, or already in the store
+    /// under another name.
     pub(crate) recovered: Option<Vec<u8>>,
+    /// The file was deleted or replaced: nothing more is saved.
+    pub(crate) gone: bool,
+    /// For a scratch file, what it may be renamed over.
+    pub(crate) born: Option<Born>,
+}
+
+/// The documents beside a scratch file when it was made.
+pub(crate) struct Born {
+    pub(crate) dir: String,
+    /// Each one's head and content, by path.
+    pub(crate) heads: HashMap<String, (RevId, Vec<u8>)>,
 }
 
 impl Draft {
+    /// A draft of `content`, the body of `base`, with no writer yet.
+    pub(crate) fn new(base: Option<RevId>, content: Vec<u8>, modified: Ts) -> Self {
+        Self {
+            base,
+            saved: match base {
+                Some(_) => content.clone(),
+                None => Vec::new(),
+            },
+            body: content,
+            modified,
+            writers: 0,
+            copy: None,
+            recovered: None,
+            gone: false,
+            born: None,
+        }
+    }
+
     /// Whether there is anything the store does not hold.
     pub(crate) fn changed(&self) -> bool {
         self.base.is_none() || self.body != self.saved
@@ -116,7 +147,32 @@ where
         path: &str,
         draft: &mut Draft,
     ) -> Result<(), Errno> {
-        if !draft.changed() || draft.is_scratch(path) {
+        if draft.gone || draft.is_scratch(path) {
+            return Ok(());
+        }
+        if !draft.changed() {
+            self.stored(path);
+            return Ok(());
+        }
+        self.store(rejected, path, draft)
+    }
+
+    /// The store holds what `path` shows: nothing of it is kept in memory.
+    fn stored(&self, path: &str) {
+        let mut overlay = self.fs.overlay();
+        overlay.files.remove(path);
+        overlay.aside.remove(path);
+    }
+
+    /// Writes `draft` to the store at `path`, whatever its name.
+    pub(crate) fn store(
+        &self,
+        rejected: &mut Vec<Rejected>,
+        path: &str,
+        draft: &mut Draft,
+    ) -> Result<(), Errno> {
+        if !draft.changed() {
+            self.stored(path);
             return Ok(());
         }
         let text = std::str::from_utf8(&draft.body).map_err(|_| Errno::Inval)?;
@@ -138,7 +194,7 @@ where
             Ok(rev) => {
                 draft.base = Some(rev);
                 draft.saved.clone_from(&draft.body);
-                self.fs.overlay().files.remove(path);
+                self.stored(path);
                 Ok(())
             }
             Err(e @ Error::Conflict { .. }) => {

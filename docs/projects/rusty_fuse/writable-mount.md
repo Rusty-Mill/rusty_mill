@@ -1,18 +1,18 @@
 # Writable mount of the virtualized markdown store (Mill Board #1795)
 
-Status: design, 2026-12-14. Slice 1 (port and backend) is built; the rest waits on the gates
-below. Start approved in D1108; backend D1096. Builds on [mount-port.md](mount-port.md)
-§ Decisions 5 and design.md § Port. The implementation defaults here are not yet logged in
-remind-me (project `rusty_fuse` is unregistered), so they have no D-number.
+Status: built, 2026-12-14. Start approved in D1108; backend D1096. The owner's answers are D1109
+(refused saves), D1110 (delete, rename, move), D1111 (older versions) and D1112 (Windows writing).
+Builds on [mount-port.md](mount-port.md) § Decisions 5 and design.md § Port. The implementation
+defaults here are not logged in remind-me (project `rusty_fuse` is unregistered), so they have no
+D-number.
 
 ## What limits the design
 
 | Fact | Evidence | Consequence |
 |---|---|---|
-| WinFsp's `Cleanup` and `Close` return nothing, so a failed close cannot be reported | [winfsp.h](https://github.com/winfsp/winfsp/blob/master/inc/winfsp/winfsp.h), comment on `Cleanup` | A save refused at close looks successful to the editor. Only `Write`, `SetFileSize`, `Flush`, `Rename` and delete checks can fail |
-| `DocStore` has `list`, `read`, `write` (compare-and-set) and `history` only | `rusty_vmd/src/store.rs` | No delete or rename without a port change |
-| `SqliteStore` opens only its exact table definition | `rusty_vmd_sqlite/src/lib.rs` | A delete marker is a schema migration |
-| Document bodies are UTF-8 text | `rusty_vmd` `Document` | Other bytes cannot be saved |
+| WinFsp's `Cleanup` and `Close` return nothing, so a failed close cannot be reported | [winfsp.h](https://github.com/winfsp/winfsp/blob/master/inc/winfsp/winfsp.h), comment on `Cleanup` | A save refused at close looks successful to the program. Only `Write`, `SetFileSize`, `Flush`, `Rename` and delete checks can fail |
+| WinFsp sends `Close` after the program's close has returned | observed: an untouched new file was not stored until later | The adapter commits at `Cleanup` and releases at `Close` |
+| Document bodies are UTF-8 text | `rusty_vmd` `Document` | Other bytes cannot be stored |
 | Names are case-sensitive on the mount | divergences.md WF-3 | `A.md` and `a.md` are two documents |
 | Folders are implied by paths | mount-port.md § Port | The store holds no empty folder |
 
@@ -21,93 +21,76 @@ remind-me (project `rusty_fuse` is unregistered), so they have no D-number.
 A **draft** is the unsaved content of one document, in memory, shared by the handles open for
 writing it. Its **base** is the head revision when the first of them opened.
 
-- **A revision is committed** on `flush`, and when the last writing handle is released. Never per
-  write call: one save is many writes.
+- **A revision is committed** on `flush`, on `Cleanup` (`Writable::finish`) and when the last
+  writing handle is released. Never per write call: one save is many writes.
 - **No revision** when the content equals the base or the current head.
-- **Compare-and-set** is on the base revision. mount-port.md speaks of an etag (the head hash);
-  the revision id is at least as strict, since it also catches A to B to A. A store without
-  history (`rusty_vmd_files`) derives the id from the content, and its compare-and-set is not
-  atomic, so no guarantee is claimed there.
-- **A conflict** is `Errno::Conflict` from `flush` (a sharing violation on Windows). The draft
-  stays while a handle is open. After the last close it is kept in memory, listed by
-  `WritableVmdFs::rejected`, and the path shows the head. It is lost when the mount process
-  ends. What the user should see instead is the conflict question below.
-- **The window covered is open to commit.** An editor that read a file earlier and opens it for
+- **Compare-and-set** is on the base revision. It is at least as strict as mount-port.md's etag,
+  since it also catches A to B to A. `rusty_vmd_files` has neither history nor an atomic
+  compare-and-set, so nothing here is claimed for it.
+- **The window covered is open to commit.** A program that read a file earlier and opens it for
   writing after it changed takes the new head as base. History keeps the other version.
 
-For the WinFsp adapter (not built): `flush` on `Flush` and on `Cleanup`, `release` on `Close`, so
-that writes arriving between the two are still committed. When Windows sends such late writes is
-**unverified**.
+## A save the store refuses (D1109)
 
-## How editors save
+- A stale base: the content is written beside the document as `name (conflict, time).ext`, the
+  time in UTC. One copy per draft; later refusals add revisions to it. A flush or rename answers
+  with a sharing violation.
+- Content that is not UTF-8, over the store's limits, or a copy the store refuses: a new file in
+  the recovery folder, never over an existing one. If that fails too it stays in memory and is
+  lost when the process ends.
+- Either way the path goes back to showing the store, and a new open starts from it.
 
-No editor has been traced against this mount. Which editor uses which pattern is **unverified**
-except where a source is given.
+## Editors' save patterns
 
-| Pattern | Evidence | Maps to | Needs |
-|---|---|---|---|
-| Open, truncate, write, close | unverified | One revision: truncate and writes share a draft | Slice 2 |
-| The same, with the truncate and the write on separate opens | unverified | Two revisions, one of them empty | Accept; revisit after traces |
-| Write a temporary file, rename it over the document | [ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew) does this and keeps the target's ACL and attributes; mount-port.md § Risks | One compare-and-set write of the temporary content to the target, base = the target's head when the temporary file was created | Slices 3 and 2 |
-| Rename the document to a backup name, write a new file under the old name | Vim [`backupcopy`](https://vimhelp.org/options.txt.html#%27backupcopy%27) `no`, and `auto` may choose it | The new file continues the document's history. The renamed backup is a scratch file, never stored | Slices 3 and 2 |
-| Explorer copy into the drive | unverified | A new document; over an existing one, a new revision. Non-text is refused | Slices 3 and 2 |
-| Explorer delete | unverified | A delete in the store | Slice 4 |
+The patterns are exercised through a real mount by `rusty_fuse_winfsp/tests/write.rs`, with the
+Win32 calls, PowerShell 7 and `cmd`. **No editor has been run against the mount.** Which editor
+uses which pattern is **unverified** except where a source is given.
 
-Autosaving editors make a revision per autosave. That is accepted until traces show a problem.
+| Pattern | Evidence | What happens |
+|---|---|---|
+| Open, truncate, write, close | unverified | One revision |
+| The same, with the truncate and the write on separate opens | PowerShell `Set-Content`, measured | Two revisions, the first empty |
+| Write a temporary file, rename it over the document | [ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew); mount-port.md § Risks | One compare-and-set write to the document, based on it as it was when the temporary file was made beside it |
+| Rename the document to a backup name, write the name anew | Vim [`backupcopy`](https://vimhelp.org/options.txt.html#%27backupcopy%27) `no`, and `auto` may choose it | The document is only hidden while it has a scratch name, so the new file continues its history |
+| Autosave | unverified | A revision per save |
 
-## Create, delete, rename, mkdir
+**Scratch names** (`~$*`, `.~*`, `*.tmp`, `*~`, `.*.swp`, `.*.swo`, `.*.swx`, `4913`, any case)
+are never stored when new. What is still in memory at unmount goes to the recovery folder, in case
+a name was matched wrongly. The list is **not checked against editor traces**; a temporary file
+with another name is stored as a document until it is renamed or deleted.
 
-None is in slice 1. Proposed, waiting on the delete question:
+## Delete, rename, move, folders (D1110)
 
-- **Create.** A new file is held in memory first. It becomes a document when closed, unless its
-  name marks it as an editor's scratch file (the list comes from the traces). Without delete, a
-  stored scratch file could never be removed.
-- **Delete.** A delete-marker revision, so the document can be recovered. History is never erased.
-- **Rename or move.** The content moves to the new path; how history follows is settled in the
-  slice 4 design, with the migration.
-- **mkdir.** The folder lives in memory until a document is put in it, and is gone at unmount
-  otherwise. `rmdir` removes only such a folder, since a folder with documents is not empty.
+- **Delete** adds a deletion revision: the document is no longer listed or read, and every earlier
+  revision stays. A new file of the name continues the numbering. It deletes the head as it is at
+  that moment, so a version written elsewhere since the program looked goes too, into history.
+- **Rename or move** is one atomic step in the store: the content arrives at the new path and the
+  old path gets a deletion revision that names where it went. A folder moves all its documents at
+  once. History stays at the path it was written under.
+- **Folders.** A folder made, or left, with no document in it lasts until unmount.
+- **Reports** are read-only: they cannot be written, deleted, renamed or renamed onto.
+
+### The one database change
+
+`SqliteStore` format 2 adds `deleted` and `moved` to `doc_rev`. A read-write open moves a format 1
+database, in one transaction, after copying it to `<database>.v1.bak`; it stops if another file is
+already there. A read-only open reads both formats and changes nothing. Older builds refuse a
+format 2 database, so close every program using a store before the first writable open. Q1008
+(one file or two) stays open; merging the files later is a second migration.
 
 ## Other behaviour
 
-- **Reports** are read-only: opening one to write is `ReadOnly`, and they keep mode `0444`. The
-  adapter must report them read-only so editors refuse early. Today the WinFsp adapter's
-  volume-wide read-only ACL covers this; a writable adapter needs a per-file answer.
-- **Non-UTF-8** content is refused with `Inval` at commit, and kept like a conflict. The store is
-  not widened (mount-port.md: text only). A byte order mark is valid UTF-8 and is kept.
-  UTF-16, which some Windows editors can save, is refused.
 - **Case.** Names differing only in case stay distinct (WF-3). Export to a case-insensitive file
   tree can refuse them (`Error::PathAlias`).
 - **Size.** A draft stops at 64 MiB (`FileTooLarge`).
-- **History.** Every revision is kept by the store. Nothing on the mount shows it yet; how to
-  reach it is the history question.
+- **Byte order mark.** Valid UTF-8 and kept. UTF-16, which some Windows editors can save, is
+  refused.
 
-## Gates
+Every difference from NTFS is in [divergences.md](divergences.md) with its test.
 
-| Gate | Before |
-|---|---|
-| Nano approves this scope | merging past slice 1 |
-| The conflict question is answered | any adapter accepts a write |
-| Editor save traces recorded on Windows (Notepad, VS Code, Vim, Explorer at least) | claiming an editor works, and fixing the scratch-name list |
-| Migration approved, with the one-file question Q1008 decided | slice 4 |
-| Each difference from NTFS entered in divergences.md with its test | the slice that introduces it |
+## Not built
 
-## Slices
-
-1. **Port and backend, existing documents** (built). `rusty_fuse::Writable` (`write`,
-   `set_len`, `flush`), `Errno::Conflict` and `FileTooLarge`, `VmdFs::writable`, memfs writes,
-   shared assertions on memfs, `MemStore` and SQLite. No adapter offers writes.
-2. **WinFsp writes** for existing documents: `Write`, `SetFileSize`, `Overwrite`, `Flush`,
-   `Cleanup`, a writable ACL with reports excluded, then the traces. This is adapter work, which
-   card #1795 excludes (#1590). Until it lands nothing is written "through the mount".
-3. **Create, rename-over and scratch files** in the port and backend (`create`, `rename`,
-   `unlink` for unstored files), then their adapter callbacks.
-4. **Delete, rename, move, mkdir** of documents: `DocStore` change and SQLite migration.
-5. **History exposure**, as answered.
-6. **Conflict presentation**, as answered. It can land with slice 2.
-
-## Pending owner answers
-
-Raised with card #1795; not yet logged, so they carry no Q-number: what a user sees when a save
-is refused; whether documents can be deleted, renamed and moved; how older versions are reached;
-and whether the Windows write adapter belongs to this card.
+- FUSE and macOS adapters; `MemFs` takes writes but not delete, rename or mkdir.
+- Traces of real editors (Notepad, VS Code, Vim, Office, Explorer), which would settle the table
+  above and the scratch-name list.
+- A durable journal of drafts: ending the process without unmounting loses what is still open.

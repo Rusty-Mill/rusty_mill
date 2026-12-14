@@ -156,4 +156,52 @@ pub trait Writable: Filesystem {
         let _ = (parent, name);
         Err(Errno::NotSupported)
     }
+
+    /// Makes the directory `name` in `parent`, taking one lookup reference.
+    ///
+    /// # Errors
+    /// As [`Writable::create`].
+    fn mkdir(&self, parent: NodeId, name: Name<'_>) -> Result<Entry, Errno> {
+        let _ = (parent, name);
+        Err(Errno::NotSupported)
+    }
+
+    /// Removes the file `name` from `parent`.
+    ///
+    /// # Errors
+    /// `NoEnt`, `IsDir`, `ReadOnly`, `Conflict` (it changed meanwhile),
+    /// `NotSupported` (the default), `Io`.
+    fn unlink(&self, parent: NodeId, name: Name<'_>) -> Result<(), Errno> {
+        let _ = (parent, name);
+        Err(Errno::NotSupported)
+    }
+
+    /// Removes the empty directory `name` from `parent`.
+    ///
+    /// # Errors
+    /// `NoEnt`, `NotDir`, `NotEmpty`, `ReadOnly`, `NotSupported` (the default),
+    /// `Io`.
+    fn rmdir(&self, parent: NodeId, name: Name<'_>) -> Result<(), Errno> {
+        let _ = (parent, name);
+        Err(Errno::NotSupported)
+    }
+
+    /// Renames or moves `name` in `parent` to `new_name` in `new_parent`. With
+    /// `replace`, a file already there is replaced; a directory never is. The
+    /// node keeps its id and its open handles.
+    ///
+    /// # Errors
+    /// `NoEnt`, `Exists`, `IsDir`, `NotDir`, `Inval` (a directory into itself),
+    /// `ReadOnly`, `Conflict`, `NotSupported` (the default), `Io`.
+    fn rename(
+        &self,
+        parent: NodeId,
+        name: Name<'_>,
+        new_parent: NodeId,
+        new_name: Name<'_>,
+        replace: bool,
+    ) -> Result<(), Errno> {
+        let _ = (parent, name, new_parent, new_name, replace);
+        Err(Errno::NotSupported)
+    }
 }

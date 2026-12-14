@@ -69,6 +69,8 @@ pub(super) type SetFileSize =
     unsafe extern "C" fn(*mut FileSystem, *mut c_void, u64, u8, *mut FileInfo) -> Status;
 pub(super) type SetSecurity =
     unsafe extern "C" fn(*mut FileSystem, *mut c_void, u32, *mut c_void) -> Status;
+pub(super) type Rename =
+    unsafe extern "C" fn(*mut FileSystem, *mut c_void, *mut u16, *mut u16, u8) -> Status;
 pub(super) type Cleanup = unsafe extern "C" fn(*mut FileSystem, *mut c_void, *mut u16, u32);
 pub(super) type CanDelete = unsafe extern "C" fn(*mut FileSystem, *mut c_void, *mut u16) -> Status;
 pub(super) type Close = unsafe extern "C" fn(*mut FileSystem, *mut c_void);
@@ -110,7 +112,7 @@ pub(super) struct Interface {
     pub set_basic_info: Option<SetBasicInfo>,
     pub set_file_size: Option<SetFileSize>,
     pub can_delete: Option<CanDelete>,
-    pub rename: Unused,
+    pub rename: Option<Rename>,
     pub get_security: Option<GetSecurity>,
     pub set_security: Option<SetSecurity>,
     pub read_directory: Option<ReadDirectory>,

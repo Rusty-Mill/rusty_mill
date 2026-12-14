@@ -33,3 +33,7 @@ Tests are in `rusty_fuse_winfsp/tests/write.rs`.
 | WF-13 | Only the user running the mount may write; everyone may read. Report files are read-only, one by one | an inherited ACL | `new_files_are_stored_and_reports_stay_read_only` |
 | WF-14 | A file whose new name is an editor scratch name (`~$*`, `.~*`, `*.tmp`, `*~`, `.*.swp`, `4913`) is held in memory and never stored; what is left at unmount goes to the recovery folder | every file is kept | `scratch_files_stay_out_of_the_store` |
 | WF-15 | Only UTF-8 text is stored, up to 64 MiB a file | any bytes | `content_the_store_cannot_hold_goes_to_the_recovery_folder` |
+| WF-16 | A deleted document keeps its history, and a new file of the name continues it (D1110) | the file is gone, or in the Recycle Bin | `delete_rename_and_folders` |
+| WF-17 | A folder with no document in it lasts only until unmount | folders persist | `delete_rename_and_folders` (kept while mounted) |
+| WF-18 | A temporary file renamed over a document saves it, and is refused with a sharing violation if the document changed since the temporary file was made | the rename replaces whatever is there | `a_temporary_file_renamed_over_a_document_saves_it`, `replace_file_w_saves_the_document` |
+| WF-19 | A document renamed to a scratch name is only hidden: unmounting, or deleting the scratch name, brings it back | the rename persists | `a_backup_rename_save_keeps_one_history`; `a_backup_renamed_back_or_removed_brings_the_document_back` in `rusty_fuse_vmd/tests/namespace.rs` |

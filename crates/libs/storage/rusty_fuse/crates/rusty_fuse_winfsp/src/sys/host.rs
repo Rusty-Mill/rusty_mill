@@ -297,18 +297,26 @@ unsafe extern "C" fn flush(
     })
 }
 
+/// `FspCleanupDelete`.
+const CLEANUP_DELETE: u32 = 0x1;
+
 unsafe extern "C" fn cleanup(
     fs: *mut FileSystem,
     file_context: *mut c_void,
-    _name: *mut u16,
-    _flags: u32,
+    name: *mut u16,
+    flags: u32,
 ) {
     // SAFETY: WinFsp passes its own live file system, and `context` stays in this call.
     let context = unsafe { context(fs) };
     // `Cleanup` returns nothing: a refused commit is recorded by the backend, which
-    // keeps the content (D1109).
+    // keeps the content (D1109), and a delete was already allowed by `CanDelete`.
     run(context, |context| {
-        context.volume.finish(file_context as usize as u64)
+        let handle = file_context as usize as u64;
+        if flags & CLEANUP_DELETE == 0 || name.is_null() {
+            return context.volume.finish(handle);
+        }
+        // SAFETY: a non-null name is a NUL-terminated path valid for this call.
+        context.volume.delete(handle, unsafe { units(name) })
     });
 }
 
@@ -373,11 +381,31 @@ unsafe extern "C" fn set_security(
 
 // Without this one WinFsp reports a delete as done, though nothing is deleted.
 unsafe extern "C" fn can_delete(
-    _fs: *mut FileSystem,
-    _file_context: *mut c_void,
+    fs: *mut FileSystem,
+    file_context: *mut c_void,
     _name: *mut u16,
 ) -> Status {
-    ntstatus(Errno::ReadOnly) as Status
+    // SAFETY: WinFsp passes its own live file system, and `context` stays in this call.
+    let context = unsafe { context(fs) };
+    run(context, |context| {
+        context.volume.can_delete(file_context as usize as u64)
+    })
+}
+
+unsafe extern "C" fn rename(
+    fs: *mut FileSystem,
+    _file_context: *mut c_void,
+    name: *mut u16,
+    new_name: *mut u16,
+    replace: u8,
+) -> Status {
+    // SAFETY: WinFsp passes its own live file system, and `context` stays in this call.
+    let context = unsafe { context(fs) };
+    run(context, |context| {
+        // SAFETY: WinFsp passes both as NUL-terminated paths valid for this call.
+        let (from, to) = unsafe { (units(name), units(new_name)) };
+        context.volume.rename(from, to, replace != 0)
+    })
 }
 
 unsafe extern "C" fn close(fs: *mut FileSystem, file_context: *mut c_void) {
@@ -512,6 +540,7 @@ static READ_WRITE: Interface = Interface {
     set_basic_info: Some(set_basic_info),
     set_file_size: Some(set_file_size),
     set_security: Some(set_security),
+    rename: Some(rename),
     ..READING
 };
 
@@ -660,9 +689,8 @@ pub fn mount_ro(fs: Arc<dyn Filesystem>, mount_point: &str) -> Result<Mount, Mou
 /// Mounts `fs` with changes at `mount_point`, as [`mount_ro`] otherwise. Only the user
 /// running this process may write; everyone may read.
 ///
-/// Files can be edited and created. Deleting and renaming are refused. `Close` and
-/// `Cleanup` cannot report an error to the program that saved, so the backend must keep
-/// what it cannot store.
+/// `Close` and `Cleanup` cannot report an error to the program that saved, so the
+/// backend must keep what it cannot store.
 ///
 /// # Errors
 /// As [`mount_ro`].

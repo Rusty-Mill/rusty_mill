@@ -11,9 +11,9 @@
 //! databases are opened read-only (`open_read_only` in `rusty_vmd_sqlite` says
 //! what that refuses and how it behaves beside a writer).
 //!
-//! With `--write` the documents can be edited and new ones created (deleting and
-//! renaming are not supported yet); the database must already be a store, and the
-//! reports stay read-only. Saves the store cannot hold go to the recovery folder,
+//! With `--write` the documents can be edited, created, deleted and renamed; the
+//! database must already be a store, one in the older format is upgraded after a
+//! copy of it is written beside it, and the reports stay read-only. Saves the store cannot hold go to the recovery folder,
 //! `<documents.db>.recovery` unless another is named. Unmount with Enter: ending
 //! the process another way loses what programs still have open.
 //!

@@ -14,7 +14,7 @@ use rusty_vmd::{DocPath, DocStore, Error, ReportStore, Ts, Vmd, REPORTS_PREFIX};
 
 use crate::save::{Draft, Rejected};
 use crate::tree::{self, Node};
-use crate::{attr, copy_at, time, VmdFs};
+use crate::{attr, copy_at, names, time, VmdFs};
 
 /// The largest draft, so a wild offset cannot take all memory.
 const DRAFT_MAX: usize = 64 * 1024 * 1024;
@@ -22,22 +22,22 @@ const DRAFT_MAX: usize = 64 * 1024 * 1024;
 /// Unsaved content and when it changed.
 type Unsaved = (Arc<[u8]>, Ts);
 
-/// A draft and the path it was opened at.
-struct Open {
-    path: String,
-    draft: Draft,
+/// A draft and the path it is for.
+pub(crate) struct Open {
+    pub(crate) path: String,
+    pub(crate) draft: Draft,
 }
 
 #[derive(Default)]
-struct Writes {
-    drafts: HashMap<u64, Open>,
+pub(crate) struct Writes {
+    pub(crate) drafts: HashMap<u64, Open>,
     /// The draft that a path shows and that a new writer joins. A draft whose
     /// content was refused and kept elsewhere is no longer the path's: its
     /// handles go on with it, and the path shows the store again.
-    current: HashMap<String, u64>,
+    pub(crate) current: HashMap<String, u64>,
     /// Write handles: the node and the draft.
     handles: HashMap<u64, (NodeId, u64)>,
-    rejected: Vec<Rejected>,
+    pub(crate) rejected: Vec<Rejected>,
 }
 
 impl Writes {
@@ -56,7 +56,7 @@ impl Writes {
     }
 
     /// The draft `path` shows, if it has one.
-    fn at(&self, path: &str) -> Option<&Draft> {
+    pub(crate) fn at(&self, path: &str) -> Option<&Draft> {
         let open = self.drafts.get(self.current.get(path)?)?;
         Some(&open.draft)
     }
@@ -84,6 +84,11 @@ fn is_report(path: &str) -> bool {
 ///   Editors' scratch names (`~$*`, `.~*`, `*.tmp`, `*~`, `.*.swp`, `4913`)
 ///   are never stored; [`WritableVmdFs::save_leftovers`] puts what is left of
 ///   them in the recovery folder.
+/// - **Delete and rename** (D1110). A deletion keeps the history. A file renamed
+///   onto a document saves it, compare-and-set against that document as it was
+///   when the file was made. A document renamed to a scratch name is only hidden
+///   until it is renamed back, written again, or the scratch name is removed. A
+///   directory with no document lasts until unmount.
 /// - **Seeing a draft.** While it holds unsaved changes, `lookup`, `getattr` and
 ///   new opens show it; other writers of the store are not affected.
 /// - **Refused saves** (D1109). A stale base makes a conflict copy beside the
@@ -162,12 +167,15 @@ where
         writes.current.clear();
         writes.handles.clear();
         for Open { path, mut draft } in drafts.into_values() {
+            if draft.gone {
+                continue;
+            }
             if !draft.is_scratch(&path) {
                 self.settle(&mut writes.rejected, &path, &mut draft);
                 continue;
             }
             self.fs.overlay().files.remove(&path);
-            if !draft.body.is_empty() {
+            if !draft.body.is_empty() && !draft.kept_elsewhere() {
                 self.recover(&mut writes.rejected, &path, draft.body, Errno::NotSupported);
             }
         }
@@ -185,7 +193,7 @@ where
         self.fs.unnameable()
     }
 
-    fn writes(&self) -> Result<MutexGuard<'_, Writes>, Errno> {
+    pub(crate) fn writes(&self) -> Result<MutexGuard<'_, Writes>, Errno> {
         self.writes.lock().map_err(|_| Errno::Io)
     }
 
@@ -209,15 +217,7 @@ where
         let read = self.fs.vmd()?.read(&doc, None);
         let head = read.map_err(|e| self.fs.fail(path, e))?;
         let body = head.body.into_bytes();
-        Ok(Draft {
-            base: Some(head.rev.id),
-            saved: body.clone(),
-            body,
-            modified: head.rev.at,
-            writers: 0,
-            copy: None,
-            recovered: None,
-        })
+        Ok(Draft::new(Some(head.rev.id), body, head.rev.at))
     }
 
     fn open_to_write(&self, id: NodeId) -> Result<Handle, Errno> {
@@ -246,7 +246,7 @@ where
     }
 
     /// Makes `draft` the one `path` shows.
-    fn attach(&self, writes: &mut Writes, path: String, draft: Draft) -> u64 {
+    pub(crate) fn attach(&self, writes: &mut Writes, path: String, draft: Draft) -> u64 {
         let key = self.handle();
         writes.current.insert(path.clone(), key);
         writes.drafts.insert(key, Open { path, draft });
@@ -260,9 +260,9 @@ where
         };
         if writes.current.get(&open.path) == Some(&key) {
             writes.current.remove(&open.path);
-            if open.draft.base.is_none() {
-                self.fs.overlay().files.remove(&open.path);
-            }
+            let mut overlay = self.fs.overlay();
+            overlay.files.remove(&open.path);
+            overlay.aside.remove(&open.path);
         }
     }
 
@@ -313,7 +313,7 @@ where
     }
 
     /// The path of `name` in directory `parent`, for a change there.
-    fn child(&self, parent: NodeId, name: Name<'_>) -> Result<String, Errno> {
+    pub(crate) fn child(&self, parent: NodeId, name: Name<'_>) -> Result<String, Errno> {
         let parent = self.fs.path(parent)?;
         if !matches!(self.fs.resolve(&parent)?, Node::Dir) {
             return Err(Errno::NotDir);
@@ -328,7 +328,7 @@ where
     }
 
     /// Whether nothing is at `path`.
-    fn vacant(&self, writes: &Writes, path: &str) -> Result<bool, Errno> {
+    pub(crate) fn vacant(&self, writes: &Writes, path: &str) -> Result<bool, Errno> {
         if writes.current.contains_key(path) {
             return Ok(false);
         }
@@ -426,7 +426,7 @@ where
             return;
         }
         // A scratch file lives in its draft until unmount.
-        if open.draft.is_scratch(&open.path) {
+        if !open.draft.gone && open.draft.is_scratch(&open.path) {
             return;
         }
         // The lock is still held, so no new writer takes a base before this lands.
@@ -477,6 +477,29 @@ where
         self.save(id, fh, true)
     }
 
+    fn mkdir(&self, parent: NodeId, name: Name<'_>) -> Result<Entry, Errno> {
+        self.make_directory(parent, name)
+    }
+
+    fn unlink(&self, parent: NodeId, name: Name<'_>) -> Result<(), Errno> {
+        self.remove_file(parent, name)
+    }
+
+    fn rmdir(&self, parent: NodeId, name: Name<'_>) -> Result<(), Errno> {
+        self.remove_directory(parent, name)
+    }
+
+    fn rename(
+        &self,
+        parent: NodeId,
+        name: Name<'_>,
+        new_parent: NodeId,
+        new_name: Name<'_>,
+        replace: bool,
+    ) -> Result<(), Errno> {
+        self.rename_entry(parent, name, new_parent, new_name, replace)
+    }
+
     fn len(&self, id: NodeId, fh: Handle) -> Result<u64, Errno> {
         Ok(self.writes()?.draft(id, fh)?.body.len() as u64)
     }
@@ -488,15 +511,20 @@ where
             return Err(Errno::Exists);
         }
         let now = (self.clock)();
-        let draft = Draft {
-            base: None,
-            saved: Vec::new(),
-            body: Vec::new(),
-            modified: now,
-            writers: 1,
-            copy: None,
-            recovered: None,
+        // A document set aside under another name is continued by this file.
+        let aside = self.fs.overlay().aside.get(&path).cloned();
+        let mut draft = match aside {
+            Some(a) => {
+                let mut draft = Draft::new(Some(a.base), a.body, now);
+                draft.body.clear();
+                draft
+            }
+            None => Draft::new(None, Vec::new(), now),
         };
+        if draft.base.is_none() && names::is_scratch(&path) {
+            draft.born = Some(self.born(&path)?);
+        }
+        draft.writers = 1;
         let key = self.attach(&mut writes, path.clone(), draft);
         self.fs.overlay().files.insert(path.clone());
         let id = self.fs.nodes()?.lookup(path);

@@ -38,6 +38,7 @@
 #![forbid(unsafe_code)]
 
 mod names;
+mod namespace;
 mod overlay;
 mod save;
 mod table;
@@ -235,12 +236,18 @@ where
         if path.is_empty() {
             return Ok(Node::Dir);
         }
-        if self.overlay().files.contains(path) {
-            // Its content is the writer's draft; here it only exists.
-            return Ok(Node::File {
-                content: Arc::from([]),
-                at: 0,
-            });
+        {
+            let overlay = self.overlay();
+            if overlay.files.contains(path) {
+                // Its content is the writer's draft; here it only exists.
+                return Ok(Node::File {
+                    content: Arc::from([]),
+                    at: 0,
+                });
+            }
+            if overlay.aside.contains_key(path) {
+                return Err(Errno::NoEnt);
+            }
         }
         let vmd = self.vmd()?;
         // A file is read directly. Anything else is a directory if something
@@ -323,6 +330,8 @@ where
     ) -> Result<Verifier, Errno> {
         let path = self.path(dir)?;
         let paths = self.listable(&*self.vmd()?)?;
+        let held = format!("{path}/");
+        let empty_directory = paths.contains(&held);
         let children = tree::children(&paths, &path).map_err(|clash| {
             let with = clash.clone();
             self.fail(
@@ -333,7 +342,7 @@ where
                 },
             )
         })?;
-        if children.is_empty() && !path.is_empty() {
+        if children.is_empty() && !path.is_empty() && !empty_directory {
             return Err(match self.resolve(&path) {
                 Ok(Node::File { .. } | Node::Unrendered(_)) => Errno::NotDir,
                 Ok(Node::Dir) => Errno::Stale,

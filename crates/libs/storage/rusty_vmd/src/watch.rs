@@ -8,8 +8,8 @@ pub enum ChangeKind {
     Created,
     /// The path's head revision changed.
     Updated,
-    /// The path disappeared. `DocStore` has no delete; an adapter over a
-    /// shared medium (a file tree) can still lose a path.
+    /// The path disappeared: deleted or moved away ([`DocStore::delete`]), or
+    /// lost by a shared medium (a file tree).
     Removed,
 }
 

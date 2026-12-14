@@ -29,7 +29,7 @@ mod watch;
 pub use error::Error;
 pub use mem::MemStore;
 pub use path::{conflicts, DocPath, ReportPath, REPORTS_PREFIX};
-pub use store::{DocStore, Document, ReportStore, Rev, RevId};
+pub use store::{DocStore, Document, Move, ReportStore, Rev, RevId};
 pub use transfer::{copy_documents, PathAliases, Transfer};
 pub use view::{render, Query, Report, Snapshot, Source, ViewDef};
 pub use vmd::{Described, Entry, QueryState, Vmd};

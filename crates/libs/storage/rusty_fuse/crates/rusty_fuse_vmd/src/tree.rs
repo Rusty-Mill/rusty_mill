@@ -98,6 +98,10 @@ pub(crate) fn has_children(paths: &[String], dir: &str) -> bool {
 pub(crate) fn children(paths: &[String], dir: &str) -> Result<BTreeMap<String, NodeKind>, String> {
     let mut out = BTreeMap::new();
     for rest in paths.iter().filter_map(|p| below(p, dir)) {
+        // A path ending in `/` only says its directory exists.
+        if rest.is_empty() {
+            continue;
+        }
         let (name, kind) = match rest.split_once('/') {
             Some((name, _)) => (name, NodeKind::Dir),
             None => (rest, NodeKind::File),
@@ -145,6 +149,10 @@ mod tests {
         assert_eq!(inside.keys().collect::<Vec<_>>(), ["e", "x.md"]);
         assert!(has_children(&all, "d/e") && !has_children(&all, "a.md"));
         assert!(!has_children(&all, "dx"), "a prefix is not a directory");
+        let empty = paths(&["d/e/"]);
+        assert!(has_children(&empty, "d/e"));
+        assert!(children(&empty, "d/e").expect("no clash").is_empty());
+        assert_eq!(children(&empty, "d").expect("no clash")["e"], NodeKind::Dir);
     }
 
     #[test]

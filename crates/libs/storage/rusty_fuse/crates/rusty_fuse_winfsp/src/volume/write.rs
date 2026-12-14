@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
-use rusty_fuse::{Errno, Name, NodeKind, OpenFlags, Writable};
+use rusty_fuse::{Errno, Name, NodeId, NodeKind, OpenFlags, Writable};
 
 use super::{
-    names_something_else, representable, Found, Held, OpenNode, Volume, FILE_DELETE_ON_CLOSE,
+    names_something_else, representable, Collect, Found, Held, OpenNode, Volume,
     FILE_DIRECTORY_FILE, STATUS_OBJECT_NAME_INVALID, STATUS_OBJECT_PATH_NOT_FOUND,
 };
 use crate::abi::FileInfo;
@@ -60,13 +60,9 @@ impl Volume {
         Ok((node, fh))
     }
 
-    /// Creates the file at `path` and opens it for writing. Directories cannot be
-    /// made yet.
-    pub(crate) fn create(&self, path: &[u16], options: u32) -> Result<(u64, FileInfo), Ntstatus> {
-        let writer = Arc::clone(self.writer()?);
-        if options & FILE_DELETE_ON_CLOSE != 0 || options & FILE_DIRECTORY_FILE != 0 {
-            return Err(ntstatus(Errno::NotSupported));
-        }
+    /// The directory of `path` and its parent, which may hold lookup references
+    /// to give back, and the last name, refused unless Windows can spell it.
+    fn entry_of<'a>(&self, path: &'a [u16]) -> Result<(Found, Option<Found>, &'a [u16]), Ntstatus> {
         let (directory, last) = split_last(path);
         if last.is_empty() || !representable(last) || names_something_else(last) {
             return Err(STATUS_OBJECT_NAME_INVALID);
@@ -77,16 +73,115 @@ impl Volume {
                     true => STATUS_OBJECT_PATH_NOT_FOUND,
                     false => status,
                 })?;
+        Ok((parent, grandparent, last))
+    }
+
+    /// Creates the file or directory at `path` and opens it, a file for writing.
+    pub(crate) fn create(&self, path: &[u16], options: u32) -> Result<(u64, FileInfo), Ntstatus> {
+        let writer = Arc::clone(self.writer()?);
+        let directory = options & FILE_DIRECTORY_FILE != 0;
+        let (parent, grandparent, last) = self.entry_of(path)?;
         let bytes = wtf8::encode(last);
-        let created = Name::new(&bytes).and_then(|name| writer.create(parent.id, name));
-        self.forget_both(&parent, grandparent.as_ref());
-        let (entry, fh) = created.map_err(ntstatus)?;
+        let created = Name::new(&bytes).and_then(|name| match directory {
+            true => writer.mkdir(parent.id, name).map(|entry| (entry, None)),
+            false => {
+                let made = writer.create(parent.id, name);
+                made.map(|(entry, fh)| (entry, Some(Held { fh, write: true })))
+            }
+        });
+        let (entry, held) = match created {
+            Ok(created) => created,
+            Err(e) => {
+                self.forget_both(&parent, grandparent.as_ref());
+                return Err(ntstatus(e));
+            }
+        };
         let found = Found {
             id: entry.id,
             attr: entry.attr,
             counted: true,
         };
-        self.keep(found, None, Some(Held { fh, write: true }))
+        if let Some(grandparent) = grandparent {
+            self.forget(&grandparent);
+        }
+        // Only a directory keeps its parent, for `..`.
+        let parent = match directory {
+            true => Some(parent),
+            false => {
+                self.forget(&parent);
+                None
+            }
+        };
+        self.keep(found, parent, held)
+    }
+
+    /// Whether the node may be deleted: it can change, and a directory is empty.
+    pub(super) fn deletable(&self, found: &Found) -> Result<(), Ntstatus> {
+        if found.id == NodeId::ROOT || !self.may_change(&found.attr) {
+            return Err(ntstatus(Errno::Access));
+        }
+        if found.attr.kind != NodeKind::Dir {
+            return Ok(());
+        }
+        let mut sink = Collect(Vec::new());
+        self.fs
+            .readdir(
+                found.id,
+                rusty_fuse::Cookie::START,
+                rusty_fuse::Verifier::NONE,
+                &mut sink,
+            )
+            .map_err(ntstatus)?;
+        match sink.0.is_empty() {
+            true => Ok(()),
+            false => Err(ntstatus(Errno::NotEmpty)),
+        }
+    }
+
+    /// Answers whether `context` may be deleted, deleting nothing.
+    pub(crate) fn can_delete(&self, context: u64) -> Result<(), Ntstatus> {
+        self.writer()?;
+        let node = self.node(context)?;
+        let attr = self.fs.getattr(node.found.id).map_err(ntstatus)?;
+        self.deletable(&Found {
+            id: node.found.id,
+            attr,
+            counted: false,
+        })
+    }
+
+    /// Removes the entry at `path`, as `Cleanup` of a deleted file asks.
+    pub(crate) fn delete(&self, context: u64, path: &[u16]) -> Result<(), Ntstatus> {
+        let writer = Arc::clone(self.writer()?);
+        let node = self.node(context)?;
+        let directory = node.found.attr.kind == NodeKind::Dir;
+        let (parent, grandparent, last) = self.entry_of(path)?;
+        let bytes = wtf8::encode(last);
+        let removed = Name::new(&bytes).and_then(|name| match directory {
+            true => writer.rmdir(parent.id, name),
+            false => writer.unlink(parent.id, name),
+        });
+        self.forget_both(&parent, grandparent.as_ref());
+        removed.map_err(ntstatus)
+    }
+
+    /// Renames or moves `from` to `to`.
+    pub(crate) fn rename(&self, from: &[u16], to: &[u16], replace: bool) -> Result<(), Ntstatus> {
+        let writer = Arc::clone(self.writer()?);
+        let (parent, grandparent, last) = self.entry_of(from)?;
+        let renamed = self
+            .entry_of(to)
+            .and_then(|(new_parent, new_grandparent, new_last)| {
+                let (old, new) = (wtf8::encode(last), wtf8::encode(new_last));
+                let done = Name::new(&old).and_then(|old| {
+                    let new = Name::new(&new)?;
+                    writer.rename(parent.id, old, new_parent.id, new, replace)
+                });
+                self.forget_both(&new_parent, new_grandparent.as_ref());
+                done.map_err(ntstatus)
+            });
+        self.forget_both(&parent, grandparent.as_ref());
+        renamed
     }
 
     /// Writes `data` at `offset`, or at the end with `to_end`. A `constrained`

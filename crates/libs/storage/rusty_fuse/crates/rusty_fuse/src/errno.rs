@@ -35,6 +35,8 @@ pub enum Errno {
     FileTooLarge,
     /// The name is already taken.
     Exists,
+    /// The directory has entries.
+    NotEmpty,
     /// An I/O error the backend could not classify.
     Io,
 }
@@ -56,6 +58,7 @@ impl fmt::Display for Errno {
             Self::Conflict => "changed elsewhere since it was opened",
             Self::FileTooLarge => "file too large",
             Self::Exists => "file exists",
+            Self::NotEmpty => "directory not empty",
             Self::Io => "input/output error",
         };
         f.write_str(text)

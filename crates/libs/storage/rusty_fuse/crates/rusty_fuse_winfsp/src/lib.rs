@@ -2,8 +2,8 @@
 //!
 //! `mount_ro` serves a read-only [`rusty_fuse::Filesystem`] on a drive letter or
 //! directory. The volume is flagged read-only and nothing on it can change.
-//! `mount_rw` serves a [`rusty_fuse::Writable`] one, whose files can be edited and
-//! created; deleting and renaming are not supported yet (D1110, D1112).
+//! `mount_rw` serves a [`rusty_fuse::Writable`] one, whose files can be edited,
+//! created, deleted and renamed (D1110, D1112).
 //! Paths are case-sensitive, as the port's names are (the owner's decision,
 //! 2026-12-13). Symlinks and names Windows cannot spell are not shown;
 //! `Mount::skipped` lists what a listing left out. Where the mount differs from NTFS

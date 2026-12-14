@@ -266,16 +266,163 @@ fn scratch_files_stay_out_of_the_store() {
     assert_eq!(std::fs::read(&lock).expect("read back"), b"\x01\x02");
     assert_eq!(fx.documents(), ["notes/a.md"]);
 
-    // Temp file then rename over: the rename is refused and the document is safe.
-    let temp = fx.path("notes\\a.md.tmp");
-    std::fs::write(&temp, "new\n").expect("temp");
+    fx.finish();
+}
+
+#[test]
+fn a_temporary_file_renamed_over_a_document_saves_it() {
+    let Some(mut fx) = Fixture::new("write-rename-over") else {
+        return;
+    };
     let a = fx.path("notes\\a.md");
-    assert!(std::fs::rename(&temp, &a).is_err());
-    assert!(std::fs::remove_file(&a).is_err());
-    assert!(std::fs::create_dir(fx.path("made")).is_err());
-    assert_eq!(read(&a), "one\n");
-    assert_eq!(read(&temp), "new\n");
+    let temp = fx.path("notes\\a.md.tmp");
+    std::fs::write(&temp, "two\n").expect("temp");
     assert_eq!(fx.saved("notes/a.md").0, 1);
+    std::fs::rename(&temp, &a).expect("MoveFileExW with replace");
+    assert_eq!(fx.saved("notes/a.md"), (2, "two\n".into()));
+    assert_eq!(read(&a), "two\n");
+    assert_eq!(names(&fx.path("notes")), ["a.md"]);
+
+    // Changed elsewhere since the temporary file was made: the program is told.
+    std::fs::write(&temp, "mine\n").expect("temp");
+    put(&mut fx.other, "notes/a.md", "theirs\n");
+    let refused = std::fs::rename(&temp, &a).expect_err("stale");
+    assert_eq!(refused.raw_os_error(), Some(32), "{refused}");
+    assert_eq!(read(&a), "theirs\n");
+    assert_eq!(read(&temp), "mine\n");
+    let copy = "notes\\a (conflict, 1970-01-01 00-00-07 UTC).md";
+    assert_eq!(read(&fx.path(copy)), "mine\n");
+    fx.finish();
+}
+
+/// `File.Replace` is `ReplaceFileW`, which editors save with.
+#[test]
+fn replace_file_w_saves_the_document() {
+    let Some(fx) = Fixture::new("write-replacefile") else {
+        return;
+    };
+    let a = fx.path("notes\\a.md");
+    let temp = fx.path("notes\\new.tmp");
+    std::fs::write(&temp, "replaced").expect("temp");
+    let no_backup =
+        "[IO.File]::Replace($p, ($p -replace 'new\\.tmp$', 'a.md'), [NullString]::Value)";
+    if !pwsh(no_backup, &temp) {
+        return fx.finish();
+    }
+    assert_eq!(fx.saved("notes/a.md"), (2, "replaced".into()));
+    assert_eq!(names(&fx.path("notes")), ["a.md"]);
+
+    // With a backup under a scratch name, the history stays with the document.
+    std::fs::write(&temp, "again").expect("temp");
+    let backup = "[IO.File]::Replace($p, ($p -replace 'new\\.tmp$', 'a.md'), \
+                  ($p -replace 'new\\.tmp$', 'a.md~'))";
+    pwsh(backup, &temp);
+    assert_eq!(read(&a), "again");
+    assert_eq!(fx.saved("notes/a.md").1, "again");
+    assert_eq!(read(&fx.path("notes\\a.md~")), "replaced");
+    assert_eq!(fx.documents(), ["notes/a.md"]);
+    assert!(fx.fs.rejected().is_empty(), "{:?}", fx.fs.rejected());
+    fx.finish();
+}
+
+/// Vim's `backupcopy=no`: rename to a backup, write the name anew, delete the
+/// backup.
+#[test]
+fn a_backup_rename_save_keeps_one_history() {
+    let Some(fx) = Fixture::new("write-backup") else {
+        return;
+    };
+    let a = fx.path("notes\\a.md");
+    let backup = fx.path("notes\\a.md~");
+    std::fs::rename(&a, &backup).expect("backup");
+    assert_eq!(read(&backup), "one\n");
+    std::fs::write(&a, "two\n").expect("write");
+    std::fs::remove_file(&backup).expect("delete the backup");
+    assert_eq!(fx.saved("notes/a.md"), (2, "two\n".into()));
+    assert_eq!(fx.documents(), ["notes/a.md"]);
+    assert_eq!(names(&fx.path("notes")), ["a.md"]);
+    fx.finish();
+}
+
+#[test]
+fn delete_rename_and_folders() {
+    let Some(fx) = Fixture::new("write-names") else {
+        return;
+    };
+    let a = fx.path("notes\\a.md");
+    std::fs::remove_file(&a).expect("delete");
+    assert!(!a.exists());
+    assert_eq!(fx.saved("notes/a.md"), (2, String::new()));
+    assert!(fx.documents().is_empty());
+    assert!(fx.path("notes").is_dir(), "the folder stays until unmount");
+
+    // A new folder, a file in it, then the folder renamed.
+    let made = fx.path("New folder");
+    std::fs::create_dir(&made).expect("mkdir");
+    assert!(names(&made).is_empty());
+    std::fs::rename(&made, fx.path("plans")).expect("rename an empty folder");
+    std::fs::write(fx.path("plans\\p.md"), "plan").expect("write");
+    let full = std::fs::remove_dir(fx.path("plans")).expect_err("not empty");
+    // ERROR_DIR_NOT_EMPTY.
+    assert_eq!(full.raw_os_error(), Some(145), "{full}");
+    std::fs::rename(fx.path("plans"), fx.path("done")).expect("rename a folder");
+    assert_eq!(fx.documents(), ["done/p.md"]);
+    std::fs::rename(fx.path("done\\p.md"), fx.path("p.md")).expect("move");
+    assert_eq!(fx.saved("p.md"), (1, "plan".into()));
+    std::fs::remove_dir(fx.path("done")).expect("remove an empty folder");
+    std::fs::remove_dir_all(fx.path("notes")).expect("remove");
+
+    // Delete-on-close, as temporary-file users ask for it.
+    let gone = fx.path("p.md");
+    let mut options = OpenOptions::new();
+    options.read(true);
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0400_0000);
+    std::os::windows::fs::OpenOptionsExt::access_mode(&mut options, 0x8001_0000);
+    drop(options.open(&gone).expect("open to delete on close"));
+    assert!(!gone.exists());
+
+    // Reports cannot be touched.
+    let report = fx.path("reports\\r.md");
+    assert!(std::fs::remove_file(&report).is_err());
+    assert!(std::fs::rename(&report, fx.path("r.md")).is_err());
+    assert!(std::fs::remove_dir_all(fx.path("reports")).is_err());
+    assert_eq!(read(&report), "fixed");
+    assert_eq!(names(&fx.path("")), ["reports"]);
+    fx.finish();
+}
+
+/// The shells' own file commands.
+#[test]
+fn powershell_and_cmd_rename_move_and_delete() {
+    let Some(fx) = Fixture::new("write-shells") else {
+        return;
+    };
+    let a = fx.path("notes\\a.md");
+    if !pwsh("Rename-Item -LiteralPath $p -NewName 'b.md'", &a) {
+        return fx.finish();
+    }
+    let b = fx.path("notes\\b.md");
+    assert_eq!(fx.documents(), ["notes/b.md"]);
+    pwsh(
+        "New-Item -ItemType Directory -Path (Join-Path (Split-Path $p) 'd') | Out-Null; \
+         Move-Item -LiteralPath $p -Destination (Join-Path (Split-Path $p) 'd')",
+        &b,
+    );
+    assert_eq!(fx.documents(), ["notes/d/b.md"]);
+    let cmd = |line: &str| {
+        let status = Command::new("cmd")
+            .args(["/d", "/c", line])
+            .current_dir(fx.path("notes\\d"))
+            .output()
+            .expect("cmd");
+        assert!(status.status.success(), "{line}");
+    };
+    cmd("copy b.md c.md >NUL && ren c.md e.md && move /y e.md b.md >NUL");
+    assert_eq!(fx.documents(), ["notes/d/b.md"]);
+    cmd("del b.md");
+    assert!(fx.documents().is_empty());
+    pwsh("Remove-Item -LiteralPath $p -Recurse", &fx.path("notes"));
+    assert_eq!(names(&fx.path("")), ["reports"]);
     fx.finish();
 }
 

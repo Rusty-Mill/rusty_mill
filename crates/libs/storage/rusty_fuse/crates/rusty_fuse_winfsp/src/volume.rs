@@ -353,10 +353,17 @@ impl Volume {
         options: u32,
         access: u32,
     ) -> Result<(u64, FileInfo), Ntstatus> {
-        if options & FILE_DELETE_ON_CLOSE != 0 {
+        let delete_on_close = options & FILE_DELETE_ON_CLOSE != 0;
+        if delete_on_close && !self.takes_changes() {
             return Err(ntstatus(Errno::ReadOnly));
         }
         let (found, mut parent) = self.resolve(path)?;
+        if delete_on_close {
+            if let Err(status) = self.deletable(&found) {
+                self.forget_both(&found, parent.as_ref());
+                return Err(status);
+            }
+        }
         let file = found.attr.kind != NodeKind::Dir;
         // Only a directory lists `..`.
         if file {

@@ -8,7 +8,12 @@
 //!   same as `MemStore`. A restart on the same file keeps the counter, so the
 //!   current token stays valid and an old one stays stale.
 //! - **Full history.** Every write appends a row; nothing is overwritten.
-//!   `read` at a timestamp returns the newest revision at or before it.
+//!   `read` at a timestamp returns the newest revision at or before it. A
+//!   deletion is a row too, and a move is a deletion and a write in one
+//!   transaction (D1110).
+//! - **Formats.** Documents are format 2. [`SqliteStore::open`] moves a format 1
+//!   database to it, after copying the file to `<path>.v1.bak`; a read-only
+//!   open reads either. Older builds refuse format 2.
 //! - **Atomic writes.** The conflict checks, the compare-and-set and the insert
 //!   run in one `IMMEDIATE` transaction, so two writers on one database file
 //!   cannot both publish from the same base.
@@ -72,20 +77,58 @@ use rusty_sqlite::rusqlite::config::DbConfig;
 use rusty_sqlite::rusqlite::OpenFlags;
 use rusty_sqlite::rusqlite::{self, params, OptionalExtension, Row, TransactionBehavior};
 use rusty_sqlite::{Connection, OpenOptions};
-use rusty_vmd::{DocPath, DocStore, Document, Error, Rev, RevId, Ts};
+use rusty_vmd::{DocPath, DocStore, Document, Error, Move, Rev, RevId, Ts};
 use std::fs::File;
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 
-/// What a database this crate owns looks like: its `application_id` and the
-/// exact `CREATE TABLE` text of every table (name, SQL). `user_version` is 1.
+/// What a database this crate owns looks like: its `application_id`, its
+/// `user_version` and the exact `CREATE TABLE` text of every table (name, SQL).
 pub(crate) struct Schema {
     pub(crate) app_id: u32,
+    pub(crate) version: u32,
     pub(crate) tables: &'static [(&'static str, &'static str)],
+    /// The format before this one, which a read-only open still reads.
+    pub(crate) older: Option<&'static Schema>,
 }
 
+impl Schema {
+    /// This format or the older one, whichever `version` is.
+    pub(crate) fn at(&self, version: i64) -> Option<&Schema> {
+        if version == i64::from(self.version) {
+            return Some(self);
+        }
+        self.older.and_then(|older| older.at(version))
+    }
+}
+
+const DOCS_APP_ID: u32 = 0x564D_4453; // "VMDS"
+
 const DOCS: Schema = Schema {
-    app_id: 0x564D_4453, // "VMDS"
+    app_id: DOCS_APP_ID,
+    version: 2,
+    older: Some(&DOCS_V1),
+    tables: &[(
+        "doc_rev",
+        "CREATE TABLE doc_rev (
+    path    TEXT    NOT NULL,
+    rev     INTEGER NOT NULL,
+    parent  INTEGER,
+    hash    TEXT    NOT NULL,
+    at      INTEGER NOT NULL,
+    body    TEXT    NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    moved   TEXT,
+    PRIMARY KEY (path, rev)
+) WITHOUT ROWID;",
+    )],
+};
+
+/// The documents format before deletions: every path is live.
+const DOCS_V1: Schema = Schema {
+    app_id: DOCS_APP_ID,
+    version: 1,
+    older: None,
     tables: &[(
         "doc_rev",
         "CREATE TABLE doc_rev (
@@ -150,17 +193,19 @@ fn document(
 }
 
 /// The first path in `table` (keyed by `col`) that is an ancestor or
-/// descendant of `p`. `table` and `col` are this crate's own constants.
+/// descendant of `p`, among the rows `keep` accepts. `table`, `col` and `keep`
+/// are this crate's own constants.
 pub(crate) fn conflicting(
     conn: &rusqlite::Connection,
     table: &str,
     col: &str,
     p: &str,
+    keep: &str,
 ) -> Result<Option<String>, Error> {
     let ancestors = p.match_indices('/').map(|(i, _)| &p[..i]);
     for a in ancestors {
         let hit = conn.query_row(
-            &format!("SELECT {col} FROM {table} WHERE {col} = ?1 LIMIT 1"),
+            &format!("SELECT {col} FROM {table} WHERE {col} = ?1 AND {keep} LIMIT 1"),
             [a],
             |r| r.get(0),
         );
@@ -169,19 +214,117 @@ pub(crate) fn conflicting(
         }
     }
     // Descendants sort in [`p/`, `p0`): '0' is the byte after '/'.
-    let sql = format!("SELECT {col} FROM {table} WHERE {col} >= ?1 AND {col} < ?2 LIMIT 1");
+    let sql =
+        format!("SELECT {col} FROM {table} WHERE {col} >= ?1 AND {col} < ?2 AND {keep} LIMIT 1");
     let (lo, hi) = (format!("{p}/"), format!("{p}0"));
     conn.query_row(&sql, [lo, hi], |r| r.get(0))
         .optional()
         .map_err(io)
 }
 
-fn head(conn: &rusqlite::Connection, path: &DocPath) -> Result<Option<u64>, Error> {
-    let sql = "SELECT max(rev) FROM doc_rev WHERE path = ?1";
-    let n: Option<i64> = conn
-        .query_row(sql, [path.as_str()], |r| r.get(0))
+/// Keeps the rows of documents whose newest revision is not a deletion.
+const LIVE: &str = "deleted = 0 AND rev = \
+    (SELECT max(rev) FROM doc_rev AS newest WHERE newest.path = doc_rev.path)";
+
+/// The newest revision of a path, and whether it is a deletion.
+struct Head {
+    rev: u64,
+    deleted: bool,
+}
+
+impl Head {
+    /// The revision a writer's base must name: none for a deleted document.
+    fn live(head: &Option<Head>) -> Option<u64> {
+        head.as_ref().filter(|h| !h.deleted).map(|h| h.rev)
+    }
+}
+
+fn head(conn: &rusqlite::Connection, path: &DocPath) -> Result<Option<Head>, Error> {
+    let sql = "SELECT rev, deleted FROM doc_rev WHERE path = ?1 ORDER BY rev DESC LIMIT 1";
+    let raw = conn.query_row(sql, [path.as_str()], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?))
+    });
+    let raw = raw.optional().map_err(io)?;
+    raw.map(|(rev, deleted)| {
+        Ok(Head {
+            rev: uint(rev)?,
+            deleted,
+        })
+    })
+    .transpose()
+}
+
+/// Fails unless the live head of `path` is `base`, and answers the head.
+fn require_head(
+    conn: &rusqlite::Connection,
+    path: &DocPath,
+    base: Option<RevId>,
+) -> Result<Option<Head>, Error> {
+    let head = head(conn, path)?;
+    let live = Head::live(&head);
+    if live == base.map(|b| b.0) {
+        return Ok(head);
+    }
+    Err(Error::Conflict {
+        path: path.to_string(),
+        base: base.map(|b| b.0),
+        head: live,
+    })
+}
+
+/// A new revision after `head`.
+struct Append<'a> {
+    path: &'a DocPath,
+    body: &'a str,
+    deleted: bool,
+    /// The other end of a move.
+    moved: Option<&'a DocPath>,
+}
+
+impl Append<'_> {
+    fn insert(
+        &self,
+        conn: &rusqlite::Connection,
+        head: &Option<Head>,
+        now: Ts,
+    ) -> Result<Rev, Error> {
+        let parent = head.as_ref().map(|h| h.rev);
+        let id = parent.map_or(1, |h| h + 1);
+        let hash = Rev::derived(self.body, now).hash;
+        let sql = "INSERT INTO doc_rev (path, rev, parent, hash, at, body, deleted, moved) \
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+        conn.execute(
+            sql,
+            params![
+                self.path.as_str(),
+                int(id)?,
+                parent.map(int).transpose()?,
+                hash,
+                int(now)?,
+                self.body,
+                self.deleted,
+                self.moved.map(DocPath::as_str),
+            ],
+        )
         .map_err(io)?;
-    n.map(uint).transpose()
+        Ok(Rev {
+            id: RevId(id),
+            parent: parent.map(RevId),
+            hash,
+            at: now,
+        })
+    }
+}
+
+/// Fails if a live document makes `path` both a file and a directory.
+fn require_room(conn: &rusqlite::Connection, path: &DocPath) -> Result<(), Error> {
+    match conflicting(conn, "doc_rev", "path", path.as_str(), LIVE)? {
+        Some(with) => Err(Error::PathConflict {
+            path: path.to_string(),
+            with,
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Big-endian `u32` at `at` in the 100-byte SQLite header.
@@ -241,7 +384,7 @@ pub(crate) fn vet(path: &Path, schema: &Schema) -> Result<(), Error> {
         return Err(refuse("not a SQLite file"));
     }
     let (app_id, version) = (header.app_id(), header.user_version());
-    if app_id == schema.app_id && version == 1 {
+    if app_id == schema.app_id && schema.at(version.into()).is_some() {
         return Ok(());
     }
     // Only a SQLite file with no tables at all may be adopted. A WAL-mode file
@@ -264,10 +407,16 @@ impl SqliteStore {
     /// Opens (creating and migrating if needed) the database at `path`.
     ///
     /// A file this crate did not create is refused before anything is written
-    /// to it (see the module docs).
+    /// to it (see the module docs). A format 1 database is moved to format 2
+    /// (D1110), after a copy of it is written to `<path>.v1.bak`; that is one
+    /// way, and older builds refuse the result. An existing `.v1.bak` with
+    /// other content is never overwritten: the open fails and nothing changes.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref();
-        Self::init(connect(path, &DOCS)?)
+        let conn = connect(path, &DOCS)?;
+        Ok(Self {
+            conn: init(conn, &DOCS, Some(path))?.into_raw(),
+        })
     }
 
     /// Opens the existing database at `path` for reading only. Nothing is
@@ -291,8 +440,22 @@ impl SqliteStore {
     /// the path cannot be raced.
     fn init(conn: Connection) -> Result<Self, Error> {
         Ok(Self {
-            conn: init(conn, &DOCS)?.into_raw(),
+            conn: init(conn, &DOCS, None)?.into_raw(),
         })
+    }
+
+    /// Runs `f` in one read transaction, telling it whether the database has
+    /// deletion marks: a format 1 database opened read-only may be moved to
+    /// format 2 by another process at any time.
+    fn reading<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Connection, bool) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let tx = self.conn.unchecked_transaction().map_err(io)?;
+        let version: i64 = tx
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(io)?;
+        f(&tx, version >= 2)
     }
 }
 
@@ -306,8 +469,13 @@ pub(crate) fn connect(path: &Path, schema: &Schema) -> Result<Connection, Error>
     Connection::open_with(path, opts).map_err(io)
 }
 
-/// The authoritative ownership check and schema creation for `schema`.
-pub(crate) fn init(mut conn: Connection, schema: &Schema) -> Result<Connection, Error> {
+/// The authoritative ownership check, schema creation and upgrade for `schema`.
+/// `path` is the database's file, which an upgrade copies first.
+pub(crate) fn init(
+    mut conn: Connection,
+    schema: &Schema,
+    path: Option<&Path>,
+) -> Result<Connection, Error> {
     {
         let raw = conn.as_raw_mut();
         // A foreign WAL database must not be checkpointed (and so rewritten) by
@@ -322,15 +490,26 @@ pub(crate) fn init(mut conn: Connection, schema: &Schema) -> Result<Connection, 
                 .map_err(io)
         };
         let (app_id, version) = (pragma("application_id")?, pragma("user_version")?);
-        if app_id == i64::from(schema.app_id) && version == 1 {
-            check_schema(&tx, schema)?;
+        let found = match app_id == i64::from(schema.app_id) {
+            true => schema.at(version),
+            false => None,
+        };
+        if let Some(found) = found {
+            check_schema(&tx, found)?;
+            if found.version != schema.version {
+                if let Some(path) = path {
+                    back_up(path, found.version)?;
+                }
+                upgrade(&tx, schema)?;
+            }
         } else if app_id == 0 && version == 0 && is_empty(&tx)? {
             for (_, sql) in schema.tables {
                 tx.execute_batch(sql).map_err(io)?;
             }
             tx.pragma_update(None, "application_id", schema.app_id)
                 .map_err(io)?;
-            tx.pragma_update(None, "user_version", 1).map_err(io)?;
+            tx.pragma_update(None, "user_version", schema.version)
+                .map_err(io)?;
         } else {
             return Err(Error::Io(
                 "not a vmd database: belongs to another application".into(),
@@ -339,6 +518,64 @@ pub(crate) fn init(mut conn: Connection, schema: &Schema) -> Result<Connection, 
         tx.commit().map_err(io)?;
     }
     Ok(conn)
+}
+
+/// Copies the database file to `<path>.v<version>.bak`. The caller holds the
+/// write lock and has changed nothing, so the file is the last commit. A copy
+/// already there with the same bytes (an earlier, interrupted upgrade) will
+/// do; anything else there is left alone and fails the upgrade.
+fn back_up(path: &Path, version: u32) -> Result<(), Error> {
+    let mut copy = path.as_os_str().to_owned();
+    copy.push(format!(".v{version}.bak"));
+    let copy = std::path::PathBuf::from(copy);
+    let refuse = |why: String| {
+        Error::Io(format!(
+            "{}: not upgraded: {}: {why}",
+            path.display(),
+            copy.display()
+        ))
+    };
+    let bytes = std::fs::read(path).map_err(io)?;
+    let mut file = match File::create_new(&copy) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            return match std::fs::read(&copy) {
+                Ok(old) if old == bytes => Ok(()),
+                _ => Err(refuse("already exists; move it away".to_owned())),
+            };
+        }
+        Err(e) => return Err(refuse(e.to_string())),
+    };
+    if let Err(e) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        // A partial copy must not pass for a backup, or block the next try.
+        let left = std::fs::remove_file(&copy).err();
+        return Err(refuse(match left {
+            Some(left) => format!("{e}; partial copy left: {left}"),
+            None => e.to_string(),
+        }));
+    }
+    Ok(())
+}
+
+/// Rebuilds the documents table in the current format, keeping every row. The
+/// old table is renamed away first so that the new one's stored text is exactly
+/// the schema's.
+fn upgrade(tx: &rusqlite::Connection, schema: &Schema) -> Result<(), Error> {
+    tx.execute_batch("ALTER TABLE doc_rev RENAME TO doc_rev_old")
+        .map_err(io)?;
+    for (_, sql) in schema.tables {
+        tx.execute_batch(sql).map_err(io)?;
+    }
+    tx.execute_batch(
+        "INSERT INTO doc_rev (path, rev, parent, hash, at, body)
+         SELECT path, rev, parent, hash, at, body FROM doc_rev_old;
+         DROP TABLE doc_rev_old;",
+    )
+    .map_err(io)?;
+    tx.pragma_update(None, "user_version", schema.version)
+        .map_err(io)?;
+    check_schema(tx, schema)
 }
 
 /// No tables, views, indexes or triggers.
@@ -386,25 +623,37 @@ fn check_schema(conn: &rusqlite::Connection, schema: &Schema) -> Result<(), Erro
 
 impl DocStore for SqliteStore {
     fn list(&self, prefix: &str) -> Result<Vec<DocPath>, Error> {
-        let sql = "SELECT DISTINCT path FROM doc_rev WHERE substr(path, 1, length(?1)) = ?1 ORDER BY path";
-        let mut stmt = self.conn.prepare(sql).map_err(io)?;
-        let rows = stmt
-            .query_map([prefix], |r| r.get::<_, String>(0))
-            .map_err(io)?;
-        let paths = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io)?;
-        paths.iter().map(|p| DocPath::parse(p)).collect()
+        self.reading(|conn, marks| {
+            let live = if marks { LIVE } else { "1" };
+            let sql = format!(
+                "SELECT DISTINCT path FROM doc_rev \
+                 WHERE substr(path, 1, length(?1)) = ?1 AND {live} ORDER BY path"
+            );
+            let mut stmt = conn.prepare(&sql).map_err(io)?;
+            let rows = stmt
+                .query_map([prefix], |r| r.get::<_, String>(0))
+                .map_err(io)?;
+            let paths = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io)?;
+            paths.iter().map(|p| DocPath::parse(p)).collect()
+        })
     }
 
     fn read(&self, path: &DocPath, ts: Option<Ts>) -> Result<Document, Error> {
         let at = ts.map_or(i64::MAX, |t| i64::try_from(t).unwrap_or(i64::MAX));
-        let sql = format!(
-            "SELECT {COLS} FROM doc_rev WHERE path = ?1 AND at <= ?2 ORDER BY rev DESC LIMIT 1"
-        );
-        let raw = self
-            .conn
-            .query_row(&sql, params![path.as_str(), at], rev_row);
-        let raw = raw.optional().map_err(io)?;
-        document(path, raw.ok_or_else(|| Error::NotFound(path.to_string()))?)
+        self.reading(|conn, marks| {
+            let deleted = if marks { "deleted" } else { "0" };
+            let sql = format!(
+                "SELECT {COLS}, {deleted} FROM doc_rev \
+                 WHERE path = ?1 AND at <= ?2 ORDER BY rev DESC LIMIT 1"
+            );
+            let row = conn.query_row(&sql, params![path.as_str(), at], |r| {
+                Ok((rev_row(r)?, r.get::<_, bool>(5)?))
+            });
+            match row.optional().map_err(io)? {
+                Some((raw, false)) => document(path, raw),
+                _ => Err(Error::NotFound(path.to_string())),
+            }
+        })
     }
 
     fn write(
@@ -414,45 +663,21 @@ impl DocStore for SqliteStore {
         base: Option<RevId>,
         now: Ts,
     ) -> Result<Rev, Error> {
-        let at = int(now)?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(io)?;
-        if let Some(with) = conflicting(&tx, "doc_rev", "path", path.as_str())? {
-            return Err(Error::PathConflict {
-                path: path.to_string(),
-                with,
-            });
-        }
-        let head = head(&tx, path)?;
-        if head != base.map(|b| b.0) {
-            let (base, head) = (base.map(|b| b.0), head);
-            return Err(Error::Conflict {
-                path: path.to_string(),
-                base,
-                head,
-            });
-        }
-        let id = head.map_or(1, |h| h + 1);
-        let hash = Rev::derived(body, now).hash;
-        let sql = format!(
-            "INSERT INTO doc_rev (path, {}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            "rev, parent, hash, at, body"
-        );
-        let parent = head.map(int).transpose()?;
-        tx.execute(
-            &sql,
-            params![path.as_str(), int(id)?, parent, hash, at, body],
-        )
-        .map_err(io)?;
+        require_room(&tx, path)?;
+        let head = require_head(&tx, path, base)?;
+        let append = Append {
+            path,
+            body,
+            deleted: false,
+            moved: None,
+        };
+        let rev = append.insert(&tx, &head, now)?;
         tx.commit().map_err(io)?;
-        Ok(Rev {
-            id: RevId(id),
-            parent: head.map(RevId),
-            hash,
-            at: now,
-        })
+        Ok(rev)
     }
 
     fn history(&self, path: &DocPath) -> Result<Vec<Rev>, Error> {
@@ -463,6 +688,68 @@ impl DocStore for SqliteStore {
         raws.into_iter()
             .map(|r| document(path, r).map(|d| d.rev))
             .collect()
+    }
+
+    fn delete(&mut self, path: &DocPath, base: RevId, now: Ts) -> Result<(), Error> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(io)?;
+        if Head::live(&head(&tx, path)?).is_none() {
+            return Err(Error::NotFound(path.to_string()));
+        }
+        let head = require_head(&tx, path, Some(base))?;
+        let append = Append {
+            path,
+            body: "",
+            deleted: true,
+            moved: None,
+        };
+        append.insert(&tx, &head, now)?;
+        tx.commit().map_err(io)
+    }
+
+    fn move_all(&mut self, moves: &[Move], now: Ts) -> Result<Vec<Rev>, Error> {
+        Move::check_distinct(moves)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(io)?;
+        // Every source goes first, so a move does not stand in its own way. A
+        // failure drops the transaction, which undoes all of it.
+        let mut bodies = Vec::with_capacity(moves.len());
+        for m in moves {
+            let head = require_head(&tx, &m.from, Some(m.from_base))?;
+            let body: String = tx
+                .query_row(
+                    "SELECT body FROM doc_rev WHERE path = ?1 AND rev = ?2",
+                    params![m.from.as_str(), int(m.from_base.0)?],
+                    |r| r.get(0),
+                )
+                .map_err(io)?;
+            let gone = Append {
+                path: &m.from,
+                body: "",
+                deleted: true,
+                moved: Some(&m.to),
+            };
+            gone.insert(&tx, &head, now)?;
+            bodies.push(body);
+        }
+        let mut revs = Vec::with_capacity(moves.len());
+        for (m, body) in moves.iter().zip(&bodies) {
+            require_room(&tx, &m.to)?;
+            let head = require_head(&tx, &m.to, m.to_base)?;
+            let arrived = Append {
+                path: &m.to,
+                body,
+                deleted: false,
+                moved: Some(&m.from),
+            };
+            revs.push(arrived.insert(&tx, &head, now)?);
+        }
+        tx.commit().map_err(io)?;
+        Ok(revs)
     }
 }
 

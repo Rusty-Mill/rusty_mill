@@ -1,7 +1,7 @@
 use crate::mem::hash_hex;
 use crate::view::render;
 use crate::{
-    DocPath, DocStore, Document, Error, Query, Report, ReportPath, ReportStore, Rev, RevId,
+    DocPath, DocStore, Document, Error, Move, Query, Report, ReportPath, ReportStore, Rev, RevId,
     Snapshot, Source, Ts, REPORTS_PREFIX,
 };
 use std::collections::BTreeMap;
@@ -66,6 +66,16 @@ impl<D: DocStore, R: ReportStore> Vmd<D, R> {
         now: Ts,
     ) -> Result<Rev, Error> {
         self.docs.write(path, body, base, now)
+    }
+
+    /// Deletes a document, keeping its history (see [`DocStore::delete`]).
+    pub fn delete(&mut self, path: &DocPath, base: RevId, now: Ts) -> Result<(), Error> {
+        self.docs.delete(path, base, now)
+    }
+
+    /// Moves documents, all or none (see [`DocStore::move_all`]).
+    pub fn move_all(&mut self, moves: &[Move], now: Ts) -> Result<Vec<Rev>, Error> {
+        self.docs.move_all(moves, now)
     }
 
     /// Reads a document at its head or at `ts` (see [`DocStore::read`]).
