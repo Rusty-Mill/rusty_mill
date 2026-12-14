@@ -10,11 +10,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use rusty_stream::Stream;
 use rusty_axum::response::sse::{Event, Sse};
 use rusty_axum::routing::get;
 use rusty_axum::{IntoResponse, Method, Request, Router, State};
 use rusty_axum_tokio::TokioBridge;
+use rusty_stream::Stream;
 use tokio::runtime::{Handle, RuntimeFlavor};
 
 /// Uses a tokio timer, `spawn` and a oneshot channel, as a `reqwest` call

@@ -29,9 +29,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use rusty_stream::Stream;
 use rusty_axum::middleware::{Middleware, Next};
 use rusty_axum::{BodyStream, BoxError, BoxFuture, Request, Response};
+use rusty_stream::Stream;
 use tokio::runtime::Handle;
 
 /// Enters a tokio runtime around every poll of the requests it wraps. See

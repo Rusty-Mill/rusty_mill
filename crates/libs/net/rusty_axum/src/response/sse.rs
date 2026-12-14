@@ -9,8 +9,8 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use rusty_stream::Stream;
 use rusty_http::StatusCode;
+use rusty_stream::Stream;
 use rusty_tokio::time::{sleep, Sleep};
 
 use super::{IntoResponse, Response};

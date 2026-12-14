@@ -130,7 +130,6 @@ impl Stream for Failed {
 mod tests {
     use super::*;
 
-
     fn request_to(target: &str) -> rusty_axum::Request {
         rusty_axum::Request::new(rusty_axum::Method::Post, target)
             .with_header("host", "gateway.test")
