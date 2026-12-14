@@ -1,8 +1,10 @@
 # Wheelhouse: a first-party, GPUI-style render layer (design note)
 
-Design only. No code, no new crate, no dependency added. Status of every decision here:
-**Proposed**. Direction is Nano's (project thread cmsg_01Kb6QkF4682cDRBLBgAVcwZUBEpugNWXxKqBZmvvCQSFf,
-2026-12-14). Approvals needed are Q1017. Facts were read from the repo on 2026-12-14.
+Design only. No code, no new crate, no dependency added. Status: the direction and all eight
+questions below are **approved by Nano (D1125, answers Q1017)**. That approves the design, not any
+build step: each crate, each dependency change and each card still goes through its own PR, and
+nothing is carded yet. Direction is Nano's (project thread cmsg_01Kb6QkF4682cDRBLBgAVcwZUBEpugNWXxKqBZmvvCQSFf,
+2026-12-14).  Facts were read from the repo on 2026-12-14.
 
 ## Summary
 
@@ -121,7 +123,7 @@ Each is one PR; docs and code never share one. Carding follows the priority row,
 | G6 | Parity with S3 to S5, then the accessibility mirror (2381's P4 and P5) |
 | G7 | Review for Nano: keep, widen to the Markdown editor, or stop |
 
-## Questions for Nano (Q1017, non-blocking; nothing is added until answered)
+## Questions for Nano (Q1017), approved as recommended in D1125
 
 1. **Direction:** wgpu as target with CPU and canvas 2D as fallback, amending 2381? (recommended: yes)
 2. **Names:** `rusty_render` and `rusty_render_wgpu`, with `rusty_pixels` folded in?
