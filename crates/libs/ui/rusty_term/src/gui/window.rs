@@ -317,6 +317,8 @@ enum Hit {
     NewWindow,
     /// The hosted tab beside the session tabs (gui-design D103).
     Hosted(usize),
+    /// The "{n} more" chip: the hosted tabs that don't fit (D1088).
+    More,
     /// The detached-blocks chip: its popover (gui-design D61).
     Detached,
     /// The hosted tab's inbox chip: selects the tab until the D53 popover
@@ -335,6 +337,7 @@ impl Hit {
             Hit::Window(key) => Spot::Tab(key),
             Hit::NewWindow => Spot::NewWindow,
             Hit::Hosted(n) => Spot::Hosted(n),
+            Hit::More => Spot::More,
             Hit::Detached => Spot::Detached,
             Hit::Inbox => Spot::Inbox,
             Hit::Minimize => Spot::Minimize,
@@ -360,6 +363,7 @@ impl From<Spot> for Hit {
             Spot::Tab(key) => Hit::Window(key),
             Spot::NewWindow => Hit::NewWindow,
             Spot::Hosted(n) => Hit::Hosted(n),
+            Spot::More => Hit::More,
             Spot::Detached => Hit::Detached,
             Spot::Inbox => Hit::Inbox,
             Spot::Minimize => Hit::Minimize,
@@ -1967,6 +1971,7 @@ impl WindowState<'_> {
             hover: self.hover.and_then(Hit::spot),
             pressed: self.pressed.and_then(Hit::spot),
             detached_open: self.popover_kind() == Some(Kind::Detached),
+            more_open: self.popover_kind() == Some(Kind::More),
             tabs: self
                 .hosted
                 .iter()
@@ -2567,11 +2572,11 @@ impl WindowState<'_> {
             Hit::Hosted(_) | Hit::Inbox => {
                 // The chip belongs to the first hosted tab.
                 let n = if let Hit::Hosted(n) = hit { n } else { 0 };
+                self.show_hosted(n);
+            }
+            Hit::More => {
                 self.close_overlay();
-                self.close_explorer();
-                self.overview.close();
-                self.end_terminal_modes();
-                self.tab_open_page(n);
+                self.toggle_popover(Kind::More);
             }
             Hit::Session => {
                 self.close_overlay();
@@ -5779,6 +5784,7 @@ impl WindowState<'_> {
         let rows = match self.popover_kind() {
             Some(Kind::Switcher) => self.switcher_rows(session),
             Some(Kind::Detached) => self.detached_rows(session),
+            Some(Kind::More) => self.more_rows(),
             // The actions don't change under it; a session that goes ends
             // the menu with its switcher.
             Some(Kind::Actions) => return,
@@ -6553,6 +6559,23 @@ impl WindowState<'_> {
                 )
             }
             Kind::Actions => return self.open_actions(self.actions.0),
+            Kind::More => {
+                // Left edge on the chip's left edge, inside the window (D1088).
+                let Some(chip) = self.strip.painted().and_then(|p| {
+                    p.spots
+                        .iter()
+                        .find(|(_, spot)| *spot == Spot::More)
+                        .map(|(r, _)| *r)
+                }) else {
+                    return;
+                };
+                let width = self
+                    .window
+                    .as_ref()
+                    .map_or(0.0, |w| w.inner_size().width as f32);
+                let x = chip.x.min(width - popover::MORE_W * s).max(0.0);
+                (String::new(), self.more_rows(), x.round() as usize)
+            }
         };
         if rows.is_empty() {
             return;
@@ -6770,6 +6793,7 @@ impl WindowState<'_> {
         match picked {
             Pick::Remote(host, key) => self.source.switch_on(host, key),
             Pick::Retry(host) => self.source.retry_host(host),
+            Pick::Hosted(n) => self.show_hosted(n),
             Pick::Session(_) if current => {}
             Pick::Session(key) => {
                 self.source.switch(key);
@@ -6933,6 +6957,28 @@ impl WindowState<'_> {
         {
             p.grid.lock().selection = None;
         }
+    }
+
+    /// Show hosted tab `n`, closing what would cover its page.
+    fn show_hosted(&mut self, n: usize) {
+        self.close_overlay();
+        self.close_explorer();
+        self.overview.close();
+        self.end_terminal_modes();
+        self.tab_open_page(n);
+    }
+
+    /// The "{n} more" popover's rows: the hosted tabs the strip as painted
+    /// has no room for (D1088).
+    fn more_rows(&self) -> Vec<Row> {
+        let Some(strip) = self.strip.painted() else {
+            return Vec::new();
+        };
+        strip
+            .hidden
+            .iter()
+            .filter_map(|&n| Some(Row::Hosted(n, self.hosted.get(n)?.title())))
+            .collect()
     }
 
     /// Whether a hosted tab's page is shown at all.
@@ -7701,6 +7747,10 @@ impl WindowState<'_> {
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::Resized(size) => {
                 self.apply_size(size.width, size.height);
+                // Its chip moves or goes with the width (D1088).
+                if self.popover_kind() == Some(Kind::More) {
+                    self.popover.close();
+                }
                 if let Some(window) = &self.window {
                     window.request_redraw();
                 }

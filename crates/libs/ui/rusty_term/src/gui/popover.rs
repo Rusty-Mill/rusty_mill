@@ -19,6 +19,10 @@ use std::time::Duration;
 /// The switcher's and the detached list's widths.
 pub(crate) const SWITCHER_W: f32 = 360.0;
 pub(crate) const DETACHED_W: f32 = 340.0;
+/// The hidden hosted tabs' list: its width, and the space above and below
+/// its rows in place of a header (D1088).
+pub(crate) const MORE_W: f32 = 240.0;
+const MORE_PAD: f32 = 6.0;
 /// Corner radius and border.
 const RADIUS: f32 = 9.0;
 const BORDER: f32 = 1.0;
@@ -91,6 +95,8 @@ pub(crate) enum Kind {
     Detached,
     /// What to do with one session across windows (C64, D93).
     Actions,
+    /// The hosted tabs that don't fit the strip (D1087, D1088).
+    More,
 }
 
 /// A popover's content: a header over rows.
@@ -120,6 +126,8 @@ pub(crate) enum Row {
     Note(String),
     /// A session action across windows (C64, D93, D94).
     Act(ActRow),
+    /// Hosted app tab `n` that the strip has no room for (D1088).
+    Hosted(usize, &'static str),
 }
 
 /// The head of another host's group: its name and, while it connects, a
@@ -175,6 +183,8 @@ pub(crate) enum Pick {
     Remote(u64, u64),
     /// Try host `host` again, or sign in to it again (C58).
     Retry(u64),
+    /// Show hosted app tab `n` (D1088).
+    Hosted(usize),
 }
 
 /// A painted popover: its pixels and each row's box, by row.
@@ -210,6 +220,7 @@ enum RowId {
     Remote(u64, u64),
     Down(u64),
     Note(String),
+    Hosted(usize),
 }
 
 impl Row {
@@ -223,6 +234,7 @@ impl Row {
             Row::Remote(host, s) => RowId::Remote(*host, s.key),
             Row::Down(d) => RowId::Down(d.host),
             Row::Note(text) => RowId::Note(text.clone()),
+            Row::Hosted(n, _) => RowId::Hosted(*n),
         }
     }
 
@@ -230,7 +242,7 @@ impl Row {
     fn enabled(&self) -> bool {
         match self {
             Row::Session(s) => s.can_show,
-            Row::Item(_) | Row::Detached(_) => true,
+            Row::Item(_) | Row::Detached(_) | Row::Hosted(..) => true,
             Row::Act(a) => a.enabled,
             Row::Remote(_, s) => s.can_show,
             Row::Down(d) => !d.busy,
@@ -248,6 +260,7 @@ impl Row {
             Row::Remote(..) | Row::Down(_) => ROW_H,
             Row::Group(_) => GROUP_PAD + HEAD_PAD.0 + HEAD_LINE + HEAD_PAD.2,
             Row::Note(_) => NOTE_H,
+            Row::Hosted(..) => ROW_H,
         }
     }
 }
@@ -261,6 +274,7 @@ impl Menu {
         match self.kind {
             Kind::Switcher => SWITCHER_W,
             Kind::Detached | Kind::Actions => DETACHED_W,
+            Kind::More => MORE_W,
         }
     }
 
@@ -282,10 +296,13 @@ impl Menu {
         let rows: f32 = self.rows.iter().map(Row::height).sum();
         let foot = match self.kind {
             Kind::Switcher => FOOT_H,
-            Kind::Detached | Kind::Actions => 0.0,
+            Kind::Detached | Kind::Actions | Kind::More => 0.0,
         };
-        (2.0 * BORDER + HEAD_PAD.0 + HEAD_LINE + HEAD_PAD.2 + rows + rules as f32 * BORDER + foot)
-            * s
+        let head = match self.kind {
+            Kind::More => 2.0 * MORE_PAD,
+            _ => HEAD_PAD.0 + HEAD_LINE + HEAD_PAD.2,
+        };
+        (2.0 * BORDER + head + rows + rules as f32 * BORDER + foot) * s
     }
 }
 
@@ -335,6 +352,7 @@ pub(crate) fn pick(menu: &Menu, i: usize) -> Option<Pick> {
         Row::Detached(d) => Pick::Reattach(d.key),
         Row::Remote(host, s) => Pick::Remote(*host, s.key),
         Row::Down(d) => Pick::Retry(d.host),
+        Row::Hosted(n, _) => Pick::Hosted(*n),
         Row::Group(_) | Row::Note(_) => return None,
         Row::Act(_) => Pick::Act(
             menu.rows[..i]
@@ -605,20 +623,12 @@ pub(crate) fn paint(
     };
     let mut rows = Vec::new();
 
-    let mut y = BORDER * s + HEAD_PAD.0 * s;
-    let base = y + HEAD_LINE * s / 2.0 + font.centre_drop(HEAD_PX * s);
-    let room = w - 2.0 * HEAD_PAD.1 * s;
-    let header = font.fit(&menu.header, Weight::Regular, HEAD_PX * s, room);
-    out.text(
-        font,
-        &header,
-        Weight::Regular,
-        HEAD_PX * s,
-        HEAD_PAD.1 * s,
-        base,
-        c.muted,
-    );
-    y += (HEAD_LINE + HEAD_PAD.2) * s;
+    let y = if menu.kind == Kind::More {
+        (BORDER + MORE_PAD) * s
+    } else {
+        paint_header(&mut out, &menu.header, w, (c, s), font)
+    };
+    let mut y = y;
 
     for (i, row) in menu.rows.iter().enumerate() {
         if menu.rule_before(i) {
@@ -636,6 +646,7 @@ pub(crate) fn paint(
             Row::Remote(_, session) => paint_session(&mut out, session, r, hovered, (c, s), font),
             Row::Down(d) => paint_down(&mut out, d, r, hovered, (c, s), font),
             Row::Note(text) => paint_note(&mut out, text, r, (c, s), font),
+            Row::Hosted(_, label) => paint_hosted(&mut out, label, r, hovered, (c, s), font),
         }
         rows.push((r, i));
         y += row.height() * s;
@@ -648,6 +659,47 @@ pub(crate) fn paint(
     }
     out.border(panel, RADIUS * s, BORDER * s, c.line);
     Pop { pixmap: out, rows }
+}
+
+/// A popover's header line, `w` wide; returns where the rows start.
+fn paint_header(
+    out: &mut Pixmap,
+    header: &str,
+    w: f32,
+    (c, s): (&Chrome, f32),
+    font: &mut UiText,
+) -> f32 {
+    let y = BORDER * s + HEAD_PAD.0 * s;
+    let base = y + HEAD_LINE * s / 2.0 + font.centre_drop(HEAD_PX * s);
+    let room = w - 2.0 * HEAD_PAD.1 * s;
+    let header = font.fit(header, Weight::Regular, HEAD_PX * s, room);
+    out.text(
+        font,
+        &header,
+        Weight::Regular,
+        HEAD_PX * s,
+        HEAD_PAD.1 * s,
+        base,
+        c.muted,
+    );
+    y + (HEAD_LINE + HEAD_PAD.2) * s
+}
+
+/// A hidden hosted tab's row in `r`: its name (D1088).
+fn paint_hosted(
+    out: &mut Pixmap,
+    label: &str,
+    r: Rect,
+    hovered: bool,
+    (c, s): (&Chrome, f32),
+    font: &mut UiText,
+) {
+    if hovered {
+        out.fill(r, 0.0, c.hover);
+    }
+    let base = r.y + r.h / 2.0 + font.centre_drop(NAME_PX * s);
+    let x = r.x + ROW_PAD.0 * s;
+    out.text(font, label, Weight::Medium, NAME_PX * s, x, base, c.text);
 }
 
 /// A footer of `keys` and what they do, from `y` down, its bottom
@@ -1121,6 +1173,23 @@ mod tests {
                 lead: Some((Glyph::Check, Ink::Success)),
             })],
         }
+    }
+
+    #[test]
+    fn the_hidden_tabs_list_has_no_header_and_picks_the_tab() {
+        let menu = Menu {
+            kind: Kind::More,
+            header: String::new(),
+            rows: vec![Row::Hosted(1, "mill board"), Row::Hosted(2, "portfolio")],
+        };
+        let mut font = UiText::embedded().expect("embedded faces");
+        let pop = paint(&menu, 0, None, (&chrome(), 1.0), &mut font);
+        assert_eq!(pop.pixmap.width, MORE_W as usize);
+        let tall = 2.0 * (BORDER + MORE_PAD + ROW_H);
+        assert_eq!(pop.pixmap.height, tall as usize);
+        assert_eq!(start(&menu), 0);
+        assert_eq!(step(&menu, 0, true), 1);
+        assert_eq!(pick(&menu, 1), Some(Pick::Hosted(2)));
     }
 
     #[test]
