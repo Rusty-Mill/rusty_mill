@@ -30,7 +30,7 @@ pub struct ReportChange {
     pub kind: ChangeKind,
 }
 
-/// Change notification by polling: no threads or callbacks, so a mount or editor
+/// Change notification by polling: no threads or callbacks here, so a mount or editor
 /// drives it from its own loop ([`crate::spawn_watch`] does it from a thread). A [`Differ`] works over any [`DocStore`] (it
 /// needs only `list` and `read`), so adapters implement nothing. It remembers
 /// each path's head revision and reports the difference on the next
