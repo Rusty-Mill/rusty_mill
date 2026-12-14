@@ -85,7 +85,7 @@ owner's answer as `verbatim`. The tab does the same, on screen:
 3. Nano presses the Approve button. No default key and no Enter-to-approve; the confirm
    (D58) names the card number, so a stray key cannot approve.
 4. The tab sends `card_approve` with `digest`, `verbatim` = the readback text exactly as
-   drawn plus the line `Nano pressed Approve in Wheelhouse`, and `source` =
+   drawn plus the line `Approve pressed in the Wheelhouse confirm` (what happened, not who: the board authenticates only the credential), and `source` =
    `wheelhouse:board:card-<n>:<digest>` (audit data; the board does not verify it).
 5. The reply's `outcome` is shown in the board's words: `moved`, `recorded` (merge or
    unblock filed or confirmed) or `expired` (read it back again).

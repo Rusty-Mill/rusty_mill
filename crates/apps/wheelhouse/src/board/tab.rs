@@ -16,8 +16,9 @@ use super::view::{self, Card, Column, Detail, Milestone};
 use super::write::{Access, Kind, Settled, Write};
 use crate::lel::Reply;
 
-/// The line the board's `verbatim` ends with: the owner's answer.
-const PRESSED: &str = "Nano pressed Approve in Wheelhouse";
+/// The line the board's `verbatim` ends with. It says what happened, a press
+/// in the confirm, and not who: the board only knows the credential.
+const PRESSED: &str = "Approve pressed in the Wheelhouse confirm";
 
 /// The most card pages one read follows (100 cards each): a board that never
 /// stops paging fails the read instead of growing without end.
@@ -275,8 +276,14 @@ impl Tab {
     /// picks between gates). The pull request head comes only from the
     /// board's own pending filing.
     fn gate_of(&self, d: &Detail) -> Option<(String, Option<String>)> {
-        if let Some(w) = d.waiting.first() {
-            return Some((w.to.clone(), w.pr_head.clone()));
+        if let Some(first) = d.waiting.first() {
+            // Filings that disagree on the gate or the head need Nano's
+            // choice on the board; the tab never picks the oldest or newest.
+            return d
+                .waiting
+                .iter()
+                .all(|w| w == first)
+                .then(|| (first.to.clone(), first.pr_head.clone()));
         }
         let col = self.columns.iter().find(|c| c.id == d.column)?;
         match col.gates.as_slice() {
@@ -309,7 +316,7 @@ impl Tab {
         if self.gate_of(d).is_none() {
             self.say(
                 false,
-                format!("{name} sits at no gate the board marks: nothing to approve"),
+                format!("{name} has no single gate to approve (none marked, several, or pending filings that differ)"),
             );
             return None;
         }
@@ -349,7 +356,7 @@ impl Tab {
             self.open = Some((id, d));
             self.say(
                 false,
-                format!("{name} sits at no gate the board marks: nothing to approve"),
+                format!("{name} has no single gate to approve (none marked, several, or pending filings that differ)"),
             );
             return None;
         };
@@ -1554,7 +1561,7 @@ mod tests {
         );
         assert_eq!(
             verbatim,
-            "#1  One\nGate: Ready to Review\nNano pressed Approve in Wheelhouse"
+            "#1  One\nGate: Ready to Review\nApprove pressed in the Wheelhouse confirm"
         );
         assert_eq!(source, "wheelhouse:board:card-1:03e5680676b8a12c");
         assert_eq!(pr_head, None, "a head is never guessed");
@@ -1703,6 +1710,17 @@ mod tests {
             panic!()
         };
         assert_eq!((to.as_str(), pr_head.as_deref()), ("done", Some("abc123")));
+    }
+
+    #[test]
+    fn pending_filings_that_differ_are_not_resolved_by_the_tab() {
+        let card = r#"{"text_digest":"03e5680676b8a12c","card":{"id":"u1","number":1,"title":"One",
+            "project":"p","column":"review","duties":[
+            {"duty":"approval","pending":true,"from":"review","to":"done","pr_head":"aaa"},
+            {"duty":"approval","pending":true,"from":"review","to":"done","pr_head":"bbb"}]}}"#;
+        let mut t = at_gate();
+        t.open = Some(("u1".into(), view::detail(card).unwrap()));
+        assert_eq!(t.key(Key::Approve), None, "no choice is made for Nano");
     }
 
     #[test]
