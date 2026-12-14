@@ -339,3 +339,58 @@ fn a_memory_store_deletes_and_moves_too() {
         .iter()
         .all(|r| matches!(r.kept, Kept::Copy(_))));
 }
+
+#[test]
+fn a_temporary_file_still_saves_its_document_after_its_folder_is_renamed() {
+    let f = fixture();
+    new_file(&f.fs, "notes/a.md.tmp", b"A2");
+    assert_eq!(rename(&f.fs, "notes", "old", false), Ok(()));
+    let over = rename(&f.fs, "old/a.md.tmp", "old/a.md", true);
+    assert_eq!(over, Ok(()));
+    assert_eq!(saved(&f.other, "old/a.md"), has(2, "A2"));
+    assert!(f.fs.rejected().is_empty());
+}
+
+/// A rename moves the document; it does not bring a writer up to date.
+#[test]
+fn a_stale_temporary_file_stays_stale_after_its_folder_is_renamed() {
+    let mut f = fixture();
+    new_file(&f.fs, "notes/a.md.tmp", b"mine");
+    put(&mut f.other, "notes/a.md", "theirs");
+    assert_eq!(rename(&f.fs, "notes", "old", false), Ok(()));
+    let over = rename(&f.fs, "old/a.md.tmp", "old/a.md", true);
+    assert_eq!(over, Err(Errno::Conflict));
+    assert_eq!(saved(&f.other, "old/a.md").1.as_deref(), Some("theirs"));
+}
+
+#[test]
+fn a_stale_open_file_stays_stale_after_a_rename() {
+    for (from, to, target) in [
+        ("notes/a.md", "notes/c.md", "notes/c.md"),
+        ("notes", "old", "old/a.md"),
+    ] {
+        let mut f = fixture();
+        let id = walk(&f.fs, "notes/a.md").expect("lookup");
+        let fh = f.fs.open(id, OpenFlags::WRITE).expect("open");
+        put(&mut f.other, "notes/a.md", "theirs");
+        assert_eq!(rename(&f.fs, from, to, false), Ok(()), "{to}");
+        f.fs.write(id, fh, 0, b"mine").expect("write");
+        assert_eq!(f.fs.finish(id, fh), Err(Errno::Conflict), "{to}");
+        f.fs.release(id, fh);
+        let head = saved(&f.other, target).1;
+        assert_eq!(head.as_deref(), Some("theirs"), "{to}");
+    }
+}
+
+#[test]
+fn a_stale_document_set_aside_stays_stale_after_its_folder_is_renamed() {
+    let mut f = fixture();
+    assert_eq!(rename(&f.fs, "notes/a.md", "notes/a.md~", false), Ok(()));
+    put(&mut f.other, "notes/a.md", "theirs");
+    assert_eq!(rename(&f.fs, "notes", "old", false), Ok(()));
+    let (id, fh) = create(&f.fs, "old/a.md");
+    f.fs.write(id, fh, 0, b"mine").expect("write");
+    assert_eq!(f.fs.finish(id, fh), Err(Errno::Conflict));
+    f.fs.release(id, fh);
+    assert_eq!(saved(&f.other, "old/a.md").1.as_deref(), Some("theirs"));
+}

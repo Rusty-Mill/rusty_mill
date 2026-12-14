@@ -16,8 +16,8 @@ use rusty_fuse_conformance::{
 use rusty_fuse_vmd::{Kept, Rejected, VmdFs, WritableVmdFs};
 use rusty_json::Value;
 use rusty_vmd::{
-    DocPath, DocStore, Document, Error, MemStore, Query, Report, ReportPath, ReportStore, Rev,
-    RevId, Snapshot, Ts, ViewDef, Vmd,
+    DocPath, DocStore, Document, Error, MemStore, Move, Query, Report, ReportPath, ReportStore,
+    Rev, RevId, Snapshot, Ts, ViewDef, Vmd,
 };
 use rusty_vmd_files::FileStore;
 use rusty_vmd_sqlite::{SqliteReports, SqliteStore};
@@ -29,6 +29,10 @@ struct Faults {
     read: Option<&'static str>,
     snapshot: bool,
     write: bool,
+    delete: bool,
+    move_all: bool,
+    /// Listing breaks once a deletion or a move has gone through.
+    list_after_change: bool,
 }
 
 /// A `MemStore` the test keeps a hand on after the backend owns it.
@@ -99,6 +103,28 @@ impl DocStore for Shared {
 
     fn history(&self, path: &DocPath) -> Result<Vec<Rev>, Error> {
         self.with(|store, _| store.history(path))
+    }
+
+    fn delete(&mut self, path: &DocPath, base: RevId, now: Ts) -> Result<(), Error> {
+        self.with(|store, faults| {
+            if faults.delete {
+                return Err(Error::Io("delete broke".into()));
+            }
+            store.delete(path, base, now)?;
+            faults.list |= faults.list_after_change;
+            Ok(())
+        })
+    }
+
+    fn move_all(&mut self, moves: &[Move], now: Ts) -> Result<Vec<Rev>, Error> {
+        self.with(|store, faults| {
+            if faults.move_all {
+                return Err(Error::Io("move broke".into()));
+            }
+            let revs = store.move_all(moves, now)?;
+            faults.list |= faults.list_after_change;
+            Ok(revs)
+        })
     }
 }
 
@@ -858,4 +884,60 @@ fn a_late_write_after_finish_is_still_saved() {
         .expect("a mapped page written after close");
     fs.release(id, fh);
     assert_eq!(saved(&store, "a.md"), (3, "newer".into()));
+}
+
+/// A writable mount over the fault-switchable store, holding `notes/a.md`.
+fn faulty_mount() -> (tempfile::TempDir, Shared, WritableVmdFs<Shared, Shared>) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let store = Shared::default();
+    store.put("notes/a.md", "one", 1_000);
+    let vmd = Vmd::new(store.clone(), store.clone());
+    let fs = VmdFs::writable(vmd, || 7_000, dir.path().join("recovery"));
+    (dir, store, fs)
+}
+
+#[test]
+fn a_delete_the_store_refuses_leaves_the_open_file_as_it_was() {
+    let (_dir, store, fs) = faulty_mount();
+    let (id, fh) = rewrite(&fs, "notes/a.md", b"two");
+    let notes = walk(&fs, "notes").expect("lookup").id;
+    store.with(|_, faults| faults.delete = true);
+    assert_eq!(fs.unlink(notes, name("a.md")), Err(Errno::Io));
+
+    fs.write(id, fh, 3, b" three").expect("write");
+    assert_eq!(fs.finish(id, fh), Ok(()));
+    fs.release(id, fh);
+    assert_eq!(saved(&store, "notes/a.md").1, "two three");
+}
+
+#[test]
+fn a_move_the_store_refuses_leaves_the_open_file_as_it_was() {
+    let (_dir, store, fs) = faulty_mount();
+    let (id, fh) = rewrite(&fs, "notes/a.md", b"two");
+    let notes = walk(&fs, "notes").expect("lookup").id;
+    store.with(|_, faults| faults.move_all = true);
+    let file = fs.rename(notes, name("a.md"), notes, name("b.md"), false);
+    assert_eq!(file, Err(Errno::Io));
+    let root = NodeId::ROOT;
+    let folder = fs.rename(root, name("notes"), root, name("old"), false);
+    assert_eq!(folder, Err(Errno::Io));
+
+    fs.write(id, fh, 3, b" three").expect("write");
+    assert_eq!(fs.finish(id, fh), Ok(()));
+    fs.release(id, fh);
+    assert_eq!(saved(&store, "notes/a.md").1, "two three");
+    assert_eq!(saved_paths(&store), ["notes/a.md"]);
+}
+
+#[test]
+fn a_change_that_went_through_is_not_reported_as_failed() {
+    let (_dir, store, fs) = faulty_mount();
+    let notes = walk(&fs, "notes").expect("lookup").id;
+    store.with(|_, faults| faults.list_after_change = true);
+    let moved = fs.rename(notes, name("a.md"), notes, name("b.md"), false);
+    assert_eq!(moved, Ok(()));
+    store.with(|_, faults| faults.list = false);
+    assert_eq!(fs.unlink(notes, name("b.md")), Ok(()));
+    store.with(|_, faults| faults.list = false);
+    assert!(saved_paths(&store).is_empty());
 }

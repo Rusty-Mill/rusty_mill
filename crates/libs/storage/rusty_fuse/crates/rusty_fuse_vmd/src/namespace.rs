@@ -1,12 +1,13 @@
 //! Making, removing and renaming names (D1110).
 //!
 //! Every caller here holds the writes lock, so no draft changes meanwhile. The
-//! lock order stays writes, then the store.
+//! lock order stays writes, then the store. A change the store can refuse is
+//! made there first, and only then in memory; nothing that can fail follows it.
 
 use std::collections::HashMap;
 
 use rusty_fuse::{Entry, Errno, Name, NodeId, Ttl};
-use rusty_vmd::{DocPath, DocStore, Error, Move, ReportStore, RevId, Vmd};
+use rusty_vmd::{DocPath, DocStore, Error, Move, ReportStore, Rev, RevId, Vmd};
 
 use crate::overlay::Aside;
 use crate::save::{Born, Draft};
@@ -21,6 +22,44 @@ fn moved(path: &str, from: &str, to: &str) -> Option<String> {
         return Some(format!("{to}{rest}"));
     }
     None
+}
+
+/// A base no document has: revision numbers start at 1.
+const STALE: RevId = RevId(0);
+
+/// The revision numbers are per path, so `base` of a moved document means
+/// nothing at its new one. A base that was current at the move becomes the new
+/// revision; any other stays stale.
+fn carried(base: RevId, arrival: Option<(&Move, &Rev)>) -> RevId {
+    match arrival {
+        Some((step, rev)) if step.from_base == base => rev.id,
+        _ => STALE,
+    }
+}
+
+/// The step that moved `path`, with the revision it made.
+fn arrival<'a>(steps: &'a [Move], revs: &'a [Rev], path: &str) -> Option<(&'a Move, &'a Rev)> {
+    steps
+        .iter()
+        .zip(revs)
+        .find(|(s, _)| s.from.as_str() == path)
+}
+
+/// Takes what a scratch file may be saved over along with a moved directory.
+fn carry_born(born: &mut Born, from: &str, to: &str, steps: &[Move], revs: &[Rev]) {
+    if let Some(dir) = moved(&born.dir, from, to) {
+        born.dir = dir;
+    }
+    let (going, mut heads): (HashMap<_, _>, HashMap<_, _>) = std::mem::take(&mut born.heads)
+        .into_iter()
+        .partition(|(path, _)| moved(path, from, to).is_some());
+    for (path, (base, body)) in going {
+        let base = carried(base, arrival(steps, revs, &path));
+        if let Some(target) = moved(&path, from, to) {
+            heads.insert(target, (base, body));
+        }
+    }
+    born.heads = heads;
 }
 
 /// The directory of `path`; `""` for the root.
@@ -83,18 +122,14 @@ where
         Ok(Born { dir, heads })
     }
 
-    /// Keeps the directory of `path` in the mount when it lost its last entry.
-    fn keep_directory(&self, path: &str) -> Result<(), Errno> {
+    /// Keeps the directory of `path` in the mount should it lose its last
+    /// entry. Marked whether it has or not: asking the store could fail after
+    /// the change, and report a change that was made as failed.
+    fn keep_directory(&self, path: &str) {
         let dir = directory_of(path);
-        if dir.is_empty() {
-            return Ok(());
-        }
-        let vmd = self.fs.vmd()?;
-        let listed = self.fs.listable(&vmd)?;
-        if !tree::has_children(&listed, dir) {
+        if !dir.is_empty() {
             self.fs.overlay().dirs.insert(dir.to_owned());
         }
-        Ok(())
     }
 
     /// Takes the draft at `path` away for good: its handles go on with a file
@@ -168,15 +203,10 @@ where
                 self.settle(rejected, &open.path, &mut open.draft);
             }
         }
+        // A scratch name standing in for a document set aside only stops doing
+        // so, and a file never stored is only forgotten.
+        let stood_in = self.fs.overlay().aside.values().any(|a| a.scratch == path);
         let unstored = writes.at(&path).is_some_and(|d| d.base.is_none());
-        self.discard(&mut writes, &path);
-        // A scratch name standing in for a document set aside only stops doing so.
-        let mut stood_in = false;
-        self.fs.overlay().aside.retain(|_, a| {
-            let this = a.scratch == path;
-            stood_in |= this;
-            !this
-        });
         if !unstored && !stood_in {
             let mut vmd = self.fs.vmd()?;
             if let Some((head, _)) = self.head_of(&vmd, &path)? {
@@ -186,7 +216,11 @@ where
             }
             self.fs.overlay().aside.remove(&path);
         }
-        self.keep_directory(&path)
+        // Only now: a refused deletion leaves the file and its writers as they were.
+        self.discard(&mut writes, &path);
+        self.fs.overlay().aside.retain(|_, a| a.scratch != path);
+        self.keep_directory(&path);
+        Ok(())
     }
 
     pub(crate) fn remove_directory(&self, parent: NodeId, name: Name<'_>) -> Result<(), Errno> {
@@ -205,7 +239,8 @@ where
             }
         }
         self.fs.overlay().dirs.remove(&path);
-        self.keep_directory(&path)
+        self.keep_directory(&path);
+        Ok(())
     }
 
     pub(crate) fn rename_entry(
@@ -239,7 +274,8 @@ where
         } else {
             self.move_stored(&mut writes, &from, &to)?;
         }
-        self.keep_directory(&from)
+        self.keep_directory(&from);
+        Ok(())
     }
 
     /// Renames a file that is not stored: between scratch names it stays in
@@ -334,15 +370,16 @@ where
         };
         let revs = {
             let mut vmd = self.fs.vmd()?;
-            let revs = vmd.move_all(&[step], (self.clock)());
+            let revs = vmd.move_all(std::slice::from_ref(&step), (self.clock)());
             revs.map_err(|e| self.refused(to, e))?
         };
         // A writer of the replaced document goes on with its own draft.
         writes.current.remove(to);
         if let Some(&key) = writes.current.get(from) {
             self.repath(writes, key, from, to);
-            if let (Some(open), Some(rev)) = (writes.drafts.get_mut(&key), revs.first()) {
-                open.draft.base = Some(rev.id);
+            if let Some(open) = writes.drafts.get_mut(&key) {
+                let arrived = arrival(std::slice::from_ref(&step), &revs, from);
+                open.draft.base = open.draft.base.map(|b| carried(b, arrived));
             }
         }
         {
@@ -449,19 +486,14 @@ where
                 continue;
             };
             self.repath(writes, key, &path, &target);
-            let arrived = steps.iter().position(|s| s.from.as_str() == path);
-            if let (Some(open), Some(rev)) = (
-                writes.drafts.get_mut(&key),
-                arrived.and_then(|i| revs.get(i)),
-            ) {
-                open.draft.base = Some(rev.id);
+            if let Some(open) = writes.drafts.get_mut(&key) {
+                let arrived = arrival(&steps, &revs, &path);
+                open.draft.base = open.draft.base.map(|b| carried(b, arrived));
             }
         }
         for open in writes.drafts.values_mut() {
             if let Some(born) = &mut open.draft.born {
-                if let Some(dir) = moved(&born.dir, from, to) {
-                    born.dir = dir;
-                }
+                carry_born(born, from, to, &steps, &revs);
             }
         }
         {
@@ -473,17 +505,14 @@ where
             for (path, mut a) in aside {
                 a.scratch = rebase(&a.scratch);
                 // Its stored path moved with the directory.
+                if moved(&path, from, to).is_some() {
+                    a.base = carried(a.base, arrival(&steps, &revs, &path));
+                }
                 overlay.aside.insert(rebase(&path), a);
             }
             // An empty directory has nothing in the store to carry it over.
             if steps.is_empty() {
                 overlay.dirs.insert(to.to_owned());
-            }
-        }
-        // The moved documents' set-aside bases are their new revisions.
-        for (step, rev) in steps.iter().zip(&revs) {
-            if let Some(a) = self.fs.overlay().aside.get_mut(step.to.as_str()) {
-                a.base = rev.id;
             }
         }
         self.fs.nodes()?.rename(from, to);
