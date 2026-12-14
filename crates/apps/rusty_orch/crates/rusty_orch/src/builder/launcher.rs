@@ -35,7 +35,11 @@ impl Procs for Os {
     fn stop(&mut self, l: &Launcher) -> Result<Stopped, String> {
         let me = rusty_libc::process::getpid();
         let pid = i32::try_from(l.pid).map_err(|_| "pid out of range".to_owned())?;
-        if !candidate(l, me, boot().as_deref()) {
+        if !candidate(l, me) {
+            return Ok(Stopped::Gone);
+        }
+        // An unreadable boot id is unknown, not a mismatch: keep the record.
+        if boot()? != l.boot {
             return Ok(Stopped::Gone);
         }
         // Open first: the fd names the process that holds the pid now, and
@@ -47,23 +51,25 @@ impl Procs for Os {
             Err(rusty_libc::Errno::ESRCH) => return Ok(Stopped::Gone),
             Err(e) => return Err(format!("pidfd_open {pid}: {e:?}")),
         };
-        let sent = if start_of(l.pid) == Some(l.start) {
-            rusty_libc::process::pidfd_send_signal(fd, rusty_libc::signal::SIGTERM)
-                .map(|()| Stopped::Signalled)
-                .map_err(|e| format!("kill {pid}: {e:?}"))
-        } else {
-            Ok(Stopped::Gone)
+        let sent = match start_of(l.pid) {
+            Ok(Start::At(t)) if t == l.start => {
+                rusty_libc::process::pidfd_send_signal(fd, rusty_libc::signal::SIGTERM)
+                    .map(|()| Stopped::Signalled)
+                    .map_err(|e| format!("kill {pid}: {e:?}"))
+            }
+            // A different start time, or no /proc entry: not the launcher.
+            Ok(_) => Ok(Stopped::Gone),
+            Err(e) => Err(e),
         };
         let _ = rusty_libc::fd::close(fd);
         sent
     }
 }
 
-/// Whether `l` can still be this launcher before its process is looked at: a
-/// real pid that is not init or the caller, from the boot the ticks count
-/// from. Pure, so each refusal is tested alone.
-fn candidate(l: &Launcher, me: i32, boot_now: Option<&str>) -> bool {
-    i32::try_from(l.pid).is_ok_and(|p| p > 1 && p != me) && boot_now == Some(l.boot.as_str())
+/// Whether `l` names a real pid that is not init or the caller. Pure, so each
+/// refusal is tested alone.
+fn candidate(l: &Launcher, me: i32) -> bool {
+    i32::try_from(l.pid).is_ok_and(|p| p > 1 && p != me)
 }
 
 /// This process as a launcher of `(claim, n)`; `None` when its start time cannot be read.
@@ -73,19 +79,39 @@ pub fn this(claim: MsgId, n: u32) -> Option<Launcher> {
         claim,
         n,
         pid,
-        start: start_of(pid)?,
-        boot: boot()?,
+        start: match start_of(pid).ok()? {
+            Start::At(t) => t,
+            Start::Gone => return None,
+        },
+        boot: boot().ok()?,
     })
 }
 
-fn boot() -> Option<String> {
-    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
-    Some(id.trim().to_owned())
+/// The boot id; an unreadable one is an error, never a guess.
+fn boot() -> Result<String, String> {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .map_err(|e| format!("boot id: {e}"))?;
+    Ok(id.trim().to_owned())
 }
 
-fn start_of(pid: u32) -> Option<u64> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    parse_start(&text)
+/// What `/proc/<pid>/stat` says about a process's start.
+#[derive(Debug, PartialEq, Eq)]
+enum Start {
+    /// No such process entry.
+    Gone,
+    At(u64),
+}
+
+/// The start time of `pid`. Only a missing entry is "gone"; any other read
+/// or parse failure is an error, so cleanup is retried, not dropped.
+fn start_of(pid: u32) -> Result<Start, String> {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(text) => parse_start(&text)
+            .map(Start::At)
+            .ok_or_else(|| format!("stat of {pid} unparseable")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Start::Gone),
+        Err(e) => Err(format!("stat of {pid}: {e}")),
+    }
 }
 
 /// Field 22 of a `/proc/<pid>/stat` line. The command name (field 2) is in
@@ -109,7 +135,14 @@ mod tests {
     #[test]
     fn this_process_is_found_by_its_own_pid_and_start() {
         let l = this(MsgId(1), 1).expect("readable");
-        assert_eq!(start_of(l.pid), Some(l.start));
+        assert_eq!(start_of(l.pid), Ok(Start::At(l.start)));
+    }
+
+    fn at(pid: u32) -> u64 {
+        match start_of(pid) {
+            Ok(Start::At(t)) => t,
+            other => panic!("no start: {other:?}"),
+        }
     }
 
     fn launcher(pid: u32, boot: &str) -> Launcher {
@@ -123,14 +156,18 @@ mod tests {
     }
 
     #[test]
-    fn each_identity_refusal_stands_alone() {
-        assert!(candidate(&launcher(42, "b"), 7, Some("b")));
-        assert!(!candidate(&launcher(7, "b"), 7, Some("b")), "the caller");
-        assert!(!candidate(&launcher(1, "b"), 7, Some("b")), "init");
-        assert!(!candidate(&launcher(0, "b"), 7, Some("b")), "pid 0");
-        assert!(!candidate(&launcher(u32::MAX, "b"), 7, Some("b")), "range");
-        assert!(!candidate(&launcher(42, "b"), 7, Some("c")), "another boot");
-        assert!(!candidate(&launcher(42, "b"), 7, None), "boot unreadable");
+    fn each_pid_refusal_stands_alone() {
+        assert!(candidate(&launcher(42, "b"), 7));
+        assert!(!candidate(&launcher(7, "b"), 7), "the caller");
+        assert!(!candidate(&launcher(1, "b"), 7), "init");
+        assert!(!candidate(&launcher(0, "b"), 7), "pid 0");
+        assert!(!candidate(&launcher(u32::MAX, "b"), 7), "range");
+    }
+
+    #[test]
+    fn a_missing_stat_is_gone_and_any_other_failure_is_an_error() {
+        assert_eq!(start_of(u32::MAX), Ok(Start::Gone));
+        assert!(parse_start("no parenthesis").is_none());
     }
 
     #[test]
@@ -143,7 +180,7 @@ mod tests {
             claim: MsgId(1),
             n: 1,
             pid: child.id(),
-            start: start_of(child.id()).expect("start") + 1,
+            start: at(child.id()) + 1,
             boot: boot().expect("boot"),
         };
         assert_eq!(Os.stop(&l), Ok(Stopped::Gone));
@@ -179,7 +216,7 @@ mod tests {
             claim: MsgId(1),
             n: 1,
             pid: child.id(),
-            start: start_of(child.id()).expect("start"),
+            start: at(child.id()),
             boot: boot().expect("boot"),
         };
         assert_eq!(Os.stop(&l), Ok(Stopped::Signalled));
