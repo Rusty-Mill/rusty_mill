@@ -28,6 +28,7 @@ the owning system's own interface. Tab writes: [WRITE-ACTIONS.md](WRITE-ACTIONS.
 | Let Em Loose | Decision inbox and count chip, live inbox feed | Exists inside `rusty_term`'s `gui` module (`lel*.rs`); moves in #1705 |
 | Mill Board | Cards and progress | Design note: [MILL-BOARD-TAB.md](MILL-BOARD-TAB.md) (#1706), awaiting approval |
 | Portfolio Intelligence | Data and insights | Design first (#1707) |
+| Markdown editor | `rusty_vmd` DocStore | Design note: [MARKDOWN-EDITOR-TAB.md](MARKDOWN-EDITOR-TAB.md) (#1799), awaiting approval |
 
 ## Where it lives
 
