@@ -78,6 +78,24 @@ already there. A read-only open reads both formats and changes nothing. Older bu
 format 2 database, so close every program using a store before the first writable open. Q1008
 (one file or two) stays open; merging the files later is a second migration.
 
+## Older versions (D1111)
+
+Nothing extra appears in the drive. The `vmd_history` example of `rusty_vmd_sqlite` works on the
+database file:
+
+```
+cargo run -p rusty_vmd_sqlite --example vmd_history -- deleted documents.db
+cargo run -p rusty_vmd_sqlite --example vmd_history -- log documents.db notes/a.md
+cargo run -p rusty_vmd_sqlite --example vmd_history -- show documents.db notes/a.md 2
+cargo run -p rusty_vmd_sqlite --example vmd_history -- restore documents.db notes/a.md 2 --to notes/a-old.md
+```
+
+`deleted` lists deleted and moved-away paths with the revision to restore. `log`, `show` and
+`deleted` open the database read-only. `restore` adds a new revision, by compare-and-set, and never
+replaces a document: a taken path is refused, so restore under another name. To roll a live
+document back, restore it aside and save that content over it. `restore` is a read-write open, so
+it upgrades a format 1 database as above.
+
 ## Other behaviour
 
 - **Case.** Names differing only in case stay distinct (WF-3). Export to a case-insensitive file

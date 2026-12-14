@@ -43,7 +43,8 @@ upgraded, after a copy of it is written to `documents.db.v1.bak`, and older buil
 close other programs using the store first. A save that meets a change made elsewhere appears
 beside the document as `name (conflict, time).md`; content that is not text goes to the recovery
 folder. Unmount with Enter: ending the process another way loses what programs still have open.
-See [writable-mount.md](../../../../../../docs/projects/rusty_fuse/writable-mount.md).
+Older and deleted versions are read and restored with the `vmd_history` example of
+`rusty_vmd_sqlite`. See [writable-mount.md](../../../../../../docs/projects/rusty_fuse/writable-mount.md).
 
 Symlinks, names Windows cannot spell, and names Windows would read as another name (a trailing
 dot or space, a bare device name such as `NUL` or `CON`) are not listed; `Mount::skipped` says

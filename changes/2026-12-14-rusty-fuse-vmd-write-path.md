@@ -15,4 +15,6 @@ changelog: A writable WinFsp mount of the virtualized markdown store (edit, crea
   mounted may write; reports stay read-only. Without `--write` the example stays read-only.
 - **Changed:** `SqliteStore` format 2. A read-write open migrates a format 1 database after
   copying it to `<database>.v1.bak`. Read-only opens read both. Older builds refuse format 2.
+- **Added:** the `vmd_history` example and `SqliteStore::records`, `removed`, `revision` and
+  `restore`: older and deleted versions, outside the mounted drive (D1111).
 - **Added:** `docs/projects/rusty_fuse/writable-mount.md`.

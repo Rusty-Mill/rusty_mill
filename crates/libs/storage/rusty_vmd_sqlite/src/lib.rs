@@ -14,6 +14,9 @@
 //! - **Formats.** Documents are format 2. [`SqliteStore::open`] moves a format 1
 //!   database to it, after copying the file to `<path>.v1.bak`; a read-only
 //!   open reads either. Older builds refuse format 2.
+//! - **Looking back.** [`SqliteStore::records`], [`SqliteStore::removed`],
+//!   [`SqliteStore::revision`] and [`SqliteStore::restore`] (D1111); the
+//!   `vmd_history` example is the command over them.
 //! - **Atomic writes.** The conflict checks, the compare-and-set and the insert
 //!   run in one `IMMEDIATE` transaction, so two writers on one database file
 //!   cannot both publish from the same base.
@@ -68,9 +71,11 @@
 //! with its own `application_id` and the same ownership rules: documents and
 //! reports stay separate stores, as in the port.
 
+mod history;
 mod read_only;
 mod reports;
 
+pub use history::{Change, Record};
 pub use reports::SqliteReports;
 
 use rusty_sqlite::rusqlite::config::DbConfig;
