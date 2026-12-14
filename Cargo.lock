@@ -9243,7 +9243,6 @@ name = "rp-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "futures-util",
  "jsonwebtoken 12.0.0",
  "reqwest 0.13.4",
  "ring",
