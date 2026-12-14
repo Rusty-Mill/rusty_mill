@@ -382,6 +382,17 @@ mod tests {
         )
         .expect("pass");
         assert!(lines[1].contains("could not be signalled"), "{lines:?}");
+        // The record survives another pass (and the next restart): the stop is retried.
+        pass(
+            &mut store,
+            BOARD,
+            1_102,
+            &mut mux(Ok(Keyed::None)),
+            &mut spy,
+        )
+        .expect("pass");
+        assert_eq!(spy.0.len(), 2);
+        assert_eq!(store.load_builder_pids(BOARD).expect("pids").len(), 1);
         assert!(!row(&store).0.live());
         let _ = std::fs::remove_dir_all(d);
     }

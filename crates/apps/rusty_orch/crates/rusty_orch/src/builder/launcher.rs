@@ -28,42 +28,74 @@ pub trait Procs {
     fn stop(&mut self, l: &Launcher) -> Result<Stopped, String>;
 }
 
+/// What the stop reads and does to the system: the real one, or a double in a
+/// test that makes a read fail without needing a broken `/proc`.
+trait Sys {
+    fn boot(&self) -> Result<String, String>;
+    fn open(&self, pid: i32) -> Result<i32, rusty_libc::Errno>;
+    fn start(&self, pid: u32) -> Result<Start, String>;
+    fn term(&self, fd: i32) -> Result<(), rusty_libc::Errno>;
+    fn close(&self, fd: i32);
+}
+
+struct Real;
+
+impl Sys for Real {
+    fn boot(&self) -> Result<String, String> {
+        boot()
+    }
+    fn open(&self, pid: i32) -> Result<i32, rusty_libc::Errno> {
+        rusty_libc::process::pidfd_open(pid, 0)
+    }
+    fn start(&self, pid: u32) -> Result<Start, String> {
+        start_of(pid)
+    }
+    fn term(&self, fd: i32) -> Result<(), rusty_libc::Errno> {
+        rusty_libc::process::pidfd_send_signal(fd, rusty_libc::signal::SIGTERM)
+    }
+    fn close(&self, fd: i32) {
+        let _ = rusty_libc::fd::close(fd);
+    }
+}
+
 /// The running process table.
 pub struct Os;
 
 impl Procs for Os {
     fn stop(&mut self, l: &Launcher) -> Result<Stopped, String> {
-        let me = rusty_libc::process::getpid();
-        let pid = i32::try_from(l.pid).map_err(|_| "pid out of range".to_owned())?;
-        if !candidate(l, me) {
-            return Ok(Stopped::Gone);
-        }
-        // An unreadable boot id is unknown, not a mismatch: keep the record.
-        if boot()? != l.boot {
-            return Ok(Stopped::Gone);
-        }
-        // Open first: the fd names the process that holds the pid now, and
-        // keeps naming it if it exits. Only then is the identity checked.
-        // No such process is the one answer that means gone; any other
-        // failure leaves it unknown, so it is reported, never read as gone.
-        let fd = match rusty_libc::process::pidfd_open(pid, 0) {
-            Ok(fd) => fd,
-            Err(rusty_libc::Errno::ESRCH) => return Ok(Stopped::Gone),
-            Err(e) => return Err(format!("pidfd_open {pid}: {e:?}")),
-        };
-        let sent = match start_of(l.pid) {
-            Ok(Start::At(t)) if t == l.start => {
-                rusty_libc::process::pidfd_send_signal(fd, rusty_libc::signal::SIGTERM)
-                    .map(|()| Stopped::Signalled)
-                    .map_err(|e| format!("kill {pid}: {e:?}"))
-            }
-            // A different start time, or no /proc entry: not the launcher.
-            Ok(_) => Ok(Stopped::Gone),
-            Err(e) => Err(e),
-        };
-        let _ = rusty_libc::fd::close(fd);
-        sent
+        stop_with(&Real, rusty_libc::process::getpid(), l)
     }
+}
+
+fn stop_with(sys: &dyn Sys, me: i32, l: &Launcher) -> Result<Stopped, String> {
+    let pid = i32::try_from(l.pid).map_err(|_| "pid out of range".to_owned())?;
+    if !candidate(l, me) {
+        return Ok(Stopped::Gone);
+    }
+    // An unreadable boot id is unknown, not a mismatch: keep the record.
+    if sys.boot()? != l.boot {
+        return Ok(Stopped::Gone);
+    }
+    // Open first: the fd names the process that holds the pid now, and
+    // keeps naming it if it exits. Only then is the identity checked.
+    // No such process is the one answer that means gone; any other
+    // failure leaves it unknown, so it is reported, never read as gone.
+    let fd = match sys.open(pid) {
+        Ok(fd) => fd,
+        Err(rusty_libc::Errno::ESRCH) => return Ok(Stopped::Gone),
+        Err(e) => return Err(format!("pidfd_open {pid}: {e:?}")),
+    };
+    let sent = match sys.start(l.pid) {
+        Ok(Start::At(t)) if t == l.start => sys
+            .term(fd)
+            .map(|()| Stopped::Signalled)
+            .map_err(|e| format!("kill {pid}: {e:?}")),
+        // A different start time, or no /proc entry: not the launcher.
+        Ok(_) => Ok(Stopped::Gone),
+        Err(e) => Err(e),
+    };
+    sys.close(fd);
+    sent
 }
 
 /// Whether `l` names a real pid that is not init or the caller. Pure, so each
@@ -222,5 +254,110 @@ mod tests {
         assert_eq!(Os.stop(&l), Ok(Stopped::Signalled));
         let status = child.wait().expect("wait");
         assert!(!status.success());
+    }
+
+    /// A double whose reads and calls are scripted; counts signals and closes.
+    struct Fake {
+        boot: Result<String, String>,
+        open: Result<i32, rusty_libc::Errno>,
+        start: Result<Start, String>,
+        signals: std::cell::Cell<u32>,
+        closes: std::cell::Cell<u32>,
+    }
+
+    impl Fake {
+        fn alive() -> Self {
+            Fake {
+                boot: Ok("b".into()),
+                open: Ok(9),
+                start: Ok(Start::At(5)),
+                signals: 0.into(),
+                closes: 0.into(),
+            }
+        }
+    }
+
+    impl Sys for Fake {
+        fn boot(&self) -> Result<String, String> {
+            self.boot.clone()
+        }
+        fn open(&self, _: i32) -> Result<i32, rusty_libc::Errno> {
+            self.open
+        }
+        fn start(&self, _: u32) -> Result<Start, String> {
+            match &self.start {
+                Ok(Start::At(t)) => Ok(Start::At(*t)),
+                Ok(Start::Gone) => Ok(Start::Gone),
+                Err(e) => Err(e.clone()),
+            }
+        }
+        fn term(&self, _: i32) -> Result<(), rusty_libc::Errno> {
+            self.signals.set(self.signals.get() + 1);
+            Ok(())
+        }
+        fn close(&self, _: i32) {
+            self.closes.set(self.closes.get() + 1);
+        }
+    }
+
+    #[test]
+    fn a_matching_identity_is_signalled_once_and_its_handle_closed() {
+        let f = Fake::alive();
+        assert_eq!(stop_with(&f, 7, &launcher(42, "b")), Ok(Stopped::Signalled));
+        assert_eq!((f.signals.get(), f.closes.get()), (1, 1));
+    }
+
+    #[test]
+    fn an_unreadable_boot_id_is_an_error_and_nothing_is_signalled() {
+        let f = Fake {
+            boot: Err("denied".into()),
+            ..Fake::alive()
+        };
+        assert!(stop_with(&f, 7, &launcher(42, "b")).is_err());
+        assert_eq!(f.signals.get(), 0);
+    }
+
+    #[test]
+    fn an_unreadable_stat_is_an_error_nothing_is_signalled_and_the_handle_closed() {
+        let f = Fake {
+            start: Err("EMFILE".into()),
+            ..Fake::alive()
+        };
+        assert!(stop_with(&f, 7, &launcher(42, "b")).is_err());
+        assert_eq!((f.signals.get(), f.closes.get()), (0, 1));
+    }
+
+    #[test]
+    fn a_pidfd_failure_other_than_no_such_process_is_an_error() {
+        let f = Fake {
+            open: Err(rusty_libc::Errno::EPERM),
+            ..Fake::alive()
+        };
+        assert!(stop_with(&f, 7, &launcher(42, "b")).is_err());
+        assert_eq!(f.signals.get(), 0);
+    }
+
+    #[test]
+    fn only_positive_absence_or_mismatch_is_gone_and_none_signals() {
+        let none = |f: &Fake| {
+            assert_eq!(stop_with(f, 7, &launcher(42, "b")), Ok(Stopped::Gone));
+            assert_eq!(f.signals.get(), 0);
+        };
+        none(&Fake {
+            open: Err(rusty_libc::Errno::ESRCH),
+            ..Fake::alive()
+        });
+        none(&Fake {
+            start: Ok(Start::Gone),
+            ..Fake::alive()
+        });
+        none(&Fake {
+            start: Ok(Start::At(6)),
+            ..Fake::alive()
+        });
+        none(&Fake {
+            boot: Ok("other".into()),
+            ..Fake::alive()
+        });
     }
 }
