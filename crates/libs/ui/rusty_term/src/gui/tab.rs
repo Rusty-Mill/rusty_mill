@@ -116,13 +116,13 @@ pub trait ExternalTab {
     /// A key while open; the rest are dropped by the window.
     fn key(&mut self, key: TabKey, poster: &Poster);
     /// Whether the tab is taking typed text (a compose box has focus). While
-    /// true the window gives it every printable key, pasted text and IME
+    /// true the window gives it every printable key and IME
     /// commit through [`text`](Self::text), plus [`TabKey::Backspace`] and
     /// [`TabKey::Escape`], and the command letters (A, R, P) are text.
     fn captures_text(&self) -> bool {
         false
     }
-    /// Typed, pasted or IME-committed text; called only while
+    /// Typed or IME-committed text (paste is not routed yet); called only while
     /// [`captures_text`](Self::captures_text) is true.
     fn text(&mut self, _text: &str, _poster: &Poster) {}
     /// A payload the tab posted through its [`Poster`].
