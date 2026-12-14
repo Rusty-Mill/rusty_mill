@@ -1,24 +1,22 @@
-# Agent block re-run: what "resume" needs (card #1635, Q140)
+# Agent block re-run: what "resume" needs (card #1635)
 
-Status: **scoping note, nothing built** (Nano, 2026-12-14, D1105 card: provider session id design after the launcher kill). Child of `1635-agent-block-rerun-design.md` §5.
+Status: **scoping note, nothing built and nothing authorized.** It does not approve resume, a provider, a schema change or a wire change; each needs its own owner decision. Child of `1635-agent-block-rerun-design.md` §5 (the resume-or-clean decision lives there, not here).
 
-## Where it stands
+## What exists today
 
-- D332: the re-run key asks resume or clean each time; resume is offered only when a provider session id was captured.
-- D690 (TUI) and the GUI confirm (#2261) ask **yes/no for a clean paid run** only. `terminal.rerun` carries no `resume`, which means clean (Q140's default).
-- `rusty_orch builder` sessions (`builder_session`) store no provider session id. The id machinery that exists lives in the BBP moderator: `rusty_bbp_host` derives a Claude id from `(master, task, role)` and captures a Codex `thread_id` into a `.provider` file (`432-codex-session-resume-design.md`). A builder launch uses neither path, so a builder run cannot be resumed today.
+- **Wire:** `RerunRequested.resume: bool` and the optional `resume` argument of `terminal.rerun` are already in the mux protocol and relayed by the server (`rusty_mux` proto `message.rs`, server `state.rs::rerun`). The TUI and GUI re-run keys omit it, so they run clean only (rusty_term D690, rusty_term Q140).
+- **Builder session identity:** a builder run is launched through `claude-agent-acp` (`orch-bbp/src/acp.rs::run`), which gets a `sessionId` from `session/new` per run. That id is the transient ACP session, not a stored provider conversation. `builder_session` and its sidecars store no provider session id.
+- **Conversation state:** the run's private Claude config dir is a `SessionDir` that is removed when the run ends (`rusty_orch/src/builder/live.rs`, `Drop`), so nothing a provider could resume survives the run today.
+- The BBP moderator has its own id machinery (`432-codex-session-resume-design.md`); a builder launch uses none of it.
 
-## What a real resume needs, in order
+## What a real resume would need
 
-1. **Capture.** Per provider: Claude accepts a caller-chosen `--session-id`, so the builder launcher can derive one from `(claim, n)` with no new capture; Codex picks its own, so the launcher must read `thread_id` from its first turn's `thread.started` event. Either way the id is stored per `(claim, n)`.
-2. **Store.** A new sidecar table beside `builder_session` (own v1 tag; `builder_session` layout is positional bincode and stays untouched, as D404 and D1105). A schema change, so it needs Nano's go.
-3. **Re-run command.** `builder rerun --resume` reads the previous session's id, refuses when none is stored or the provider's rollout is gone, and passes it to the launcher. Credentials are still revoked and re-minted (design §1, Tokens): a resumed conversation never keeps old tokens.
-4. **Wire.** `RerunRequested` gains `resume: bool` (additive field; new mux wire bit, flag on its PR).
-5. **Prompt.** The TUI and GUI offer resume only for an agent block whose session has a stored id; otherwise they keep today's clean-only line, naming the reason.
+1. **Investigate** whether `claude-agent-acp` supports loading or resuming a prior session, and what state that needs retained after the run. Until this is answered, no capture design is sound; deriving a CLI session id is not sufficient on its own.
+2. **Retain** the conversation state across the run's end (change to the `SessionDir` lifetime), with a retention and cleanup rule.
+3. **Capture and store** the resumable identity per `(claim, n)`, in a new sidecar table with its own v1 tag (`builder_session` stays untouched, as let-em-loose D404 and D1105).
+4. **Re-run command:** `builder rerun --resume` reads it, refuses when none is stored or the state is gone, and still revokes and re-mints credentials.
+5. **Clients:** offer resume only when a stored identity exists; otherwise keep the clean-only prompt and say why. The wire field needs no change.
 
-## Decisions for Nano before any of it is built
+## Owner decisions needed first
 
-- Go for the sidecar table (step 2) and the wire field (step 4).
-- Whether Codex resume is in scope, or Claude only first (Claude needs no capture, so it is the smaller slice).
-
-Recommendation: Claude-only first, steps 1 to 5 as three small PRs, Codex after.
+Whether to investigate step 1 at all, then whether to retain state (step 2) and add the table (step 3). Recommendation: do step 1 as a read-only spike before any design.
