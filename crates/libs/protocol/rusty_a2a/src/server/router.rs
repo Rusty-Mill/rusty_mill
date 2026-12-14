@@ -229,7 +229,7 @@ fn sse_response(id: RequestId, stream: Pin<Box<dyn Stream<Item = StreamResponse>
         let payload = JsonRpcResponse::success(id.clone(), result);
         Event::default().json_data(&payload)
     });
-    Sse::new(sse_stream)
+    Sse::new(rusty_stream::Compat::new(sse_stream))
         .keep_alive(KeepAlive::default())
         .into_response()
 }
@@ -256,7 +256,7 @@ fn sse_subscribe_response(
         let payload = JsonRpcResponse::success(id.clone(), result);
         Event::default().id(seq.to_string()).json_data(&payload)
     });
-    Sse::new(sse_stream)
+    Sse::new(rusty_stream::Compat::new(sse_stream))
         .keep_alive(KeepAlive::default())
         .into_response()
 }
