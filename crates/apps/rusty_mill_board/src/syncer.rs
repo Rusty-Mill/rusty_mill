@@ -66,6 +66,7 @@ impl Syncer {
             );
         }
         let pulls = config.merged()?;
+        let versions = config.versions()?;
         let forge = issue_sync
             .then(|| GithubForge::new(config).map_err(|e| e.to_string()))
             .transpose()?;
@@ -118,6 +119,7 @@ impl Syncer {
         if let Some(old) = old {
             old.stop.store(true, Ordering::SeqCst);
         }
+        self.board.set_versions(Some(Arc::new(versions)));
         // Not when the new run mirrors: it would be waited for too.
         if !issue_sync {
             self.drain_mirror();
@@ -146,6 +148,7 @@ impl Syncer {
         {
             old.stop.store(true, Ordering::SeqCst);
         }
+        self.board.set_versions(None);
         self.drain_mirror();
     }
 

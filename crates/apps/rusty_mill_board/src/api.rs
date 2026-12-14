@@ -4355,6 +4355,46 @@ mod tests {
     }
 
     #[test]
+    fn the_version_source_can_be_replaced_and_removed_while_running() {
+        use crate::domain::{Actor, Capability};
+        use crate::projects::Projects;
+        use crate::refs::{Ref, Versions};
+        struct At(&'static str);
+        impl Versions for At {
+            fn current(&self, _: &Ref) -> Result<Option<String>, String> {
+                Ok(Some(self.0.to_owned()))
+            }
+        }
+        let board: Shared = Board::new(
+            Box::new(MemStore::default()) as Box<dyn Store>,
+            Roles::default(),
+        )
+        .with_projects(Projects::parse(r#"{"p": ["a"]}"#).expect("projects"));
+        let agent = Actor {
+            name: "agent".into(),
+            caps: [Capability::Project].into(),
+            projects: Some(["p".to_owned()].into()),
+            provider: None,
+        };
+        let home = Some(Ref::parse("doc:x").expect("ref"));
+        board
+            .set_home(&agent, "p", "Doc", home, vec![])
+            .expect("home");
+        let version = || {
+            board.where_is("Doc", |_| true).expect("where")[0]
+                .version
+                .clone()
+        };
+        assert_eq!(version(), None);
+        board.set_versions(Some(Arc::new(At("old"))));
+        assert_eq!(version().as_deref(), Some("old"));
+        board.set_versions(Some(Arc::new(At("rotated"))));
+        assert_eq!(version().as_deref(), Some("rotated"));
+        board.set_versions(None);
+        assert_eq!(version(), None, "cleared settings stop version lookups");
+    }
+
+    #[test]
     fn card_get_lists_refs_without_looking_linked_cards_up() {
         use crate::projects::Projects;
         let projects = Projects::parse(r#"{"rl": ["a"], "orch": ["b"]}"#).expect("projects");

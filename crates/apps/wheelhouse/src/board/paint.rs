@@ -85,7 +85,13 @@ pub(super) fn paint(
     let spx = SMALL_PX * s;
     let note = match &what.status {
         Status::Loading => format!("{}  ·  reading…", what.project),
-        Status::Ready => format!("{}  ·  P next project, R refresh", what.project),
+        Status::Ready if what.detail.is_some() => {
+            format!("{}  ·  Left or Enter back, R refresh", what.project)
+        }
+        Status::Ready => format!(
+            "{}  ·  Enter opens a card, P next project, R refresh",
+            what.project
+        ),
         Status::Failed(why) => format!("{}  ·  read failed: {why}", what.project),
     };
     let tone = if matches!(what.status, Status::Failed(_)) {
@@ -106,11 +112,36 @@ pub(super) fn paint(
         tone,
     );
     let mut y = mid + HEAD_H * s / 2.0;
+    if let Some(lines) = &what.detail {
+        paint_detail(&mut out, lines, (x, y + 8.0 * s, inner, (c, s)), font);
+        return out;
+    }
     y = paint_needs(&mut out, what, (x, y, inner, (c, s)), font);
     y = paint_stones(&mut out, what, (x, y, inner, (c, s)), font);
     paint_columns(&mut out, what, (x, inner, (c, s)), font, y);
     paint_cards(&mut out, what, skip, (c, s), font, (w, h));
     out
+}
+
+/// The open card: its first line in medium weight, then one fitted line per
+/// fact or comment.
+fn paint_detail(
+    out: &mut Pixmap,
+    lines: &[String],
+    (x, y, inner, (c, s)): (f32, f32, f32, (&Chrome, f32)),
+    font: &mut UiText,
+) {
+    let (npx, spx) = (NAME_PX * s, SMALL_PX * s);
+    for (i, text) in lines.iter().enumerate() {
+        let (px, weight, tone) = if i == 0 {
+            (npx, Weight::Medium, c.text)
+        } else {
+            (spx, Weight::Regular, c.muted)
+        };
+        let text = font.fit(text, weight, px, inner);
+        let base = y + (i as f32 + 0.5) * PANEL_ROW_H * s + font.centre_drop(px);
+        out.text(font, &text, weight, px, x, base, tone);
+    }
 }
 
 /// One entry per board column, the selected one in medium weight with a bar
