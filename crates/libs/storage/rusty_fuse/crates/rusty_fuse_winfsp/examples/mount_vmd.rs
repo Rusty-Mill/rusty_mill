@@ -1,0 +1,193 @@
+//! Mounts a SQLite virtualized markdown store read-only, until Enter is pressed.
+//!
+//! ```text
+//! cargo run -p rusty_fuse_winfsp --example mount_vmd -- <documents.db> <mount point> [--reports <reports.db>]
+//! ```
+//!
+//! The mount point is a free drive letter (`X:`) or a directory that does not
+//! exist yet. Nothing can be written through the mount, and the databases are
+//! opened read-only (`open_read_only` in `rusty_vmd_sqlite` says what that
+//! refuses and how it behaves beside a writer).
+//!
+//! WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos,
+//! <https://github.com/winfsp/winfsp>.
+
+// Only the Windows build mounts; elsewhere the rest is built for the tests.
+#![cfg_attr(not(all(windows, feature = "winfsp")), allow(dead_code))]
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+// The notice carries the link to the WinFsp repository.
+use rusty_fuse_winfsp::ATTRIBUTION;
+use rusty_vmd_sqlite::{SqliteReports, SqliteStore};
+
+const USAGE: &str =
+    "usage: mount_vmd <documents.db> <mount point> [--reports <reports.db>] | --about";
+
+/// What the command line asked for.
+#[derive(Debug, PartialEq)]
+enum Command {
+    About,
+    Mount {
+        documents: PathBuf,
+        point: String,
+        reports: Option<PathBuf>,
+    },
+}
+
+fn parse(args: &[String]) -> Result<Command, String> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (documents, point, reports) = match args.as_slice() {
+        ["--about" | "--version"] => return Ok(Command::About),
+        [documents, point] => (documents, point, None),
+        [documents, point, "--reports", reports] => (documents, point, Some(reports)),
+        _ => return Err(USAGE.to_owned()),
+    };
+    Ok(Command::Mount {
+        documents: PathBuf::from(documents),
+        point: (*point).to_owned(),
+        reports: reports.map(PathBuf::from),
+    })
+}
+
+/// Opens both databases read-only, before anything is mounted. A file that is
+/// missing, empty or not already a store of its kind is refused and left alone.
+fn open_stores(
+    documents: &Path,
+    reports: Option<&Path>,
+) -> Result<(SqliteStore, Option<SqliteReports>), String> {
+    let text = |e: rusty_vmd::Error| e.to_string();
+    let documents = SqliteStore::open_read_only(documents).map_err(text)?;
+    let reports = reports.map(SqliteReports::open_read_only).transpose();
+    Ok((documents, reports.map_err(text)?))
+}
+
+fn about() {
+    println!(
+        "mount_vmd {} (read-only)\n{ATTRIBUTION}",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+#[cfg(all(windows, feature = "winfsp"))]
+fn mount(documents: &Path, point: &str, reports: Option<&Path>) -> Result<(), String> {
+    let (docs, reports) = open_stores(documents, reports)?;
+    match reports {
+        Some(reports) => serve(rusty_vmd::Vmd::new(docs, reports), point),
+        None => serve(rusty_vmd::Vmd::new(docs, rusty_vmd::MemStore::new()), point),
+    }
+}
+
+#[cfg(all(windows, feature = "winfsp"))]
+fn serve<R>(vmd: rusty_vmd::Vmd<SqliteStore, R>, point: &str) -> Result<(), String>
+where
+    R: rusty_vmd::ReportStore + Send + 'static,
+{
+    let fs = std::sync::Arc::new(rusty_fuse_vmd::VmdFs::new(vmd));
+    let mount = rusty_fuse_winfsp::mount_ro(fs.clone(), point).map_err(|e| e.to_string())?;
+    println!("mounted read-only on {point}; press Enter to unmount");
+    let waited = std::io::stdin().read_line(&mut String::new());
+    for entry in mount.skipped() {
+        let name = String::from_utf8_lossy(&entry.name);
+        println!("left out (Windows cannot name it): {name:?}");
+    }
+    drop(mount);
+    for path in fs.unnameable() {
+        println!("left out (name too long): {path:?}");
+    }
+    for (path, error) in fs.failures() {
+        println!("failed: {path:?}: {error}");
+    }
+    waited.map(drop).map_err(|e| format!("stdin: {e}"))
+}
+
+#[cfg(not(all(windows, feature = "winfsp")))]
+fn mount(_: &Path, _: &str, _: Option<&Path>) -> Result<(), String> {
+    Err("mounting needs Windows and the `winfsp` feature".to_owned())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let done = parse(&args).and_then(|command| match command {
+        Command::About => {
+            about();
+            Ok(())
+        }
+        Command::Mount {
+            documents,
+            point,
+            reports,
+        } => {
+            about();
+            mount(&documents, &point, reports.as_deref())
+        }
+    });
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(all: &[&str]) -> Vec<String> {
+        all.iter().map(|a| (*a).to_owned()).collect()
+    }
+
+    #[test]
+    fn parses_a_mount_with_and_without_reports() {
+        let plain = parse(&args(&["d.db", "X:"]));
+        assert!(matches!(plain, Ok(Command::Mount { reports: None, .. })));
+        let with = parse(&args(&["d.db", "X:", "--reports", "r.db"]));
+        assert!(matches!(
+            with,
+            Ok(Command::Mount { reports: Some(r), .. }) if r == Path::new("r.db")
+        ));
+        assert_eq!(parse(&args(&["--about"])), Ok(Command::About));
+    }
+
+    #[test]
+    fn anything_else_shows_the_usage() {
+        for bad in [
+            &[][..],
+            &["d.db"],
+            &["d.db", "X:", "--reports"],
+            &["a", "b", "c"],
+        ] {
+            assert_eq!(parse(&args(bad)), Err(USAGE.to_owned()), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_database_that_is_not_an_existing_store_is_refused_and_untouched() {
+        let dir = std::env::temp_dir().join(format!("mount_vmd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch");
+        let (missing, empty) = (dir.join("none.db"), dir.join("empty.db"));
+        let (invalid, good) = (dir.join("invalid.db"), dir.join("good.db"));
+        std::fs::write(&empty, b"").expect("empty file");
+        std::fs::write(&invalid, b"not a database").expect("invalid file");
+        drop(SqliteStore::open(&good).expect("a store"));
+        for bad in [&missing, &empty, &invalid, &dir] {
+            assert!(open_stores(bad, None).is_err(), "documents {bad:?}");
+            assert!(open_stores(&good, Some(bad)).is_err(), "reports {bad:?}");
+        }
+        assert!(open_stores(&good, None).is_ok());
+        assert!(!missing.exists());
+        assert_eq!(std::fs::read(&empty).expect("read"), b"");
+        assert_eq!(std::fs::read(&invalid).expect("read"), b"not a database");
+        assert_eq!(std::fs::read_dir(&dir).expect("list").count(), 3);
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[test]
+    fn the_licence_notice_is_there() {
+        assert!(ATTRIBUTION.contains("WinFsp - Windows File System Proxy"));
+        assert!(ATTRIBUTION.contains(rusty_fuse_winfsp::WINFSP_URL));
+    }
+}

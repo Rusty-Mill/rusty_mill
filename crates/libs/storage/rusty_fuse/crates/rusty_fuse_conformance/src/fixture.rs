@@ -23,6 +23,13 @@ pub fn big_contents() -> Vec<u8> {
     (0..BIG_LEN).map(|i| (i % 251) as u8).collect()
 }
 
+/// Contents of `/dir/big.bin` for a backend that holds only text: as long as
+/// [`big_contents`], printable ASCII.
+#[must_use]
+pub fn text_big_contents() -> Vec<u8> {
+    (0..BIG_LEN).map(|i| b' ' + (i % 95) as u8).collect()
+}
+
 /// The fixture every backend is loaded with:
 ///
 /// ```text

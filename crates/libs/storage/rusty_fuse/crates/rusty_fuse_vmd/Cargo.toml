@@ -1,0 +1,27 @@
+[package]
+name = "rusty_fuse_vmd"
+description = "Read-only rusty_fuse backend over the rusty_vmd document and report surface: documents at their paths, rendered reports under reports/."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.98.1"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[package.metadata.rusty_mill]
+layer = "libs"
+
+[lints]
+workspace = true
+
+[dependencies]
+rusty_fuse = { path = "../rusty_fuse" }
+rusty_vmd = { path = "../../../rusty_vmd" }
+
+[dev-dependencies]
+rusty_fuse_conformance = { path = "../rusty_fuse_conformance" }
+rusty_json = { workspace = true }
+rusty_vmd_files = { path = "../../../rusty_vmd_files" }
+rusty_vmd_sqlite = { path = "../../../rusty_vmd_sqlite" }
+tempfile = { workspace = true }

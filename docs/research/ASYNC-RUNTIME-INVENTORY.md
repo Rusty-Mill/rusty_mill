@@ -186,11 +186,10 @@ dev-dependency only to host the tonic oracle server.
 
 #910 (in part): `rp-core`'s `ChatStream` is a `rusty_stream::BoxStream`, so
 `rp-core` has no async dependency and `rp-router` drops `futures`. `rusty_axum`'s
-streamed bodies and `Sse` take `rusty_stream::Stream` (#1253), so `rusty_axum` and
-`rusty_axum_tokio` have no `futures-core` and `rp-server` has no `Compat` edge or
-`futures-util` (#1257). `rp-providers` decodes SSE with `rusty_stream::sse` (#1254,
-G7) and has neither `eventsource-stream` nor `futures-util`; `adk-models`,
-`rusty_a2a` and `rusty-ibm-acp` still use `eventsource-stream` until M3.
+streamed bodies and `Sse` take `rusty_stream::Stream` (#1253), so `rp-server` has no
+`Compat` edge or `futures-util` (#1257). `rp-providers` decodes SSE with `rusty_stream::sse` (#1254,
+G7) and has neither `eventsource-stream` nor `futures-util`; `adk-models`
+and `rusty_a2a` still use `eventsource-stream` until M3 (`rusty-ibm-acp` was removed on 2026-12-05).
 `rp-mcp` is off tokio (#910): its native tools and gateway block on a
 `rusty_tokio` handle, the caller's runtime or the fallback.
 
