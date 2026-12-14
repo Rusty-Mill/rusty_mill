@@ -33,7 +33,7 @@ pub struct AnthropicModel {
     model: String,
     api_key: String,
     endpoint: String,
-    client: reqwest::Client,
+    client: rusty_request::Client,
 }
 
 impl AnthropicModel {
@@ -50,7 +50,7 @@ impl AnthropicModel {
             model: model.into(),
             api_key: api_key.into(),
             endpoint: DEFAULT_ENDPOINT.to_string(),
-            client: reqwest::Client::new(),
+            client: rusty_request::Client::new(),
         }
     }
 
@@ -298,34 +298,17 @@ impl Model for AnthropicModel {
         }
         let body = self.build_body(&request);
 
-        let response = self
-            .client
-            .post(&self.endpoint)
-            .header("x-api-key", &self.api_key)
-            .header("anthropic-version", API_VERSION)
-            .header("content-type", "application/json")
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| AdkError::model(&self.model, e.to_string()))?;
-
-        let status = response.status();
-        let payload: Value = response
-            .json()
-            .await
-            .map_err(|e| AdkError::model(&self.model, format!("malformed response: {e}")))?;
-
-        if !status.is_success() {
-            let message = payload
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .unwrap_or("request failed");
-            return Err(AdkError::model(
-                &self.model,
-                format!("HTTP {status}: {message}"),
-            ));
-        }
-
+        let payload = crate::http::post_json(
+            &self.client,
+            &self.model,
+            &self.endpoint,
+            &[
+                ("x-api-key", &self.api_key),
+                ("anthropic-version", API_VERSION),
+            ],
+            &body,
+        )
+        .await?;
         self.parse_response(&payload)
     }
 }

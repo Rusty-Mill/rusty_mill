@@ -7,7 +7,7 @@ use adk_core::{
 use adk_models::{GenerateContentConfig, LlmRequest, LlmResponse, SharedModel, StreamAggregator};
 use adk_tools::{invoke_tool, resolve_tools, SharedTool, ToolContext, ToolSource};
 use async_trait::async_trait;
-use rusty_stream::{BoxStream, Compat, StreamExt};
+use rusty_stream::{BoxStream, StreamExt};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -356,9 +356,7 @@ impl Agent for LlmAgent {
                         // into the final response (the shared reducer, which
                         // also stops at an error chunk instead of folding it
                         // into a truncated answer).
-                        // `adk-models` still speaks `futures` (tier C, #908).
-                        let mut stream =
-                            Compat::new(self.model.generate_content_stream(request.clone()));
+                        let mut stream = self.model.generate_content_stream(request.clone());
                         let mut aggregator = StreamAggregator::new();
                         while let Some(chunk) = stream.next().await {
                             let chunk = chunk?;
