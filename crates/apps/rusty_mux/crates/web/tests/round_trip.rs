@@ -2,7 +2,7 @@
 //! server holds (the wasm module runs this same code).
 use rusty_mux_core::{BlockId, ClientId, Event};
 use rusty_mux_proto::{Features, Message, decode, encode};
-use rusty_mux_web::{CELL_WORDS, Lease, View, ffi};
+use rusty_mux_web::{Action, Button, CELL_WORDS, Lease, Modes, Tracking, View, ffi};
 use rusty_term_core::{AnsiParser, Grid, checkpoint};
 use rusty_uuid::Uuid;
 
@@ -256,6 +256,82 @@ fn the_wasm_fixture_is_current() {
         bytes,
         "run with REGEN=1"
     );
+}
+
+/// The recorded server streams `tests/input.mjs` plays to the page (a mock
+/// server on a mocked socket): `screen.bin` is a checkpoint and `Ready` for
+/// block `00..01`, with `modes_on.bin`, `done2.bin` (the answer to the
+/// first `AcquireLease`, request 2), `resized.bin` (30 x 4), `lines.bin`
+/// (20 lines of history), `mouse_on.bin` and `mouse_off.bin` to follow. Run
+/// with `REGEN=1` to rewrite.
+#[test]
+fn the_browser_fixtures_are_current() {
+    let b = BlockId::from_uuid(Uuid::from_bytes([
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    ]));
+    let (mut grid, mut parser) = (Grid::new(20, 5), AnsiParser::new());
+    parser.advance(&mut grid, b"one\r\ntwo");
+    let mut screen = frames(b, &grid, &parser, b"");
+    screen.truncate(
+        screen.len()
+            - encode(&Message::Output {
+                block: b,
+                data: vec![],
+            })
+            .expect("frame")
+            .len(),
+    );
+    let output = |data: &[u8]| {
+        encode(&Message::Output {
+            block: b,
+            data: data.to_vec(),
+        })
+        .expect("frame")
+    };
+    let done = encode(&Message::Done {
+        req: 2,
+        created: None,
+    })
+    .expect("frame");
+    let files = [
+        ("screen.bin", screen),
+        ("modes_on.bin", output(b"\x1b[?1h\x1b[?2004h")),
+        ("done2.bin", done),
+        (
+            "lines.bin",
+            output(
+                &(1..=20)
+                    .flat_map(|i| format!("\r\nl{i}").into_bytes())
+                    .collect::<Vec<u8>>(),
+            ),
+        ),
+        ("mouse_on.bin", output(b"\x1b[?1002h\x1b[?1006h")),
+        ("mouse_off.bin", output(b"\x1b[?1002l\x1b[?1006l")),
+        (
+            "resized.bin",
+            encode(&Message::Event {
+                seq: None,
+                event: Event::BlockResized {
+                    block: b,
+                    size: rusty_mux_core::Size::new(30, 4).expect("size"),
+                },
+            })
+            .expect("frame"),
+        ),
+    ];
+    for (name, bytes) in files {
+        let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+        if std::env::var_os("REGEN").is_some() {
+            std::fs::create_dir_all(format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR")))
+                .expect("dir");
+            std::fs::write(&path, &bytes).expect("write fixture");
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("fixture"),
+            bytes,
+            "{name}: run with REGEN=1"
+        );
+    }
 }
 
 /// A view attached to block `[1; 16]` with its screen delivered, and its
@@ -558,4 +634,476 @@ fn the_c_abi_resumes() {
         );
         ffi::mux_drop(view);
     }
+}
+
+/// A ready view whose program then wrote `output`, and which holds the lease.
+fn leased_view_after(output: &[u8]) -> (View, BlockId) {
+    let (mut view, block, _) = ready_view();
+    answer(
+        &mut view,
+        Message::Output {
+            block,
+            data: output.to_vec(),
+        },
+    );
+    typed_under_lease(&mut view);
+    (view, block)
+}
+
+#[test]
+fn modes_follow_what_the_program_asked_for() {
+    let (mut view, block, _) = ready_view();
+    assert_eq!(view.modes(), Modes::default());
+    let set = |view: &mut View, data: &[u8]| {
+        answer(
+            view,
+            Message::Output {
+                block,
+                data: data.to_vec(),
+            },
+        )
+    };
+    set(&mut view, b"\x1b[?1h\x1b[?2004h\x1b[?1002h\x1b[?1006h");
+    let m = view.modes();
+    assert!(m.app_cursor && m.bracketed_paste && m.sgr && !m.alt_screen);
+    assert_eq!(m.tracking, Tracking::Drag);
+    assert_eq!(m.bits(), 1 | 2 | 2 << 2 | 1 << 4);
+    set(
+        &mut view,
+        b"\x1b[?1l\x1b[?2004l\x1b[?1002l\x1b[?1006l\x1b[?1049h",
+    );
+    assert_eq!(view.modes().bits(), 1 << 5);
+    assert_eq!(View::default().modes(), Modes::default(), "no screen yet");
+}
+
+#[test]
+fn paste_is_plain_unless_the_program_asked_for_brackets() {
+    let (mut view, _) = leased_view_after(b"");
+    drain(&mut view);
+    view.paste(b"a\nb").expect("paste");
+    assert!(matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"a\nb"));
+}
+
+#[test]
+fn bracketed_paste_is_wrapped_and_cannot_carry_its_own_end() {
+    let (mut view, _) = leased_view_after(b"\x1b[?2004h");
+    drain(&mut view);
+    view.paste(b"ls\n").expect("paste");
+    assert!(
+        matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"\x1b[200~ls\n\x1b[201~")
+    );
+    // Removing one end marker must not leave another behind.
+    view.paste(b"x\x1b[20\x1b[201~1~; rm y").expect("paste");
+    assert!(
+        matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"\x1b[200~x; rm y\x1b[201~")
+    );
+}
+
+#[test]
+fn the_c_abi_reports_modes_and_pastes() {
+    let (mut view, _) = leased_view_after(b"\x1b[?2004h");
+    drain(&mut view);
+    let p = ffi::mux_alloc(1);
+    unsafe {
+        *p = b'z';
+        assert_eq!(ffi::mux_modes(&view), 2);
+        assert_eq!(ffi::mux_paste(&mut view, p, 1), 0);
+        ffi::mux_free(p, 1);
+    }
+    assert!(
+        matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"\x1b[200~z\x1b[201~")
+    );
+}
+
+fn resized(block: BlockId, cols: u16, rows: u16) -> Message {
+    Message::Event {
+        seq: None,
+        event: Event::BlockResized {
+            block,
+            size: rusty_mux_core::Size::new(cols, rows).expect("size"),
+        },
+    }
+}
+
+#[test]
+fn resize_is_sent_only_under_the_lease_and_never_asks_for_it() {
+    let (mut view, block, _) = ready_view();
+    assert!(!view.resize(30, 8).expect("resize"), "no lease: nothing");
+    assert!(drain(&mut view).is_empty(), "and no lease was asked for");
+    typed_under_lease(&mut view);
+    drain(&mut view);
+    assert!(!view.resize(20, 5).expect("resize"), "the size it has");
+    assert!(view.resize(30, 8).expect("resize"));
+    let sent = drain(&mut view);
+    let [Message::Resize { block: b, size, .. }] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert_eq!((*b, size.cols(), size.rows()), (block, 30, 8));
+    assert_eq!(
+        view.size(),
+        (20, 5),
+        "the screen waits for the server's event"
+    );
+    assert!(view.resize(0, 8).is_err(), "a zero size is refused locally");
+}
+
+#[test]
+fn the_screen_follows_the_servers_resize_event() {
+    let (mut view, block, _) = ready_view();
+    answer(&mut view, resized(block, 30, 8));
+    assert_eq!(view.size(), (30, 8));
+    assert_eq!(view.cells().len(), 30 * 8 * CELL_WORDS);
+    answer(&mut view, resized(self_other(), 40, 9));
+    assert_eq!(view.size(), (30, 8), "another block's resize is not ours");
+}
+
+fn self_other() -> BlockId {
+    BlockId::from_uuid(Uuid::from_bytes([9; 16]))
+}
+
+#[test]
+fn the_c_abi_resizes() {
+    let (mut view, _) = leased_view_after(b"");
+    drain(&mut view);
+    unsafe {
+        assert_eq!(ffi::mux_resize(&mut view, 30, 8), 1);
+        assert_eq!(ffi::mux_resize(&mut view, 70_000, 8), -1);
+        assert_eq!(ffi::mux_resize(&mut view, 0, 8), -1);
+    }
+    assert!(matches!(&drain(&mut view)[..], [Message::Resize { .. }]));
+}
+
+fn report(
+    modes: &[u8],
+    action: Action,
+    button: Button,
+    mods: u8,
+    col: u16,
+    row: u16,
+) -> Option<String> {
+    let (mut view, _, _) = ready_view();
+    let block = BlockId::from_uuid(Uuid::from_bytes([1; 16]));
+    answer(
+        &mut view,
+        Message::Output {
+            block,
+            data: modes.to_vec(),
+        },
+    );
+    rusty_mux_web::mouse_report(view.modes(), action, button, mods, col, row)
+        .map(|b| b.iter().map(|&c| format!("{}", c as char)).collect())
+}
+
+#[test]
+fn mouse_reports_follow_the_level_and_the_encoding_the_program_asked_for() {
+    use {Action::*, Button::*};
+    // Nothing asked: nothing sent.
+    assert_eq!(report(b"", Press, Left, 0, 0, 0), None);
+    // SGR (1006): 1-based cells, `m` for release, which keeps its button.
+    let sgr = b"\x1b[?1000h\x1b[?1006h";
+    assert_eq!(
+        report(sgr, Press, Left, 0, 4, 9).as_deref(),
+        Some("\x1b[<0;5;10M")
+    );
+    assert_eq!(
+        report(sgr, Release, Left, 0, 4, 9).as_deref(),
+        Some("\x1b[<0;5;10m")
+    );
+    assert_eq!(
+        report(sgr, Press, Right, 0b101, 0, 0).as_deref(),
+        Some("\x1b[<22;1;1M"),
+        "shift+ctrl"
+    );
+    assert_eq!(
+        report(sgr, Press, Middle, 0b010, 0, 0).as_deref(),
+        Some("\x1b[<9;1;1M"),
+        "alt"
+    );
+    assert_eq!(
+        report(sgr, Press, WheelUp, 0, 1, 1).as_deref(),
+        Some("\x1b[<64;2;2M")
+    );
+    assert_eq!(
+        report(sgr, Press, WheelDown, 0, 1, 1).as_deref(),
+        Some("\x1b[<65;2;2M")
+    );
+    assert_eq!(
+        report(sgr, Release, WheelUp, 0, 1, 1),
+        None,
+        "a wheel step has no release"
+    );
+    // Levels: 1000 has no motion; 1002 only with a button; 1003 any.
+    assert_eq!(report(sgr, Move, Left, 0, 1, 1), None);
+    let drag = b"\x1b[?1002h\x1b[?1006h";
+    assert_eq!(
+        report(drag, Move, Left, 0, 1, 1).as_deref(),
+        Some("\x1b[<32;2;2M")
+    );
+    assert_eq!(report(drag, Move, Hover, 0, 1, 1), None);
+    let any = b"\x1b[?1003h\x1b[?1006h";
+    assert_eq!(
+        report(any, Move, Hover, 0, 1, 1).as_deref(),
+        Some("\x1b[<35;2;2M")
+    );
+    // Legacy: bytes + 32; a release says button 3; past column 222 nothing fits.
+    let legacy = b"\x1b[?1000h";
+    assert_eq!(
+        report(legacy, Press, Left, 0, 0, 0).as_deref(),
+        Some("\x1b[M !!")
+    );
+    assert_eq!(
+        report(legacy, Release, Right, 0, 0, 0).as_deref(),
+        Some("\x1b[M#!!")
+    );
+    assert_eq!(
+        report(legacy, Press, Left, 0, 222, 0).map(|s| s.chars().count()),
+        Some(6)
+    );
+    assert_eq!(report(legacy, Press, Left, 0, 223, 0), None);
+    assert_eq!(
+        report(b"\x1b[?1000h\x1b[?1006h", Press, Left, 0, 500, 300).as_deref(),
+        Some("\x1b[<0;501;301M"),
+        "SGR has no limit"
+    );
+}
+
+#[test]
+fn a_mouse_press_asks_for_the_lease_but_motion_alone_does_not() {
+    let (mut view, block, _) = ready_view();
+    answer(
+        &mut view,
+        Message::Output {
+            block,
+            data: b"\x1b[?1003h\x1b[?1006h".to_vec(),
+        },
+    );
+    assert!(
+        !view
+            .mouse(Action::Move, Button::Hover, 0, 3, 3)
+            .expect("mouse"),
+        "no lease: motion dropped"
+    );
+    assert!(
+        drain(&mut view).is_empty(),
+        "and the lease was not asked for"
+    );
+    assert!(
+        view.mouse(Action::Press, Button::Left, 0, 3, 3)
+            .expect("mouse")
+    );
+    let Some(Message::AcquireLease { req, .. }) = drain(&mut view).pop() else {
+        panic!("a press asks for the lease")
+    };
+    answer(&mut view, Message::Done { req, created: None });
+    assert!(
+        matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"\x1b[<0;4;4M")
+    );
+    assert!(
+        view.mouse(Action::Move, Button::Hover, 0, 4, 3)
+            .expect("mouse"),
+        "with the lease motion goes"
+    );
+    assert!(
+        matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"\x1b[<35;5;4M")
+    );
+}
+
+#[test]
+fn the_c_abi_reports_the_mouse() {
+    let (mut view, _) = leased_view_after(b"\x1b[?1000h\x1b[?1006h");
+    drain(&mut view);
+    unsafe {
+        assert_eq!(ffi::mux_mouse(&mut view, 0, 0, 0, 1, 2), 1);
+        assert_eq!(
+            ffi::mux_mouse(&mut view, 2, 0, 0, 1, 2),
+            0,
+            "no motion at 1000"
+        );
+        assert_eq!(ffi::mux_mouse(&mut view, 9, 0, 0, 1, 2), -1);
+        assert_eq!(ffi::mux_mouse(&mut view, 0, 9, 0, 1, 2), -1);
+    }
+    assert!(
+        matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"\x1b[<0;2;3M")
+    );
+}
+
+/// A server screen of 5 rows after `n` lines `l1`..`ln`, so `n - 4` are in history.
+fn history_view(n: usize) -> (View, BlockId) {
+    let (mut grid, mut parser) = (Grid::new(20, 5), AnsiParser::new());
+    for i in 1..=n {
+        parser.advance(&mut grid, format!("l{i}\r\n").as_bytes());
+    }
+    let block = BlockId::from_uuid(Uuid::from_bytes([1; 16]));
+    let mut view = View::default();
+    view.start([1; 16]).expect("start");
+    view.push(&welcome(Features::CHECKPOINT_V6))
+        .expect("welcome");
+    view.push(&frames(block, &grid, &parser, b""))
+        .expect("screen");
+    drain(&mut view);
+    (view, block)
+}
+
+fn rows(view: &mut View) -> Vec<String> {
+    let (cols, n) = view.size();
+    let cells = view.cells().to_vec();
+    (0..n)
+        .map(|y| {
+            (0..cols)
+                .map(|x| {
+                    char::from_u32(cells[(y * cols + x) * CELL_WORDS])
+                        .filter(|c| *c != '\0')
+                        .unwrap_or(' ')
+                })
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn the_view_scrolls_into_history_and_back() {
+    let (mut view, block) = history_view(12);
+    let (offset, history) = view.scrolled();
+    assert_eq!(offset, 0);
+    assert_eq!(
+        history, 8,
+        "13 rows with the cursor line, 5 shown: the checkpoint carries history"
+    );
+    assert_eq!(rows(&mut view), ["l9", "l10", "l11", "l12", ""]);
+    assert!(view.cursor().expect("cursor").visible);
+
+    assert!(view.scroll(3));
+    assert_eq!(rows(&mut view), ["l6", "l7", "l8", "l9", "l10"]);
+    assert!(
+        !view.cursor().expect("cursor").visible,
+        "no cursor in history"
+    );
+    assert!(view.scroll(1000), "clamped at the oldest line");
+    assert_eq!(rows(&mut view)[0], "l1");
+    assert!(!view.scroll(1000), "already there");
+
+    // New output while scrolled does not move what is shown.
+    assert!(view.scroll(-1000));
+    view.scroll(2);
+    let before = rows(&mut view);
+    answer(
+        &mut view,
+        Message::Output {
+            block,
+            data: b"l13\r\n".to_vec(),
+        },
+    );
+    assert_eq!(rows(&mut view), before);
+
+    // Typing returns to the live screen.
+    view.input(b"x").expect("input");
+    assert_eq!(view.scrolled().0, 0);
+    assert_eq!(rows(&mut view).last().map(String::as_str), Some(""));
+}
+
+#[test]
+fn the_alternate_screen_has_no_history_to_scroll() {
+    let (mut view, block) = history_view(12);
+    answer(
+        &mut view,
+        Message::Output {
+            block,
+            data: b"\x1b[?1049h".to_vec(),
+        },
+    );
+    assert!(!view.scroll(3));
+    assert_eq!(view.scrolled().0, 0);
+}
+
+#[test]
+fn the_c_abi_scrolls() {
+    let (mut view, _) = history_view(12);
+    unsafe {
+        assert_eq!(ffi::mux_history(&view), 8);
+        assert_eq!(ffi::mux_scroll(&mut view, 4), 1);
+        assert_eq!(ffi::mux_scrolled(&view), 4);
+        assert_eq!(ffi::mux_scroll(&mut view, -9), 1);
+        assert_eq!(ffi::mux_scrolled(&view), 0);
+        assert_eq!(ffi::mux_scroll(&mut view, -1), 0);
+    }
+}
+
+#[test]
+fn fit_stays_inside_the_servers_size_limits() {
+    use rusty_mux_proto::checkpoint::validate_size;
+    assert_eq!(View::fit(80, 24), (80, 24));
+    assert_eq!(View::fit(0, 0), (1, 1));
+    // A 5120x1440 window of 10x20 cells: too many retained cells as it stands.
+    let (c, r) = View::fit(512, 72);
+    assert!(
+        validate_size(rusty_mux_core::Size::new(c, r).expect("size")).is_ok(),
+        "{c}x{r}"
+    );
+    assert!(c < 512 && r == 72, "only the width gives: {c}x{r}");
+    // Past the screen cell limit both axes shrink.
+    let (c, r) = View::fit(4096, 4096);
+    assert!(
+        validate_size(rusty_mux_core::Size::new(c, r).expect("size")).is_ok(),
+        "{c}x{r}"
+    );
+    assert_eq!(
+        ffi::mux_fit(512, 72),
+        u32::from(View::fit(512, 72).0) << 16 | u32::from(View::fit(512, 72).1)
+    );
+}
+
+#[test]
+fn a_refused_resize_is_reported_once_and_the_screen_keeps_its_size() {
+    let (mut view, _, _) = ready_view();
+    typed_under_lease(&mut view);
+    drain(&mut view);
+    assert!(view.resize(30, 8).expect("resize"));
+    let Some(Message::Resize { req, .. }) = drain(&mut view).pop() else {
+        panic!("resize")
+    };
+    answer(
+        &mut view,
+        Message::Failed {
+            req,
+            reason: "too big".into(),
+            code: None,
+        },
+    );
+    assert_eq!(view.take_resize_refusal().as_deref(), Some("too big"));
+    assert_eq!(view.take_resize_refusal(), None, "once");
+    assert_eq!(view.size(), (20, 5));
+    assert!(
+        view.resize(5000, 5).is_err(),
+        "a size the server never accepts is not sent"
+    );
+}
+
+#[test]
+fn a_refused_resize_between_inputs_keeps_the_lease() {
+    let (mut view, _, _) = ready_view();
+    typed_under_lease(&mut view);
+    drain(&mut view);
+    assert!(view.resize(30, 8).expect("resize"));
+    let Some(Message::Resize { req, .. }) = drain(&mut view).pop() else {
+        panic!("resize")
+    };
+    view.input(b"x").expect("input"); // a later request number under the same lease
+    drain(&mut view);
+    answer(
+        &mut view,
+        Message::Failed {
+            req,
+            reason: "no wake".into(),
+            code: None,
+        },
+    );
+    assert_eq!(
+        view.lease(),
+        Lease::Held,
+        "the lease is not the resize's to lose"
+    );
+    assert_eq!(view.typing_refusal(), None);
+    assert_eq!(view.take_resize_refusal().as_deref(), Some("no wake"));
 }

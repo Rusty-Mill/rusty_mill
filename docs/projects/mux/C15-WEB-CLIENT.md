@@ -34,3 +34,7 @@ W1 can start before C56; W2 onwards waits on #685. W1 is built as `rusty_mux_web
 
 The start of the C15 build row (D37, D190); the glue crate's name; a CI `wasm32` step (target install); any npm
 dependency or lockfile change for the web assets. C56's own gate stays on card #685.
+
+## Follow-ups (card #284, 2026-12-14)
+
+Nano asked for the five W5 leftovers on 2026-12-14. Built: application cursor keys and bracketed paste (D1102), window resize (D1103), mouse reporting (D1104) and scrollback (D1106). `web/tests/input.mjs` plays recorded server streams (`web/tests/fixtures/`) to the page in Chromium. Still open: `?1005`/`?1015`/`?1016` mouse encodings, `?1007` wheel-to-arrows, selection and copy, and the ANSI blue contrast on the dark page (design expert).
