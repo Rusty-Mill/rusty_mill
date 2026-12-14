@@ -6,5 +6,7 @@ changelog: The mux capability list now shows C61 (client themes, fonts, material
 
 - **Changed:** C61 is `done`. Dark and light CPU and GPU screenshots of the
   settings, picker and Window pages and the shader are delivered. Background blur
-  was **not** checked in a live window (macOS only); the owner waived that check
-  (D1097). Docs only.
+  was **not** verified live: the Settings control is macOS-only, and the
+  `[window] blur` config can also request blur on compatible KDE Wayland. No
+  live check ran on either. The owner waived only the live macOS check (D1097);
+  the screenshots are not blur evidence and KDE Wayland is unverified. Docs only.
