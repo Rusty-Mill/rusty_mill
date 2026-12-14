@@ -158,15 +158,16 @@ impl Tab {
     pub(crate) fn cancel(&mut self) {
         self.step = None;
         self.open = None;
+        self.writing = None;
         self.forget_move();
         self.drop_fresh();
     }
 
-    /// Drop everything about a move: the choice, a confirm, the answer.
+    /// Drop the choice, a confirm and the notice. A write already out stays:
+    /// its answer must still be settled ([`Tab::wrote`]) after Nano left the card.
     fn forget_move(&mut self) {
         self.target = None;
         self.moving = None;
-        self.writing = None;
         self.notice = None;
     }
 
@@ -325,11 +326,22 @@ impl Tab {
         let w = self.writing.take()?;
         self.step = None;
         let settled = w.settle(reply);
-        self.notice = Some(self.said(&w, &settled));
+        let said = self.said(&w, &settled);
         self.target = None;
         let next = w.after(&settled);
-        if let Some(Read::Card { id }) = &next {
+        if next.is_some() {
             self.stale = true;
+        }
+        if self.open.is_none() {
+            // Nano left the card: the answer goes in the status line, and the
+            // next poll reads the lists again; no card is reopened.
+            if !matches!(settled, Settled::Done | Settled::Approved { .. }) {
+                self.failed = Some(said);
+            }
+            return None;
+        }
+        self.notice = Some(said);
+        if let Some(Read::Card { id }) = &next {
             self.asking = Some(id.clone());
             self.step = Some(Step::Detail);
         }
@@ -1547,5 +1559,31 @@ mod tests {
         t.key(Key::Left);
         assert_eq!(t.confirm(), None);
         assert_eq!(t.pick(1), None);
+    }
+
+    #[test]
+    fn leaving_the_card_while_a_move_is_out_still_settles_its_answer() {
+        let mut t = opened();
+        t.key(Key::Right);
+        t.pick(1);
+        t.key(Key::Left);
+        assert!(t.busy(), "the write is still out");
+        let why = "card_move: HTTP 403: requires capability Admin";
+        assert_eq!(t.wrote(&Reply::failed(why)), None);
+        assert!(!t.busy(), "free again");
+        assert_eq!(t.shown().detail, None, "no card is reopened");
+        assert!(matches!(t.shown().status, Status::Failed(m) if m.contains(why)));
+        let mut t = opened();
+        t.key(Key::Right);
+        t.pick(1);
+        t.key(Key::Left);
+        assert_eq!(
+            t.wrote(&Reply {
+                ok: true,
+                body: "{}".into()
+            }),
+            None
+        );
+        assert_eq!(t.poll(), Some(Read::Projects), "lists read again");
     }
 }
