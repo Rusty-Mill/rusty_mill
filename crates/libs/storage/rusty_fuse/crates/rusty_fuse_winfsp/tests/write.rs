@@ -436,10 +436,10 @@ fn powershell_saves_and_appends() {
     if !pwsh(set, &a) {
         return fx.finish();
     }
-    // Set-Content empties the file and then writes it: the store gets both.
-    assert_eq!(fx.saved("notes/a.md").1, "set");
+    // Set-Content empties the file, closes it, and writes it in a second open: the
+    // empty state in between is not a revision of its own.
+    assert_eq!(fx.saved("notes/a.md"), (2, "set".into()));
     let after_set = fx.saved("notes/a.md").0;
-    println!("Set-Content made {} revisions", after_set - 1);
     let add = "Add-Content -LiteralPath $p -Value '+more' -NoNewline";
     pwsh(add, &a);
     assert_eq!(fx.saved("notes/a.md").1, "set+more");
@@ -447,9 +447,54 @@ fn powershell_saves_and_appends() {
         "Add-Content made {} revisions",
         fx.saved("notes/a.md").0 - after_set
     );
+    // .NET writes through one handle; Python's "w" truncates when it opens.
+    pwsh("[IO.File]::WriteAllText($p, 'net')", &a);
+    assert_eq!(fx.saved("notes/a.md"), (after_set + 2, "net".into()));
+    let python = Command::new("python")
+        .args(["-c", "import sys; open(sys.argv[1], 'w').write('py')"])
+        .arg(&a)
+        .status();
+    if python.is_ok_and(|s| s.success()) {
+        assert_eq!(fx.saved("notes/a.md"), (after_set + 3, "py".into()));
+    } else {
+        println!("SKIPPED: python is not on PATH");
+    }
     let new = fx.path("notes\\ps.md");
     pwsh(set, &new);
     assert_eq!(fx.saved("notes/ps.md").1, "set");
     assert!(fx.fs.rejected().is_empty(), "{:?}", fx.fs.rejected());
+    fx.finish();
+}
+
+/// Over the 64 MiB cap the program is told, and no cut-off version is stored.
+#[test]
+fn a_file_over_the_size_cap_is_refused_whole() {
+    let Some(fx) = Fixture::new("write-cap") else {
+        return;
+    };
+    let a = fx.path("notes\\a.md");
+    let big = vec![b'x'; 70 * 1024 * 1024];
+    // One write the cap refuses outright: nothing arrives, the file is as it was.
+    assert!(std::fs::write(&a, &big).is_err());
+    assert_eq!(fx.saved("notes/a.md"), (1, "one\n".into()));
+    assert!(fx.fs.rejected().is_empty(), "{:?}", fx.fs.rejected());
+    assert_eq!(read(&a), "one\n");
+
+    // In chunks, the first 64 MiB arrive in the draft: kept for recovery, not stored.
+    let mut file = std::fs::File::create(&a).expect("truncating open");
+    let chunk = vec![b'x'; 1024 * 1024];
+    let failed = (0..70).find_map(|n| file.write_all(&chunk).err().map(|e| (n, e)));
+    assert_eq!(failed.map(|f| f.0), Some(64));
+    drop(file);
+    assert_eq!(fx.saved("notes/a.md"), (1, "one\n".into()));
+    let rejected = fx.fs.rejected();
+    assert_eq!(rejected.len(), 1, "{rejected:?}");
+    match &rejected[0].kept {
+        Kept::File(file) => {
+            let len = std::fs::metadata(file).expect("recovery file").len();
+            assert_eq!(len, 64 * 1024 * 1024, "what fits is kept");
+        }
+        other => panic!("expected a recovery file, got {other:?}"),
+    }
     fx.finish();
 }

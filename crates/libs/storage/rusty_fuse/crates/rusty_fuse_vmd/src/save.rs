@@ -66,6 +66,11 @@ pub(crate) struct Draft {
     pub(crate) gone: bool,
     /// For a scratch file, what it may be renamed over.
     pub(crate) born: Option<Born>,
+    /// A write was refused for size, so `body` is not what the program wrote.
+    pub(crate) too_large: bool,
+    /// When the file was emptied and closed, if it is waiting for a write to
+    /// follow before the empty state is stored.
+    pub(crate) held: Option<Ts>,
 }
 
 /// The documents beside a scratch file when it was made.
@@ -91,12 +96,21 @@ impl Draft {
             recovered: None,
             gone: false,
             born: None,
+            too_large: false,
+            held: None,
         }
     }
 
     /// Whether there is anything the store does not hold.
     pub(crate) fn changed(&self) -> bool {
         self.base.is_none() || self.body != self.saved
+    }
+
+    /// Whether a stored file was emptied: the first half of a save that opens,
+    /// truncates, closes, and writes in a second open.
+    pub(crate) fn emptied(&self) -> bool {
+        let blank = self.body.is_empty() && !self.saved.is_empty();
+        !self.gone && !self.too_large && self.base.is_some() && blank
     }
 
     /// Whether this draft is a scratch file, never stored.
@@ -175,14 +189,18 @@ where
             self.stored(path);
             return Ok(());
         }
+        // A write the cap refused left the draft short: never store it as the file.
+        if draft.too_large {
+            return Err(Errno::FileTooLarge);
+        }
         let text = std::str::from_utf8(&draft.body).map_err(|_| Errno::Inval)?;
         let text = text.to_owned();
-        let doc = DocPath::parse(path).map_err(|e| self.fs.fail(path, e))?;
+        let doc = DocPath::parse(path).map_err(|e| self.fs.refuse(path, e))?;
         let mut vmd = self.fs.vmd()?;
         let head = match vmd.read(&doc, None) {
             Ok(head) => Some(head),
             Err(Error::NotFound(_)) => None,
-            Err(e) => return Err(self.fs.fail(path, e)),
+            Err(e) => return Err(self.fs.refuse(path, e)),
         };
         let written = match head {
             Some(head) if head.body == text => Ok(head.rev.id),
@@ -198,11 +216,11 @@ where
                 Ok(())
             }
             Err(e @ Error::Conflict { .. }) => {
-                self.fs.note(path, e);
+                self.fs.remember(path, e);
                 self.keep_copy(&mut vmd, rejected, path, draft, &text);
                 Err(Errno::Conflict)
             }
-            Err(e) => Err(self.fs.fail(path, e)),
+            Err(e) => Err(self.fs.refuse(path, e)),
         }
     }
 
@@ -229,7 +247,7 @@ where
                     return;
                 }
                 // Someone changed the copy; make another.
-                Err(e) => self.fs.note(path, e),
+                Err(e) => self.fs.remember(path, e),
             }
         }
         for attempt in 0..ATTEMPTS {
@@ -271,7 +289,15 @@ where
                 Kept::Memory(body)
             }
         };
-        eprintln!("rusty_fuse_vmd: a save was not stored; see WritableVmdFs::rejected");
+        match &kept {
+            Kept::File(file) => eprintln!(
+                "rusty_fuse_vmd: {path} was not stored ({reason:?}); kept in {}",
+                file.display()
+            ),
+            _ => eprintln!(
+                "rusty_fuse_vmd: {path} was not stored ({reason:?}) and is only in memory"
+            ),
+        }
         rejected.push(Rejected {
             path: path.to_owned(),
             reason,
@@ -283,6 +309,11 @@ where
     /// goes to the recovery folder, once.
     pub(crate) fn settle(&self, rejected: &mut Vec<Rejected>, path: &str, draft: &mut Draft) {
         if let Err(reason) = self.commit(rejected, path, draft) {
+            // Nothing arrived of what a refused size left behind, and the store
+            // still has the file as it was.
+            if draft.too_large && draft.body.is_empty() {
+                return;
+            }
             if !draft.kept_elsewhere() {
                 draft.recovered = Some(draft.body.clone());
                 self.recover(rejected, path, draft.body.clone(), reason);

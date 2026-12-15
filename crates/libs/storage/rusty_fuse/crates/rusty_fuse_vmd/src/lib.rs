@@ -183,8 +183,34 @@ where
             record.failures.insert(path.to_owned(), error);
         }
         if first {
-            eprintln!("rusty_fuse_vmd: a read or render failed; see VmdFs::failures");
+            eprintln!("rusty_fuse_vmd: a read, write or render failed; see VmdFs::failures");
         }
+    }
+
+    /// Records a cause without saying so: for a refusal the program is told of,
+    /// or that has its own report.
+    fn remember(&self, path: &str, error: rusty_vmd::Error) {
+        let mut record = self.record();
+        if record.failures.len() < RECORD_MAX || record.failures.contains_key(path) {
+            record.failures.insert(path.to_owned(), error);
+        }
+    }
+
+    /// The errno for a change or read the store refused. An expected refusal
+    /// (a stale base, a missing or clashing path, a bad name) is only recorded;
+    /// anything else is a failure, and is said once.
+    fn refuse(&self, path: &str, error: rusty_vmd::Error) -> Errno {
+        use rusty_vmd::Error;
+        let errno = match &error {
+            Error::Conflict { .. } => Errno::Conflict,
+            Error::PathConflict { .. } => Errno::Exists,
+            Error::NotFound(_) => Errno::NoEnt,
+            Error::Unsupported(_) => Errno::NotSupported,
+            Error::BadPath(_) | Error::Reserved(_) => Errno::Inval,
+            _ => return self.fail(path, error),
+        };
+        self.remember(path, error);
+        errno
     }
 
     fn leave_out(&self, path: &str) {

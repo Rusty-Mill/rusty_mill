@@ -941,3 +941,108 @@ fn a_change_that_went_through_is_not_reported_as_failed() {
     store.with(|_, faults| faults.list = false);
     assert!(saved_paths(&store).is_empty());
 }
+
+/// A writable mount whose clock the test sets.
+fn clocked_of(
+    store: &Shared,
+    now: &Arc<std::sync::atomic::AtomicU64>,
+) -> (tempfile::TempDir, WritableVmdFs<Shared, Shared>) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let vmd = Vmd::new(store.clone(), store.clone());
+    let now = Arc::clone(now);
+    let clock = move || now.load(std::sync::atomic::Ordering::Relaxed);
+    let fs = VmdFs::writable(vmd, clock, dir.path().join("recovery"));
+    (dir, fs)
+}
+
+/// Opens `a.md`, empties it and closes it, as the first half of a program's save.
+fn empty_and_close(fs: &impl Writable) -> NodeId {
+    let id = walk(fs, "a.md").expect("lookup").id;
+    let fh = fs.open(id, OpenFlags::WRITE).expect("open");
+    fs.set_len(id, fh, 0).expect("truncate");
+    assert_eq!(fs.finish(id, fh), Ok(()));
+    fs.release(id, fh);
+    id
+}
+
+#[test]
+fn emptying_a_file_and_writing_it_in_a_second_open_is_one_revision() {
+    let store = Shared::default();
+    store.put("a.md", "one", 1_000);
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(7_000));
+    let (_dir, fs) = clocked_of(&store, &now);
+    let id = empty_and_close(&fs);
+    assert_eq!(
+        fs.getattr(id).expect("getattr").size,
+        0,
+        "the mount shows it"
+    );
+    let fh = fs.open(id, OpenFlags::WRITE).expect("open");
+    fs.write(id, fh, 0, b"two").expect("write");
+    assert_eq!(fs.finish(id, fh), Ok(()));
+    fs.release(id, fh);
+    assert_eq!(
+        saved(&store, "a.md"),
+        (2, "two".into()),
+        "no empty revision"
+    );
+}
+
+#[test]
+fn an_emptied_file_is_stored_when_nothing_follows() {
+    let store = Shared::default();
+    store.put("a.md", "one", 1_000);
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(7_000));
+    let (_dir, fs) = clocked_of(&store, &now);
+    empty_and_close(&fs);
+    assert_eq!(
+        saved(&store, "a.md"),
+        (1, "one".into()),
+        "held for a moment"
+    );
+
+    // Later activity commits it.
+    now.store(7_000 + 60_000, std::sync::atomic::Ordering::Relaxed);
+    walk(&fs, "a.md").expect("lookup");
+    assert_eq!(saved(&store, "a.md"), (2, String::new()));
+
+    // At unmount, and when the program flushes, at once.
+    let (_dir, fs) = clocked_of(&store, &now);
+    store.put("a.md", "three", 2_000);
+    empty_and_close(&fs);
+    drop(fs);
+    assert_eq!(saved(&store, "a.md"), (4, String::new()));
+    let (_dir, fs) = clocked_of(&store, &now);
+    store.put("a.md", "five", 3_000);
+    let id = walk(&fs, "a.md").expect("lookup").id;
+    let fh = fs.open(id, OpenFlags::WRITE).expect("open");
+    fs.set_len(id, fh, 0).expect("truncate");
+    assert_eq!(fs.flush(id, fh), Ok(()));
+    assert_eq!(saved(&store, "a.md"), (6, String::new()));
+    fs.release(id, fh);
+}
+
+#[test]
+fn a_file_over_the_size_cap_is_refused_whole_and_kept_in_recovery() {
+    let store = Shared::default();
+    store.put("a.md", "one", 1_000);
+    let (_dir, fs) = writable_of(&store);
+    let id = walk(&fs, "a.md").expect("lookup").id;
+    let fh = fs.open(id, OpenFlags::WRITE).expect("open");
+    fs.set_len(id, fh, 0).expect("truncate");
+    let cap = 64 * 1024 * 1024;
+    fs.write(id, fh, 0, &vec![b'x'; cap])
+        .expect("up to the cap");
+    assert_eq!(fs.write(id, fh, cap as u64, b"y"), Err(Errno::FileTooLarge));
+    assert_eq!(fs.finish(id, fh), Err(Errno::FileTooLarge));
+    fs.release(id, fh);
+    assert_eq!(
+        saved(&store, "a.md"),
+        (1, "one".into()),
+        "nothing truncated stored"
+    );
+    let rejected = fs.rejected();
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0].reason, Errno::FileTooLarge);
+    assert_eq!(recovered(&rejected[0]).len(), cap, "what fits is kept");
+}

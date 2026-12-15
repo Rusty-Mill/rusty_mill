@@ -74,16 +74,7 @@ where
 {
     /// The errno for a change the store refused, recording why.
     fn refused(&self, path: &str, error: Error) -> Errno {
-        let errno = match &error {
-            Error::Conflict { .. } => Errno::Conflict,
-            Error::PathConflict { .. } => Errno::Exists,
-            Error::NotFound(_) => Errno::NoEnt,
-            Error::Unsupported(_) => Errno::NotSupported,
-            Error::BadPath(_) | Error::Reserved(_) => Errno::Inval,
-            _ => Errno::Io,
-        };
-        self.fs.note(path, error);
-        errno
+        self.fs.refuse(path, error)
     }
 
     fn parse(&self, path: &str) -> Result<DocPath, Errno> {

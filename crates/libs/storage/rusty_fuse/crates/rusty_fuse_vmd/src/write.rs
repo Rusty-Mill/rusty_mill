@@ -19,6 +19,9 @@ use crate::{attr, copy_at, names, time, VmdFs};
 /// The largest draft, so a wild offset cannot take all memory.
 const DRAFT_MAX: usize = 64 * 1024 * 1024;
 
+/// How long an emptied file waits for a write to follow, in milliseconds.
+const HOLD_MS: Ts = 2_000;
+
 /// Unsaved content and when it changed.
 type Unsaved = (Arc<[u8]>, Ts);
 
@@ -79,7 +82,11 @@ fn is_report(path: &str) -> bool {
 ///   with it, and the next open starts from the store.
 /// - **Commit.** `flush` and `finish` write one revision by compare-and-set on
 ///   the base. Releasing the last handle commits too, but cannot report. Content equal to
-///   the base or to the head makes no revision.
+///   the base or to the head makes no revision. A stored file that is emptied and
+///   closed waits up to two seconds (the clock's) for a write to follow, which
+///   is how programs that truncate in one open and write in another save, so the
+///   empty state is not a revision; a flush, a rename or delete, the next look
+///   at the tree after the wait, or unmount stores it.
 /// - **New files** are held in memory until they are committed the same way.
 ///   Editors' scratch names (`~$*`, `.~*`, `*.tmp`, `*~`, `.*.swp`, `4913`)
 ///   are never stored; [`WritableVmdFs::save_leftovers`] puts what is left of
@@ -101,8 +108,10 @@ fn is_report(path: &str) -> bool {
 ///   base; the other version stays in the store's history. It also depends on
 ///   the store's `write` being an atomic compare-and-set, which
 ///   `rusty_vmd_files` does not promise.
-/// - **Refused outright.** Reports are `ReadOnly`; a draft over 64 MiB is
-///   `FileTooLarge`.
+/// - **Refused outright.** Reports are `ReadOnly`. A write that would take a
+///   draft over 64 MiB is `FileTooLarge`, and that draft is never stored, since
+///   it would be cut short: what fits goes to the recovery folder at the last
+///   release, and the stored file stays as it was.
 pub struct WritableVmdFs<D, R>
 where
     D: DocStore + Send,
@@ -181,6 +190,34 @@ where
         }
     }
 
+    /// Stores the emptied files nothing was written to for `HOLD_MS`. Run at the
+    /// start of calls that look at the tree, so no timer is needed.
+    fn flush_held(&self) {
+        let Ok(mut writes) = self.writes() else {
+            return;
+        };
+        let now = (self.clock)();
+        let due: Vec<u64> = (writes.drafts.iter())
+            .filter(|(_, o)| o.draft.writers == 0)
+            .filter(|(_, o)| {
+                o.draft
+                    .held
+                    .is_some_and(|t| now.saturating_sub(t) >= HOLD_MS)
+            })
+            .map(|(&key, _)| key)
+            .collect();
+        for key in due {
+            let Writes {
+                drafts, rejected, ..
+            } = &mut *writes;
+            if let Some(open) = drafts.get_mut(&key) {
+                self.settle(rejected, &open.path, &mut open.draft);
+            }
+            self.detach(&mut writes, key);
+            writes.drafts.remove(&key);
+        }
+    }
+
     /// As [`VmdFs::failures`].
     #[must_use]
     pub fn failures(&self) -> Vec<(String, Error)> {
@@ -213,9 +250,9 @@ where
             _ if is_report(path) => return Err(Errno::ReadOnly),
             _ => {}
         }
-        let doc = DocPath::parse(path).map_err(|e| self.fs.fail(path, e))?;
+        let doc = DocPath::parse(path).map_err(|e| self.fs.refuse(path, e))?;
         let read = self.fs.vmd()?.read(&doc, None);
-        let head = read.map_err(|e| self.fs.fail(path, e))?;
+        let head = read.map_err(|e| self.fs.refuse(path, e))?;
         let body = head.body.into_bytes();
         Ok(Draft::new(Some(head.rev.id), body, head.rev.at))
     }
@@ -275,6 +312,11 @@ where
             drafts, rejected, ..
         } = &mut *writes;
         let open = drafts.get_mut(&key).ok_or(Errno::BadHandle)?;
+        // Closing an emptied file is usually half a save; see `HOLD_MS`.
+        if last_word && open.draft.emptied() {
+            open.draft.held.get_or_insert((self.clock)());
+            return Ok(());
+        }
         let result = self.commit(rejected, &open.path, &mut open.draft);
         if last_word && result.is_err() {
             self.settle(rejected, &open.path, &mut open.draft);
@@ -356,6 +398,7 @@ where
     R: ReportStore + Send,
 {
     fn lookup(&self, parent: NodeId, name: Name<'_>) -> Result<Entry, Errno> {
+        self.flush_held();
         let mut entry = self.fs.lookup(parent, name)?;
         match self.shown(entry.id, entry.attr) {
             Ok(attr) => entry.attr = attr,
@@ -378,10 +421,14 @@ where
         verifier: Verifier,
         sink: &mut dyn DirSink,
     ) -> Result<Verifier, Errno> {
+        self.flush_held();
         self.fs.readdir(dir, cookie, verifier, sink)
     }
 
     fn open(&self, id: NodeId, flags: OpenFlags) -> Result<Handle, Errno> {
+        if !flags.write {
+            self.flush_held();
+        }
         if flags.write {
             return self.open_to_write(id);
         }
@@ -429,6 +476,11 @@ where
         if !open.draft.gone && open.draft.is_scratch(&open.path) {
             return;
         }
+        // An emptied file waits for the write that follows, or for `flush_held`.
+        if open.draft.emptied() {
+            open.draft.held.get_or_insert((self.clock)());
+            return;
+        }
         // The lock is still held, so no new writer takes a base before this lands.
         self.settle(rejected, &open.path, &mut open.draft);
         self.detach(&mut writes, key);
@@ -449,7 +501,7 @@ where
         let mut writes = self.writes()?;
         let draft = writes.draft(id, fh)?;
         let end = offset.checked_add(data.len() as u64);
-        let end = sized(end.ok_or(Errno::FileTooLarge)?)?;
+        let end = sized(end.ok_or(Errno::FileTooLarge)?).inspect_err(|_| draft.too_large = true)?;
         if data.is_empty() {
             return Ok(0);
         }
@@ -458,14 +510,19 @@ where
         }
         draft.body[end - data.len()..end].copy_from_slice(data);
         draft.modified = (self.clock)();
+        draft.held = None;
         Ok(data.len())
     }
 
     fn set_len(&self, id: NodeId, fh: Handle, len: u64) -> Result<(), Errno> {
         let mut writes = self.writes()?;
         let draft = writes.draft(id, fh)?;
-        draft.body.resize(sized(len)?, 0);
+        let len = sized(len).inspect_err(|_| draft.too_large = true)?;
+        draft.body.resize(len, 0);
+        // Starting over: what an earlier refused write left is gone.
+        draft.too_large &= len != 0;
         draft.modified = (self.clock)();
+        draft.held = None;
         Ok(())
     }
 

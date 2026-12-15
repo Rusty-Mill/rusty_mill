@@ -24,6 +24,12 @@ writing it. Its **base** is the head revision when the first of them opened.
 - **A revision is committed** on `flush`, on `Cleanup` (`Writable::finish`) and when the last
   writing handle is released. Never per write call: one save is many writes.
 - **No revision** when the content equals the base or the current head.
+- **Emptied, then written.** A program that saves by truncating in one open and writing in another
+  (PowerShell `Set-Content` does) would leave an empty revision each time. A stored file that is
+  emptied and closed therefore waits two seconds for a write to follow. Then, or on a flush, a
+  rename or delete, the next look at the tree, or unmount, the empty state is stored as it is. Until
+  then the mount shows it empty and the store still has the old content, so a program that kills the
+  mount in that moment loses the truncation, never the content.
 - **Compare-and-set** is on the base revision. It is at least as strict as mount-port.md's etag,
   since it also catches A to B to A. `rusty_vmd_files` has neither history nor an atomic
   compare-and-set, so nothing here is claimed for it.
@@ -104,7 +110,9 @@ it upgrades a format 1 database as above.
 
 - **Case.** Names differing only in case stay distinct (WF-3). Export to a case-insensitive file
   tree can refuse them (`Error::PathAlias`).
-- **Size.** A draft stops at 64 MiB (`FileTooLarge`).
+- **Size.** A draft stops at 64 MiB (`FileTooLarge`). A file that would pass it is refused whole,
+  never stored cut short: the program gets the error, the stored file is as it was, and what fitted
+  goes to the recovery folder.
 - **Byte order mark.** Valid UTF-8 and kept. UTF-16, which some Windows editors can save, is
   refused.
 
