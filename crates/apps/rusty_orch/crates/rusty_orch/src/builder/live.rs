@@ -195,6 +195,9 @@ struct Live<'a> {
     token: Option<TokenFile>,
     /// The minted token's id, for the witness (#1382 slice 5).
     jti: Option<String>,
+    /// The `acp-tools.jsonl` this run itself created (#1382 C2b); an existing
+    /// file from an earlier run is never this run's capture, so it is never set.
+    capture: Option<PathBuf>,
     /// The session's Claude config dir once made; removed when the ports
     /// drop, after the end path (D251).
     config: Option<SessionDir>,
@@ -256,6 +259,7 @@ impl<'a> Live<'a> {
             deps: Vec::new(),
             token: None,
             jti: None,
+            capture: None,
             config: None,
             tmp: None,
             cache: None,
@@ -371,13 +375,12 @@ impl<'a> Live<'a> {
     /// (D188). Nothing runs without `--call-log` or a token.
     fn witness(&mut self) {
         let torn_down = self.torn_down();
-        let tools = self.paths.run.join("acp-tools.jsonl");
         let to = witness::Target {
             bbp: &self.o.bbp,
             dir: &self.o.dir,
             task: &self.o.task,
             claim: self.session.claim.0,
-            tools: self.o.call_log.is_some().then_some(tools.as_path()),
+            tools: self.capture.as_deref(),
         };
         let token = self.token.take();
         let notes = witness::after_session(
@@ -495,13 +498,17 @@ impl<'a> Live<'a> {
             .call_log
             .is_some()
             .then(|| self.paths.run.join("acp-tools.jsonl"));
+        // Created here, before the thread starts, so only a file this run made is ever compared.
+        let made = tools_path.and_then(|p| open_tools(&p).map(|f| (f, p)));
+        let (tools, capture) = made.unzip();
+        self.capture = capture;
         let cwd = self.paths.worktree.clone();
         let intent = cwd.join(super::INTENT).is_file();
         let text = builder_prompt(&self.card, &self.deps, intent, &cwd);
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut client = Client::new(BufReader::new(reader), writer, log);
-            if let Some(tools) = tools_path.and_then(|p| open_tools(&p)) {
+            if let Some(tools) = tools {
                 client = client.with_tools(Box::new(tools));
             }
             let _ = tx.send(client.turn(&cwd, &text));
