@@ -19,6 +19,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use orch_bbp::acp::tools_capture_count;
 use orch_bbp::bounded::output_within;
 use rusty_json::Value;
 
@@ -46,9 +47,8 @@ const MAX_TOTAL_BYTES: u64 = 32 << 20;
 /// Directory entries looked at, and sessions read.
 const MAX_ENTRIES: usize = 4096;
 const MAX_SESSIONS: usize = 64;
-/// The tools capture, bytes, and its record cap (orch-bbp's `MAX_TOOL_RECORDS`).
+/// The tools capture, bytes.
 const MAX_TOOLS_BYTES: u64 = 1 << 20;
-const TOOLS_CAP: u64 = 4096;
 
 /// What a session's log verified to.
 #[derive(Debug, PartialEq, Eq)]
@@ -302,11 +302,11 @@ fn session_findings(
     (out, is_sealed.then(|| log.count - log.denied))
 }
 
-/// Records in `acp-tools.jsonl` when the capture is complete: a regular file
-/// opened without following a symlink, within [`MAX_TOOLS_BYTES`], every
-/// line newline-ended JSON with `n` counting from 0 and a string `kind`,
-/// and fewer than the capture's cap (a capture that hit the cap is
-/// truncated). Anything else is `None`, never a count.
+/// Records in `acp-tools.jsonl` when the capture is provably complete: a
+/// regular file opened without following a symlink, within
+/// [`MAX_TOOLS_BYTES`], newline-ended, and sealed by the builder's end line
+/// whose count matches its records (D1133, [`tools_capture_count`]). Anything
+/// else, an unsealed prefix included, is `None`, never a count.
 fn count_tools(path: &Path) -> Option<u64> {
     let file = OpenOptions::new()
         .read(true)
@@ -322,18 +322,11 @@ fn count_tools(path: &Path) -> Option<u64> {
     file.take(MAX_TOOLS_BYTES + 1)
         .read_to_end(&mut bytes)
         .ok()?;
-    if bytes.len() as u64 > MAX_TOOLS_BYTES || !(bytes.is_empty() || bytes.ends_with(b"\n")) {
+    if bytes.len() as u64 > MAX_TOOLS_BYTES || !bytes.ends_with(b"\n") {
         return None;
     }
-    let mut n = 0u64;
-    for line in std::str::from_utf8(&bytes).ok()?.lines() {
-        let v = Value::parse(line).ok()?;
-        if v.get("n").and_then(Value::as_u64) != Some(n) || v.get("kind")?.as_str().is_none() {
-            return None;
-        }
-        n += 1;
-    }
-    (n < TOOLS_CAP).then_some(n)
+    let n = tools_capture_count(std::str::from_utf8(&bytes).ok()?)?;
+    u64::try_from(n).ok()
 }
 
 /// `(forwarded, reported)` when the gateway forwarded more calls than the

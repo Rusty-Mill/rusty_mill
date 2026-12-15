@@ -490,6 +490,9 @@ fn tools_file(root: &Path, kinds: &[&str], tail: &str) -> PathBuf {
     for (n, k) in kinds.iter().enumerate() {
         text.push_str(&format!("{{\"n\":{n},\"kind\":\"{k}\"}}\n"));
     }
+    if tail.is_empty() {
+        text.push_str(&format!("{{\"end\":true,\"records\":{}}}\n", kinds.len()));
+    }
     text.push_str(tail);
     let path = root.join("acp-tools.jsonl");
     fs::write(&path, text).expect("tools");
@@ -551,12 +554,20 @@ fn a_complete_capture_counts_and_a_damaged_one_does_not() {
         "no kind"
     );
     assert_eq!(count_tools(&root.join("missing.jsonl")), None);
-    let full: Vec<&str> = vec!["other"; TOOLS_CAP as usize];
+    let unsealed = root.join("unsealed.jsonl");
+    fs::write(&unsealed, "{\"n\":0,\"kind\":\"read\"}\n").expect("unsealed");
     assert_eq!(
-        count_tools(&tools_file(&root, &full, "")),
+        count_tools(&unsealed),
         None,
-        "hit the cap: truncated"
+        "a clean prefix is not complete"
     );
+    let short = root.join("short.jsonl");
+    fs::write(
+        &short,
+        "{\"n\":0,\"kind\":\"read\"}\n{\"end\":true,\"records\":2}\n",
+    )
+    .expect("short");
+    assert_eq!(count_tools(&short), None, "seal count mismatch");
     let link = root.join("link.jsonl");
     symlink(&ok, &link).expect("symlink");
     assert_eq!(count_tools(&link), None, "symlink refused");
