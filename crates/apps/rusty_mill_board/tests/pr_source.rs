@@ -505,16 +505,23 @@ fn saturated_valid_history_refuses_hold_and_never_proves_adapter_clearance() {
     );
     assert_eq!(b.get(a.id).expect("card after refusal"), before);
     assert_eq!(call(&b, request(a.id, revision, c, None)), projection);
-    // Feed the actual disposable Board result into the existing raw fixture CLI
-    // and its existing evaluator/ledger, rather than asserting a Rust flag alone.
-    let payload = path.with_file_name("saturated.json");
-    std::fs::write(
-        &payload,
-        serde_json::to_vec(&json!({"card":before,"projection":projection})).expect("fixture JSON"),
-    )
-    .expect("write fixture");
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let result = std::process::Command::new("python3").arg("-c").arg(r#"
+    // The offline adapter uses POSIX fcntl locks. Only this subprocess bridge
+    // is Unix-specific; all Board saturation/refusal/immutability assertions
+    // above run on Windows too. CI's Ubuntu plan-tests lane also auto-discovers
+    // the equivalent saturated-state Python CLI regression.
+    #[cfg(unix)]
+    {
+        // Feed the actual disposable Board result into the existing raw fixture CLI
+        // and its existing evaluator/ledger, rather than asserting a Rust flag alone.
+        let payload = path.with_file_name("saturated.json");
+        std::fs::write(
+            &payload,
+            serde_json::to_vec(&json!({"card":before,"projection":projection}))
+                .expect("fixture JSON"),
+        )
+        .expect("write fixture");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let result = std::process::Command::new("python3").arg("-c").arg(r#"
 import json, pathlib, subprocess, sys
 from test_integration_board_source import fixture
 from test_integration_services import ROOT
@@ -531,11 +538,12 @@ for complete in [False, True]:
     assert not result['shadow']['current'][0]['would_admit'],result
     assert any('board_projection_invalid_or_incomplete' in g for g in result['gaps']),result['gaps']
 "#).arg(&payload).env("PYTHONPATH", root.join(".github/scripts")).output().expect("run adapter CLI regression");
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
     drop(b);
     std::fs::remove_dir_all(path.parent().expect("fixture directory")).expect("cleanup");
 }

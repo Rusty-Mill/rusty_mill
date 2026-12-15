@@ -163,3 +163,26 @@ passed, as did the 433 Board library tests, 111 Python integration tests, clippy
 with warnings denied, formatting, change-fragment and checksum checks. Both prior
 observation reports reproduced byte-for-byte. Prior-head CI is not evidence for
 this correction; the new head needs fresh required CI and exact-head review.
+
+
+## Windows test boundary
+
+The offline adapter uses POSIX `fcntl` locking. The saturated-history Rust test
+keeps all 128 authenticated operations, saturation, refused-hold and unchanged
+stored-state/projection assertions on both Unix and Windows. Only its actual
+Board-result-to-Python subprocess bridge is `cfg(unix)`. That bridge continues to
+exercise the real disposable Board result through the existing CLI on Unix.
+
+The equivalent Python saturated-state CLI regression is independently discovered
+by `.github/workflows/ci.yml` job `plan-tests` (`plan script unit tests`), which runs
+on Ubuntu and executes `unittest discover -s .github/scripts -p 'test_*.py'`.
+It supplies distinct valid operations through the cap and verifies the existing
+adapter/evaluator/ledger blocks both incomplete and contradictory complete claims.
+No CI workflow, protection, adapter platform contract or dependency changed.
+Windows execution must be verified by fresh required CI; local checks run on Linux.
+
+Local Windows-fix validation on Linux: all eight P1A Rust tests and 112 Python
+integration tests passed, along with clippy (warnings denied), formatting and
+change-fragment checks. `plan-tests` is included in `required-gate`'s existing
+needs list. No Windows runner was available locally; its result remains a fresh
+CI gate for the corrected head.

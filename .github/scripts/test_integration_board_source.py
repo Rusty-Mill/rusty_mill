@@ -46,6 +46,24 @@ class BoardSourceTests(unittest.TestCase):
         facts=self.facts(p,card);self.assertEqual(facts['holds'],[]);self.assertEqual(facts['dependencies'],[])
         self.assertTrue(facts['holds_complete']);self.assertTrue(facts['dependencies_complete'])
 
+    def test_saturated_valid_history_cannot_certify_cli_clearance(self):
+        # Auto-discovered by ci.yml plan-tests on Ubuntu. The Rust regression
+        # separately proves the refused hold leaves real Board state unchanged
+        # on both Windows and Unix; its actual Board-to-CLI bridge runs on Unix.
+        for complete in [False,True]:
+            with self.subTest(complete=complete):
+                data=fixture();p=data['board_projections'][0];card=data['board'][0]['card']
+                declaration=copy.deepcopy(p['history'][0]['update']['change'])
+                history=[dict(update=dict(id=str(uuid.uuid4()),if_rev=revision-1,
+                             change=copy.deepcopy(declaration)),actor='fixture-owner',at_ms=100,revision=revision)
+                         for revision in range(1,129)]
+                p.update(revision=128,complete=complete,history=history,holds=[])
+                card.update(rev=128);card['pr_source']['history']=copy.deepcopy(history)
+                self.db=self.root/('saturated-'+str(complete)+'.db')
+                result=self.cli(data)
+                self.assertFalse(result['shadow']['current'][0]['would_admit'])
+                self.assertTrue(any('board_projection_invalid_or_incomplete' in g for g in result['gaps']),result['gaps'])
+
     def test_wrong_identity_head_base_unknown_source_partial_truncated_revision(self):
         mutations=[lambda p:p.update(source='unknown'),lambda p:p.update(complete=False),
             lambda p:p.update(revision=0),lambda p:p.update(coverage=[]),lambda p:p.update(history=[]),
