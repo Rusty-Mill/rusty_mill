@@ -7,12 +7,12 @@
 //! Not wired to the settings page yet (C61 T5b slice B), hence the allow.
 #![allow(dead_code)]
 
-use super::chrome::Chrome;
-use super::paint::{Pixmap, Rect, icons};
-use super::text::{UiText, Weight};
+use crate::chrome::Chrome;
+use crate::paint::{Pixmap, Rect, icons};
+use crate::text::{UiText, Weight};
 
 /// A control's height, corner radius and label size.
-pub(crate) const CONTROL_H: f32 = 28.0;
+pub const CONTROL_H: f32 = 28.0;
 const RADIUS: f32 = 6.0;
 const LABEL_PX: f32 = 13.0;
 const PAD: f32 = 10.0;
@@ -30,7 +30,7 @@ const DISABLED: f32 = 0.45;
 
 /// How a control is drawn right now.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Look {
+pub struct Look {
     pub hover: bool,
     pub focus: bool,
     pub disabled: bool,
@@ -53,7 +53,7 @@ fn finish(out: &mut Pixmap, r: Rect, look: Look, (c, s): (&Chrome, f32)) {
 
 /// A row of choices in one raised track, the chosen one filled. Returns
 /// each choice's box, in order.
-pub(crate) fn segmented(
+pub fn segmented(
     out: &mut Pixmap,
     r: Rect,
     labels: &[&str],
@@ -96,7 +96,7 @@ pub(crate) fn segmented(
 }
 
 /// A closed select: the value, a chevron, a raised box. Returns its box.
-pub(crate) fn select(
+pub fn select(
     out: &mut Pixmap,
     r: Rect,
     value: &str,
@@ -138,12 +138,7 @@ pub(crate) fn select(
 /// arrows; the caller draws the value between them. Returns the box and the
 /// width of the back zone (the left arrow's end): a click left of it goes
 /// back, anywhere else forward.
-pub(crate) fn stepper(
-    out: &mut Pixmap,
-    r: Rect,
-    look: Look,
-    (c, s): (&Chrome, f32),
-) -> (Rect, f32) {
+pub fn stepper(out: &mut Pixmap, r: Rect, look: Look, (c, s): (&Chrome, f32)) -> (Rect, f32) {
     let fill = if look.hover && !look.disabled {
         c.hover
     } else {
@@ -170,13 +165,7 @@ pub(crate) fn stepper(
 
 /// An on/off switch, drawn in the middle of `r` at its right end. Returns
 /// the switch's own box.
-pub(crate) fn switch(
-    out: &mut Pixmap,
-    r: Rect,
-    on: bool,
-    look: Look,
-    (c, s): (&Chrome, f32),
-) -> Rect {
+pub fn switch(out: &mut Pixmap, r: Rect, on: bool, look: Look, (c, s): (&Chrome, f32)) -> Rect {
     let t = Rect {
         x: r.x + r.w - TRACK_W * s,
         y: r.y + (r.h - TRACK_H * s) / 2.0,
@@ -207,13 +196,7 @@ pub(crate) fn switch(
 
 /// A slider with `frac` (0..=1) filled. Returns the track's box, whose
 /// width maps a click's x back to a value.
-pub(crate) fn slider(
-    out: &mut Pixmap,
-    r: Rect,
-    frac: f32,
-    look: Look,
-    (c, s): (&Chrome, f32),
-) -> Rect {
+pub fn slider(out: &mut Pixmap, r: Rect, frac: f32, look: Look, (c, s): (&Chrome, f32)) -> Rect {
     let frac = frac.clamp(0.0, 1.0);
     let inner = THUMB * s;
     let track = Rect {
@@ -256,14 +239,14 @@ pub(crate) fn slider(
 }
 
 /// The value a click at `x` on a slider `track` means, 0..=1.
-pub(crate) fn slider_value(track: Rect, x: f32) -> f32 {
+pub fn slider_value(track: Rect, x: f32) -> f32 {
     ((x - track.x) / track.w).clamp(0.0, 1.0)
 }
 
 /// A list row (D122): raised on hover, the accent bar and a tint for the
 /// keyboard selection, an accent dot when in use, a tag at the right.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn list_row(
+pub fn list_row(
     out: &mut Pixmap,
     r: Rect,
     name: &str,
@@ -325,13 +308,7 @@ pub(crate) fn list_row(
 
 /// An inline notice (D122): a warning glyph in oxide and the words in the
 /// text colour, so it never leans on colour alone.
-pub(crate) fn notice(
-    out: &mut Pixmap,
-    r: Rect,
-    words: &str,
-    (c, s): (&Chrome, f32),
-    font: &mut UiText,
-) {
+pub fn notice(out: &mut Pixmap, r: Rect, words: &str, (c, s): (&Chrome, f32), font: &mut UiText) {
     out.fill(r, RADIUS * s, c.raised);
     out.border(r, RADIUS * s, s, c.line);
     out.icon(
@@ -365,7 +342,7 @@ mod tests {
     use super::*;
 
     fn chrome() -> Chrome {
-        Chrome::from_theme(&crate::core::Theme::default())
+        Chrome::from_theme(&rusty_term_core::Theme::default())
     }
 
     fn page(c: &Chrome) -> Pixmap {

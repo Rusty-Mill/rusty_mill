@@ -9,11 +9,11 @@
 
 use std::cell::Cell;
 
-use super::text::{UiText, Weight};
+use crate::text::{UiText, Weight};
 
 /// A pixel [`Pixmap::clear`] leaves see-through: no `0xRRGGBB` colour has
 /// its top byte set.
-pub(crate) const CLEAR: u32 = 0xFF00_0000;
+pub const CLEAR: u32 = 0xFF00_0000;
 
 /// A `0xRRGGBB` image, row-major; opaque unless made [`Pixmap::clear`].
 #[derive(Clone, Debug)]
@@ -78,7 +78,7 @@ impl Rect {
 
 /// `src` over `dst` at coverage `a` (0..=1). Over a [`CLEAR`] pixel the
 /// result is opaque.
-pub(crate) fn mix(dst: u32, src: u32, a: f32) -> u32 {
+pub fn mix(dst: u32, src: u32, a: f32) -> u32 {
     if a <= 0.0 {
         return dst;
     }
@@ -120,7 +120,7 @@ fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
 
 impl Pixmap {
     /// A `width × height` image filled with `color`.
-    pub(crate) fn new(width: usize, height: usize, color: u32) -> Self {
+    pub fn new(width: usize, height: usize, color: u32) -> Self {
         Self {
             width,
             height,
@@ -147,14 +147,14 @@ impl Pixmap {
     }
 
     /// Its pixels to change; the fingerprint is taken again after.
-    pub(crate) fn pixels_mut(&mut self) -> &mut [u32] {
+    pub fn pixels_mut(&mut self) -> &mut [u32] {
         *self.print.get_mut() = None;
         &mut self.pixels
     }
 
     /// Its size and a hash of its pixels: equal pixmaps match, and a change
     /// to any pixel almost surely changes it. Hashed once after a change.
-    pub(crate) fn fingerprint(&self) -> (usize, usize, u64) {
+    pub fn fingerprint(&self) -> (usize, usize, u64) {
         let hash = self.print.get().unwrap_or_else(|| {
             // FNV-1a over whole pixels.
             let hash = self.pixels.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &px| {
@@ -173,7 +173,7 @@ impl Pixmap {
 
     /// Keep `keep` (0..=1) of `r`'s pixels over `bg`: a disabled
     /// control's 45% (gui-design D62).
-    pub(crate) fn fade(&mut self, r: Rect, bg: u32, keep: f32) {
+    pub fn fade(&mut self, r: Rect, bg: u32, keep: f32) {
         let (w, h) = (self.width, self.height);
         let x0 = (r.x.max(0.0) as usize).min(w);
         let y0 = (r.y.max(0.0) as usize).min(h);
@@ -191,7 +191,7 @@ impl Pixmap {
 
     /// A `width × height` veil of `color` covering `opacity` of what is
     /// under it.
-    pub(crate) fn veil(width: usize, height: usize, color: u32, opacity: u8) -> Self {
+    pub fn veil(width: usize, height: usize, color: u32, opacity: u8) -> Self {
         Self {
             opacity,
             ..Self::new(width, height, color)
@@ -255,7 +255,7 @@ impl Pixmap {
     }
 
     /// Fill the part of a box with corners of `radius` that lies in `part`.
-    pub(crate) fn fill_part(&mut self, r: Rect, radius: f32, part: Rect, color: u32) {
+    pub fn fill_part(&mut self, r: Rect, radius: f32, part: Rect, color: u32) {
         let inner = Inner::Fill(r.inset(radius.max(0.0) + 1.0));
         self.shade(&r, &part, color, inner, |x, y| {
             (0.5 - box_distance(&r, radius, x, y)).clamp(0.0, 1.0)
@@ -382,7 +382,7 @@ const CURVE_STEPS: usize = 12;
 
 /// The polylines an SVG path draws. Takes the commands the pack's icons
 /// use: M L H V Z C S A, absolute and relative.
-pub(crate) fn flatten(path: &str) -> Vec<Vec<(f32, f32)>> {
+pub fn flatten(path: &str) -> Vec<Vec<(f32, f32)>> {
     let mut lines: Vec<Vec<(f32, f32)>> = Vec::new();
     let mut toks = Tokens::new(path);
     let (mut cur, mut start) = ((0.0f32, 0.0f32), (0.0f32, 0.0f32));
