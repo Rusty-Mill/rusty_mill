@@ -289,13 +289,17 @@ const TOOL_KINDS: [&str; 10] = [
 pub fn tools_capture_count(text: &str) -> Option<usize> {
     let mut lines = text.lines().collect::<Vec<_>>();
     let seal = Value::parse(lines.pop()?).ok()?;
-    if seal.get("end").and_then(Value::as_bool) != Some(true) {
+    // Exactly the two seal keys: a line that is also a record is ambiguous.
+    if seal.get("end").and_then(Value::as_bool) != Some(true)
+        || seal.as_object().map(|o| o.len()) != Some(2)
+    {
         return None;
     }
     let want = usize::try_from(seal.get("records").and_then(Value::as_u64)?).ok()?;
     let records = lines.iter().enumerate().all(|(i, l)| {
         Value::parse(l).is_ok_and(|v| {
-            v.get("n").and_then(Value::as_u64) == u64::try_from(i).ok()
+            v.as_object().map(|o| o.len()) == Some(2)
+                && v.get("n").and_then(Value::as_u64) == u64::try_from(i).ok()
                 && v.get("kind").and_then(Value::as_str).is_some()
         })
     });
