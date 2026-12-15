@@ -291,18 +291,23 @@ fn place_children(n: &Node, inner: Rect, text: &UiText, out: &mut Frame) {
             0.0
         };
         let main = base + share;
+        // Across the axis a fixed size wins; otherwise a box stretches to the
+        // container but never below its own content.
+        let (w, h) = natural(c, text);
         let rect = if row {
+            let h = c.height.unwrap_or(h.max(inner.h));
             Rect {
                 x: at,
                 y: inner.y,
                 w: main,
-                h: c.height.unwrap_or(inner.h),
+                h,
             }
         } else {
+            let w = c.width.unwrap_or(w.max(inner.w));
             Rect {
                 x: inner.x,
                 y: at,
-                w: c.width.unwrap_or(inner.w),
+                w,
                 h: main,
             }
         };
@@ -388,6 +393,24 @@ mod tests {
             .child(quad(150.0, 10.0));
         let f = compose(&tree, B, &text());
         assert_eq!(at(&f, 1), rect(160.0, 20.0, 150.0, 10.0));
+    }
+
+    #[test]
+    fn boxes_do_not_shrink_across_the_axis_either() {
+        let img: Arc<[u32]> = vec![0; 100].into();
+        let tall = Node::column().child(
+            Node::column()
+                .width(30.0)
+                .child(Node::image(100, img.clone())),
+        );
+        let f = compose(&tall, B, &text());
+        assert!(matches!(&f.scene.items[0], Item::Image { rect, .. } if rect.w == 100.0));
+        let short = Node::column().child(Node::row().height(1.0).child(Node::image(10, img).id(5)));
+        let f = compose(&short, B, &text());
+        assert_eq!(
+            f.hits[0].rect.h, 10.0,
+            "a 1 px row cannot squash a 10 px image"
+        );
     }
 
     #[test]

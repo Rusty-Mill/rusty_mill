@@ -2,6 +2,12 @@
 
 use crate::tree::{Frame, Id};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Forward,
+    Back,
+}
+
 /// At most one focused target. It survives re-layout; if its target leaves the
 /// tree, the next move starts again from the first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -22,23 +28,28 @@ impl Focus {
 
     /// Move to the next focusable target of `frame`, wrapping.
     pub fn next(&mut self, frame: &Frame) {
-        self.step(frame, 1);
+        self.step(frame, Way::Forward);
     }
 
     /// Move to the previous focusable target of `frame`, wrapping.
     pub fn prev(&mut self, frame: &Frame) {
-        self.step(frame, frame.focus.len().saturating_sub(1));
+        self.step(frame, Way::Back);
     }
 
-    fn step(&mut self, frame: &Frame, by: usize) {
+    fn step(&mut self, frame: &Frame, way: Way) {
         let n = frame.focus.len();
         let at = self
             .0
             .and_then(|id| frame.focus.iter().position(|&f| f == id));
         self.0 = match (n, at) {
             (0, _) => None,
-            (_, None) => frame.focus.get(if by == 1 { 0 } else { n - 1 }).copied(),
-            (_, Some(i)) => Some(frame.focus[(i + by) % n]),
+            (_, None) => frame
+                .focus
+                .get(if way == Way::Forward { 0 } else { n - 1 })
+                .copied(),
+            (_, Some(i)) => {
+                Some(frame.focus[(i + if way == Way::Forward { 1 } else { n - 1 }) % n])
+            }
         };
     }
 }
@@ -88,6 +99,13 @@ mod tests {
         let mut focus = Focus::default();
         focus.prev(&frame(&[4, 7, 9]));
         assert_eq!(focus.owner(), Some(9));
+    }
+
+    #[test]
+    fn prev_from_nothing_starts_at_the_last_of_two() {
+        let mut focus = Focus::default();
+        focus.prev(&frame(&[4, 7]));
+        assert_eq!(focus.owner(), Some(7));
     }
 
     #[test]
