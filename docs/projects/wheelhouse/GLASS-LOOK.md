@@ -79,7 +79,7 @@ panel or another surface can be made see-through. Details below are proposed, no
 
 - **Shape:** a per-panel `opacity` value on its material, from 1.0 (opaque, the default) down to a
   floor, stored in Wheelhouse's own settings and read by the painter that emits the panel. No new
-  scene primitive: a panel above 1.0 transparency emits `Glass` (wgpu) or the translucent fill
+  scene primitive: a panel with `opacity < 1.0` emits `Glass` (wgpu) or the translucent fill
   (CPU), the same two paths as chrome.
 - **Where it can be set:** any app-tab panel (board cards, portfolio panels, the Markdown editor
   pane). One global default of "opaque", overridable per panel type, never per frame.
@@ -91,8 +91,9 @@ panel or another surface can be made see-through. Details below are proposed, no
   varies. Proposed guards: a floor on opacity chosen so the 4.5:1 text floor and 3:1 control floor
   (rusty_term D17, D27) hold against the worst backdrop (tested, not assumed); a stronger blur and
   a tint scrim behind text as opacity falls; the reduced-transparency and increased-contrast flags
-  override the setting and force opaque; and a visible warning in the setting once a value goes
-  below the tested floor.
+  override the setting and force opaque; and the floor is **enforced**: a value below the tested
+  floor of the active backend is clamped to it (the setting shows the clamped value), so the
+  contrast guarantee holds for every selectable value. There is no warning state.
 - **Cost:** every transparent panel is one more backdrop capture and blur. The quality step drops
   opted-in content panels to opaque before it touches chrome.
 - **Fallback:** the CPU path draws a translucent fill over a solid tint with no blur, so text on
