@@ -11,10 +11,10 @@ use std::rc::Rc;
 
 use rusty_font::Font;
 
-use super::font::{Glyph, rasterize_id};
+use crate::glyph::{Glyph, rasterize_id};
 
-const REGULAR: &[u8] = include_bytes!("../../assets/fonts/InstrumentSans-Regular.ttf");
-const MEDIUM: &[u8] = include_bytes!("../../assets/fonts/InstrumentSans-Medium.ttf");
+const REGULAR: &[u8] = include_bytes!("../assets/fonts/InstrumentSans-Regular.ttf");
+const MEDIUM: &[u8] = include_bytes!("../assets/fonts/InstrumentSans-Medium.ttf");
 
 /// The interface font's two weights (gui-design D46).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -26,7 +26,7 @@ pub enum Weight {
 }
 
 /// A glyph placed on a line: `x` is its pen position from the line's start.
-pub(crate) struct Placed {
+pub struct Placed {
     pub x: i32,
     pub glyph: Rc<Glyph>,
 }
@@ -119,7 +119,7 @@ impl UiText {
 
     /// `s` cut to fit `max` px from its start, beginning with "…" when it
     /// was cut, so a path keeps its last folders.
-    pub(crate) fn fit_tail(&self, s: &str, weight: Weight, px: f32, max: f32) -> String {
+    pub fn fit_tail(&self, s: &str, weight: Weight, px: f32, max: f32) -> String {
         if self.width(s, weight, px) <= max {
             return s.to_owned();
         }
@@ -138,7 +138,7 @@ impl UiText {
     }
 
     /// `s`'s glyphs, each placed at its pen position from 0.
-    pub(crate) fn layout(&mut self, s: &str, weight: Weight, px: f32) -> Vec<Placed> {
+    pub fn layout(&mut self, s: &str, weight: Weight, px: f32) -> Vec<Placed> {
         let ratio = self.ratio(weight, px);
         let size = (px * 64.0).round() as u32;
         let run: Vec<(u16, f32)> = self.run(s, weight, px).collect();

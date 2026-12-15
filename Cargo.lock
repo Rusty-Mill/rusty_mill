@@ -11081,6 +11081,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_render"
+version = "0.1.0"
+dependencies = [
+ "rusty_font",
+ "rusty_term_core",
+]
+
+[[package]]
 name = "rusty_request"
 version = "0.1.0"
 dependencies = [
@@ -11224,6 +11232,7 @@ dependencies = [
  "rusty_gpu",
  "rusty_gui",
  "rusty_regx",
+ "rusty_render",
  "rusty_sha1",
  "rusty_term_core",
  "rusty_tokio",

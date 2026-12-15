@@ -20,13 +20,17 @@
 //! - [`input`] — native key encoding (winit key → terminal bytes).
 //! - [`window`] — the `winit` event loop + window tying it together.
 
+// The pixel layer lives in `rusty_render`; these keep the old module paths.
+use rusty_render::{chrome, paint, text, widgets};
+
 mod access;
 mod banner;
 #[doc(hidden)]
 pub mod bench;
 mod blocks;
 mod boxdraw;
-mod chrome;
+#[cfg(test)]
+mod chrome_presets;
 mod confirm;
 mod cpu;
 mod damage;
@@ -46,7 +50,6 @@ mod mouse;
 mod overview;
 mod overview_view;
 mod pace;
-mod paint;
 mod palette;
 mod palette_view;
 mod popover;
@@ -62,12 +65,8 @@ pub mod source;
 mod strip;
 mod tab;
 mod taskbar;
-mod text;
-mod widgets;
 mod window;
 
-pub use chrome::Chrome;
-pub use paint::{Pixmap, Rect, icons};
+pub use rusty_render::{Chrome, Pixmap, Rect, UiText, Weight, icons};
 pub use tab::{Badge, ExternalTab, Poster, TabConfirm, TabKey};
-pub use text::{UiText, Weight};
 pub use window::{run_attached, run_attached_tabs};

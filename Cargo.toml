@@ -41,6 +41,7 @@ members = [
     "crates/libs/ui/rusty_gpu",
     "crates/libs/ui/rusty_gui",
     "crates/libs/ui/rusty_font",
+    "crates/libs/ui/rusty_render",
     "crates/libs/ui/rusty_ttf_parser",
     "crates/foundation/rusty_regx",
     "crates/foundation/rusty_win32",
@@ -510,6 +511,7 @@ rusty_crdt = { path = "crates/foundation/rusty_crdt" }
 rusty_err = { path = "crates/foundation/rusty_err" }
 rusty_fedora = { path = "crates/libs/homelab/rusty_fedora" }
 rusty_font = { path = "crates/libs/ui/rusty_font" }
+rusty_render = { path = "crates/libs/ui/rusty_render" }
 rusty-ttf-parser = { path = "crates/libs/ui/rusty_ttf_parser", version = "0.1.0" }
 rusty_git = { path = "crates/libs/rusty_git" }
 rusty_gpu = { path = "crates/libs/ui/rusty_gpu" }

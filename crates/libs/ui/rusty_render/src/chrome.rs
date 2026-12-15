@@ -7,7 +7,7 @@
 //! stands in (D35); success and failure are always verdigris and oxide (D36).
 //! Program output is not chrome: the grid keeps the theme's own colours.
 
-use crate::core::{Theme, contrast_ratio, ensure_contrast};
+use rusty_term_core::{Theme, contrast_ratio, ensure_contrast};
 
 /// Contrast the accent must keep against the surface it marks (D27 floor).
 const ACCENT_MIN: f32 = 3.0;
@@ -145,7 +145,7 @@ impl Chrome {
 /// or the divider between split panes. So they are resolved against that
 /// backing (pack D41, D42).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Marks {
+pub struct Marks {
     pub success: u32,
     pub failure: u32,
     pub running: u32,
@@ -157,7 +157,7 @@ impl Marks {
     /// visible on it, else the chrome accent. Any of them still under
     /// [`ACCENT_MIN`] (a mid-grey backing no pack token can clear) is nudged
     /// until it holds.
-    pub(crate) fn on(backing: u32, cursor: u32, chrome: &Chrome) -> Self {
+    pub fn on(backing: u32, cursor: u32, chrome: &Chrome) -> Self {
         let best = |a: u32, b: u32| {
             if contrast_ratio(a, backing) >= contrast_ratio(b, backing) {
                 a
@@ -208,83 +208,35 @@ fn on_fill(fill: u32, pack: &Pack) -> Option<u32> {
     (contrast_ratio(pick, fill) >= TEXT_MIN).then_some(pick)
 }
 
+/// Every way `theme`'s chrome falls under its legibility floors, empty when
+/// it holds: text and the accent on each surface, text on the accent, and the
+/// status colours on the base and sunk surfaces. Failure on raised stays
+/// exempt (D17, D25 keep oxide text off the raised and light frame surfaces).
+pub fn legibility_problems(theme: &Theme) -> Vec<String> {
+    let c = Chrome::from_theme(theme);
+    let mut out = Vec::new();
+    let mut check = |label: &str, fg: u32, bg: u32, floor: f32| {
+        let r = contrast_ratio(fg, bg);
+        if r < floor {
+            out.push(format!("{label} {fg:06x} on {bg:06x} = {r:.2}"));
+        }
+    };
+    for s in [c.frame, c.base, c.raised, c.sunk] {
+        check("text", c.text, s, TEXT_MIN);
+        check("muted", c.muted, s, TEXT_MIN);
+        check("accent", c.accent, s, ACCENT_MIN);
+    }
+    check("on-accent", c.on_accent, c.accent, TEXT_MIN);
+    for s in [c.base, c.sunk] {
+        check("success", c.success, s, TEXT_MIN);
+        check("failure", c.failure, s, TEXT_MIN);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn surfaces(c: &Chrome) -> [u32; 4] {
-        [c.frame, c.base, c.raised, c.sunk]
-    }
-
-    /// Every chrome surface/text pair, accent and on-accent text hold their
-    /// floors for `theme`.
-    fn assert_legible(theme: &Theme, name: &str) {
-        let c = Chrome::from_theme(theme);
-        for s in surfaces(&c) {
-            for (label, fg) in [("text", c.text), ("muted", c.muted)] {
-                let r = contrast_ratio(fg, s);
-                assert!(
-                    r >= TEXT_MIN,
-                    "{name}: {label} {fg:06x} on {s:06x} = {r:.2}"
-                );
-            }
-            let r = contrast_ratio(c.accent, s);
-            assert!(
-                r >= ACCENT_MIN,
-                "{name}: accent {:06x} on {s:06x} = {r:.2}",
-                c.accent
-            );
-        }
-        let r = contrast_ratio(c.on_accent, c.accent);
-        assert!(r >= TEXT_MIN, "{name}: on-accent = {r:.2}");
-        // Status colours: legible on every surface except failure on raised
-        // (D17, D25 keep oxide text off the raised and light frame surfaces).
-        for s in [c.base, c.sunk] {
-            for fg in [c.success, c.failure] {
-                let r = contrast_ratio(fg, s);
-                assert!(r >= TEXT_MIN, "{name}: status {fg:06x} on {s:06x} = {r:.2}");
-            }
-        }
-    }
-
-    #[test]
-    fn chrome_is_legible_on_every_preset() {
-        for name in crate::config::PRESETS {
-            let theme = crate::config::preset(name).expect("a preset");
-            assert_legible(&theme, name);
-        }
-    }
-
-    /// D35 over user theme files: the schema's extremes (all-black, all-white,
-    /// a lone bright accent on a dark and a light ground) keep chrome legible.
-    #[test]
-    fn chrome_is_legible_for_user_theme_files() {
-        for (name, text) in [
-            (
-                "black",
-                "[colors]\nbackground = \"#000000\"\ncursor = \"#000000\"\n",
-            ),
-            (
-                "white",
-                "[colors]\nbackground = \"#ffffff\"\ncursor = \"#ffffff\"\n",
-            ),
-            (
-                "neon-dark",
-                "[colors]\nbackground = \"#101010\"\ncursor = \"#ff00ff\"\n",
-            ),
-            (
-                "neon-light",
-                "[colors]\nbackground = \"#f0f0f0\"\ncursor = \"#ffff00\"\n",
-            ),
-            (
-                "mid",
-                "[colors]\nbackground = \"#808080\"\ncursor = \"#808080\"\n",
-            ),
-        ] {
-            let theme = crate::config::theme_file::parse_file(text).expect("a valid file");
-            assert_legible(&theme, name);
-        }
-    }
 
     #[test]
     fn chrome_is_legible_for_a_sweep_of_custom_themes() {
@@ -297,7 +249,11 @@ mod tests {
                     cursor,
                     ..Theme::default()
                 };
-                assert_legible(&theme, &format!("bg {grey:06x} cursor {cursor:06x}"));
+                assert_eq!(
+                    legibility_problems(&theme),
+                    Vec::<String>::new(),
+                    "bg {grey:06x} cursor {cursor:06x}"
+                );
             }
         }
     }
@@ -332,15 +288,6 @@ mod tests {
                     }
                 }
             }
-        }
-        for name in crate::config::PRESETS {
-            let theme = crate::config::preset(name).expect("a preset");
-            let m = Marks::on(theme.bg, theme.cursor, &Chrome::from_theme(&theme));
-            let pack = [DARK.verdigris, LIGHT.verdigris, DARK.oxide, LIGHT.oxide];
-            assert!(
-                pack.contains(&m.success) && pack.contains(&m.failure),
-                "{name}: pack tokens"
-            );
         }
     }
 
