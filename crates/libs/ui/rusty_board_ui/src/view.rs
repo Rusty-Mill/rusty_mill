@@ -6,7 +6,7 @@ use rusty_json::Value;
 
 /// Why a reply could not be shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Error {
+pub enum Error {
     /// The text is not JSON.
     Json(String),
     /// A required field is missing or has the wrong type.
@@ -26,7 +26,7 @@ type Res<T> = Result<T, Error>;
 
 /// A board column, in display order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Column {
+pub struct Column {
     pub id: String,
     pub label: String,
     /// `backlog`, `queue`, `work`, `done` or `blocked`.
@@ -38,7 +38,7 @@ pub(crate) struct Column {
 
 /// A card as a list row.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Card {
+pub struct Card {
     /// The board's stable id; empty if the reply had none.
     pub id: String,
     /// The card's revision on the board; higher is newer.
@@ -55,7 +55,7 @@ pub(crate) struct Card {
 
 /// One page of cards.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Page {
+pub struct Page {
     pub cards: Vec<Card>,
     /// Pass back as the next read's `cursor`; `None` on the last page.
     pub next: Option<String>,
@@ -63,7 +63,7 @@ pub(crate) struct Page {
 
 /// A milestone with its cards' progress.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Milestone {
+pub struct Milestone {
     pub title: String,
     pub total: u64,
     pub done: u64,
@@ -75,7 +75,7 @@ pub(crate) struct Milestone {
 
 /// One comment on a card.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Note {
+pub struct Note {
     pub by: String,
     pub kind: String,
     pub text: String,
@@ -87,7 +87,7 @@ pub(crate) struct Note {
 
 /// One card as `card_get` returns it, with its recent comments.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Detail {
+pub struct Detail {
     /// The card's revision when read: what a move's `if_rev` fences on.
     pub rev: Option<u64>,
     pub number: Option<u64>,
@@ -110,7 +110,7 @@ pub(crate) struct Detail {
 
 /// An approval filed and waiting for the owner, from the card's own duties.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Waiting {
+pub struct Waiting {
     pub to: String,
     /// The pull request head the filing was made for, if it named one.
     pub pr_head: Option<String>,
@@ -120,7 +120,7 @@ impl Detail {
     /// The open questions and blockers, as the card lists them: those with an
     /// id that no later comment resolves. A display aid for `resolves`; the
     /// board decides what a comment may resolve.
-    pub(crate) fn open_asks(&self) -> Vec<&Note> {
+    pub fn open_asks(&self) -> Vec<&Note> {
         let done: Vec<&str> = self
             .notes
             .iter()
@@ -136,7 +136,7 @@ impl Detail {
 
 /// What `board_events` said.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Changes {
+pub struct Changes {
     /// Events since the cursor asked for.
     pub count: usize,
     /// The cursor to ask from next; `None` for an empty log.
@@ -147,7 +147,7 @@ pub(crate) struct Changes {
 
 impl Changes {
     /// Whether the cards and progress must be read again.
-    pub(crate) fn stale(&self) -> bool {
+    pub fn stale(&self) -> bool {
         self.count > 0 || self.resync
     }
 }
@@ -169,7 +169,7 @@ fn list<'a>(v: &'a Value, k: &'static str) -> Res<&'a Vec<Value>> {
 
 /// Project names from `board_projects`, sorted. The reply's `projects` map
 /// names them; an older shape lists them under each repository in `repos`.
-pub(crate) fn projects(text: &str) -> Res<Vec<String>> {
+pub fn projects(text: &str) -> Res<Vec<String>> {
     let v = root(text)?;
     let mut names: Vec<String> = match v.get("projects").and_then(Value::as_object) {
         Some(m) => m.keys().cloned().collect(),
@@ -188,7 +188,7 @@ pub(crate) fn projects(text: &str) -> Res<Vec<String>> {
 }
 
 /// Columns from `board_columns`, in the board's order.
-pub(crate) fn columns(text: &str) -> Res<Vec<Column>> {
+pub fn columns(text: &str) -> Res<Vec<Column>> {
     let v = root(text)?;
     let gated: Vec<(&str, &str)> = v
         .get("transitions")
@@ -219,7 +219,7 @@ pub(crate) fn columns(text: &str) -> Res<Vec<Column>> {
 
 /// One page of `board_list` summaries. One bad card refuses the page: a
 /// half-shown column could hide work.
-pub(crate) fn cards(text: &str) -> Res<Page> {
+pub fn cards(text: &str) -> Res<Page> {
     let v = root(text)?;
     let cards = list(&v, "cards")?
         .iter()
@@ -264,7 +264,7 @@ pub(crate) fn cards(text: &str) -> Res<Page> {
 }
 
 /// Milestones from `board_milestones`.
-pub(crate) fn milestones(text: &str) -> Res<Vec<Milestone>> {
+pub fn milestones(text: &str) -> Res<Vec<Milestone>> {
     list(&root(text)?, "milestones")?
         .iter()
         .map(|m| {
@@ -286,7 +286,7 @@ pub(crate) fn milestones(text: &str) -> Res<Vec<Milestone>> {
 }
 
 /// The change check from `board_events`.
-pub(crate) fn changes(text: &str) -> Res<Changes> {
+pub fn changes(text: &str) -> Res<Changes> {
     let v = root(text)?;
     // The cursor is a number or text, depending on the board's log.
     let cursor = match v.get("cursor") {
@@ -302,7 +302,7 @@ pub(crate) fn changes(text: &str) -> Res<Changes> {
 }
 
 /// The card from `card_get`: its fields and recent comments.
-pub(crate) fn detail(text: &str) -> Res<Detail> {
+pub fn detail(text: &str) -> Res<Detail> {
     let root = root(text)?;
     let c = root.get("card").unwrap_or(&root);
     let opt = |k: &str| {

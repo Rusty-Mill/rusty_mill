@@ -4,11 +4,11 @@
 //! colours are the chrome's, none is new. Status is words, never colour alone.
 
 use super::tab::{Shown, Status};
-use rusty_term::gui::{Chrome, Pixmap, Rect, UiText, Weight};
+use rusty_render::{Chrome, Pixmap, Rect, UiText, Weight};
 
 /// The strip above the view and the view's inset from it and the sides.
-pub(super) const STRIP_H: f32 = 52.0;
-pub(super) const INSET: f32 = 8.0;
+pub const STRIP_H: f32 = 52.0;
+pub const INSET: f32 = 8.0;
 const MARGIN: f32 = 16.0;
 const RADIUS: f32 = 9.0;
 const TITLE_PX: f32 = 16.0;
@@ -21,7 +21,7 @@ const PANEL_ROW_H: f32 = 22.0;
 const BAR_W: f32 = 120.0;
 
 /// The view's size in px for a window `view` px wide and high at `s`.
-pub(super) fn size(view: (f32, f32), s: f32) -> (usize, usize) {
+pub fn size(view: (f32, f32), s: f32) -> (usize, usize) {
     let w = (view.0 - 2.0 * INSET * s).max(1.0);
     let h = (view.1 - (STRIP_H + INSET) * s).max(1.0);
     (w.round() as usize, h.round() as usize)
@@ -29,7 +29,7 @@ pub(super) fn size(view: (f32, f32), s: f32) -> (usize, usize) {
 
 /// The height in px (at scale 1) the Needs Nano and progress panels take above
 /// the columns: a heading and rows each, none when empty.
-pub(super) fn extra(what: &Shown) -> f32 {
+pub fn extra(what: &Shown) -> f32 {
     let panel = |rows: usize| {
         if rows == 0 {
             0.0
@@ -42,18 +42,18 @@ pub(super) fn extra(what: &Shown) -> f32 {
 
 /// How many card rows fit a view of height `h` px at `s`, with `extra`
 /// px (at scale 1) of panels above.
-pub(super) fn visible(h: usize, s: f32, extra: f32) -> usize {
+pub fn visible(h: usize, s: f32, extra: f32) -> usize {
     (((h as f32) - (HEAD_H + COLS_H + 2.0 * MARGIN + extra) * s) / (ROW_H * s))
         .floor()
         .max(1.0) as usize
 }
 
 /// The first row to show so that row `picked` is on screen, from `skip`.
-pub(super) fn scroll(skip: usize, picked: usize, shown: usize) -> usize {
+pub fn scroll(skip: usize, picked: usize, shown: usize) -> usize {
     skip.clamp((picked + 1).saturating_sub(shown), picked)
 }
 
-pub(super) fn paint(
+pub fn paint(
     what: &Shown,
     skip: usize,
     (c, s): (&Chrome, f32),

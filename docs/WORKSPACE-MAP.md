@@ -98,6 +98,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | libs | rusty_axum | rusty_axum | An in-house web framework replacing axum: a router, extractors, responses and SSE over rusty_http's types, runtime-free at its core |
 | libs | rusty_axum_tokio | rusty_axum_tokio | Migration bridge: lets rusty_axum handlers that still call tokio libraries run on rusty_tokio, by entering a tokio runtime on every poll. Deleted when the last consumer leaves tokio. |
 | libs | rusty_bbp | rusty_bbp | Blackboard Protocol core: records, rules, lifecycle for multi-vendor agents collaborating on one software task. Pure, no I/O. |
+| libs | rusty_board_ui | rusty_board_ui | The Mill Board tab as pure data: the read enum, reply parsers, controller and painter. No I/O, no windowing. |
 | libs | rusty_bot | rusty_bot | Per-bot sandboxes for AG-UI agents: a BotSpec confined by rusty_sandbox (its own workspace, read roots, limits, a process group), a Fleet that starts and stops them, and the rusty-bot binary |
 | libs | rusty_channel | rusty_channel | Chat channels for AG-UI agents: a sans-IO Channel trait mapping an inbound message to a RunAgentInput and reply events back, with Slack, Microsoft Teams and SMS (Twilio) adapters |
 | libs | rusty_conhost | rusty_conhost | Our own Windows console host: a sans-I/O console engine over ConDrv, with a pty-shaped front end. |
