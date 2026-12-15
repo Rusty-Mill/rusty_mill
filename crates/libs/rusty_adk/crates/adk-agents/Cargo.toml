@@ -17,7 +17,7 @@ adk-models.workspace = true
 adk-tools.workspace = true
 async-trait.workspace = true
 serde_json.workspace = true
-rusty_stream = { workspace = true, features = ["futures-core"] }
+rusty_stream.workspace = true
 
 [dev-dependencies]
 adk-sessions.workspace = true

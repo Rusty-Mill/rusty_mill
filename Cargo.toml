@@ -159,6 +159,7 @@ members = [
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse_conformance",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse_passthrough",
+    "crates/libs/storage/rusty_fuse/crates/rusty_fuse_vmd",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse_winfsp",
     "crates/foundation/rusty_time",
     "crates/foundation/rusty_uuid",
@@ -824,7 +825,6 @@ adk-mcp = { path = "crates/libs/rusty_adk/crates/adk-mcp", version = "0.1.0" }
 adk-a2a = { path = "crates/libs/rusty_adk/crates/adk-a2a", version = "0.1.0" }
 adk-agui = { path = "crates/libs/rusty_adk/crates/adk-agui", version = "0.1.0" }
 futures = "0.3"
-tokio-test = "0.4"
 # rusty_a2a is a merged sibling -- retiring adk-a2a's and
 # agentgateway-a2a's git dependencies on it. `default-features = false`
 # because both ask for it explicitly and an inheriting member may not

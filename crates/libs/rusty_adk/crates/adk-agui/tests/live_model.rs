@@ -1,8 +1,8 @@
-//! A live provider through the AG-UI handler: `AnthropicModel` (reqwest) is
+//! A live provider through the AG-UI handler: `AnthropicModel` (`rusty_request`) is
 //! pointed at a loopback stand-in for the Messages API, so the run crosses a
-//! real HTTP transport without credentials. `MockModel` never reaches reqwest,
+//! real HTTP transport without credentials. `MockModel` never reaches HTTP,
 //! so only this test checks that `AdkAgent` drives runs on a runtime the live
-//! models can use.
+//! models can use (tokio plus the `rusty_tokio` fallback).
 
 use adk_agents::LlmAgent;
 use adk_agui::AdkAgent;
@@ -52,6 +52,9 @@ fn a_live_model_answers_through_the_handler() {
     let endpoint = format!("http://{}/v1/messages", api.local_addr().unwrap());
     let api = std::thread::spawn(move || answer_once(api));
 
+    // The run is driven on tokio; live models use `rusty_request`, which needs
+    // the fallback runtime there.
+    rusty_tokio::runtime::install_fallback().unwrap();
     let runtime = Runtime::new().unwrap();
     let model = AnthropicModel::new("claude-test", "test-key").with_endpoint(endpoint);
     let agent = LlmAgent::builder("greeter")

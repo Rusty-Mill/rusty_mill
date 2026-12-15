@@ -346,6 +346,8 @@ impl ExternalTab for LelHost {
             TabKey::Enter => return,
             // The Mill Board tab's keys; the inbox has no use for them.
             TabKey::Left | TabKey::Right | TabKey::Refresh | TabKey::Cycle => return,
+            // Only sent to a tab that captures text; this one never does.
+            TabKey::Backspace | TabKey::Escape => return,
             TabKey::Pick(n) => match self.ui.pick(n) {
                 Some(key) => key,
                 None => return,

@@ -2,7 +2,7 @@
 
 use adk_core::{AdkError, Result};
 use async_trait::async_trait;
-use futures::stream::{self, BoxStream, StreamExt};
+use rusty_stream::{stream, BoxStream, StreamExt};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -228,7 +228,7 @@ mod tests {
         assert!(registry().resolve("gpt-9").is_err());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn aggregation_concatenates_chunk_text() {
         let model = MockModel::new().push_stream(["The ", "capital ", "is Paris."]);
         let stream = model.generate_content_stream(LlmRequest::new("mock"));

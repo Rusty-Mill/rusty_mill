@@ -1025,6 +1025,14 @@ pub enum BoardError {
     NotClaimant,
     /// Another writer changed the card first; reload and retry.
     Conflict,
+    /// A move carried `if_rev`, but the card is no longer at that revision: it changed after
+    /// the mover saw it. Nothing was written.
+    StaleRev {
+        /// The revision the mover saw.
+        expected: u64,
+        /// The card's revision now.
+        actual: u64,
+    },
     /// A change stored in two steps kept only its first: the task's fields (title, body,
     /// tags, priority) are saved at revision `rev`, the card's prompt and links are not.
     /// Read the card and apply the rest on `rev`.
@@ -1058,6 +1066,11 @@ impl fmt::Display for BoardError {
             Self::Claimed(by) => write!(f, "claimed by {by}"),
             Self::NotClaimant => write!(f, "only the claim holder may move this card"),
             Self::Conflict => write!(f, "card changed concurrently; retry"),
+            Self::StaleRev { expected, actual } => write!(
+                f,
+                "card is at rev {actual}, not the rev {expected} you saw (if_rev); \
+                 read the card again and confirm"
+            ),
             Self::PartlySaved { rev, why } => write!(
                 f,
                 "only part of this change was saved: title, body, tags and priority are at rev \

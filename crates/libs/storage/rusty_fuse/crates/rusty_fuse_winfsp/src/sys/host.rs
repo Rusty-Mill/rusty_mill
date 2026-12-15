@@ -202,7 +202,7 @@ unsafe extern "C" fn open(
     fs: *mut FileSystem,
     name: *mut u16,
     create_options: u32,
-    _granted_access: u32,
+    granted_access: u32,
     file_context: *mut *mut c_void,
     info: *mut FileInfo,
 ) -> Status {
@@ -211,7 +211,7 @@ unsafe extern "C" fn open(
     run(context, |context| {
         // SAFETY: WinFsp passes a NUL-terminated path valid for this call.
         let path = unsafe { units(name) };
-        let (handle, opened) = context.volume.open(path, create_options)?;
+        let (handle, opened) = context.volume.open(path, create_options, granted_access)?;
         // SAFETY: both are valid out pointers. The context value is an id, never
         // dereferenced; ids are small and sequential, so they fit a pointer.
         unsafe {

@@ -523,6 +523,13 @@ impl RequestBuilder {
         self
     }
 
+    /// The timeout this request will run under: its own, else its client's, else none.
+    /// [`RequestBuilder::send_streaming`] applies it only until the response head, so a
+    /// caller that reads the body itself can read it here and hold the body to the same bound.
+    pub fn configured_timeout(&self) -> Option<Duration> {
+        self.timeout
+    }
+
     /// Caps how many redirect hops this request follows before failing
     /// with [`Error::TooManyRedirects`], overriding the `Client`'s
     /// default. See [`ClientBuilder::max_redirects`].
@@ -1577,6 +1584,23 @@ mod tests {
     //! took, so these failures are scripted byte-exact instead.
 
     use super::*;
+
+    #[test]
+    fn a_request_reports_its_own_timeout_else_its_clients() {
+        use std::time::Duration;
+        let client = crate::Client::builder()
+            .timeout(Duration::from_secs(7))
+            .build();
+        let request = client.get("http://localhost/").unwrap();
+        assert_eq!(request.configured_timeout(), Some(Duration::from_secs(7)));
+        let request = request.timeout(Duration::from_secs(2));
+        assert_eq!(request.configured_timeout(), Some(Duration::from_secs(2)));
+        let none = crate::Client::builder().no_timeout().build();
+        assert_eq!(
+            none.get("http://localhost/").unwrap().configured_timeout(),
+            None
+        );
+    }
     use rusty_tokio::io::ReadBuf;
     use std::io;
     use std::pin::Pin;

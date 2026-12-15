@@ -120,8 +120,21 @@ Upgrading from a board file (`MILL_BOARD_STORE`): move the cards into rusty_tick
 `MILL_BOARD_BACKUP_*` lines in `board.env` with `MILL_BOARD_TICK_URL` and `RUSTY_TICK_TOKEN`. The
 service refuses to start while a retired line is present, rather than coming up empty in memory.
 
-Replace `/usr/local/bin/rusty_mill_board` and `systemctl restart mill-board`. Keep the previous
-binary beside it (`rusty_mill_board.prev`) to roll back.
+Deploy with [`deploy.sh`](deploy.sh), from a checkout on the host that serves the board. Dry run first:
+
+```sh
+crates/apps/rusty_mill_board/deploy/deploy.sh --dry-run origin/main   # prints every step, changes nothing
+crates/apps/rusty_mill_board/deploy/deploy.sh origin/main
+```
+
+It builds the ref (`cargo build --release --locked`), starts `mill-board-backup.service` (a verified SQLite
+copy) before touching the binary, keeps the running one as `rusty_mill_board.prev`, installs, restarts
+`mill-board` and polls `/health`. If the board is not healthy it reinstalls `.prev` and restarts, and exits
+non-zero. The UI is embedded in the binary, so there is no separate web build. Settings are optional
+`MILL_BOARD_*` variables, listed at the top of the script; it reads nothing from `board.env`.
+
+By hand: replace `/usr/local/bin/rusty_mill_board` and `systemctl restart mill-board`. To roll back, install
+`rusty_mill_board.prev` over it and restart. If a build changed the SQLite schema, restore the backup (above).
 
 ## Not covered
 

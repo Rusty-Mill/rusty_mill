@@ -1020,3 +1020,50 @@ fn a_card_moved_to_another_queue_into_the_same_column_is_not_taken() {
         "left where the rival put it"
     );
 }
+
+/// `if_rev` fence on a move: a matching rev moves, a stale one is refused whole, none is as before.
+#[test]
+fn a_move_fenced_on_if_rev_is_checked_atomically() {
+    let b = board();
+    let h = who(&b, "nano", "human");
+    let c = b.add(&h, "a", "", vec![]).expect("add");
+    let seen = c.rev;
+    // Another writer changes the card after it was seen.
+    let edited = b
+        .edit_at(
+            c.id,
+            &h,
+            None,
+            &rusty_mill_board::domain::Edit {
+                title: Some("a2"),
+                ..Default::default()
+            },
+        )
+        .expect("edit");
+    assert!(edited.rev > seen);
+    let stale = b.move_card_fenced(c.id, &Column::READY, &h, Some("go"), Some(seen));
+    assert!(
+        matches!(stale, Err(BoardError::StaleRev { expected, actual }) if expected == seen && actual == edited.rev),
+        "{stale:?}"
+    );
+    let still = b.get(c.id).expect("get");
+    assert_eq!(
+        (still.rev, still.column.clone(), still.state.as_str()),
+        (edited.rev, Column::BACKLOG, "")
+    );
+    let moved = b
+        .move_card_fenced(c.id, &Column::READY, &h, None, Some(edited.rev))
+        .expect("match");
+    assert_eq!(moved.column, Column::READY);
+}
+
+#[test]
+fn a_move_without_if_rev_is_unchanged() {
+    let b = board();
+    let h = who(&b, "nano", "human");
+    let c = b.add(&h, "a", "", vec![]).expect("add");
+    let moved = b
+        .move_card_fenced(c.id, &Column::READY, &h, None, None)
+        .expect("move");
+    assert_eq!(moved.column, Column::READY);
+}

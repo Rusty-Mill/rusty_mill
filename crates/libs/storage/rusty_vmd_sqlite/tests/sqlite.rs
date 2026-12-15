@@ -316,3 +316,20 @@ fn differ_sees_a_second_connection_writing() {
     a.write(&p("m.md"), "x", None, 3).unwrap();
     assert_eq!(d.poll(&b).unwrap()[0].kind, ChangeKind::Created);
 }
+
+/// The watch sees a second writer through a read-only handle (card #1794).
+#[test]
+fn a_watch_sees_documents_written_by_another_handle() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("docs.db");
+    let mut writer = SqliteStore::open(&path).unwrap();
+    let reader = SqliteStore::open_read_only(&path).unwrap();
+    let mut differ = rusty_vmd::Differ::new();
+    let every = std::time::Duration::from_millis(5);
+    let watch = rusty_vmd::spawn_watch(every, move || differ.poll(&reader)).unwrap();
+    let doc = rusty_vmd::DocPath::parse("a.md").unwrap();
+    rusty_vmd::DocStore::write(&mut writer, &doc, "a", None, 1).unwrap();
+    let patience = std::time::Duration::from_secs(10);
+    let change = watch.changes().recv_timeout(patience).unwrap().unwrap();
+    assert_eq!(change.path, doc);
+}

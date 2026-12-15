@@ -18,7 +18,7 @@ Promotion steps: [PROMOTION-PLAN.md](PROMOTION-PLAN.md).
 
 Wheelhouse owns no data. Each tab reads from the system beneath it and that system keeps
 its own authority and store. Wheelhouse never writes around them: any action goes through
-the owning system's own interface.
+the owning system's own interface. Tab writes: [WRITE-ACTIONS.md](WRITE-ACTIONS.md) (#1798).
 
 ## Tabs
 
@@ -28,6 +28,7 @@ the owning system's own interface.
 | Let Em Loose | Decision inbox and count chip, live inbox feed | Exists inside `rusty_term`'s `gui` module (`lel*.rs`); moves in #1705 |
 | Mill Board | Cards and progress | Design note: [MILL-BOARD-TAB.md](MILL-BOARD-TAB.md) (#1706), awaiting approval |
 | Portfolio Intelligence | Data and insights | Design first (#1707) |
+| Markdown editor | `rusty_vmd` DocStore | Design note: [MARKDOWN-EDITOR-TAB.md](MARKDOWN-EDITOR-TAB.md) (#1799), awaiting approval |
 
 ## Where it lives
 

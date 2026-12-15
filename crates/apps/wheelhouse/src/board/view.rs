@@ -76,11 +76,17 @@ pub(crate) struct Note {
     pub by: String,
     pub kind: String,
     pub text: String,
+    /// The comment's id, so a later one can `resolves` it; absent on old ones.
+    pub id: Option<String>,
+    /// The blocker or question this comment resolves.
+    pub resolves: Option<String>,
 }
 
 /// One card as `card_get` returns it, with its recent comments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Detail {
+    /// The card's revision when read: what a move's `if_rev` fences on.
+    pub rev: Option<u64>,
     pub number: Option<u64>,
     pub title: String,
     pub project: String,
@@ -93,6 +99,24 @@ pub(crate) struct Detail {
     pub notes: Vec<Note>,
     /// Comments older than the recent ones, not returned.
     pub omitted: usize,
+}
+
+impl Detail {
+    /// The open questions and blockers, as the card lists them: those with an
+    /// id that no later comment resolves. A display aid for `resolves`; the
+    /// board decides what a comment may resolve.
+    pub(crate) fn open_asks(&self) -> Vec<&Note> {
+        let done: Vec<&str> = self
+            .notes
+            .iter()
+            .filter_map(|n| n.resolves.as_deref())
+            .collect();
+        self.notes
+            .iter()
+            .filter(|n| matches!(n.kind.as_str(), "question" | "blocker"))
+            .filter(|n| n.id.as_deref().is_some_and(|id| !done.contains(&id)))
+            .collect()
+    }
 }
 
 /// What `board_events` said.
@@ -276,6 +300,8 @@ pub(crate) fn detail(text: &str) -> Res<Detail> {
                     by: str_of(n, "by").unwrap_or_default(),
                     kind: str_of(n, "kind").unwrap_or_else(|_| "note".into()),
                     text: str_of(n, "text").unwrap_or_default(),
+                    id: str_of(n, "id").ok(),
+                    resolves: str_of(n, "resolves").ok(),
                 })
                 .collect()
         })
@@ -285,6 +311,7 @@ pub(crate) fn detail(text: &str) -> Res<Detail> {
         .find_map(|v| v.get("comments_omitted").and_then(Value::as_u64))
         .unwrap_or(0) as usize;
     Ok(Detail {
+        rev: c.get("rev").and_then(Value::as_u64),
         number: c.get("number").and_then(Value::as_u64),
         title: str_of(c, "title")?,
         project: opt("project"),
@@ -409,13 +436,30 @@ mod tests {
 
     #[test]
     fn a_card_reads_with_its_recent_comments() {
-        let t = r#"{"card":{"number":7,"title":"T","project":"p","column":"ready","claim":"a#1",
+        let t = r#"{"card":{"rev":4,"number":7,"title":"T","project":"p","column":"ready","claim":"a#1",
             "state":"going","summary":"S","acceptance":"A","tags":["x"],
             "comments":[{"by":"me","kind":"decision","text":"yes"}]},"comments_omitted":2}"#;
         let d = detail(t).unwrap();
         assert_eq!((d.number, d.title.as_str(), d.omitted), (Some(7), "T", 2));
+        assert_eq!(d.rev, Some(4));
         assert_eq!(d.claim.as_deref(), Some("a#1"));
         assert_eq!(d.notes[0].kind, "decision");
         assert_eq!(detail(r#"{"card":{}}"#), Err(Error::Field("title")));
+    }
+
+    #[test]
+    fn open_asks_are_the_unresolved_questions_and_blockers_with_an_id() {
+        let d = detail(
+            r#"{"card":{"title":"T","comments":[
+            {"by":"a","kind":"question","text":"q1","id":"q1"},
+            {"by":"b","kind":"blocker","text":"b1","id":"b1"},
+            {"by":"a","kind":"question","text":"q2","id":"q2"},
+            {"by":"c","kind":"note","text":"n","id":"n1","resolves":"q2"},
+            {"by":"c","kind":"decision","text":"d","id":"d1"},
+            {"by":"o","kind":"question","text":"no id"}]}}"#,
+        )
+        .unwrap();
+        let ids: Vec<_> = d.open_asks().iter().filter_map(|n| n.id.clone()).collect();
+        assert_eq!(ids, ["q1", "b1"]);
     }
 }

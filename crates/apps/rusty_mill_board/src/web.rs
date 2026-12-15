@@ -346,9 +346,10 @@ fn principal(identity: &Identity) -> Option<WireValue> {
 fn status_of(e: &BoardError) -> StatusCode {
     match e {
         BoardError::NotFound(_) => StatusCode::NOT_FOUND,
-        BoardError::Conflict | BoardError::Claimed(_) | BoardError::PartlySaved { .. } => {
-            StatusCode::CONFLICT
-        }
+        BoardError::Conflict
+        | BoardError::StaleRev { .. }
+        | BoardError::Claimed(_)
+        | BoardError::PartlySaved { .. } => StatusCode::CONFLICT,
         BoardError::Forbidden(_)
         | BoardError::ForbiddenAny(_)
         | BoardError::NotClaimant

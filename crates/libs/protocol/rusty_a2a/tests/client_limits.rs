@@ -178,3 +178,74 @@ async fn a_default_stream_has_no_deadline() {
     let waited = tokio::time::timeout(Duration::from_millis(1500), stream.next()).await;
     assert!(waited.is_err(), "the stream must stay open, got {waited:?}");
 }
+
+/// A client whose own timeout, not `with_timeout`, is the caller's configured deadline.
+fn http_with_timeout() -> rusty_request::Client {
+    rusty_request::Client::builder()
+        .timeout(Duration::from_millis(400))
+        .build()
+}
+
+#[tokio::test]
+async fn a_with_http_client_timeout_bounds_a_stalled_rest_stream() {
+    let client = RestClient::with_http_client(canned(one_event_then_silence()), http_with_timeout());
+    let mut stream = client
+        .send_streaming_message(Message::user_text("hi"), None)
+        .await
+        .unwrap();
+    assert!(stream.next().await.unwrap().is_ok());
+    let err = stream.next().await.unwrap().expect_err("the client's timeout");
+    assert!(is_timeout(&err), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_with_http_client_timeout_bounds_a_stalled_jsonrpc_stream() {
+    let event = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"message": big_small()}});
+    let mut reply = sse_head();
+    reply.extend(sse_chunk(&event.to_string()));
+    let client = A2aClient::with_http_client(canned(reply), http_with_timeout());
+    let mut stream = client
+        .send_streaming_message(Message::user_text("hi"), None)
+        .await
+        .unwrap();
+    assert!(stream.next().await.unwrap().is_ok());
+    let err = stream.next().await.unwrap().expect_err("the client's timeout");
+    assert!(is_timeout(&err), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_with_http_client_timeout_bounds_a_stalled_error_body() {
+    let rest = RestClient::with_http_client(canned(stalled_error()), http_with_timeout());
+    let err = rest
+        .send_streaming_message(Message::user_text("hi"), None)
+        .await
+        .err()
+        .expect("an error");
+    assert!(is_timeout(&err), "{err:?}");
+
+    let rpc = A2aClient::with_http_client(canned(stalled_error()), http_with_timeout());
+    let err = rpc
+        .send_streaming_message(Message::user_text("hi"), None)
+        .await
+        .err()
+        .expect("an error");
+    assert!(is_timeout(&err), "{err:?}");
+}
+
+#[tokio::test]
+async fn with_timeout_overrides_the_client_timeout() {
+    let client = RestClient::with_http_client(canned(stalled_error()), http_with_timeout())
+        .with_timeout(Duration::from_millis(100));
+    let started = std::time::Instant::now();
+    let err = client
+        .send_streaming_message(Message::user_text("hi"), None)
+        .await
+        .err()
+        .expect("an error");
+    assert!(is_timeout(&err), "{err:?}");
+    assert!(
+        started.elapsed() < Duration::from_millis(350),
+        "{:?}",
+        started.elapsed()
+    );
+}

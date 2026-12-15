@@ -169,9 +169,9 @@ impl RestClient {
         self
     }
 
-    /// Bounds every call, including the whole of a stream, to `timeout` from its start. Without
-    /// it nothing does: a stream stays open as long as the agent keeps it so. A timeout on a
-    /// client given to `with_http_client` stops applying once a streaming reply's headers are in.
+    /// Bounds every call, including the whole of a stream, to `timeout` from its start. It
+    /// overrides the timeout of a client given to `with_http_client`, which bounds a call the same
+    /// way. With neither, nothing does: a stream stays open as long as the agent keeps it so.
     pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.timeout = Some(timeout);
         self
@@ -275,7 +275,7 @@ impl RestClient {
     /// (non-enveloped) `StreamResponse` events (spec Section 11.7); on
     /// anything else, the error it is.
     async fn open_stream(&self, builder: RequestBuilder) -> Result<EventStream> {
-        let deadline = Deadline::after(self.timeout);
+        let deadline = Deadline::after(builder.configured_timeout());
         let resp = builder.send_streaming().await?;
         let status = resp.status();
         if !is_event_stream(&resp) {

@@ -231,9 +231,9 @@ impl A2aClient {
         self
     }
 
-    /// Bounds every call, including the whole of a stream, to `timeout` from its start. Without
-    /// it nothing does: a stream stays open as long as the agent keeps it so. A timeout on a
-    /// client given to `with_http_client` stops applying once a streaming reply's headers are in.
+    /// Bounds every call, including the whole of a stream, to `timeout` from its start. It
+    /// overrides the timeout of a client given to `with_http_client`, which bounds a call the same
+    /// way. With neither, nothing does: a stream stays open as long as the agent keeps it so.
     pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.timeout = Some(timeout);
         self
@@ -284,8 +284,9 @@ impl A2aClient {
     }
 
     async fn call_streaming(&self, method: &str, params: impl Serialize) -> Result<EventStream> {
-        let deadline = Deadline::after(self.timeout);
-        let resp = self.jsonrpc_request(method, params)?.send_streaming().await?;
+        let builder = self.jsonrpc_request(method, params)?;
+        let deadline = Deadline::after(builder.configured_timeout());
+        let resp = builder.send_streaming().await?;
         let status = resp.status();
         if !status.is_success() {
             return Err(ClientError::UnexpectedResponse {

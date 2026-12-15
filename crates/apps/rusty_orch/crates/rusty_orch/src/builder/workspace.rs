@@ -236,6 +236,7 @@ pub fn seed_cache(ws: &Workspace, sp: &SessionPaths) -> Result<Seed, String> {
     };
     let base = ws.base_target();
     let _held = lock(ws)?;
+    recover(ws)?;
     if !base.exists() {
         return cold("no base build yet".into());
     }
@@ -281,12 +282,46 @@ pub fn refresh_target(ws: &Workspace, commit: &str, argv: &[String]) -> Result<(
     }
     built?;
     let _held = lock(ws)?;
-    let (live, old) = (ws.base_target(), ws.dir().join("base/target.old"));
-    let _ = fs::remove_dir_all(&old);
-    if live.exists() {
-        fs::rename(&live, &old).map_err(|e| format!("{}: {e}", live.display()))?;
+    publish(ws, &next, |a, b| fs::rename(a, b))
+}
+
+/// `base/target.old`: the previous generation while a publish is in flight.
+fn backup(ws: &Workspace) -> PathBuf {
+    ws.dir().join("base/target.old")
+}
+
+/// Under the lock: a backup with no live cache is the last good generation
+/// of an interrupted publish. Put it back before anything reads or replaces it.
+fn recover(ws: &Workspace) -> Result<(), String> {
+    let (live, old) = (ws.base_target(), backup(ws));
+    if live.exists() || !old.exists() {
+        return Ok(());
     }
-    fs::rename(&next, &live).map_err(|e| format!("{}: {e}", live.display()))?;
+    fs::rename(&old, &live).map_err(|e| format!("{}: {e}", live.display()))
+}
+
+/// Under the lock: swap `next` in. The previous generation is deleted only
+/// once the new one is live; if the second rename fails it is moved back.
+fn publish(
+    ws: &Workspace,
+    next: &Path,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    recover(ws)?;
+    let (live, old) = (ws.base_target(), backup(ws));
+    let _ = fs::remove_dir_all(&old); // a stale backup: live exists here
+    let had = live.exists();
+    if had {
+        rename(&live, &old).map_err(|e| format!("{}: {e}", live.display()))?;
+    }
+    if let Err(e) = rename(next, &live) {
+        let _ = fs::remove_dir_all(next);
+        if had {
+            fs::rename(&old, &live)
+                .map_err(|r| format!("{}: {e}; restore: {r}", live.display()))?;
+        }
+        return Err(format!("{}: {e}", live.display()));
+    }
     let _ = fs::remove_dir_all(&old);
     Ok(())
 }
@@ -710,6 +745,52 @@ mod tests {
     }
 
     #[test]
+    fn the_refresh_command_fetches_builds_and_refuses_another_source() {
+        use crate::builder::{refresh, RefreshOptions};
+        let root = tmp("cmd");
+        let (r, head) = repo(&root);
+        let ws_dir = root.join("lel").join("p");
+        let opts = |repo: &Path, commit: &str, script: &str| RefreshOptions {
+            workspace: ws_dir.clone(),
+            repo: repo.to_owned(),
+            commit: commit.to_owned(),
+            build: sh_argv(script),
+        };
+        let out = refresh(&opts(&r, &head, "echo one > \"$CARGO_TARGET_DIR/v\"")).unwrap();
+        assert!(out.contains(&head), "{out}");
+        let ws = Workspace::at(&ws_dir).unwrap();
+        assert_eq!(
+            fs::read_to_string(ws.base_target().join("v")).unwrap(),
+            "one\n"
+        );
+
+        // Another source is refused before any build; the cache stays.
+        let other = root.join("other");
+        fs::create_dir_all(&other).unwrap();
+        sh(
+            &other,
+            "git init -q . && echo z > z && git add z && git commit -qm z",
+        );
+        let head2 = sh(&other, "git rev-parse HEAD");
+        let err = refresh(&opts(&other, &head2, "echo two > \"$CARGO_TARGET_DIR/v\"")).unwrap_err();
+        assert!(err.contains("mirrors"), "{err}");
+        assert_eq!(
+            fs::read_to_string(ws.base_target().join("v")).unwrap(),
+            "one\n"
+        );
+
+        // A short commit is refused, a failed build keeps the cache.
+        assert!(refresh(&opts(&r, "abc", "true")).is_err());
+        assert!(refresh(&opts(&r, &head, "exit 3")).is_err());
+        assert_eq!(
+            fs::read_to_string(ws.base_target().join("v")).unwrap(),
+            "one\n"
+        );
+        let _ = make_writable(&root);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn a_good_build_replaces_the_base_target_and_a_failed_one_keeps_it() {
         let root = tmp("refresh");
         let (r, head) = repo(&root);
@@ -732,6 +813,54 @@ mod tests {
             .args(["-R", "u+w"])
             .arg(&root)
             .status();
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_second_rename_restores_the_last_good_cache() {
+        let root = tmp("swapfail");
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        let (live, next) = (ws.base_target(), ws.dir().join("base/target.next.t"));
+        fs::create_dir_all(&live).unwrap();
+        fs::write(live.join("v"), "good").unwrap();
+        fs::create_dir_all(&next).unwrap();
+        fs::write(next.join("v"), "new").unwrap();
+        let _held = lock(&ws).unwrap();
+        let n = next.clone();
+        let err = publish(&ws, &next, |a, b| {
+            if a == n {
+                return Err(std::io::Error::other("injected"));
+            }
+            fs::rename(a, b)
+        })
+        .unwrap_err();
+        assert!(err.contains("injected"));
+        assert_eq!(fs::read_to_string(live.join("v")).unwrap(), "good");
+        assert!(!backup(&ws).exists() && !next.exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_backup_only_state_is_recovered_read_and_then_replaced() {
+        let root = tmp("backuponly");
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        let (live, old) = (ws.base_target(), backup(&ws));
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("v"), "good").unwrap();
+        // A reader sees the last good generation.
+        let sp = ws.session("c", 1).unwrap();
+        seed_cache(&ws, &sp).unwrap();
+        assert_eq!(fs::read_to_string(live.join("v")).unwrap(), "good");
+        assert!(!old.exists());
+        // Interrupted again, then a publish: the backup is the only copy until it succeeds.
+        fs::rename(&live, &old).unwrap();
+        let next = ws.dir().join("base/target.next.u");
+        fs::create_dir_all(&next).unwrap();
+        fs::write(next.join("v"), "new").unwrap();
+        let _held = lock(&ws).unwrap();
+        publish(&ws, &next, |a, b| fs::rename(a, b)).unwrap();
+        assert_eq!(fs::read_to_string(live.join("v")).unwrap(), "new");
+        assert!(!old.exists());
         fs::remove_dir_all(&root).unwrap();
     }
 

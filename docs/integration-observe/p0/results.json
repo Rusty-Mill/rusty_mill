@@ -1,0 +1,176 @@
+[
+  {
+    "case": "exact-bound-control",
+    "expected": true,
+    "gaps": [],
+    "input_hash": "ada66d6d58b4969c1626be61ce328e2aa12804e8be6a8c903046e6a53251c3a5",
+    "reasons": [],
+    "receipt": "fab983a02d73d469bc0b516961f5e27ea36eeb447f365872387e5b832592c0f1",
+    "would_admit": true
+  },
+  {
+    "case": "ui-timeline-only",
+    "expected": false,
+    "gaps": [],
+    "input_hash": "152bfffbaa2707556a7fbf5d199371c03cc1623926af720e16b8aff7233f22b2",
+    "reasons": [
+      "original_intent_not_eligible"
+    ],
+    "receipt": "3fbe0b7ef6a00a4776df59dd99bf89cc21486458c4a80e1a39fdadcb95c4e58b",
+    "would_admit": false
+  },
+  {
+    "case": "group-rebuild-unbound",
+    "expected": false,
+    "gaps": [],
+    "input_hash": "44bedf51b334236b76ff68a8415556e2a02d4840e9dcd1eb64089f0f96c6ee24",
+    "reasons": [
+      "original_intent_link_mismatch_or_provenance"
+    ],
+    "receipt": "6edce5a4e327e6b3e3d47d8b9861e45156bdcff95243fdb79201edf745057e31",
+    "would_admit": false
+  },
+  {
+    "case": "unsupported-group-parents",
+    "expected": false,
+    "gaps": [
+      "immutable_candidate_or_group"
+    ],
+    "input_hash": "8ba37f689ea7c5d38e04527b1da64ff90d14275a61561de95cdbba5c19a066da",
+    "reasons": [
+      "identity_or_parent_provenance",
+      "state_provenance",
+      "closed_draft_conflicted_or_unknown",
+      "unknown_principals",
+      "hold_blocker_or_unknown",
+      "independent_current_head_review",
+      "current_trusted_authorization",
+      "dependency_unsatisfied_or_unknown",
+      "original_intent_link_missing",
+      "base_advance_authorization_required",
+      "merge_group_required_ci_provenance",
+      "pull_request_required_ci_provenance"
+    ],
+    "receipt": "d43e7bd2805584165f84695648080cd08329948d9fd65df18bfb5775cd6dabb4",
+    "would_admit": false
+  },
+  {
+    "case": "authorized-newer-base",
+    "expected": true,
+    "gaps": [],
+    "input_hash": "8e31578839746a96c4dbe82118736dd8b62c49cb5f7d5c0989c66345ff1d23ea",
+    "reasons": [],
+    "receipt": "81add94a3514082b2fb0ed4e78e8768d8477d33586a941906511cf6441c035f6",
+    "would_admit": true
+  },
+  {
+    "case": "unapproved-newer-base",
+    "expected": false,
+    "gaps": [],
+    "input_hash": "2c0c350263bbf1dc336e5a4f5e90221d5665834d8e0f8312d6d1fe0c10b3b5a8",
+    "reasons": [
+      "base_advance_authorization_required"
+    ],
+    "receipt": "0e7815f1a2867752f761ad9f1dd639f90d23adf4fc892662fe72911c9aa21e2e",
+    "would_admit": false
+  },
+  {
+    "case": "stale-owner-scope",
+    "expected": false,
+    "gaps": [],
+    "input_hash": "a8fa6b8ebc7b09be39c1f5c46ac59df1eeb8b5a1af7b2bb5cc28a8f200981eaa",
+    "reasons": [
+      "current_trusted_authorization"
+    ],
+    "receipt": "432b8e59be86d132208afe8feffffa867639444b17648ae9b13776f8548c5754",
+    "would_admit": false
+  },
+  {
+    "case": "owner-ABA",
+    "expected": false,
+    "gaps": [
+      "identity_or_authority_fence_changed"
+    ],
+    "input_hash": "0fdec70eba1190559babe26563bc1e40f1cada68f3420cbf4d29a9843fd0d23b",
+    "reasons": [
+      "state_provenance",
+      "closed_draft_conflicted_or_unknown",
+      "unknown_principals",
+      "hold_blocker_or_unknown",
+      "independent_current_head_review",
+      "current_trusted_authorization",
+      "dependency_unsatisfied_or_unknown",
+      "original_intent_link_missing",
+      "merge_group_required_ci_provenance",
+      "pull_request_required_ci_provenance"
+    ],
+    "receipt": "b9bdecc1ca80483fa5d64baed45e131be60ba212807e215a6acbaf4f91455203",
+    "would_admit": false
+  },
+  {
+    "case": "board-ABA",
+    "expected": false,
+    "gaps": [
+      "identity_or_authority_fence_changed"
+    ],
+    "input_hash": "e2143d593724282bbc024828e1e505f5daa94185f80d7848af6d8633c7419a05",
+    "reasons": [
+      "state_provenance",
+      "closed_draft_conflicted_or_unknown",
+      "unknown_principals",
+      "hold_blocker_or_unknown",
+      "independent_current_head_review",
+      "current_trusted_authorization",
+      "dependency_unsatisfied_or_unknown",
+      "original_intent_link_missing",
+      "merge_group_required_ci_provenance",
+      "pull_request_required_ci_provenance"
+    ],
+    "receipt": "b9bdecc1ca80483fa5d64baed45e131be60ba212807e215a6acbaf4f91455203",
+    "would_admit": false
+  },
+  {
+    "case": "absent-original-reference",
+    "expected": false,
+    "gaps": [
+      "missing_original_reference"
+    ],
+    "input_hash": "199797c0b32aadde9a19f4d2057ea723ca0418ed9b059f721f1ccc9673c29b55",
+    "reasons": [
+      "state_provenance",
+      "closed_draft_conflicted_or_unknown",
+      "unknown_principals",
+      "hold_blocker_or_unknown",
+      "independent_current_head_review",
+      "current_trusted_authorization",
+      "dependency_unsatisfied_or_unknown",
+      "original_intent_link_missing",
+      "merge_group_required_ci_provenance",
+      "pull_request_required_ci_provenance"
+    ],
+    "receipt": "1bd020647bfec2a07ddabcd123351179019726572549576c52d17ee47f75a319",
+    "would_admit": false
+  },
+  {
+    "case": "malformed-original-intent",
+    "expected": false,
+    "gaps": [
+      "malformed_source:TypeError"
+    ],
+    "input_hash": "9b3df1692d06b9915e0ed4f30c2d1f08dd8694d8d33e1293eb955c7a06bf51cb",
+    "reasons": [
+      "state_provenance",
+      "closed_draft_conflicted_or_unknown",
+      "unknown_principals",
+      "hold_blocker_or_unknown",
+      "independent_current_head_review",
+      "current_trusted_authorization",
+      "dependency_unsatisfied_or_unknown",
+      "original_intent_link_missing",
+      "merge_group_required_ci_provenance",
+      "pull_request_required_ci_provenance"
+    ],
+    "receipt": "e3249d1e4886bc9d386a2a31db0a74a9d1bd743be27ff51d9c28075c4afe6f9b",
+    "would_admit": false
+  }
+]

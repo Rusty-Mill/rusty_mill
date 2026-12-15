@@ -5,7 +5,7 @@ use std::future::poll_fn;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use futures_core::Stream;
+use rusty_stream::Stream;
 
 /// The error type a body stream may end with.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;

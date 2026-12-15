@@ -631,3 +631,67 @@ fn workspace_gc_needs_every_flag_and_an_absolute_workspace() {
     assert!(gc_options(short).is_err());
     assert!(gc_options(["run".to_owned()]).is_err());
 }
+
+#[test]
+fn workspace_refresh_needs_its_flags_and_a_build_command_after_dashes() {
+    let abs = std::env::temp_dir().join("lel").join("p");
+    let abs = abs.to_str().expect("utf-8 temp dir");
+    let full = |extra: &[&str]| -> Vec<String> {
+        [
+            "refresh",
+            "--workspace",
+            abs,
+            "--repo",
+            "/r",
+            "--commit",
+            "abc",
+        ]
+        .iter()
+        .chain(extra)
+        .map(|s| (*s).to_owned())
+        .collect()
+    };
+    let o = refresh_options(full(&["--", "cargo", "build", "--release"])).expect("parse");
+    assert_eq!(o.workspace, std::path::Path::new(abs));
+    assert_eq!(o.commit, "abc");
+    assert_eq!(
+        o.build,
+        ["cargo", "build", "--release"],
+        "flags after -- stay the command's"
+    );
+    assert_eq!(
+        refresh_options(full(&["--", "make", "--commit", "x"]))
+            .expect("parse")
+            .build,
+        ["make", "--commit", "x"]
+    );
+    assert!(refresh_options(full(&[])).is_err(), "no build command");
+    assert!(
+        refresh_options(full(&["--"])).is_err(),
+        "empty build command"
+    );
+    assert!(
+        refresh_options(full(&["--repo", "/r2", "--", "x"])).is_err(),
+        "duplicate"
+    );
+    assert!(refresh_options(["refresh", "--repo", "/r", "--", "x"].map(String::from)).is_err());
+    let rel = [
+        "refresh",
+        "--workspace",
+        "rel/p",
+        "--repo",
+        "/r",
+        "--commit",
+        "a",
+        "--",
+        "x",
+    ];
+    assert!(
+        refresh_options(rel.map(String::from)).is_err(),
+        "relative workspace"
+    );
+    assert!(matches!(
+        refresh_options(["refresh", "-h"].map(String::from)),
+        Err(ArgsError::Help)
+    ));
+}

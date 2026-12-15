@@ -126,6 +126,87 @@ pub fn reconcile(_: &ReconcileOptions) -> Result<String, String> {
 /// `workspace gc`'s usage.
 pub const GC_USAGE: &str = "usage: rusty_orch workspace gc <config.json> --workspace <dir> --dir <bbp dir> --task <task>\n           --state <orch state dir> --cgroup-parent <dir>\n\nOne cleanup pass over a project's layered workspace (#1380), under its lock: remove sessions that are\nfinished or recoverably stale (owner gone, cgroup empty, session row ended), list stale sessions whose\nrow is not ended (their diff may be the only copy), remove views unused for 24 h that no session\nnames, and repack the base only when no session remains. Prints one line per decision. Linux only.";
 
+/// `workspace refresh`'s usage.
+pub const REFRESH_USAGE: &str = "usage: rusty_orch workspace refresh --workspace <dir> --repo <git repo> --commit <sha> -- <build command>...\n\nWarm a project's shared build cache (#1380, D256): fetch --commit (a full object id) from --repo into the\nworkspace's base mirror, run <build command> in a read-only view of that commit with CARGO_TARGET_DIR set to a\nfresh directory, and swap the result in as base/target only when the build succeeds, so a failed build keeps the\nold cache. Builder sessions then start from a reflink copy of base/target. The build runs unjailed with orch's\nprivileges and runs the repo's build scripts: give it a reviewed commit of the main branch only. The build\nhas an hour. Run it after merges, from a timer or by hand; no builder waits on it. Linux only.";
+
+/// What `workspace refresh` reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefreshOptions {
+    pub workspace: PathBuf,
+    pub repo: PathBuf,
+    pub commit: String,
+    pub build: Vec<String>,
+}
+
+/// Parse `refresh --workspace … --repo … --commit … -- <build command>…`.
+///
+/// # Errors
+///
+/// [`ArgsError::Help`] for `-h`, else a usage error naming the problem.
+pub fn refresh_options(
+    argv: impl IntoIterator<Item = String>,
+) -> Result<RefreshOptions, ArgsError> {
+    let mut args = argv.into_iter();
+    args.next(); // "refresh", already matched by the caller
+    let (mut workspace_dir, mut repo, mut commit) = (None, None, None);
+    let mut build = Vec::new();
+    while let Some(arg) = args.next() {
+        let slot = match arg.as_str() {
+            "-h" | "--help" => return Err(ArgsError::Help),
+            "--" => {
+                build = args.by_ref().collect();
+                break;
+            }
+            "--workspace" => &mut workspace_dir,
+            "--repo" => &mut repo,
+            "--commit" => &mut commit,
+            other => return Err(ArgsError::Usage(format!("unexpected argument {other:?}"))),
+        };
+        let value = args
+            .next()
+            .filter(|v| !v.is_empty() && !v.starts_with('-'))
+            .ok_or_else(|| ArgsError::Usage(format!("{arg} needs a value")))?;
+        if slot.replace(value).is_some() {
+            return Err(ArgsError::Usage(format!("duplicate {arg}")));
+        }
+    }
+    if build.is_empty() {
+        return Err(ArgsError::Usage(
+            "a build command is required after `--`".into(),
+        ));
+    }
+    Ok(RefreshOptions {
+        workspace: workspace(required(workspace_dir, "--workspace")?)?,
+        repo: required(repo, "--repo")?.into(),
+        commit: required(commit, "--commit")?,
+        build,
+    })
+}
+
+/// Run `workspace refresh`.
+///
+/// # Errors
+///
+/// When the commit is not a full object id or cannot be fetched, the base is
+/// bound to another repository, the build fails or times out, or the swap fails.
+#[cfg(target_os = "linux")]
+pub fn refresh(o: &RefreshOptions) -> Result<String, String> {
+    let ws = orch_bbp::workspace::Workspace::at(&o.workspace).map_err(|e| e.to_string())?;
+    workspace::ensure_commit(&ws, &o.repo, &o.commit)?;
+    workspace::refresh_target(&ws, &o.commit, &o.build)?;
+    Ok(format!("refreshed base/target at {}\n", o.commit))
+}
+
+/// Run `workspace refresh`; Linux only.
+///
+/// # Errors
+///
+/// Always: workspaces need Linux.
+#[cfg(not(target_os = "linux"))]
+pub fn refresh(_: &RefreshOptions) -> Result<String, String> {
+    Err("workspace refresh needs Linux".into())
+}
+
 /// What `workspace gc` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GcOptions {

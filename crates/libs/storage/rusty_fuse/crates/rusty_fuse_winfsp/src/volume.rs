@@ -25,6 +25,9 @@ pub(crate) const STATUS_END_OF_FILE: Ntstatus = 0xC000_0011;
 /// The create option asking for the node to be deleted when its handle closes.
 pub(crate) const FILE_DELETE_ON_CLOSE: u32 = 0x1000;
 
+/// The access rights that let a handle read content: `FILE_READ_DATA` and `FILE_EXECUTE`.
+pub(crate) const DATA_ACCESS: u32 = 0x1 | 0x20;
+
 /// How many left-out entries a mount remembers.
 const SKIPPED_MAX: usize = 1000;
 
@@ -79,6 +82,32 @@ fn representable(name: &[u16]) -> bool {
         .all(|&u| u >= 0x20 && !u8::try_from(u).is_ok_and(|byte| RESERVED.contains(&byte)))
 }
 
+/// Names Win32 takes for a device when they are used on their own.
+const DEVICES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+
+/// Whether Win32 would open something else for this name: it drops a trailing dot or
+/// space (so `a.` opens `a`), and it reads a bare device name as the device.
+fn names_something_else(name: &[u16]) -> bool {
+    let trimmed =
+        matches!(name.last(), Some(&last) if last == u16::from(b'.') || last == u16::from(b' '));
+    if trimmed {
+        return true;
+    }
+    let upper = String::from_utf16_lossy(name).to_ascii_uppercase();
+    if DEVICES.contains(&upper.as_str()) {
+        return true;
+    }
+    let port = upper
+        .strip_prefix("COM")
+        .or_else(|| upper.strip_prefix("LPT"));
+    port.is_some_and(|n| {
+        matches!(
+            n,
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+        )
+    })
+}
+
 /// A resolved node. When `counted`, it holds one lookup reference to give back.
 struct Found {
     id: NodeId,
@@ -109,7 +138,9 @@ struct OpenNode {
     /// reference is held as long as this open, or a backend that reclaims nodes would
     /// drop it.
     parent: Option<Found>,
-    fh: Handle,
+    /// The backend's handle; `None` for a directory, or a file opened for its
+    /// information only, where the backend was never asked to open it.
+    fh: Option<Handle>,
     /// The snapshot a paged listing walks, taken when the listing starts.
     listing: Mutex<Option<Arc<Vec<Listed>>>>,
 }
@@ -242,20 +273,30 @@ impl Volume {
     }
 
     /// Opens `path` for reading, returning the context value and the node's information.
-    /// `options` are the NT create options of the request.
-    pub(crate) fn open(&self, path: &[u16], options: u32) -> Result<(u64, FileInfo), Ntstatus> {
+    /// `options` are the NT create options of the request and `access` the rights granted.
+    /// The backend opens a file only when those rights can read it, so a file whose
+    /// content cannot be had can still be queried.
+    pub(crate) fn open(
+        &self,
+        path: &[u16],
+        options: u32,
+        access: u32,
+    ) -> Result<(u64, FileInfo), Ntstatus> {
         if options & FILE_DELETE_ON_CLOSE != 0 {
             return Err(ntstatus(Errno::ReadOnly));
         }
         let (found, mut parent) = self.resolve(path)?;
-        let fh = if found.attr.kind == NodeKind::Dir {
-            Ok(Handle::NONE)
-        } else {
-            // Only a directory lists `..`.
+        let file = found.attr.kind != NodeKind::Dir;
+        // Only a directory lists `..`.
+        if file {
             if let Some(parent) = parent.take() {
                 self.forget(&parent);
             }
-            self.fs.open(found.id, OpenFlags::READ)
+        }
+        let fh = if file && access & DATA_ACCESS != 0 {
+            self.fs.open(found.id, OpenFlags::READ).map(Some)
+        } else {
+            Ok(None)
         };
         let fh = fh.map_err(|e| {
             self.forget_both(&found, parent.as_ref());
@@ -285,8 +326,8 @@ impl Volume {
     }
 
     fn release(&self, node: &OpenNode) {
-        if node.found.attr.kind != NodeKind::Dir {
-            self.fs.release(node.found.id, node.fh);
+        if let Some(fh) = node.fh {
+            self.fs.release(node.found.id, fh);
         }
         self.forget_both(&node.found, node.parent.as_ref());
     }
@@ -331,7 +372,7 @@ impl Volume {
         let node = self.node(context)?;
         let read = self
             .fs
-            .read(node.found.id, node.fh, offset, buf)
+            .read(node.found.id, node.fh.unwrap_or(Handle::NONE), offset, buf)
             .map_err(ntstatus)?;
         if read == 0 && !buf.is_empty() {
             return Err(STATUS_END_OF_FILE);
@@ -355,8 +396,10 @@ impl Volume {
             }
         }
         for (bytes, kind) in sink.0 {
-            // Names Windows cannot spell and symlinks are left out and recorded.
-            let spelled = wtf8::decode(&bytes).filter(|n| representable(n));
+            // Names Windows cannot spell, or would read as another name, and symlinks
+            // are left out and recorded.
+            let spelled =
+                wtf8::decode(&bytes).filter(|n| representable(n) && !names_something_else(n));
             let Some(name) = spelled.filter(|_| kind != NodeKind::Symlink) else {
                 self.skip(Skipped {
                     directory: node.found.id,

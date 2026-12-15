@@ -20,6 +20,14 @@ rusty_fuse = { path = "../rusty_fuse" }
 
 [dev-dependencies]
 rusty_fuse_conformance = { path = "../rusty_fuse_conformance" }
+rusty_fuse_vmd = { path = "../rusty_fuse_vmd" }
+rusty_vmd = { path = "../../../rusty_vmd" }
+rusty_vmd_sqlite = { path = "../../../rusty_vmd_sqlite" }
+
+# The smallest way to mount a SQLite document store (card #1590); `test` runs its checks.
+[[example]]
+name = "mount_vmd"
+test = true
 
 [target.'cfg(windows)'.dependencies]
 rusty_win32 = { workspace = true, optional = true }
