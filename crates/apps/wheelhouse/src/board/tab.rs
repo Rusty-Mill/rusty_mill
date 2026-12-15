@@ -67,8 +67,10 @@ struct Compose {
     text: String,
     /// Index into [`CommentKind::WRITTEN`].
     kind: usize,
-    /// Which of the card's open questions and blockers it resolves.
-    answers: Option<usize>,
+    /// The id of the open question or blocker it resolves. Held by id, not
+    /// by place: the card can change under the draft, and a different ask
+    /// must never be resolved without a new choice.
+    answers: Option<String>,
 }
 
 /// One line of the card list.
@@ -293,7 +295,9 @@ impl Tab {
         if matches!(self.step, Some(Step::Write)) {
             return;
         }
-        let asks = self.open.as_ref().map_or(0, |(_, d)| d.open_asks().len());
+        let ids: Vec<String> = self.open.as_ref().map_or_else(Vec::new, |(_, d)| {
+            d.open_asks().iter().filter_map(|n| n.id.clone()).collect()
+        });
         let Some(c) = &mut self.compose else {
             return;
         };
@@ -315,11 +319,15 @@ impl Tab {
             Key::Up | Key::Down => {
                 c.kind = cycle(c.kind, CommentKind::WRITTEN.len(), key == Key::Down);
             }
-            // None, then each open ask, then None again.
+            // None, then each open ask, then None again. A choice that is no
+            // longer open counts as none.
             Key::Left | Key::Right => {
-                let slot = c.answers.map_or(0, |i| i + 1);
-                let slot = cycle(slot, asks + 1, key == Key::Right);
-                c.answers = slot.checked_sub(1);
+                let at = c
+                    .answers
+                    .as_ref()
+                    .and_then(|a| ids.iter().position(|i| i == a));
+                let slot = cycle(at.map_or(0, |i| i + 1), ids.len() + 1, key == Key::Right);
+                c.answers = slot.checked_sub(1).and_then(|i| ids.get(i).cloned());
             }
             Key::Enter => self.send_comment(),
             Key::Refresh | Key::Cycle => {}
@@ -341,9 +349,19 @@ impl Tab {
             self.notice = Some("Nothing to send: type a comment first.".into());
             return;
         }
-        let resolves = c
-            .answers
-            .and_then(|i| d.open_asks().get(i).and_then(|n| n.id.clone()));
+        if let Some(a) = &c.answers
+            && !d.open_asks().iter().any(|n| n.id.as_deref() == Some(a))
+        {
+            self.notice = Some(
+                "Not sent: the question or blocker you chose is no longer open. Choose again."
+                    .into(),
+            );
+            if let Some(c) = &mut self.compose {
+                c.answers = None;
+            }
+            return;
+        }
+        let resolves = c.answers.clone();
         let w = Write::Comment {
             id: id.clone(),
             text: text.to_owned(),
@@ -531,7 +549,7 @@ impl Tab {
         out
     }
 
-    /// The compose box, or the hint for it, at the foot of the open card.
+    /// The compose box, or the hint for it, shown with the notice.
     fn compose_lines(&self, d: &Detail) -> Vec<String> {
         let Some(c) = &self.compose else {
             return match &self.access {
@@ -544,7 +562,11 @@ impl Tab {
         };
         let kind = CommentKind::WRITTEN[c.kind].name();
         let asks = d.open_asks();
-        let answers = match c.answers.and_then(|i| asks.get(i)) {
+        let answers = match c
+            .answers
+            .as_ref()
+            .and_then(|a| asks.iter().find(|n| n.id.as_deref() == Some(a)))
+        {
             Some(n) => format!(
                 "resolves {} by {}: {}",
                 n.kind,
@@ -945,8 +967,11 @@ impl Tab {
             detail: self.open.as_ref().map(|(_, d)| {
                 let mut lines = detail_lines(d);
                 let at = 2.min(lines.len());
-                lines.splice(at..at, self.move_lines());
-                lines.extend(self.compose_lines(d));
+                // The composer sits at the top with the notice: the card is
+                // not scrolled, so a foot line could fall off the window.
+                let mut top = self.move_lines();
+                top.extend(self.compose_lines(d));
+                lines.splice(at..at, top);
                 lines
             }),
         }
@@ -2017,5 +2042,43 @@ mod tests {
         t.key(Key::Escape);
         t.key(Key::Left);
         assert_eq!(t.shown().detail, None);
+    }
+
+    #[test]
+    fn a_chosen_question_is_bound_by_id_and_never_rebinds_when_the_card_changes() {
+        let mut t = composing(ASK_CARD);
+        typed(&mut t, "x");
+        t.key(Key::Left);
+        t.key(Key::Left);
+        // Someone resolves q1 meanwhile; the card is read again.
+        let changed = ASK_CARD.replace(
+            r#"{"by":"old","kind":"question","text":"no id"}"#,
+            r#"{"by":"z","kind":"note","text":"r","id":"n2","resolves":"q1"}"#,
+        );
+        t.stale = true;
+        t.asking = Some("1".into());
+        t.step = Some(Step::Detail);
+        t.reply(Ok(&changed));
+        t.key(Key::Enter);
+        assert_eq!(t.outgoing(), None, "no send against another ask");
+        assert!(lines(&t).iter().any(|l| l.contains("no longer open")));
+        t.key(Key::Enter);
+        assert!(
+            matches!(t.outgoing(), Some(Write::Comment { resolves: None, .. })),
+            "after the notice the choice is none, until chosen again"
+        );
+    }
+
+    #[test]
+    fn the_composer_is_shown_above_the_facts_and_comments() {
+        let mut t = composing(ASK_CARD);
+        typed(&mut t, "draft");
+        let l = lines(&t);
+        let at = |s: &str| l.iter().position(|x| x.starts_with(s)).expect(s);
+        assert!(
+            at("> draft") < at("Recent comments"),
+            "not below the history"
+        );
+        assert!(at("Comment: ") < at("Recent comments"));
     }
 }
