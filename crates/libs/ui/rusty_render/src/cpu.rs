@@ -14,6 +14,12 @@ impl Scene {
                     radius,
                     color,
                 } => pixmap.fill(*rect, *radius, *color),
+                Item::Border {
+                    rect,
+                    radius,
+                    width,
+                    color,
+                } => pixmap.border(*rect, *radius, *width, *color),
                 Item::Text(t) => {
                     pixmap.text(text, &t.text, t.weight, t.px, t.x, t.baseline, t.color);
                 }
