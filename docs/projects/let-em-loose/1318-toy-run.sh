@@ -37,6 +37,7 @@ KEY=$HOME/.config/lel-orch/keys/$KID.pem
 STATE=${LEL_ORCH_STATE:-$HOME/lel-1412/orch-state}
 
 die() { echo "STOP: $*" >&2; exit 1; }
+. "$HERE/1318-call-log-check.sh"   # toy_call_log_ok: the --call-log pre-flight, fixture-tested in 1318-call-log-check.test.sh
 . "$HERE/1318-toy-verdict.sh"   # toy_verdict: the step 7 session check, fixture-tested in 1318-toy-verdict.test.sh
 
 # ---- 0. Pre-flight: read-only checks, in the order that costs least
@@ -63,6 +64,13 @@ GWCFG=$HOME/.config/rusty-agent-gateway/claude.yaml
 WATCHED=$(sed -n 's/^[[:space:]]*revoked:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' "$GWCFG" 2>/dev/null || true)
 [ -n "$WATCHED" ] && [ "$(readlink -f "$WATCHED")" = "$(readlink -f "$STATE/tokens/revoked.jsonl")" ] \
   || die "the gateway watches '${WATCHED:-nothing}' ($GWCFG), not $STATE/tokens/revoked.jsonl"
+# #1382 D1136/D1137: TOY_CALL_LOG=<abs dir> also has orch read the gateway's call log after each session and post
+# host findings (--call-log). The gateway config must name that same `callLog`; never set otherwise.
+CLARGS=()
+if [ -n "${TOY_CALL_LOG:-}" ]; then
+  toy_call_log_ok "$GWCFG" "$TOY_CALL_LOG" || die "the gateway config does not name TOY_CALL_LOG as its one lelPolicy.callLog"
+  CLARGS=(--call-log "$TOY_CALL_LOG")
+fi
 # Builder and worktree dirs are keyed by claim number alone, so a second run's claim could land on the first's.
 for d in builders wt; do
   [ ! -e "$STATE/$d" ] || die "$STATE/$d holds an earlier run's sessions: move it aside first"
@@ -246,7 +254,7 @@ launch() {
   setsid "$BIN/rusty_orch" builder run "$CFG" --bbp "$BIN/bbp" --dir "$D" --task "$TASK" --claim "$CLAIM" \
     --state "$STATE" --repo "$T/repo" --base "$BASE" --cgroup-parent "$CG/$SCOPE" --slots "$SLOTS" \
     --mux-ctl "$BIN/rusty-mux-ctl" --mux-socket "$SOCK" --jail "$BIN/lel-jail" "${READ[@]}" \
-    --gateway "$GATEWAY" --token-key "$KEY" --token-kid "$KID" --lens-policy "$POLICY" "${WSARGS[@]}" \
+    --gateway "$GATEWAY" --token-key "$KEY" --token-kid "$KID" --lens-policy "$POLICY" "${WSARGS[@]}" "${CLARGS[@]}" \
     >"$OUT/row-$1.json" 2>"$OUT/builder-$1.err" </dev/null &
   echo $!
 }
