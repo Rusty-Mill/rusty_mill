@@ -29,7 +29,6 @@ PLAN_KEYS = {
     "term_web",
     "key_desktop",
     "ai_env_gui",
-    "tick",
     "fair_play",
     "agui",
     "win32",
@@ -235,9 +234,7 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
 
     def test_app_jobs_are_planned_not_unconditional(self) -> None:
         self.assertIn("fair_play: ${{ steps.plan.outputs.fair_play }}", self.workflow)
-        self.assertIn("tick: ${{ steps.plan.outputs.tick }}", self.workflow)
         self.assertIn("if: needs.plan.outputs.fair_play == 'true'", self.workflow)
-        self.assertIn("if: needs.plan.outputs.tick == 'true'", self.workflow)
         self.assertIn("ci_plan.py --packages", self.workflow)
         self.assertIn("win32: ${{ steps.plan.outputs.win32 }}", self.workflow)
         self.assertIn("multimodal_db: ${{ steps.plan.outputs.multimodal_db }}", self.workflow)
@@ -452,7 +449,6 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
         self.assertEqual(outputs["key_desktop"], "true")
         self.assertEqual(outputs["term_web"], "true")
         self.assertEqual(outputs["dashboard"], "true")
-        self.assertEqual(outputs["tick"], "true")
         self.assertEqual(outputs["fair_play"], "false")
 
     def test_ai_env_gui_runs_for_its_packages_and_not_for_others(self) -> None:
@@ -507,12 +503,11 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
             self._git(clone, "fetch", "--unshallow", "origin")
             self.assertEqual(self._planner_in(clone, "--verify-base", base).returncode, 0)
             flags = specialized_job_flags(changed_paths_from_git(base, cwd=clone), [])
-        self.assertTrue(flags["tick"])
 
     def test_fair_play_only_change_does_not_select_an_unrelated_app(self) -> None:
         self.assertEqual(
             specialized_job_flags(["crates/apps/rusty_fair_play/web/src/App.tsx"], []),
-            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "tick": False, "fair_play": True, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False},
+            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": True, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False},
         )
 
     def test_rleval_jobs_follow_cargo_impact_and_the_viewer_fixture(self) -> None:
@@ -579,7 +574,6 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
         # application packages before this mapper sees it.
         flags = specialized_job_flags([], ["rusty_fair_play", "rusty_tick"])
         self.assertTrue(flags["fair_play"])
-        self.assertTrue(flags["tick"])
 
     def test_deleted_or_renamed_app_paths_remain_conservative(self) -> None:
         # `git diff --name-only` reports a deletion, and may report both sides
@@ -592,7 +586,6 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
             [],
         )
         self.assertTrue(flags["fair_play"])
-        self.assertTrue(flags["tick"])
 
     def test_multi_commit_push_and_deletion_use_real_git_history(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -613,7 +606,6 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
             paths = changed_paths_from_git(base, cwd=repo)
         flags = specialized_job_flags(paths, [])
         self.assertTrue(flags["fair_play"])
-        self.assertTrue(flags["tick"])
 
     def test_rename_preserves_both_app_sides_in_real_git_history(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -649,17 +641,16 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
                 ],
                 [],
             ),
-            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "tick": True, "fair_play": True, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False},
+            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": True, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False},
         )
         self.assertEqual(
             specialized_job_flags(["crates/apps/rusty_tick/src/lib.rs"], ["rusty_tick"]),
-            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "tick": True, "fair_play": False, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False},
+            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": False, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False},
         )
 
-    def test_agui_package_change_selects_tick_web_too(self) -> None:
+    def test_agui_package_change_selects_agui(self) -> None:
         flags = specialized_job_flags(["crates/libs/protocol/rusty_agui/packages/agui-react/src/hooks.tsx"], [])
         self.assertTrue(flags["agui"])
-        self.assertTrue(flags["tick"])
 
     def test_term_bench_follows_the_engine_and_its_driver(self) -> None:
         for package in ("rusty_term_core", "rusty_term"):

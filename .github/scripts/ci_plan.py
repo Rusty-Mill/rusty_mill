@@ -24,7 +24,6 @@ PATH_JOB_PREFIXES = {
     # Standalone Tauri workspace, outside the root package graph: path-triggered here, and by the
     # ai_env_* packages below, which it path-depends on.
     "ai_env_gui": "crates/apps/ai_env_manager/gui/",
-    "tick": "crates/apps/rusty_tick/",
     "fair_play": "crates/apps/rusty_fair_play/",
     "agui": "crates/libs/protocol/rusty_agui/",
     # The viewer's smoke test renders this fixture; Cargo impact alone would miss a change to it.
@@ -60,7 +59,6 @@ PACKAGE_JOB_NAMES = {
     # The throughput floor (bench_vt_throughput) guards the engine in
     # rusty_term_core and the binary that drives it in rusty_term.
     "term_bench": frozenset({"rusty_term_core", "rusty_term"}),
-    "tick": frozenset({"rusty_tick"}),
     "fair_play": frozenset({"rusty_fair_play"}),
     "agui": frozenset({"rusty_agui"}),
     "win32": frozenset({"rusty_win32"}),
@@ -393,11 +391,6 @@ def specialized_job_flags(
         flags[job] = flags.get(job, False) or any(
             package.startswith(prefix) for package in package_set for prefix in prefixes
         )
-    # rusty_tick's web UI links the agui TypeScript packages, which no Cargo
-    # edge represents.
-    flags["tick"] = flags.get("tick", False) or any(
-        path.startswith("crates/libs/protocol/rusty_agui/packages/") for path in paths
-    )
     return flags
 
 
