@@ -1,0 +1,43 @@
+{
+  "audience": "integration-observe",
+  "authorization": {
+    "action": "enqueue",
+    "approved": true,
+    "expires_at": 300,
+    "issued_at": 190,
+    "issuer": "owner",
+    "operation": {
+      "base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "group": "",
+      "group_base": "",
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "parents": [],
+      "pr": 1,
+      "repo": "Rusty-Mill/rusty_mill",
+      "stage": "pre_enqueue"
+    },
+    "reference": "mill-owner-exact-op-v1:00000000-0000-0000-0000-000000000002:1",
+    "revoked": false
+  },
+  "base_advance": null,
+  "core_version": 4,
+  "effective_version": 1,
+  "epoch": "00000000-0000-0000-0000-000000000002",
+  "hold_coverage": {
+    "card_id": "11111111-1111-4111-8111-111111111111",
+    "card_revision": 1,
+    "reviews": "3831c2079fc093241d9cd27cf462b6d5667aeecbf597d74d16c530b3640d68b4",
+    "threads": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "timeline": "a3ecab6800ae8f375a9a18565d0fd24e7f4cdaa2777f4985e936689e7cd9b8c1"
+  },
+  "holds": [],
+  "holds_complete": true,
+  "original_intent": null,
+  "owner": "owner",
+  "policy_revision": 1,
+  "repository_id": 1000,
+  "review_receipt": null,
+  "revocations_complete": true,
+  "sequence": 1,
+  "source": "mill-owner-exact-op-v1"
+}
