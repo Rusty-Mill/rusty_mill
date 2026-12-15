@@ -655,6 +655,14 @@ fn only_a_sealed_matching_capture_counts() {
     assert_eq!(tools_capture_count(&(rec(1) + &seal(1))), None);
     assert_eq!(tools_capture_count(&(rec(0) + "junk\n" + &seal(2))), None);
     assert_eq!(tools_capture_count(""), None);
+    // A line that is both a record and a seal, or a seal with extra fields.
+    let both = "{\"end\":true,\"records\":0,\"n\":0,\"kind\":\"read\"}\n";
+    assert_eq!(tools_capture_count(both), None);
+    assert_eq!(tools_capture_count(&(both.to_owned() + &seal(1))), None);
+    assert_eq!(
+        tools_capture_count("{\"n\":0,\"kind\":\"read\",\"x\":1}\n{\"end\":true,\"records\":1}\n"),
+        None
+    );
 }
 
 #[test]
