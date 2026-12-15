@@ -42,7 +42,13 @@ class ServiceTransport:
 
     def _card(self, card_id: str) -> dict:
         self._guard()
-        result=self.board.card(card_id)
+        context=None
+        if self.board.projection is not None:
+            pull=self.records.get('github.pull',{})
+            raw=self.github.pull_cache.get(self.config.pr,{})
+            context=dict(repository=self.config.repository,repository_id=self.config.repository_id,
+                         pr=self.config.pr,pr_id=raw.get('id'),head=pull.get('head'),base=pull.get('base'))
+        result=self.board.card(card_id,context)
         self._guard()
         return result
 
@@ -98,6 +104,7 @@ class ServiceTransport:
                 if name in {'repository','main'}:data=getattr(self.github,name)()
                 elif name=='commit':data=self.github.commit(request.subject)
                 elif name=='ancestry':data=self.github.ancestry(*request.subject.split(':'))
+                elif name=='dependency':data=self.github.dependency(int(request.subject),exact_identity=self.board.projection is not None)
                 else:data=getattr(self.github,name)(int(request.subject))
             self.records[op]=data
             return self._reply(request,record=data,complete=True,next_page=None)

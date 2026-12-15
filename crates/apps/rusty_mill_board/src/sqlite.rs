@@ -285,6 +285,19 @@ impl SqliteStore {
             .as_raw_mut()
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
+        // Ownership and append-only history are checked under this same write transaction.
+        let cards: Vec<Card> = {
+            let mut stmt = tx.prepare("SELECT doc FROM cards WHERE id = ?1 OR (?2 AND json_type(doc, '$.pr_source') IS NOT NULL)").map_err(storage)?;
+            let docs = stmt
+                .query_map(
+                    params![card.id.to_string(), card.pr_source.is_some()],
+                    |row| row.get::<_, String>(0),
+                )
+                .map_err(storage)?;
+            docs.map(|doc| serde_json::from_str(&doc.map_err(storage)?).map_err(storage))
+                .collect::<Result<_, BoardError>>()?
+        };
+        crate::pr_source::check_commit(card, cards.iter().find(|c| c.id == card.id), &cards)?;
         let id = card.id.to_string();
         let before: Option<String> = tx
             .query_row("SELECT col FROM cards WHERE id = ?1", [&id], |r| r.get(0))
@@ -544,6 +557,9 @@ impl SqliteStore {
 }
 
 impl Store for SqliteStore {
+    fn keeps_pr_source(&self) -> bool {
+        true
+    }
     fn keeps_merge_record(&self) -> bool {
         true
     }

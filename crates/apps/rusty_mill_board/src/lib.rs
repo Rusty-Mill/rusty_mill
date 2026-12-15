@@ -70,3 +70,6 @@ pub mod tick;
 pub mod trace;
 pub mod web;
 pub mod workflow;
+
+/// Fixture-only exact-head Board source model (P1A); no registered route.
+pub mod pr_source;
