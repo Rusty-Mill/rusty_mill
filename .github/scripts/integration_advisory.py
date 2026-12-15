@@ -9,8 +9,10 @@ import argparse
 from dataclasses import asdict
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
+import stat
 from typing import Any
 
 import integration_checkout as checkout
@@ -23,12 +25,46 @@ import integration_services as services
 import integration_shadow as shadow
 
 
+def _read_fixture_bytes(path: Path, limit: int) -> bytes:
+    # Inspect the opened file, then bound the actual read even if it grows.
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, 'rb') as stream:
+        metadata = os.fstat(stream.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > limit:
+            raise ValueError('sealed_fixture_size_or_link')
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError('sealed_fixture_size_or_link')
+    return data
+
+
+def _aliases(left: Path, right: Path) -> bool:
+    if left.resolve() == right.resolve():
+        return True
+    try:
+        return left.samefile(right)
+    except FileNotFoundError:
+        return False
+
+
+def _validate_paths(directory: Path, db: Path, output: Path | None) -> None:
+    """Refuse existing or lexical input/output collisions before any store write."""
+    inputs = [directory / name for name in ['seal.json', 'capture.json', 'owner.json']]
+    # SQLite follows a database symlink and may use its resolved sidecar names.
+    sqlite_suffixes = ['', '-journal', '-wal', '-shm']
+    suffixes = sqlite_suffixes + ['.observer.lock', '.observer.json', '.observer.json.tmp']
+    writes = [Path(str(db) + suffix) for suffix in suffixes]
+    writes += [Path(str(db.resolve()) + suffix) for suffix in sqlite_suffixes]
+    if any(_aliases(path, source) for path in writes for source in inputs):
+        raise ValueError('sealed_input_ledger_path_conflict')
+    if output is not None and any(_aliases(output, path) for path in inputs + writes):
+        raise ValueError('advisory_output_path_conflict')
+
+
 def sealed_fixture(directory: Path) -> dict:
     """Read a bounded disposable bundle; reject missing, changed or extra inputs."""
     seal = directory / 'seal.json'
-    if seal.is_symlink() or not seal.is_file() or seal.stat().st_size > adapter.MAX_BYTES:
-        raise ValueError('sealed_fixture_size_or_link')
-    manifest = shadow.read_json(seal)
+    manifest = shadow.decode_json(_read_fixture_bytes(seal, adapter.MAX_BYTES))
     if (set(manifest) != {'version', 'fixture_only', 'sha256'} or type(manifest['version']) is not int
             or manifest['version'] != 1 or manifest['fixture_only'] is not True):
         raise ValueError('sealed_fixture_required')
@@ -37,11 +73,10 @@ def sealed_fixture(directory: Path) -> dict:
     result = {}
     for name, digest in manifest['sha256'].items():
         path = directory / name
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 16 * adapter.MAX_BYTES:
-            raise ValueError('sealed_fixture_size_or_link')
-        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        data = _read_fixture_bytes(path, 16 * adapter.MAX_BYTES)
+        if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError('sealed_fixture_digest:' + name)
-        result[name] = shadow.read_json(path)
+        result[name] = shadow.decode_json(data)
     if result['capture.json']['fixture_only'] is not True:
         raise ValueError('raw_fixture_required')
     return result
@@ -101,8 +136,10 @@ def compose(result: dict, db: Path, policy: core.Policy) -> dict:
                         'P3 remains blocked. Live observation requires a separate owner decision.'])
 
 
-def once(directory: Path, db: Path, at: int, crash: str | None = None) -> dict:
+def once(directory: Path, db: Path, at: int, crash: str | None = None,
+         *, output: Path | None = None) -> dict:
     """Run only fake ports through #2318, #2281 and #2295, then compose a report."""
+    _validate_paths(directory, db, output)
     bundle = sealed_fixture(directory)
     data, owner = bundle['capture.json'], bundle['owner.json']
     config = core.record(adapter.Config, data['config'])
@@ -144,7 +181,7 @@ def main() -> None:
     parser.add_argument('--crash-at', choices=['before_commit', 'after_commit'], help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
-        report = core.canonical(once(args.sealed_fixture, args.db, args.at, args.crash_at)) + '\n'
+        report = core.canonical(once(args.sealed_fixture, args.db, args.at, args.crash_at, output=args.output)) + '\n'
         if args.output:
             args.output.write_text(report)
         else:

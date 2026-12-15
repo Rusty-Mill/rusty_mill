@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import integration_advisory as advisory
 import integration_replay as core
@@ -75,14 +76,132 @@ class AdvisoryTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
-    def cli(self, fixture=FIXTURES, at=200, db=None, crash=None, success=0):
+    def cli(self, fixture=FIXTURES, at=200, db=None, crash=None, success=0, output=None):
         command = [sys.executable, str(ROOT / '.github/scripts/integration_advisory.py'),
             '--sealed-fixture', str(fixture), '--db', str(db or self.root / 'ledger.db'), '--at', str(at)]
         if crash:
             command += ['--crash-at', crash]
+        if output is not None:
+            command += ['--output', str(output)]
         run = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(run.returncode, success, run.stderr)
-        return json.loads(run.stdout) if success == 0 else run.stderr
+        if success != 0:
+            return run.stderr
+        return json.loads(output.read_text() if output is not None else run.stdout)
+
+    def files(self, directory):
+        return {str(path.relative_to(directory)): (path.lstat().st_ino, path.lstat().st_mtime_ns,
+                                                  os.readlink(path) if path.is_symlink() else None,
+                                                  path.read_bytes() if path.is_file() else None)
+                for path in directory.rglob('*')}
+
+    def disposable_fixture(self, directory):
+        bundle = advisory.sealed_fixture(FIXTURES)
+        return write_bundle(directory, bundle['capture.json'], bundle['owner.json'])
+
+    def test_verified_bytes_are_the_only_bytes_parsed(self):
+        directory = self.disposable_fixture(self.root / 'fixture')
+        expected = advisory.sealed_fixture(directory)
+        read = advisory._read_fixture_bytes
+        calls = []
+        def replace_after_read(path, limit):
+            data = read(path, limit)
+            calls.append(path.name)
+            if path.name == 'owner.json':
+                path.write_text('{"unverified replacement":true}')
+            return data
+        with mock.patch.object(advisory, '_read_fixture_bytes', side_effect=replace_after_read):
+            self.assertEqual(advisory.sealed_fixture(directory), expected)
+        self.assertEqual(calls, ['seal.json', 'capture.json', 'owner.json'])
+        with self.assertRaisesRegex(ValueError, 'sealed_fixture_digest'):
+            advisory.sealed_fixture(directory)
+        with self.assertRaisesRegex(ValueError, 'sealed_fixture_size_or_link'):
+            advisory._read_fixture_bytes(directory / 'owner.json', 1)
+        metadata = (directory / 'owner.json').stat()
+        # A size check alone cannot bound a file that grows before the read.
+        underreported = os.stat_result(tuple(metadata)[:6] + (0,) + tuple(metadata)[7:])
+        with mock.patch.object(advisory.os, 'fstat', return_value=underreported):
+            with self.assertRaisesRegex(ValueError, 'sealed_fixture_size_or_link'):
+                advisory._read_fixture_bytes(directory / 'owner.json', 1)
+
+    def test_cli_output_conflicts_refuse_without_any_writes(self):
+        suffixes = ['', '.observer.json', '.observer.json.tmp', '.observer.lock', '-journal', '-wal', '-shm']
+        targets = [('ledger', suffix) for suffix in suffixes] + [('input', name) for name in ['seal.json', 'capture.json', 'owner.json']]
+        for populated in [False, True]:
+            for kind, name in targets:
+                for alias in ['direct', 'symlink', 'hardlink', 'parent_symlink']:
+                    with self.subTest(populated=populated, kind=kind, name=name, alias=alias):
+                        work = self.root / str(len(list(self.root.iterdir())))
+                        fixture = self.disposable_fixture(work / 'fixture')
+                        db = work / 'ledger.db'
+                        if populated:
+                            self.cli(fixture, db=db)
+                        target = Path(str(db) + name) if kind == 'ledger' else fixture / name
+                        output = target
+                        if alias in {'symlink', 'hardlink'}:
+                            output = work / 'report-alias'
+                            if alias == 'hardlink':
+                                if not target.exists():
+                                    target.write_bytes(b'untouched sidecar sentinel')
+                                os.link(target, output)
+                            else:
+                                output.symlink_to(target)
+                        elif alias == 'parent_symlink':
+                            parent = work / 'directory-alias'
+                            parent.symlink_to(target.parent, target_is_directory=True)
+                            output = parent / target.name
+                        before = self.files(work)
+                        error = self.cli(fixture, db=db, output=output, success=2)
+                        self.assertIn('advisory_output_path_conflict', error)
+                        self.assertEqual(before, self.files(work))
+
+    def test_cli_ledger_input_aliases_refuse_without_any_writes(self):
+        suffixes = ['', '.observer.json', '.observer.json.tmp', '.observer.lock', '-journal', '-wal', '-shm']
+        for name in ['seal.json', 'capture.json', 'owner.json']:
+            for suffix in suffixes:
+                for alias in ['symlink', 'hardlink']:
+                    with self.subTest(name=name, suffix=suffix, alias=alias):
+                        work = self.root / str(len(list(self.root.iterdir())))
+                        fixture = self.disposable_fixture(work / 'fixture')
+                        db = work / 'ledger.db'
+                        target = Path(str(db) + suffix)
+                        if alias == 'symlink':
+                            target.symlink_to(fixture / name)
+                        else:
+                            os.link(fixture / name, target)
+                        before = self.files(work)
+                        self.assertIn('sealed_input_ledger_path_conflict', self.cli(fixture, db=db, success=2))
+                        self.assertEqual(before, self.files(work))
+            with self.subTest(direct=name):
+                work = self.root / ('direct-' + name)
+                fixture = self.disposable_fixture(work / 'fixture')
+                before = self.files(work)
+                self.assertIn('sealed_input_ledger_path_conflict', self.cli(fixture, db=fixture / name, success=2))
+                self.assertEqual(before, self.files(work))
+
+    def test_cli_resolved_database_sidecars_and_normal_output_paths(self):
+        fixture = self.disposable_fixture(self.root / 'fixture')
+        db = self.root / 'real.db'
+        expected = self.cli(fixture, db=db)
+        linked_db = self.root / 'linked.db'
+        linked_db.symlink_to(db)
+        before = self.files(self.root)
+        self.assertIn('advisory_output_path_conflict', self.cli(fixture, db=linked_db,
+            output=Path(str(db) + '-journal'), success=2))
+        self.assertEqual(before, self.files(self.root))
+        for alias in ['direct', 'symlink', 'hardlink']:
+            with self.subTest(alias=alias):
+                target = fixture / ('ordinary-report-' + alias)
+                target.write_text('replace this ordinary output')
+                output = target
+                if alias != 'direct':
+                    output = self.root / ('report-' + alias)
+                    if alias == 'symlink':
+                        output.symlink_to(target)
+                    else:
+                        os.link(target, output)
+                self.assertEqual(expected, self.cli(fixture, db=db, output=output))
+                self.assertEqual(expected, json.loads(target.read_text()))
 
     def test_actual_cli_facts_and_existing_evaluator_reasons(self):
         bundle = advisory.sealed_fixture(FIXTURES)

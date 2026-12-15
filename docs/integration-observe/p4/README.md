@@ -85,6 +85,19 @@ seal detects altered/missing files and duplicate JSON keys; it supplies no
 authentication. Its digest binds the existing adapter's capture fingerprint,
 so changed same-id delivery is reconciled by the existing ledger's conflict path.
 
+Each input is opened once as a regular file and read with a hard byte limit;
+the exact bytes hashed are decoded with the existing duplicate-key/nonfinite
+JSON checks. Before any local store write, the runner rejects output paths that
+collide with the seal, either input, database, checkpoint, lock, checkpoint
+temporary file or SQLite journal/WAL/SHM sidecars. The database and its derived
+paths cannot alias a sealed input. Preflight checks resolved paths and existing
+inode identity, including hard links, symlinks and linked parent directories;
+SQLite sidecars at a symlinked database's resolved name are also covered. It
+does not lock the filesystem namespace against concurrent external renames.
+Ordinary output files and their aliases retain the previous overwrite behavior.
+Disposable CLI regressions compare file inventories, bytes, inode identity and
+modification times before/after refusal, for fresh and populated ledgers.
+
 `results.json` includes one full readout and 16 reproduction cases: complete
 evidence; draft; revoked grant; missing revocation coverage; partial Board;
 wrong head; wrong tested parents; unmerged/wrong-head dependency; partial threads;
