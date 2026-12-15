@@ -9,9 +9,9 @@ toy_call_log_ok() {
   [[ $dir = /* ]] || { echo "$dir is not absolute" >&2; return 1; }
   got=$(awk '
     # Tracks the key path (list items are "-" segments) so the one callLog is bound to
-    # binds.listeners.routes.policies.lelPolicy, the gateway route policy. Every other lelPolicy or
+    # binds.listeners.routes.policies.lelPolicy, the gateway route policy; segments are joined with / (not valid in a key), so a dotted key cannot pose as the path. Every other lelPolicy or
     # callLog text, and any value that is not exactly one double-quoted string, is refused.
-    function path(   i, p) { p = ""; for (i = 1; i <= top; i++) if (k[i] != "-") p = p (p == "" ? "" : ".") k[i]; return p }
+    function path(   i, p) { p = ""; for (i = 1; i <= top; i++) if (k[i] != "-") p = p (p == "" ? "" : "/") k[i]; return p }
     function pop(n) { while (top > 0 && ind[top] >= n) top-- }
     /^[[:space:]]*(#|$)/ { next }
     {
@@ -20,9 +20,9 @@ toy_call_log_ok() {
       if (rest !~ /^[A-Za-z0-9_.-]+:([[:space:]]|$)/) { if (line ~ /lelPolicy|callLog/) bad = 1; next }
       name = rest; sub(/:.*$/, "", name); val = rest; sub(/^[^:]*:[[:space:]]*/, "", val); sub(/[[:space:]]+$/, "", val)
       pop(n); here = path()
-      if (name == "lelPolicy") { if (here == "binds.listeners.routes.policies" && val == "") blocks++; else bad = 1 }
+      if (name == "lelPolicy") { if (here == "binds/listeners/routes/policies" && val == "") blocks++; else bad = 1 }
       if (name == "callLog") {
-        if (here == "binds.listeners.routes.policies.lelPolicy" && val ~ /^"[^"\\]+"$/) { calls++; got = substr(val, 2, length(val) - 2) } else bad = 1
+        if (here == "binds/listeners/routes/policies/lelPolicy" && val ~ /^"[^"\\]+"$/) { calls++; got = substr(val, 2, length(val) - 2) } else bad = 1
       }
       top++; ind[top] = n; k[top] = name
     }

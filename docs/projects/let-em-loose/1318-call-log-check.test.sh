@@ -16,9 +16,11 @@ head_() { printf 'binds:\n  - port: 1\n    listeners:\n      - routes:\n        
 case_ "same directory"                       0 "$(lp "$W/cl")" "$W/cl"
 case_ "a symlink to the same directory"      0 "$(lp "$W/link")" "$W/cl"
 case_ "a different directory"                1 "$(lp "$W/other")" "$W/cl"
-case_ "callLog unset"                        1 "$(head_)"$'              lelPolicy:\n                dir: "/x"' "$W/cl"
-case_ "no lelPolicy at all"                  1 "$(head_)"$'              jwtAuth: {}' "$W/cl"
-case_ "callLog under another mapping"        1 "$(head_)$(printf '              other:
+case_ "header plus a valid block (control)"  0 "$(head_)"$'\n'"$(printf '              lelPolicy:\n                callLog: "%s"' "$W/cl")" "$W/cl"
+case_ "dotted key lookalike of the path"     1 "$(printf 'binds.listeners.routes.policies:\n  lelPolicy:\n    callLog: "%s"' "$W/cl")" "$W/cl"
+case_ "callLog unset"                        1 "$(head_)"$'\n'$'              lelPolicy:\n                dir: "/x"' "$W/cl"
+case_ "no lelPolicy at all"                  1 "$(head_)"$'\n'$'              jwtAuth: {}' "$W/cl"
+case_ "callLog under another mapping"        1 "$(head_)"$'\n'"$(printf '              other:
                 callLog: "%s"
               lelPolicy:
                 dir: "/x"' "$W/cl")" "$W/cl"
@@ -29,13 +31,13 @@ case_ "lelPolicy lookalike beside the real one" 1 "$(lp "$W/cl")"$'
 '"$(printf 'extra:
   lelPolicy:
     callLog: "%s"' "$W/other")" "$W/cl"
-case_ "flow-style lelPolicy"                 1 "$(head_)$(printf '              lelPolicy: { callLog: "%s" }' "$W/cl")" "$W/cl"
+case_ "flow-style lelPolicy"                 1 "$(head_)"$'\n'"$(printf '              lelPolicy: { callLog: "%s" }' "$W/cl")" "$W/cl"
 case_ "trailing comment after the value"     1 "$(lp "$W/cl") # note" "$W/cl"
-case_ "single-quoted value"                  1 "$(head_)$(printf "              lelPolicy:
+case_ "single-quoted value"                  1 "$(head_)"$'\n'"$(printf "              lelPolicy:
                 callLog: '%s'" "$W/cl")" "$W/cl"
-case_ "quote inside the value"               1 "$(head_)$(printf '              lelPolicy:
+case_ "quote inside the value"               1 "$(head_)"$'\n'"$(printf '              lelPolicy:
                 callLog: "%s\"x"' "$W/cl")" "$W/cl"
-case_ "callLog nested below lelPolicy child" 1 "$(head_)$(printf '              lelPolicy:
+case_ "callLog nested below lelPolicy child" 1 "$(head_)"$'\n'"$(printf '              lelPolicy:
                 dir: "/x"
                 sub:
                   callLog: "%s"' "$W/cl")" "$W/cl"
@@ -45,7 +47,7 @@ case_ "relative callLog"                     1 "$(lp "cl")" "$W/cl"
 case_ "relative directory argument"          1 "$(lp "$W/cl")" "cl"
 case_ "callLog does not resolve (no parent)" 1 "$(lp "/nonexistent-$$/a/b")" "/nonexistent-$$/a/b"
 case_ "callLog names a missing directory"    1 "$(lp "$W/none")" "$W/none"
-case_ "unquoted value"                       1 "$(head_)"$'              lelPolicy:\n                callLog: /tmp/x' "$W/cl"
+case_ "unquoted value"                       1 "$(head_)"$'\n'$'              lelPolicy:\n                callLog: /tmp/x' "$W/cl"
 case_ "two routes each with a lelPolicy"     1 "$(lp "$W/cl")"$'\n'"$(printf '          - name: r2\n            policies:\n              lelPolicy:\n                callLog: "%s"' "$W/cl")" "$W/cl"
 toy_call_log_ok "$W/missing.yaml" "$W/cl" 2>/dev/null && { echo "FAIL unreadable config"; bad=1; } || echo "ok   unreadable config"
 exit $bad
