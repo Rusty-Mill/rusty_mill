@@ -5095,8 +5095,12 @@ impl WindowState<'_> {
         let mut next = None;
         for n in 0..self.hosted.len() {
             let poster = self.poster(n)?;
-            self.hosted[n].covered(self.overlay.is_some());
-            let due = self.hosted[n].tick(now, &poster);
+            let covered = self.overlay.is_some();
+            let due = self.watch_capture(n, |t| {
+                t.covered(covered);
+                t.tick(now, &poster)
+            });
+            let due = due.flatten();
             next = next.into_iter().chain(due).min();
         }
         let badge = self.hosted.first().and_then(|t| t.badge());
@@ -7019,9 +7023,26 @@ impl WindowState<'_> {
     fn tab_start(&mut self) {
         for n in 0..self.hosted.len() {
             if let Some(poster) = self.poster(n) {
-                self.hosted[n].start(&poster);
+                self.watch_capture(n, |t| t.start(&poster));
             }
         }
+    }
+
+    /// Run `f` on hosted tab `n`; if it started or stopped capturing text
+    /// meanwhile (a key, a worker's reply or a timer), that is a new focus,
+    /// so a composition begun before it cannot finish in the next editor.
+    fn watch_capture<R>(
+        &mut self,
+        n: usize,
+        f: impl FnOnce(&mut dyn ExternalTab) -> R,
+    ) -> Option<R> {
+        let tab = self.hosted.get_mut(n)?;
+        let before = tab.captures_text();
+        let out = f(tab.as_mut());
+        if tab.captures_text() != before {
+            self.tab_gen += 1;
+        }
+        Some(out)
     }
 
     /// Show hosted tab `n`'s page; the others close, one page shows.
@@ -7060,31 +7081,22 @@ impl WindowState<'_> {
 
     /// Where composed text would go now, by the layer that owns the keyboard.
     fn ime_dest(&self) -> ImeDest {
-        if self.palette.is_open() {
-            return ImeDest::Palette;
-        }
-        if self.popover_open() || self.explorer.owns_keys() {
-            return ImeDest::Dropped;
-        }
-        if let Some(n) = self.open_tab() {
-            let takes = self.overlay.is_none() && self.tab_captures();
-            return if takes {
-                ImeDest::Tab(n, self.tab_gen)
-            } else {
-                ImeDest::Dropped
-            };
-        }
-        match ime_commit_target(
+        let tab = self
+            .open_tab()
+            .map(|n| (n, self.overlay.is_none() && self.tab_captures()));
+        let target = ime_commit_target(
             self.searching.is_some(),
             self.overlay.is_some() || self.overview.is_open(),
             self.copy_mode.is_some(),
-        ) {
-            ImeCommitTarget::SearchBar => ImeDest::Search,
-            ImeCommitTarget::Pane => self
-                .pane()
-                .map_or(ImeDest::Dropped, |p| ImeDest::Pane(p.id)),
-            ImeCommitTarget::Dropped => ImeDest::Dropped,
-        }
+        );
+        pick_ime_dest(
+            self.palette.is_open(),
+            self.popover_open() || self.explorer.owns_keys(),
+            tab,
+            self.tab_gen,
+            target,
+            self.pane().map(|p| p.id),
+        )
     }
 
     /// Whether the open hosted tab is taking typed text.
@@ -7116,11 +7128,7 @@ impl WindowState<'_> {
         let Some(poster) = self.poster(n) else {
             return;
         };
-        let before = self.hosted[n].captures_text();
-        self.hosted[n].key(key, &poster);
-        if self.hosted[n].captures_text() != before {
-            self.tab_gen += 1;
-        }
+        self.watch_capture(n, |t| t.key(key, &poster));
         self.tab_sync_confirm();
         if let Some(window) = &self.window {
             window.request_redraw();
@@ -7163,9 +7171,7 @@ impl WindowState<'_> {
         let Some(poster) = self.poster(n) else {
             return;
         };
-        if let Some(tab) = self.hosted.get_mut(n) {
-            tab.event(payload, &poster);
-        }
+        self.watch_capture(n, |t| t.event(payload, &poster));
         self.tab_sync_confirm();
         if let Some(window) = &self.window {
             window.request_redraw();
@@ -9155,6 +9161,36 @@ enum ImeDest {
     Dropped,
 }
 
+/// The pure choice behind `ime_dest`. `tab` is the open hosted tab and
+/// whether it takes text now.
+fn pick_ime_dest(
+    palette: bool,
+    blocked: bool,
+    tab: Option<(usize, bool)>,
+    tab_gen: u64,
+    target: ImeCommitTarget,
+    pane: Option<u64>,
+) -> ImeDest {
+    if palette {
+        return ImeDest::Palette;
+    }
+    if blocked {
+        return ImeDest::Dropped;
+    }
+    if let Some((n, takes)) = tab {
+        return if takes {
+            ImeDest::Tab(n, tab_gen)
+        } else {
+            ImeDest::Dropped
+        };
+    }
+    match target {
+        ImeCommitTarget::SearchBar => ImeDest::Search,
+        ImeCommitTarget::Pane => pane.map_or(ImeDest::Dropped, ImeDest::Pane),
+        ImeCommitTarget::Dropped => ImeDest::Dropped,
+    }
+}
+
 /// Who a composition began in. winit sends an empty preedit just before a
 /// commit, so an empty preedit clears visuals only and never the owner; the
 /// owner ends at the commit, or at `Disabled`.
@@ -9788,6 +9824,38 @@ fn typed(key: &Key, plain: bool, repeat: bool) -> Option<Typed> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn composed_text_goes_to_the_layer_that_owns_the_keyboard() {
+        use super::{ImeCommitTarget as T, ImeDest as D, pick_ime_dest as pick};
+        let pane = Some(7);
+        assert_eq!(pick(false, false, None, 0, T::Pane, pane), D::Pane(7));
+        assert_eq!(pick(false, false, None, 0, T::SearchBar, pane), D::Search);
+        assert_eq!(
+            pick(true, true, Some((0, true)), 0, T::Pane, pane),
+            D::Palette
+        );
+        assert_eq!(
+            pick(false, true, Some((0, true)), 0, T::Pane, pane),
+            D::Dropped
+        );
+        // A hosted tab that takes text gets it, tagged with its generation;
+        // one that does not swallows it, and the pane under it never sees it.
+        assert_eq!(
+            pick(false, false, Some((1, true)), 3, T::Pane, pane),
+            D::Tab(1, 3)
+        );
+        assert_eq!(
+            pick(false, false, Some((1, false)), 3, T::Pane, pane),
+            D::Dropped
+        );
+        // Same tab, new generation: a different destination.
+        assert_ne!(
+            pick(false, false, Some((1, true)), 4, T::Pane, pane),
+            D::Tab(1, 3)
+        );
+        assert_eq!(pick(false, false, None, 0, T::Pane, None), D::Dropped);
+    }
+
     #[test]
     fn a_composition_finishes_only_where_it_began() {
         use super::ImeOwner;
