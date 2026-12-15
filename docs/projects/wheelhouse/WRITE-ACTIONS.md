@@ -90,6 +90,9 @@ owner's answer as `verbatim`. The tab does the same, on screen:
 5. The reply's `outcome` is shown in the board's words: `moved`, `recorded` (merge or
    unblock filed or confirmed) or `expired` (read it back again).
 
+The tab also sends the readback's card `rev` as `if_rev` (owner approved 2026-12-15): the digest does not cover
+the column, so only the rev binds the approval to the gate shown. A stale rev is refused with nothing written.
+
 A merge approval needs `pr_head`. The tab sends the head only if the card's own refs give it;
 otherwise the board refuses ("a merge approval needs pr_head") and the tab shows that. It
 never guesses a head. Whether a screen press counts as the explicit approval AGENTS.md and

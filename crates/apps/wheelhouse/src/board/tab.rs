@@ -80,6 +80,9 @@ struct Readback {
     number: Option<u64>,
     to: String,
     digest: String,
+    /// The card `rev` of the read: what binds the approval to the transition
+    /// shown (the digest does not cover the column).
+    rev: u64,
     pr_head: Option<String>,
     /// The readback as drawn; `verbatim` starts with exactly this.
     text: String,
@@ -104,6 +107,7 @@ impl Readback {
                 self.digest
             ),
             pr_head: self.pr_head.clone(),
+            if_rev: self.rev,
         }
     }
 }
@@ -557,6 +561,11 @@ impl Tab {
         };
         let id = self.asking.take().unwrap_or_default();
         self.step = None;
+        let Some(rev) = d.rev else {
+            self.notice = Some("Not approved: the board gave no revision to bind it to.".into());
+            self.open = Some((id, d));
+            return None;
+        };
         let Some((to, pr_head)) = self.gate_of(&d).filter(|_| !d.digest.is_empty()) else {
             self.notice = Some(Self::no_gate(&d));
             self.open = Some((id, d));
@@ -577,6 +586,7 @@ impl Tab {
             number: d.number,
             to,
             digest: d.digest.clone(),
+            rev,
             pr_head,
             text,
         });
@@ -2259,7 +2269,7 @@ mod tests {
     const WHO_ADMIN: &str = r#"{"authenticated":true,"capabilities":["approve","admin"]}"#;
     const WHO_READER: &str = r#"{"authenticated":true,"capabilities":["read"]}"#;
     const AT_GATE: &str = r#"{"text_digest":"03e5680676b8a12c","card":{"id":"u1","number":1,
-        "title":"One","project":"mill_board","column":"ready","tags":[]}}"#;
+        "title":"One","project":"mill_board","column":"ready","rev":7,"tags":[]}}"#;
 
     /// A tab whose card #1 (column `ready`, one gate to `review`) is open.
     fn at_gate() -> Tab {
@@ -2327,6 +2337,7 @@ mod tests {
             verbatim,
             source,
             pr_head,
+            if_rev,
         } = sent(&mut t)
         else {
             panic!("not an approval");
@@ -2342,6 +2353,10 @@ mod tests {
         assert!(!verbatim.contains("Nano"), "no claim of who pressed");
         assert_eq!(source, "wheelhouse:board:card-1:03e5680676b8a12c");
         assert_eq!(pr_head, None, "a head is never guessed");
+        assert_eq!(
+            if_rev, 7,
+            "the rev of the readback, so a moved card is refused"
+        );
         assert!(t.busy(), "one write out, no second");
         assert_eq!(t.pick(1), None);
         assert_eq!(t.key(Key::Approve), None);
@@ -2451,7 +2466,7 @@ mod tests {
     #[test]
     fn a_pending_merge_approval_supplies_the_head_and_the_head_is_read_back() {
         let card = r#"{"text_digest":"03e5680676b8a12c","card":{"id":"u1","number":1,"title":"One",
-            "project":"p","column":"review","duties":[
+            "project":"p","column":"review","rev":9,"duties":[
             {"duty":"approval","pending":true,"from":"review","to":"done","pr_head":"abc123"}]}}"#;
         let mut t = at_gate();
         t.open = Some(("u1".into(), view::detail(card).unwrap()));
@@ -2472,7 +2487,7 @@ mod tests {
     #[test]
     fn pending_filings_that_differ_are_not_resolved_by_the_tab() {
         let card = r#"{"text_digest":"03e5680676b8a12c","card":{"id":"u1","number":1,"title":"One",
-            "project":"p","column":"review","duties":[
+            "project":"p","column":"review","rev":9,"duties":[
             {"duty":"approval","pending":true,"from":"review","to":"done","pr_head":"aaa"},
             {"duty":"approval","pending":true,"from":"review","to":"done","pr_head":"bbb"}]}}"#;
         let mut t = at_gate();
@@ -2519,5 +2534,31 @@ mod tests {
         assert!(t.captures_text());
         assert_eq!(t.key(Key::Approve), None);
         assert!(!t.busy() && t.confirm().is_none());
+    }
+
+    #[test]
+    fn the_boards_stale_rev_refusal_voids_the_confirm_and_rereads_without_a_second_write() {
+        let mut t = at_gate();
+        confirming(&mut t);
+        sent(&mut t);
+        let why = "card_approve: HTTP 409: card is at rev 8, not the rev 7 you saw (if_rev); \
+                   read the card again and confirm";
+        let next = t.wrote(&Reply {
+            ok: false,
+            body: why.into(),
+        });
+        assert_eq!(next, Some(Read::Card { id: "u1".into() }));
+        assert!(said(&t).contains("rev 8, not the rev 7"), "{}", said(&t));
+        assert!(t.confirm().is_none());
+        assert_eq!(t.pick(1), None, "nothing resends");
+    }
+
+    #[test]
+    fn a_read_with_no_rev_cannot_be_approved() {
+        let mut t = at_gate();
+        assert_eq!(t.key(Key::Approve), Some(Read::Card { id: "u1".into() }));
+        assert_eq!(t.reply(Ok(&AT_GATE.replace(r#""rev":7,"#, ""))), None);
+        assert!(t.confirm().is_none());
+        assert!(said(&t).contains("no revision"), "{}", said(&t));
     }
 }

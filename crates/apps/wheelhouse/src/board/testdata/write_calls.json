@@ -3,8 +3,8 @@
   {"op": "card_comment", "args": {"id": "#1809", "text": "answered", "kind": "decision", "resolves": "c3"}},
   {"op": "card_move", "args": {"id": "#1809", "to": "building", "if_rev": 3}},
   {"op": "card_move", "args": {"id": "#1809", "to": "blocked", "state": "waits", "if_rev": 4}},
-  {"op": "card_approve", "args": {"id": "#1809", "to": "done", "digest": "03e5680676b8a12c", "verbatim": "Approve #1809?\nyes", "source": "wheelhouse:board:card-1809:03e5680676b8a12c"}},
-  {"op": "card_approve", "args": {"id": "#1809", "to": "done", "digest": "03e5680676b8a12c", "verbatim": "Approve #1809?\nyes", "source": "wheelhouse:board:card-1809:03e5680676b8a12c", "pr_head": "abc123"}},
+  {"op": "card_approve", "args": {"id": "#1809", "to": "done", "digest": "03e5680676b8a12c", "verbatim": "Approve #1809?\nyes", "source": "wheelhouse:board:card-1809:03e5680676b8a12c", "if_rev": 7}},
+  {"op": "card_approve", "args": {"id": "#1809", "to": "done", "digest": "03e5680676b8a12c", "verbatim": "Approve #1809?\nyes", "source": "wheelhouse:board:card-1809:03e5680676b8a12c", "pr_head": "abc123", "if_rev": 7}},
   {"op": "inbox_act", "args": {"id": "T1/msg:12/3", "rev": 41, "dry_run": true, "action": "approve"}},
   {"op": "inbox_act", "args": {"id": "T1/msg:30/1", "rev": 7, "dry_run": false, "action": "reject", "reason": "out of scope"}},
   {"op": "inbox_act", "args": {"id": "T1/msg:31/2", "rev": 9, "dry_run": false, "action": "choose", "chosen": 21}}
