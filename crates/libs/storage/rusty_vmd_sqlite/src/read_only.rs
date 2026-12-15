@@ -23,7 +23,7 @@ pub(crate) fn open(path: &Path, schema: &Schema) -> Result<Connection, Error> {
     if &header.bytes[..16] != b"SQLite format 3\0" {
         return Err(refuse("not a SQLite file"));
     }
-    if header.app_id() != schema.app_id || header.user_version() != 1 {
+    if header.app_id() != schema.app_id || schema.at(header.user_version().into()).is_none() {
         return Err(refuse("not an initialised vmd database of this kind"));
     }
     // Reading a WAL database can create or rewrite its sidecar files, and SQLite
@@ -54,12 +54,16 @@ fn validate(conn: &Connection, schema: &Schema) -> Result<(), Error> {
         tx.pragma_query_value(None, name, |r| r.get::<_, i64>(0))
             .map_err(io)
     };
-    if pragma("application_id")? != i64::from(schema.app_id) || pragma("user_version")? != 1 {
+    let found = match pragma("application_id")? == i64::from(schema.app_id) {
+        true => schema.at(pragma("user_version")?),
+        false => None,
+    };
+    let Some(found) = found else {
         return Err(Error::Io(
             "not opened: not an initialised vmd database of this kind".into(),
         ));
-    }
-    check_schema(&tx, schema)
+    };
+    check_schema(&tx, found)
 }
 
 #[cfg(test)]
@@ -68,6 +72,8 @@ mod tests {
 
     const SCHEMA: Schema = Schema {
         app_id: 42,
+        version: 1,
+        older: None,
         tables: &[("t", "CREATE TABLE t (x);")],
     };
 

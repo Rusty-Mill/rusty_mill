@@ -20,6 +20,10 @@ pub const fn ntstatus(e: Errno) -> Ntstatus {
         Errno::BadHandle => 0xC000_0008, // STATUS_INVALID_HANDLE
         Errno::ReadOnly => 0xC000_00A2, // STATUS_MEDIA_WRITE_PROTECTED
         Errno::NotSupported => 0xC000_00BB, // STATUS_NOT_SUPPORTED
+        Errno::Conflict => 0xC000_0043, // STATUS_SHARING_VIOLATION
+        Errno::FileTooLarge => 0xC000_0904, // STATUS_FILE_TOO_LARGE
+        Errno::Exists => 0xC000_0035, // STATUS_OBJECT_NAME_COLLISION
+        Errno::NotEmpty => 0xC000_0101, // STATUS_DIRECTORY_NOT_EMPTY
         Errno::Io => 0xC000_00E9,     // STATUS_UNEXPECTED_IO_ERROR
         _ => 0xC000_0001,             // STATUS_UNSUCCESSFUL: Errno is non_exhaustive
     }
@@ -29,7 +33,7 @@ pub const fn ntstatus(e: Errno) -> Ntstatus {
 mod tests {
     use super::*;
 
-    const ALL: [Errno; 12] = [
+    const ALL: [Errno; 16] = [
         Errno::NoEnt,
         Errno::NotDir,
         Errno::IsDir,
@@ -41,6 +45,10 @@ mod tests {
         Errno::BadHandle,
         Errno::ReadOnly,
         Errno::NotSupported,
+        Errno::Conflict,
+        Errno::FileTooLarge,
+        Errno::Exists,
+        Errno::NotEmpty,
         Errno::Io,
     ];
 

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use rusty_fuse::{
     Cookie, DirEntry, DirSink, Entry, Errno, Filesystem, Handle, Name, NodeId, NodeKind, OpenFlags,
-    Verifier,
+    Verifier, Writable,
 };
 
 use crate::{big_contents, text_big_contents, BIG_LEN, HELLO};
@@ -104,6 +104,49 @@ fn assert_shape<F: Filesystem + ?Sized>(fs: &F, shape: &Shape) {
     readdir_lists_each_directory(fs, shape);
     readdir_resumes_from_every_cookie(fs);
     readdir_and_read_reject_the_wrong_kind(fs);
+}
+
+/// Runs the shared write assertions against `fs`, which must hold
+/// [`crate::fixture`] (either variant). They change `/hello.txt`, so run them
+/// after the read assertions.
+///
+/// # Panics
+/// On the first assertion that fails.
+pub fn assert_writable<F: Writable + ?Sized>(fs: &F) {
+    let hello = lookup(fs, NodeId::ROOT, "hello.txt");
+    let size = |fs: &F| fs.getattr(hello.id).expect("getattr").size;
+    let now = |fs: &F| read_all(fs, hello.id, Handle::NONE, 7);
+    let fh = fs.open(hello.id, OpenFlags::WRITE).expect("open to write");
+
+    assert_eq!(fs.write(hello.id, fh, 0, b"HELLO"), Ok(5), "overwrite");
+    assert_eq!(read_all(fs, hello.id, fh, 4), b"HELLO, world\n");
+    let end = size(fs);
+    assert_eq!(fs.write(hello.id, fh, end + 2, b"x"), Ok(1), "past the end");
+    assert_eq!(read_all(fs, hello.id, fh, 64), b"HELLO, world\n\0\0x");
+    assert_eq!(fs.set_len(hello.id, fh, 5), Ok(()), "shrink");
+    assert_eq!(size(fs), 5);
+    assert_eq!(fs.set_len(hello.id, fh, 7), Ok(()), "extend");
+    assert_eq!(now(fs), b"HELLO\0\0");
+    assert_eq!(
+        fs.write(hello.id, fh, u64::MAX, b"x"),
+        Err(Errno::FileTooLarge)
+    );
+    assert_eq!(fs.set_len(hello.id, fh, u64::MAX), Err(Errno::FileTooLarge));
+    assert_eq!(now(fs), b"HELLO\0\0", "a refused write changes nothing");
+
+    assert_eq!(fs.set_len(hello.id, fh, 0), Ok(()), "truncate");
+    assert_eq!(fs.write(hello.id, fh, 0, b"saved\n"), Ok(6));
+    assert_eq!(fs.flush(hello.id, fh), Ok(()));
+    assert_eq!(fs.flush(hello.id, fh), Ok(()), "flush is repeatable");
+    fs.release(hello.id, fh);
+    assert_eq!(now(fs), b"saved\n", "kept after release");
+
+    let dir = lookup(fs, NodeId::ROOT, "dir");
+    let refused = fs.write(dir.id, Handle::NONE, 0, b"x");
+    assert!(
+        matches!(refused, Err(Errno::IsDir | Errno::BadHandle)),
+        "a directory takes no writes: {refused:?}"
+    );
 }
 
 /// Asserts that `name` in the root is a symlink whose target is `target`, and

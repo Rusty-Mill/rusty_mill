@@ -5,8 +5,9 @@
 
 mod ffi;
 mod host;
+mod security;
 
-pub use host::{mount_ro, Mount};
+pub use host::{mount_ro, mount_rw, Mount};
 
 use rusty_win32::dynlib::{free_library, get_proc_address, load_library_ex};
 use rusty_win32::handle::RawHandle;

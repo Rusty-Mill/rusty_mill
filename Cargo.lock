@@ -10414,6 +10414,7 @@ dependencies = [
  "rusty_fuse",
  "rusty_fuse_conformance",
  "rusty_json",
+ "rusty_time",
  "rusty_vmd",
  "rusty_vmd_files",
  "rusty_vmd_sqlite",
@@ -11425,6 +11426,7 @@ version = "0.1.0"
 dependencies = [
  "rusty_json",
  "rusty_sqlite",
+ "rusty_time",
  "rusty_vmd",
  "tempfile",
 ]

@@ -16,7 +16,26 @@ Measured on WinFsp 2.2.26323; tests are in `rusty_fuse_winfsp/tests/mount.rs`.
 | WF-4 | Every refused change is `STATUS_ACCESS_DENIED`, not "write protected": a full-access ACL lets write and delete opens succeed | read-only media | `every_change_is_refused_and_the_backend_is_untouched` |
 | WF-5 | `ReadFile` on a directory handle is `STATUS_INVALID_PARAMETER`; the driver answers, not the adapter | NTFS: `STATUS_INVALID_DEVICE_REQUEST` | `path_errors_match_ntfs` |
 | WF-6 | A file opened with a trailing backslash (`hello.txt\`) opens; the driver drops the backslash before the adapter sees it | NTFS: `STATUS_NOT_A_DIRECTORY` | `path_errors_match_ntfs` |
-| WF-7 | The volume reports total and free size 0: the port has no `statfs` | real capacity | not asserted |
+| WF-7 | A read-only volume reports total and free size 0, a writable one a made-up 1 GiB of each: the port has no `statfs`, and with no free space Windows programs refuse to save | real capacity | not asserted |
 | WF-8 | A name ending in a dot or space, or a bare device name (`CON PRN AUX NUL CONIN$ CONOUT$`, `COM1`-`COM9`, `LPT1`-`LPT9` and the superscript digits, any case), is left out of listings and recorded. Listed, `a.` opened the file `a` and `NUL` the null device. Names with an extension (`nul.txt`, `aux.md`) are served; measured on Windows 11 only | listing every port name | unit test `names_win32_would_read_as_another_name_are_left_out`; `names_that_cannot_be_files_are_left_out_and_recorded` in `tests/vmd.rs` |
 | WF-9 | With the `rusty_fuse_vmd` backend, a file held open keeps the content it was opened with, while its reported size follows the store (the port's `getattr` takes no handle). A reader that sizes its buffer from a later query can see a short or cut-off read | NTFS size and content agree on one handle | `an_open_handle_keeps_one_version_while_getattr_moves_on` in `rusty_fuse_vmd/tests/store.rs` (port level, not through the driver) |
 | WF-10 | A report that cannot render (no snapshot, bad template) is a file of size 0: it lists and stats, and opening it for data fails with `STATUS_UNEXPECTED_IO_ERROR` (D1099, owner decision 2026-12-14). So the adapter asks the backend to open a file only when the granted access includes read or execute | a file whose size is its content's, and that opens | `documents_and_reports_are_read_and_changes_show_on_the_next_open` in `tests/vmd.rs`; unit test `the_backend_opens_a_file_only_for_data_access` |
+
+## WinFsp, writable (`mount_rw` over `rusty_fuse_vmd`)
+
+WF-1 to WF-10 apply, except WF-4: here the ACL itself refuses what a node does not allow.
+Tests are in `rusty_fuse_winfsp/tests/write.rs`.
+
+| # | Behaviour | Instead of | Asserted by |
+|---|---|---|---|
+| WF-11 | A save the store refuses when the file is closed still looks successful to the program: `Cleanup` returns nothing. The content becomes a conflict copy or a recovery file (D1109). A program that flushes first is told (sharing violation for a conflict) | a failed save the program sees | `a_stale_save_becomes_a_conflict_copy_in_the_drive`, `content_the_store_cannot_hold_goes_to_the_recovery_folder` |
+| WF-12 | Setting times, attributes or security succeeds and changes nothing: the store keeps none, and `ReplaceFileW` copies the ACL as it saves | NTFS keeps them | `new_files_are_stored_and_reports_stay_read_only` (times) |
+| WF-13 | Only the user running the mount may write; everyone may read. Report files are read-only, one by one | an inherited ACL | `new_files_are_stored_and_reports_stay_read_only` |
+| WF-14 | A file whose new name is an editor scratch name (`~$*`, `.~*`, `*.tmp`, `*~`, `.*.swp`, `4913`) is held in memory and never stored; what is left at unmount goes to the recovery folder | every file is kept | `scratch_files_stay_out_of_the_store` |
+| WF-15 | Only UTF-8 text is stored, up to 64 MiB a file | any bytes | `content_the_store_cannot_hold_goes_to_the_recovery_folder` |
+| WF-16 | A deleted document keeps its history, and a new file of the name continues it (D1110) | the file is gone, or in the Recycle Bin | `delete_rename_and_folders` |
+| WF-17 | A folder with no document in it lasts only until unmount | folders persist | `delete_rename_and_folders` (kept while mounted) |
+| WF-18 | A temporary file renamed over a document saves it, and is refused with a sharing violation if the document changed since the temporary file was made | the rename replaces whatever is there | `a_temporary_file_renamed_over_a_document_saves_it`, `replace_file_w_saves_the_document` |
+| WF-19 | A document renamed to a scratch name is only hidden: unmounting, or deleting the scratch name, brings it back | the rename persists | `a_backup_rename_save_keeps_one_history`; `a_backup_renamed_back_or_removed_brings_the_document_back` in `rusty_fuse_vmd/tests/namespace.rs` |
+| WF-20 | An emptied file waits up to two seconds for a write to follow before the empty state is stored, so truncate-close-write saves are one revision, and a read from the store alone sees the old content meanwhile | the truncation is visible at once | `emptying_a_file_and_writing_it_in_a_second_open_is_one_revision`, `powershell_saves_and_appends` |
+| WF-21 | A write that would take a file past 64 MiB fails and the file is refused whole: the stored file stays as it was and what fitted is in the recovery folder | a full-size file | `a_file_over_the_size_cap_is_refused_whole` |
