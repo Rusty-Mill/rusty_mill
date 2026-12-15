@@ -3,6 +3,7 @@ import base64
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -149,6 +150,10 @@ class AdvisoryTests(unittest.TestCase):
         seal['sha256']['plugin.py'] = '0' * 64
         (directory / 'seal.json').write_text(json.dumps(seal))
         self.assertIn('sealed_fixture_inventory', self.cli(directory, success=2))
+        write_bundle(directory, data['capture.json'], data['owner.json'])
+        path.unlink()
+        os.mkfifo(path)
+        self.assertIn('sealed_fixture_size_or_link', self.cli(directory, success=2))
 
     def test_changed_same_capture_conflicts_in_existing_ledger(self):
         self.cli()

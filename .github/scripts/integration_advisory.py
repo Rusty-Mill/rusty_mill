@@ -26,7 +26,7 @@ import integration_shadow as shadow
 def sealed_fixture(directory: Path) -> dict:
     """Read a bounded disposable bundle; reject missing, changed or extra inputs."""
     seal = directory / 'seal.json'
-    if seal.is_symlink() or seal.stat().st_size > adapter.MAX_BYTES:
+    if seal.is_symlink() or not seal.is_file() or seal.stat().st_size > adapter.MAX_BYTES:
         raise ValueError('sealed_fixture_size_or_link')
     manifest = shadow.read_json(seal)
     if (set(manifest) != {'version', 'fixture_only', 'sha256'} or type(manifest['version']) is not int
@@ -37,7 +37,7 @@ def sealed_fixture(directory: Path) -> dict:
     result = {}
     for name, digest in manifest['sha256'].items():
         path = directory / name
-        if path.is_symlink() or path.stat().st_size > 16 * adapter.MAX_BYTES:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 16 * adapter.MAX_BYTES:
             raise ValueError('sealed_fixture_size_or_link')
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError('sealed_fixture_digest:' + name)
