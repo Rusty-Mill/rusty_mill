@@ -20,6 +20,8 @@ pub enum Dir {
     #[default]
     Column,
     Row,
+    /// Layers: every child gets the whole inner box (or its [`Node::inset`] of it).
+    Stack,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +49,8 @@ pub struct Node {
     width: Option<f32>,
     height: Option<f32>,
     fill: Option<(Color, f32)>,
+    border: Option<(f32, Color)>,
+    inset: Option<[f32; 4]>,
     content: Content,
     id: Option<Id>,
     focusable: bool,
@@ -63,6 +67,8 @@ impl Node {
             width: None,
             height: None,
             fill: None,
+            border: None,
+            inset: None,
             content,
             id: None,
             focusable: false,
@@ -76,6 +82,11 @@ impl Node {
 
     pub fn column() -> Self {
         Self::new(Dir::Column, Content::Empty)
+    }
+
+    /// Children drawn over one another, in order, each filling the box.
+    pub fn stack() -> Self {
+        Self::new(Dir::Stack, Content::Empty)
     }
 
     pub fn text(text: impl Into<String>, weight: Weight, px: f32, color: Color) -> Self {
@@ -129,6 +140,23 @@ impl Node {
     pub fn fill(self, color: Color, radius: f32) -> Self {
         Self {
             fill: Some((color, radius)),
+            ..self
+        }
+    }
+
+    /// A `width`-px line just inside the box, drawn after its fill.
+    pub fn border(self, width: f32, color: Color) -> Self {
+        Self {
+            border: Some((width, color)),
+            ..self
+        }
+    }
+
+    /// Inside a [`stack`](Self::stack): the box is the stack's inner box
+    /// shrunk by `left`, `top`, `right` and `bottom` (negative grows it).
+    pub fn inset(self, left: f32, top: f32, right: f32, bottom: f32) -> Self {
+        Self {
+            inset: Some([left, top, right, bottom]),
             ..self
         }
     }
@@ -219,6 +247,9 @@ fn natural(n: &Node, text: &UiText) -> (f32, f32) {
 /// Size of the children along and across `n`'s direction, as `(width, height)`.
 fn stack(n: &Node, text: &UiText) -> (f32, f32) {
     let sizes = n.children.iter().map(|c| size(c, text));
+    if n.dir == Dir::Stack {
+        return sizes.fold((0.0, 0.0), |(w, h), (cw, ch)| (w.max(cw), h.max(ch)));
+    }
     let (mut main, mut cross) = (0.0f32, 0.0f32);
     for (w, h) in sizes {
         let (m, c) = if n.dir == Dir::Row { (w, h) } else { (h, w) };
@@ -243,6 +274,15 @@ fn place(n: &Node, r: Rect, text: &UiText, out: &mut Frame) {
         out.scene.items.push(Item::Quad {
             rect: r,
             radius,
+            color,
+        });
+    }
+    if let Some((width, color)) = n.border {
+        let radius = n.fill.map_or(0.0, |(_, radius)| radius);
+        out.scene.items.push(Item::Border {
+            rect: r,
+            radius,
+            width,
             color,
         });
     }
@@ -277,6 +317,26 @@ fn place(n: &Node, r: Rect, text: &UiText, out: &mut Frame) {
 }
 
 fn place_children(n: &Node, inner: Rect, text: &UiText, out: &mut Frame) {
+    if n.dir == Dir::Stack {
+        for c in &n.children {
+            let rect = match c.inset {
+                Some([l, t, r, b]) => Rect {
+                    x: inner.x + l,
+                    y: inner.y + t,
+                    w: (inner.w - l - r).max(0.0),
+                    h: (inner.h - t - b).max(0.0),
+                },
+                None => Rect {
+                    x: inner.x,
+                    y: inner.y,
+                    w: c.width.unwrap_or(inner.w),
+                    h: c.height.unwrap_or(inner.h),
+                },
+            };
+            place(c, rect, text, out);
+        }
+        return;
+    }
     let row = n.dir == Dir::Row;
     let main_of = |(w, h): (f32, f32)| if row { w } else { h };
     let natural_main: Vec<f32> = n.children.iter().map(|c| main_of(size(c, text))).collect();
@@ -410,6 +470,23 @@ mod tests {
         assert_eq!(
             f.hits[0].rect.h, 10.0,
             "a 1 px row cannot squash a 10 px image"
+        );
+    }
+
+    #[test]
+    fn a_stack_layers_children_and_insets_move_them() {
+        let tree = Node::stack().child(quad(10.0, 10.0)).child(
+            Node::row()
+                .inset(5.0, -2.0, 7.0, 40.0)
+                .fill(RED, 0.0)
+                .border(1.0, 0),
+        );
+        let f = compose(&tree, B, &text());
+        assert_eq!(at(&f, 0), rect(10.0, 20.0, 10.0, 10.0));
+        // 200x100 inner box: 5 in from the left, 2 above the top, 7 and 40 in from right and bottom.
+        assert_eq!(at(&f, 1), rect(15.0, 18.0, 188.0, 62.0));
+        assert!(
+            matches!(&f.scene.items[2], Item::Border { rect, width: 1.0, .. } if *rect == at(&f, 1))
         );
     }
 

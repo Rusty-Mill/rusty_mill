@@ -30,6 +30,13 @@ pub enum Item {
         radius: f32,
         color: Color,
     },
+    /// A `width`-px line just inside a box, with corners of `radius`.
+    Border {
+        rect: Rect,
+        radius: f32,
+        width: f32,
+        color: Color,
+    },
     Text(TextRun),
     /// Opaque `0xRRGGBB` pixels, `width` per row: drawn unscaled at `rect`'s
     /// origin and clipped to `rect`.
