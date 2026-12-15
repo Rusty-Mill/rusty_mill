@@ -7037,12 +7037,7 @@ impl WindowState<'_> {
         f: impl FnOnce(&mut dyn ExternalTab) -> R,
     ) -> Option<R> {
         let tab = self.hosted.get_mut(n)?;
-        let before = tab.captures_text();
-        let out = f(tab.as_mut());
-        if tab.captures_text() != before {
-            self.tab_gen += 1;
-        }
-        Some(out)
+        Some(watched(tab.as_mut(), &mut self.tab_gen, f))
     }
 
     /// Show hosted tab `n`'s page; the others close, one page shows.
@@ -7114,7 +7109,7 @@ impl WindowState<'_> {
         let Some(poster) = self.poster(n) else {
             return;
         };
-        self.hosted[n].text(text, &poster);
+        self.watch_capture(n, |t| t.text(text, &poster));
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -9161,6 +9156,21 @@ enum ImeDest {
     Dropped,
 }
 
+/// Run `f` on `tab`, and count a new focus in `gen` if the tab started or
+/// stopped capturing text meanwhile.
+fn watched<R>(
+    tab: &mut dyn ExternalTab,
+    gen_: &mut u64,
+    f: impl FnOnce(&mut dyn ExternalTab) -> R,
+) -> R {
+    let before = tab.captures_text();
+    let out = f(&mut *tab);
+    if tab.captures_text() != before {
+        *gen_ += 1;
+    }
+    out
+}
+
 /// The pure choice behind `ime_dest`. `tab` is the open hosted tab and
 /// whether it takes text now.
 fn pick_ime_dest(
@@ -9824,6 +9834,63 @@ fn typed(key: &Key, plain: bool, repeat: bool) -> Option<Typed> {
 
 #[cfg(test)]
 mod tests {
+    /// A hosted tab whose capture state a test flips from outside, as a
+    /// worker reply or a timer would.
+    struct Stub(std::rc::Rc<std::cell::Cell<bool>>);
+
+    impl super::ExternalTab for Stub {
+        fn title(&self) -> &'static str {
+            "stub"
+        }
+        fn captures_text(&self) -> bool {
+            self.0.get()
+        }
+        fn is_open(&self) -> bool {
+            true
+        }
+        fn open(&mut self, _: &super::Poster) {}
+        fn close(&mut self) {}
+        fn key(&mut self, _: super::TabKey, _: &super::Poster) {}
+        fn event(&mut self, _: Box<dyn std::any::Any + Send>, _: &super::Poster) {}
+        fn repaint(&mut self, _: super::Chrome, _: f32, _: (f32, f32)) {}
+        fn painted(&self) -> Option<(&super::Pixmap, (usize, usize))> {
+            None
+        }
+    }
+
+    #[test]
+    fn any_callback_that_changes_capture_starts_a_new_focus() {
+        use super::{ImeDest, ImeOwner, pick_ime_dest, watched};
+        use std::{cell::Cell, rc::Rc};
+        let flag = Rc::new(Cell::new(true));
+        let mut tab = Stub(flag.clone());
+        let mut gen_ = 0;
+        let dest = |g| {
+            pick_ime_dest(
+                false,
+                false,
+                Some((0, true)),
+                g,
+                super::ImeCommitTarget::Pane,
+                Some(1),
+            )
+        };
+        // A composition begins in the first editor.
+        let mut owner = ImeOwner::default();
+        owner.preedit(false, dest(gen_));
+        // A reply (not a key) ends it and a second editor takes over.
+        watched(&mut tab, &mut gen_, |_| flag.set(false));
+        watched(&mut tab, &mut gen_, |_| flag.set(true));
+        assert_eq!(gen_, 2);
+        assert_eq!(dest(gen_), ImeDest::Tab(0, 2));
+        assert!(!owner.commit(dest(gen_)), "late commit dropped");
+        // A callback that leaves capture alone changes nothing.
+        owner.preedit(false, dest(gen_));
+        watched(&mut tab, &mut gen_, |_| ());
+        assert_eq!(gen_, 2);
+        assert!(owner.commit(dest(gen_)), "same editor still delivers");
+    }
+
     #[test]
     fn composed_text_goes_to_the_layer_that_owns_the_keyboard() {
         use super::{ImeCommitTarget as T, ImeDest as D, pick_ime_dest as pick};
