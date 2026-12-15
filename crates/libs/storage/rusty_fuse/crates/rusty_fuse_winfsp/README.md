@@ -59,6 +59,25 @@ Names are case-sensitive, unlike NTFS: the owner's decision (2026-12-13).
 Differences from NTFS and from the port are listed in
 [divergences.md](../../../../../../docs/projects/rusty_fuse/divergences.md).
 
+### Getting your notes in and out
+
+The `vmd_transfer` example of `rusty_vmd_sqlite` copies a folder of `.md` files into the store, and
+back out as plain files. Close the mount first.
+
+```
+cargo run -p rusty_vmd_sqlite --example vmd_transfer -- import <folder> <documents.db>
+cargo run -p rusty_vmd_sqlite --example vmd_transfer -- export <documents.db> <folder>
+```
+
+- **import** creates `documents.db` if it is missing and refuses a file that is not a store. Run it
+  again and only changed files are stored, one new revision each; the folder wins, and the replaced
+  version stays in the history. Documents not in the folder are left alone, and the folder is only read.
+- **export** writes the newest version of every document, byte for byte. A file already there with
+  other content is never overwritten and nothing is deleted; it is listed and the rest is exported.
+- Not `.md` files, links and a top-level `reports` folder are skipped and listed. Files that are not
+  UTF-8, are over 64 MiB or have a name the store cannot hold are refused and listed, and the exit
+  status is then a failure. The last line counts imported, unchanged, skipped and refused.
+
 ## Tests
 
 `cargo test -p rusty_fuse_winfsp -- --nocapture`. The mount tests print `SKIPPED` on a
