@@ -1807,6 +1807,70 @@ pub fn ops() -> Vec<Op> {
     ]
 }
 
+/// Fixture-only authenticated P1A entry point. Deliberately absent from the operation
+/// table, MCP, HTTP and CLI; a future route requires separate scoped review.
+/// Uses the transport-bound identity and the existing registered-agent write checks.
+///
+/// # Errors
+/// Missing authentication, malformed arguments, scope/capability or revision failures.
+pub fn pr_source_model(
+    b: &Shared,
+    identity: Option<&Identity>,
+    arguments: Value,
+) -> Result<Value, CallError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Args {
+        id: Uuid,
+        #[serde(flatten)]
+        who: Who,
+        update: Option<crate::pr_source::Update>,
+        revision: u64,
+        candidate: crate::pr_source::Candidate,
+    }
+    let identity = identity.ok_or(BoardError::Invalid(
+        "PR source requires authenticated identity",
+    ))?;
+    let args: Args =
+        serde_json::from_value(arguments).map_err(|e| CallError::BadArgs(e.to_string()))?;
+    let actor = if args.update.is_some() {
+        acting(b, Some(identity), &args.who)?
+    } else {
+        let mut actor = b.roles().actor(&identity.actor, &identity.role)?;
+        actor.projects = identity
+            .projects
+            .as_ref()
+            .map(|p| p.iter().cloned().collect());
+        actor
+    };
+    if let Some(update) = args.update {
+        if update.if_rev != args.revision {
+            return Err(BoardError::Conflict.into());
+        }
+        // Return committed card revision. An idempotent duplicate can have an older
+        // if_rev; it returns the current projection only when the candidate still matches.
+        match &update.change {
+            crate::pr_source::Change::Declare { candidate, .. } if *candidate != args.candidate => {
+                return Err(BoardError::Invalid("PR source candidate mismatch").into());
+            }
+            crate::pr_source::Change::Declare { .. } => (),
+            _ => {
+                b.read_pr_source(args.id, &actor, b.get(args.id)?.rev, &args.candidate)?;
+            }
+        }
+        let card = b.update_pr_source(args.id, &actor, &update)?;
+        return serde_json::to_value(b.read_pr_source(
+            args.id,
+            &actor,
+            card.rev,
+            &args.candidate,
+        )?)
+        .map_err(|e| CallError::BadArgs(e.to_string()));
+    }
+    serde_json::to_value(b.read_pr_source(args.id, &actor, args.revision, &args.candidate)?)
+        .map_err(|e| CallError::BadArgs(e.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

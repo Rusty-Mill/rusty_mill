@@ -6,6 +6,8 @@ unavailable, not a fixture hash or a freely typed authorization assertion.
 """
 from __future__ import annotations
 
+import uuid
+
 from dataclasses import dataclass, field
 from datetime import datetime
 import hashlib
@@ -366,12 +368,14 @@ class GitHubReads:
         return dict(id=e['id'],pr=number,group=sha(head['oid']),parents=parents,
                     source_head=parents[1],incarnation_complete=True)
 
-    def dependency(self, number: int) -> dict:
+    def dependency(self, number: int, *, exact_identity: bool = False) -> dict:
         self.pull(number);r=self.pull_cache[number]
         if r['merged'] is not True or not r['merged_at']:raise Unavailable('dependency_not_merged')
         commit=self.commit(sha(r['merge_commit_sha']))
         if commit['parents'][1:]!=[r['head']['sha']]:raise Unavailable('dependency_source_parent_unproven')
-        return dict(pr=number,repository_id=self.repository_id,head=sha(r['head']['sha']),merged=True,
+        if exact_identity and (not core.integer(r.get('id')) or r['id']<=0):raise Unavailable('dependency_native_identity_unavailable')
+        identity=dict(pr_id=r['id']) if exact_identity else {}
+        return dict(**identity,pr=number,repository_id=self.repository_id,head=sha(r['head']['sha']),merged=True,
                     merge_commit=commit['sha'],parents=commit['parents'],provider_revision=r['updated_at'])
 
     def ancestry(self, merge: str, base: str) -> dict:
@@ -478,9 +482,10 @@ class CardGet(Protocol):
 
 class MillBoardReads:
     """Use existing authenticated card_get only. No Board HTTP endpoint invented."""
-    def __init__(self, call: CardGet) -> None:self.call=call
+    def __init__(self, call: CardGet, *, projection: Callable | None = None) -> None:
+        self.call,self.projection=call,projection
 
-    def card(self, card_id: str) -> dict:
+    def card(self, card_id: str, context: dict | None = None) -> dict:
         raw=self.call('card_get',dict(id=card_id,history='all'))
         card=raw['card']
         if raw.get('comments_omitted') or card['project']!='rusty_mill':raise Unavailable('board_history_or_scope')
@@ -490,6 +495,13 @@ class MillBoardReads:
         blockers=['board-comment:'+str(c['id']) for c in card['comments']
                   if c.get('kind') in {'blocker','question'} and c.get('id') not in resolved]
         if card.get('log_blocked') is True:blockers.append('board-log-blocked')
+        if self.projection is not None:
+            if context is None:raise Unavailable('board_projection_context_unavailable')
+            projection=self.projection(dict(id=card['id'],revision=card['rev'],context=context))
+            facts=board_projection(projection,card,context)
+            return dict(id=card_id,revision=card['rev'],**facts,blockers=blockers,
+                        claims=[] if card['claim'] is None else [card['claim']],claims_complete=True,
+                        raw_card_hash=core.digest(card),unsupported=[])
         # Existing scope is human text and deps are card UUIDs. They cannot be
         # promoted to immutable PR/head declarations or permission to proceed.
         return dict(id=card_id,revision=card['rev'],repository=None,pr=None,declared_head=None,
@@ -497,6 +509,66 @@ class MillBoardReads:
                     dependencies=None,holds_complete=False,claims_complete=True,dependencies_complete=False,
                     raw_card_hash=core.digest(card),unsupported=['board_candidate_head_declaration',
                         'board_explicit_hold_coverage','board_dependency_pr_head_declarations'])
+
+
+def board_projection(p: dict, card: dict, context: dict) -> dict:
+    """Validate bounded authenticated source facts, without deciding eligibility.
+
+    Only a privileged injected read can supply the unregistered P1A model. The
+    old card_get path stays unknown. A projection must match its complete raw
+    card history at the same revision; no summary/truncated answer proves empty.
+    """
+    try:
+        if (set(p)!={'source','card_id','revision','coverage','complete','candidate','dependencies','holds','history'}
+                or p['source']!='mill-board-pr-v1' or p['complete'] is not True
+                or p['card_id']!=card['id'] or p['coverage']!=[card['id']]
+                or not core.integer(p['revision']) or p['revision']!=card['rev']
+                or p['history']!=card['pr_source']['history'] or card['pr_source']['source']!=p['source']
+                or not 0<len(p['history'])<=128):raise ValueError()
+        c=p['candidate'];pull=c['pull']
+        if (set(c)!={'pull','head','target','base'} or set(pull)!={'repository','repository_id','pr','pr_id'}
+                or pull!={k:context[k] for k in pull} or any(not core.integer(pull[k]) or pull[k]<=0 for k in ['repository_id','pr','pr_id'])
+                or c['head']!=context['head'] or c['target']!='main'
+                or (c['base'] is not None and c['base']!=context['base'])):raise ValueError()
+        placements={};last=0;seen=set();declaration=None
+        for record in p['history']:
+            if set(record)!={'update','actor','at_ms','revision'}:raise ValueError()
+            u=record['update'];revision=record['revision']
+            if (set(u)!={'id','if_rev','change'} or not isinstance(record['actor'],str) or not record['actor'] or not core.integer(record['at_ms'])
+                    or not core.integer(revision) or not core.integer(u['if_rev'])
+                    or revision!=u['if_rev']+1 or not last<revision<=p['revision']
+                    or u['id'] in seen or not uuid.UUID(u['id']).int):raise ValueError()
+            seen.add(u['id']);last=revision;change=u['change'];kind=change['kind']
+            if kind=='declare':
+                if set(change)!={'kind','candidate','coverage','dependencies'} or change['coverage']!=p['coverage']:raise ValueError()
+                if declaration is not None and declaration['candidate']['pull']!=change['candidate']['pull']:raise ValueError()
+                declaration=change
+            elif kind=='place':
+                if (set(change)!={'kind','head','reason'} or declaration is None or not change['reason'].strip()
+                        or len(change['reason'].encode())>1024 or (change['head'] is not None and not core.SHA.fullmatch(change['head']))):raise ValueError()
+                placements[u['id']]=change['head']
+            elif kind=='release':
+                if set(change)!={'kind','placement'} or change['placement'] not in placements:raise ValueError()
+                del placements[change['placement']]
+            else:raise ValueError()
+        if declaration is None or declaration['candidate']!=c or declaration['dependencies']!=p['dependencies']:raise ValueError()
+        holds=sorted(k for k,h in placements.items() if h is None or h==c['head'])
+        if p['holds']!=holds or not isinstance(p['dependencies'],list) or len(p['dependencies'])>128:raise ValueError()
+        deps=p['dependencies'];edges=[d['card'] for d in deps]
+        if len(set(edges))!=len(edges) or set(edges)!=set(card['deps']) or len(card['deps'])!=len(edges):raise ValueError()
+        pulls=set();pull_ids=set()
+        for d in deps:
+            if (set(d)!={'card','pull','head'} or d['card']==card['id'] or not uuid.UUID(d['card']).int
+                    or set(d['pull'])!=set(pull) or d['pull']['repository']!=pull['repository']
+                    or d['pull']['repository_id']!=pull['repository_id'] or not core.integer(d['pull']['pr_id'])
+                    or d['pull']['pr_id']<=0 or not core.integer(d['pull']['pr']) or d['pull']['pr']<=0
+                    or d['pull']['pr']==pull['pr'] or d['pull']['pr_id']==pull['pr_id']
+                    or d['pull']['pr'] in pulls or d['pull']['pr_id'] in pull_ids or not core.SHA.fullmatch(d['head'])):raise ValueError()
+            pulls.add(d['pull']['pr']);pull_ids.add(d['pull']['pr_id'])
+        return dict(repository=pull['repository'],pr=pull['pr'],declared_head=c['head'],
+                    holds=['board-hold:'+h for h in holds],holds_complete=True,dependencies_complete=True,
+                    dependencies=[dict(pr=d['pull']['pr'],head=d['head'],pr_id=d['pull']['pr_id']) for d in deps])
+    except (KeyError,TypeError,ValueError,AttributeError):raise Unavailable('board_projection_invalid_or_incomplete') from None
 
 
 @dataclass(frozen=True)

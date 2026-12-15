@@ -2887,6 +2887,104 @@ impl<S: Store> Board<S> {
         self.apply(id, by, EventKind::Released, |c, now| c.release(by, now))
     }
 
+    /// Fixture-only P1A model write, with mandatory revision CAS and existing actor scope.
+    /// No MCP/HTTP operation registers this method.
+    ///
+    /// # Errors
+    /// Unsupported store, missing Triage/scope, stale revision or invalid declaration.
+    pub fn update_pr_source(
+        &self,
+        id: Uuid,
+        by: &Actor,
+        update: &crate::pr_source::Update,
+    ) -> Result<Card, BoardError> {
+        if !self.store.keeps_pr_source() {
+            return Err(BoardError::Invalid("atomic PR source store required"));
+        }
+        if !by.caps.contains(&Capability::Triage) {
+            return Err(BoardError::Forbidden(Capability::Triage));
+        }
+        let _links = self.links();
+        self.apply(id, by, EventKind::Edited, |card, now| {
+            if let crate::pr_source::Change::Declare {
+                candidate,
+                dependencies,
+                ..
+            } = &update.change
+            {
+                let registry = self.projects();
+                let repo = card
+                    .repo
+                    .as_deref()
+                    .or_else(|| registry.repo_of(&card.project))
+                    .and_then(|r| registry.github_of(r));
+                if repo != Some(candidate.pull.repository.as_str()) {
+                    return Err(BoardError::Invalid("PR repository outside card project"));
+                }
+                for dependency in dependencies {
+                    let target = self.get(dependency.card)?;
+                    if !by.may_work_in(&target.project) {
+                        return Err(BoardError::OutOfScope(target.project));
+                    }
+                    if target
+                        .repo
+                        .as_deref()
+                        .or_else(|| registry.repo_of(&target.project))
+                        .and_then(|r| registry.github_of(r))
+                        != Some(dependency.pull.repository.as_str())
+                    {
+                        return Err(BoardError::Invalid(
+                            "dependency repository outside card project",
+                        ));
+                    }
+                }
+            }
+            crate::pr_source::Source::updated(card, update, &by.name, now)
+        })
+    }
+
+    /// Bounded P1A projection at exactly the caller's revision and candidate.
+    ///
+    /// # Errors
+    /// Missing scope, stale revision, undeclared, partial or mismatched evidence.
+    pub fn read_pr_source(
+        &self,
+        id: Uuid,
+        by: &Actor,
+        revision: u64,
+        candidate: &crate::pr_source::Candidate,
+    ) -> Result<crate::pr_source::Projection, BoardError> {
+        if !self.store.keeps_pr_source() {
+            return Err(BoardError::Invalid("atomic PR source store required"));
+        }
+        let card = self.get(id)?;
+        if !by.may_work_in(&card.project) {
+            return Err(BoardError::OutOfScope(card.project));
+        }
+        if card.rev != revision {
+            return Err(BoardError::Conflict);
+        }
+        let registry = self.projects();
+        if card
+            .repo
+            .as_deref()
+            .or_else(|| registry.repo_of(&card.project))
+            .and_then(|r| registry.github_of(r))
+            != Some(candidate.pull.repository.as_str())
+        {
+            return Err(BoardError::Invalid("PR repository outside card project"));
+        }
+        let source = card
+            .pr_source
+            .as_ref()
+            .ok_or(BoardError::Invalid("PR source undeclared"))?;
+        let projection = source.project(&card)?;
+        if projection.candidate != *candidate {
+            return Err(BoardError::Invalid("PR source candidate mismatch"));
+        }
+        Ok(projection)
+    }
+
     /// Edit title/body/tags.
     ///
     /// # Errors

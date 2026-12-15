@@ -376,6 +376,8 @@ class ObservationAdapter:
             if (merged['pr'] != dep['pr'] or merged['repository_id'] != c.repository_id
                     or merged['merged'] is not True or merged['parents'][1:] != [merged['head']]):
                 raise Gap('dependency_merge_provenance')
+            if 'pr_id' in dep and (merged.get('pr_id') != dep['pr_id'] or merged['head'] != dep['head']):
+                raise Gap('dependency_declared_identity_or_head_changed')
             commit = g.one('commit',merged['merge_commit'])
             if (commit['sha'] != merged['merge_commit'] or commit['parents'] != merged['parents']
                     or not core.SHA.fullmatch(commit['parents'][0])):

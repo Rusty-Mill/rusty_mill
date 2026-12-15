@@ -78,8 +78,14 @@ def once(path: Path, db: Path, at: int, crash: str | None = None) -> dict:
     if data['fixture_only'] is not True:raise ValueError('fixture_required')
     config=core.record(adapter.Config,data['config']);config.validate()
     exchange=RawExchange(data['http']);board=RawBoard(data['board'])
+    # P1A remains fixture-only: no callable or service route can be selected by JSON.
+    projections=data.get('board_projections')
+    projection_index=[0]
+    def project(arguments: dict) -> dict:
+        index=projection_index[0];projection_index[0]+=1
+        return projections[min(index,len(projections)-1)]
     result=observe_services(config,db,GitHubReads(exchange,InjectedAuth('synthetic-no-credential'),
-        config.repository_id,config.app_id,config.workflow_id,archives=archives(data,exchange,clock=lambda:at)),MillBoardReads(board),clock=lambda:at,
+        config.repository_id,config.app_id,config.workflow_id,archives=archives(data,exchange,clock=lambda:at)),MillBoardReads(board,projection=project if projections is not None else None),clock=lambda:at,
         once=True,opt_in=True,crash=crash)
     result.update(raw_fixture_only=True,http_reads=len(exchange.calls),board_reads=len(board.calls))
     return result
