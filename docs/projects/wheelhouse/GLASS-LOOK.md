@@ -71,6 +71,33 @@ function of time and target, so it is golden-testable without a GPU. Written by 
 Decided in D1132; read it there. Proposal, not decided: each painter that emits `Glass` is
 listed in the L5 card, and any surface not covered by D1132 stays opaque until Nano rules on it.
 
+## Opt-in panel opacity (proposal; D1142)
+
+The D1132 default does not change: glass on chrome, content panels opaque. D1142 (remind-me
+`mem_91bf49511fae4861a709384e6398e191`) asks for an **opt-in, per-panel setting** so a content
+panel or another surface can be made see-through. Details below are proposed, not decided.
+
+- **Shape:** a per-panel `opacity` value on its material, from 1.0 (opaque, the default) down to a
+  floor, stored in Wheelhouse's own settings and read by the painter that emits the panel. No new
+  scene primitive: a panel above 1.0 transparency emits `Glass` (wgpu) or the translucent fill
+  (CPU), the same two paths as chrome.
+- **Where it can be set:** any app-tab panel (board cards, portfolio panels, the Markdown editor
+  pane). One global default of "opaque", overridable per panel type, never per frame.
+- **Terminal cells stay opaque by default**, and the grid stays on `rusty_term::gui::gpu`. A
+  terminal pane's own opacity and background blur remain the Window-page controls (rusty_term D75,
+  D125); this setting does not replace them. Making terminal cells see-through is a separate
+  proposal that would need its own note and an answer from Nano.
+- **Readability tradeoff:** text on a see-through panel sits on a moving backdrop, so contrast
+  varies. Proposed guards: a floor on opacity chosen so the 4.5:1 text floor and 3:1 control floor
+  (rusty_term D17, D27) hold against the worst backdrop (tested, not assumed); a stronger blur and
+  a tint scrim behind text as opacity falls; the reduced-transparency and increased-contrast flags
+  override the setting and force opaque; and a visible warning in the setting once a value goes
+  below the tested floor.
+- **Cost:** every transparent panel is one more backdrop capture and blur. The quality step drops
+  opted-in content panels to opaque before it touches chrome.
+- **Fallback:** the CPU path draws a translucent fill over a solid tint with no blur, so text on
+  it is the weakest case; for content panels the floor is higher there.
+
 ## Slices (not carded)
 
 Each is one PR; docs and code never share one. They slot after the pilot's G0 to G4.
@@ -83,6 +110,7 @@ Each is one PR; docs and code never share one. They slot after the pilot's G0 to
 | L3 | Springs and the reduced-motion, reduced-transparency and contrast flags |
 | L4 | Frame budget in CI and damage tracking |
 | L5 | Apply to the chrome of the Mill Board tab, per D1132 |
+| L6 | Opt-in per-panel opacity: setting, worst-backdrop contrast tests, quality-step order (D1142) |
 
 ## Risks
 
