@@ -37,6 +37,9 @@ The script prints `LAUNCH PASS`:
 
 A stored candidate is reported but not required (D197 item 6). Then send Claude `~/toy-1318/out`. Whether #1320 goes ahead stays your call (D167).
 
+## Call-log witness (#1382, D1136, D1137)
+Set `TOY_CALL_LOG=<absolute dir>` to also have orch read the gateway's call log after each builder session and post what it holds as host findings, including the ACP-versus-gateway count note (D1126). The gateway config must already name that directory as `lelPolicy.callLog` (a private, empty directory; the gateway refuses to start otherwise), and the script stops if it doesn't match. Unset, nothing changes. This is the one `--call-log` run D1137 approved; it posts no scoring evidence and needs no witness credential.
+
 ## If it stops
 A STOP before step 6 makes no paid call. Fix what it names and run the script again (use `TOY_TASK=toy-1318b` if it asks): the task dir is only made in step 5. After step 6 has started, don't rerun: D167 approved one run. Send the output dir instead.
 
