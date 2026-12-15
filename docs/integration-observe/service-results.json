@@ -45,8 +45,8 @@
         "unsupported_join:board_explicit_hold_coverage",
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
-      "http_reads": 14,
-      "input_hash": "555b67e58eab0007292160e004a66105893589eb98e3805d42f618e3b4d3a54f",
+      "http_reads": 16,
+      "input_hash": "1fd09ac46b3413fdd71b96391978ead3dba9cfefcc86714dbd7fb80ebfc6227f",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -70,8 +70,8 @@
         "unsupported_join:board_explicit_hold_coverage",
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
-      "http_reads": 24,
-      "input_hash": "c04b026af918d2a46d9bba72f53b5153fa4834cb5e785ea1457bb17511ae1243",
+      "http_reads": 28,
+      "input_hash": "8784f592b07a8b4a424019ad38a8caf849ae0ac9de235ead904b09a44d292bea",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -98,7 +98,7 @@
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 8,
-      "input_hash": "a716c8f14130098dcceace12f57d4e37c6be6f1d7d6fe1fe2277225d7c69e40a",
+      "input_hash": "cfba234857f8fcb8b10a819277346891c2fd82d1d8995f21a16d9a3257498f3f",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -124,7 +124,7 @@
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 7,
-      "input_hash": "8380664e89f4a3d6d6c3d39b9322ddec87d77d31f7b13c0a4514a21d5b053a46",
+      "input_hash": "f49b9ba08d760ee97e0d984c083dc7384ce85f772f752c75b804fe60bcafbd88",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -150,7 +150,7 @@
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 10,
-      "input_hash": "6b720ba17a19c5f44006650d0004a574f113ce6fea95594426197d1abc926763",
+      "input_hash": "62a7c07ace563f98fb172ac5b118fb9ed5e0db26c60ed87a6072b374e3357b29",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -176,7 +176,7 @@
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 10,
-      "input_hash": "c0f530c895d7035539e15c35530ac5630683ea0eae857c41b1fb4d0ac477b5c2",
+      "input_hash": "47e40f91f6f6b4450871d21678f4c9dd9c84578a36d3526d347153092214fe1e",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -202,7 +202,7 @@
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 11,
-      "input_hash": "8509948d95948d9db19240370daafd91f42033de8e46eac1c17de6bde60164a5",
+      "input_hash": "006af7f5159501cf75376b19cbd1918e28310eadd9f396e85140b3ba2eb388ad",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -228,7 +228,7 @@
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 13,
-      "input_hash": "75f2b4bae3aa7e5ba71f500b4f65e362b350beaea7ba2de7140a10c4e78160ab",
+      "input_hash": "a7d07a4be2c79c3bc56e48a01c59b3a2108d99e94340bc82ec0e80e8cb355617",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -254,7 +254,7 @@
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 12,
-      "input_hash": "6aaa531fe9eef16e97e8100bcaf181d9279dcd339709631ca7f3553dbfb226c0",
+      "input_hash": "e0170f7c5b3da2ef9fa371472692b695dfb6bf992600d2b1659e7cbc43b27150",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -280,7 +280,7 @@
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 6,
-      "input_hash": "81873e10cfca5d89bc4be046bae816c7f0c44622773167ec2e06d90fa2459ea8",
+      "input_hash": "2003d267358f6e6aeca9f964b8b39cd07a5f7e1c469f8a1895c41dcf9eefacbf",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -306,8 +306,8 @@
         "unsupported_join:board_explicit_hold_coverage",
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
-      "http_reads": 14,
-      "input_hash": "2b166424f6b6cb7ac4e5edb5a8330a503214d9ba87087c0107ad2ee5f59b03db",
+      "http_reads": 16,
+      "input_hash": "2df483c011b7a54b17fe22beb5e6e2c8f4af50a3ec6acdef292185f533bbea15",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -329,7 +329,7 @@
         "private_authenticated_revision_fence_unavailable"
       ],
       "http_reads": 2,
-      "input_hash": "b071c9369251347f0b7d58774e27d3953b48262b39f30732e0adc2c9d6689382",
+      "input_hash": "d7cfe6141b3fbd1100981ee04d56971bd2a722e86348585f5355e78ca7aacc4b",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -349,8 +349,8 @@
   "unsupported": [
     "Board immutable PR/head, explicit hold completeness and dependency head declarations",
     "Default private authenticated authority/revocation interface",
-    "Trusted bounded connector artifact reader/materializer wiring and authenticated rerun-attempt attribution",
-    "Historical PR tested-commit anchor if current merge object differs",
+    "Trusted bounded connector artifact reader/materializer and authenticated producer/required-work/attempt verifier wiring",
+    "Historical actual tested-commit object retention; no inference from current synthetic merge ref",
     "Deployed queue GraphQL schema/access and cross-service consistency/retention"
   ],
   "version": 1

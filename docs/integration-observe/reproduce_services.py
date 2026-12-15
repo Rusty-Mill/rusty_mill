@@ -9,6 +9,7 @@ import tempfile
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'.github/scripts'))
+import integration_checkout as checkout
 import integration_replay as core
 import integration_service_fixture as fixture
 import integration_readers as readers
@@ -53,7 +54,7 @@ def reproduce():
         data=cases.raw_fixture(stage);config=data['config']
         exchange=fixture.RawExchange(data['http'])
         gh=readers.GitHubReads(exchange,readers.InjectedAuth('synthetic-no-credential'),1000,1001,42,
-                              archives=fixture.archives(data,exchange))
+                              archives=fixture.archives(data,exchange),producer=checkout.ProducerBoundary(fixture.RawProducerVerifier(data)))
         gh.pull(1);group=gh.queue(1) if stage=='queued_finality' else None
         checks=gh.required_ci(1,stage,group)
         joins.append(dict(stage=stage,events=[r['event'] for r in checks],run_attempts=[[r['run_id'],r['attempt']] for r in checks]))
@@ -62,8 +63,8 @@ def reproduce():
                 admission_controls='Normalized synthetic controls remain in results.json; real Board declarations and private verifier unavailable.',
                 unsupported=['Board immutable PR/head, explicit hold completeness and dependency head declarations',
                              'Default private authenticated authority/revocation interface',
-                             'Trusted bounded connector artifact reader/materializer wiring and authenticated rerun-attempt attribution',
-                             'Historical PR tested-commit anchor if current merge object differs',
+                             'Trusted bounded connector artifact reader/materializer and authenticated producer/required-work/attempt verifier wiring',
+                             'Historical actual tested-commit object retention; no inference from current synthetic merge ref',
                              'Deployed queue GraphQL schema/access and cross-service consistency/retention'])
 
 
