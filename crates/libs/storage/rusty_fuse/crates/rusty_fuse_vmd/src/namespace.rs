@@ -139,6 +139,21 @@ where
         }
     }
 
+    /// Makes the draft at `path` stop standing for it, because something else
+    /// now does. One that nobody has open and that only waits to store an
+    /// emptied file is dropped, since storing it later would overwrite what
+    /// replaced the file; one with writers goes on with its own base, and
+    /// meets a conflict if it was really stale.
+    fn retire(&self, writes: &mut Writes, path: &str) {
+        let Some(key) = writes.current.remove(path) else {
+            return;
+        };
+        let waiting = |o: &Open| o.draft.writers == 0 && o.draft.held.is_some();
+        if writes.drafts.get(&key).is_some_and(waiting) {
+            writes.drafts.remove(&key);
+        }
+    }
+
     /// Commits what is unsaved in the stored document at `path`, so that its
     /// history has it before the name changes.
     fn commit_pending(&self, writes: &mut Writes, path: &str) -> Result<(), Errno> {
@@ -311,7 +326,7 @@ where
         }
         open.draft.born = None;
         // Anyone else writing `to` goes on with their own draft and base.
-        writes.current.remove(to);
+        self.retire(writes, to);
         self.repath(writes, key, from, to);
         {
             let mut overlay = self.fs.overlay();
@@ -365,7 +380,7 @@ where
             revs.map_err(|e| self.refused(to, e))?
         };
         // A writer of the replaced document goes on with its own draft.
-        writes.current.remove(to);
+        self.retire(writes, to);
         if let Some(&key) = writes.current.get(from) {
             self.repath(writes, key, from, to);
             if let Some(open) = writes.drafts.get_mut(&key) {

@@ -173,10 +173,12 @@ where
     pub fn save_leftovers(&self) {
         let mut writes = self.writes_even_if_poisoned();
         let drafts = std::mem::take(&mut writes.drafts);
+        let standing: Vec<u64> = writes.current.values().copied().collect();
         writes.current.clear();
         writes.handles.clear();
-        for Open { path, mut draft } in drafts.into_values() {
-            if draft.gone {
+        for (key, Open { path, mut draft }) in drafts {
+            // A held draft whose path something else took over is never stored.
+            if draft.gone || (draft.held.is_some() && !standing.contains(&key)) {
                 continue;
             }
             if !draft.is_scratch(&path) {
@@ -197,6 +199,7 @@ where
             return;
         };
         let now = (self.clock)();
+        let standing: Vec<u64> = writes.current.values().copied().collect();
         let due: Vec<u64> = (writes.drafts.iter())
             .filter(|(_, o)| o.draft.writers == 0)
             .filter(|(_, o)| {
@@ -210,7 +213,8 @@ where
             let Writes {
                 drafts, rejected, ..
             } = &mut *writes;
-            if let Some(open) = drafts.get_mut(&key) {
+            // Not standing for its path any more: nothing to store.
+            if let Some(open) = drafts.get_mut(&key).filter(|_| standing.contains(&key)) {
                 self.settle(rejected, &open.path, &mut open.draft);
             }
             self.detach(&mut writes, key);
@@ -501,7 +505,9 @@ where
         let mut writes = self.writes()?;
         let draft = writes.draft(id, fh)?;
         let end = offset.checked_add(data.len() as u64);
-        let end = sized(end.ok_or(Errno::FileTooLarge)?).inspect_err(|_| draft.too_large = true)?;
+        // An offset that cannot be added is as much a size the draft cannot hold.
+        let end = end.ok_or(Errno::FileTooLarge).and_then(sized);
+        let end = end.inspect_err(|_| draft.too_large = true)?;
         if data.is_empty() {
             return Ok(0);
         }

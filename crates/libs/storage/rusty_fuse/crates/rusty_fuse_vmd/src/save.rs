@@ -217,7 +217,10 @@ where
             }
             Err(e @ Error::Conflict { .. }) => {
                 self.fs.remember(path, e);
-                self.keep_copy(&mut vmd, rejected, path, draft, &text);
+                // An emptied file is not worth a copy of nothing.
+                if !draft.body.is_empty() {
+                    self.keep_copy(&mut vmd, rejected, path, draft, &text);
+                }
                 Err(Errno::Conflict)
             }
             Err(e) => Err(self.fs.refuse(path, e)),
@@ -309,9 +312,8 @@ where
     /// goes to the recovery folder, once.
     pub(crate) fn settle(&self, rejected: &mut Vec<Rejected>, path: &str, draft: &mut Draft) {
         if let Err(reason) = self.commit(rejected, path, draft) {
-            // Nothing arrived of what a refused size left behind, and the store
-            // still has the file as it was.
-            if draft.too_large && draft.body.is_empty() {
+            // Nothing to keep: the store still has the file as it was.
+            if draft.body.is_empty() {
                 return;
             }
             if !draft.kept_elsewhere() {

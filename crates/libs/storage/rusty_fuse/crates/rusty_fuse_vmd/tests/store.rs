@@ -1046,3 +1046,77 @@ fn a_file_over_the_size_cap_is_refused_whole_and_kept_in_recovery() {
     assert_eq!(rejected[0].reason, Errno::FileTooLarge);
     assert_eq!(recovered(&rejected[0]).len(), cap, "what fits is kept");
 }
+
+/// Stores whatever emptied files are still waiting, as time passing would.
+fn let_the_hold_pass(fs: &impl Filesystem, now: &Arc<std::sync::atomic::AtomicU64>) {
+    now.fetch_add(60_000, std::sync::atomic::Ordering::Relaxed);
+    walk(fs, "a.md").ok();
+}
+
+#[test]
+fn a_file_renamed_over_an_emptied_one_is_not_overwritten_by_it_later() {
+    let store = Shared::default();
+    store.put("a.md", "one", 1_000);
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(7_000));
+    let (_dir, fs) = clocked_of(&store, &now);
+    empty_and_close(&fs);
+    let root = NodeId::ROOT;
+
+    // A scratch file with the stored content replaces it: no revision is made.
+    let (entry, fh) = fs.create(root, name("a.md.tmp")).expect("create");
+    fs.write(entry.id, fh, 0, b"one").expect("write");
+    assert_eq!(fs.finish(entry.id, fh), Ok(()));
+    fs.release(entry.id, fh);
+    assert_eq!(
+        fs.rename(root, name("a.md.tmp"), root, name("a.md"), true),
+        Ok(())
+    );
+    let_the_hold_pass(&fs, &now);
+    drop(fs);
+    assert_eq!(saved(&store, "a.md").1, "one", "the good file survives");
+}
+
+#[test]
+fn a_document_moved_over_an_emptied_one_leaves_no_empty_copy() {
+    let store = Shared::default();
+    store.put("a.md", "one", 1_000);
+    store.put("b.md", "other", 1_000);
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(7_000));
+    let (_dir, fs) = clocked_of(&store, &now);
+    empty_and_close(&fs);
+    let root = NodeId::ROOT;
+    assert_eq!(
+        fs.rename(root, name("b.md"), root, name("a.md"), true),
+        Ok(())
+    );
+    let_the_hold_pass(&fs, &now);
+    drop(fs);
+    assert_eq!(saved_paths(&store), ["a.md"], "no conflict copy of nothing");
+    assert_eq!(saved(&store, "a.md").1, "other");
+}
+
+#[test]
+fn an_emptied_file_changed_elsewhere_meanwhile_is_dropped_not_copied() {
+    let store = Shared::default();
+    store.put("a.md", "one", 1_000);
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(7_000));
+    let (_dir, fs) = clocked_of(&store, &now);
+    empty_and_close(&fs);
+    store.put("a.md", "theirs", 2_000);
+    let_the_hold_pass(&fs, &now);
+    drop(fs);
+    assert_eq!(saved(&store, "a.md"), (2, "theirs".into()));
+    assert_eq!(saved_paths(&store), ["a.md"]);
+}
+
+#[test]
+fn a_write_at_an_overflowing_offset_refuses_the_whole_file() {
+    let store = Shared::default();
+    store.put("a.md", "one", 1_000);
+    let (_dir, fs) = writable_of(&store);
+    let (id, fh) = rewrite(&fs, "a.md", b"prefix");
+    assert_eq!(fs.write(id, fh, u64::MAX, b"x"), Err(Errno::FileTooLarge));
+    assert_eq!(fs.finish(id, fh), Err(Errno::FileTooLarge));
+    fs.release(id, fh);
+    assert_eq!(saved(&store, "a.md"), (1, "one".into()));
+}
