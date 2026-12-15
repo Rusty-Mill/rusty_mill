@@ -1,0 +1,126 @@
+//! The CPU backend: draws a [`Scene`] into a [`Pixmap`].
+
+use crate::paint::{Pixmap, Rect};
+use crate::scene::{Item, Scene};
+use crate::text::UiText;
+
+impl Scene {
+    /// Draw every item over what `pixmap` already holds, in order.
+    pub fn paint(&self, pixmap: &mut Pixmap, text: &mut UiText) {
+        for item in &self.items {
+            match item {
+                Item::Quad {
+                    rect,
+                    radius,
+                    color,
+                } => pixmap.fill(*rect, *radius, *color),
+                Item::Text(t) => {
+                    pixmap.text(text, &t.text, t.weight, t.px, t.x, t.baseline, t.color);
+                }
+                Item::Image {
+                    rect,
+                    width,
+                    pixels,
+                } => blit(pixmap, *rect, *width, pixels),
+            }
+        }
+    }
+}
+
+fn blit(pixmap: &mut Pixmap, rect: Rect, width: usize, pixels: &[u32]) {
+    if width == 0 {
+        return;
+    }
+    let (pw, ph) = (pixmap.width, pixmap.height);
+    let (x0, y0) = (rect.x.round() as i64, rect.y.round() as i64);
+    let (w, h) = (
+        (rect.w as usize).min(width),
+        (rect.h as usize).min(pixels.len() / width),
+    );
+    let dst = pixmap.pixels_mut();
+    for sy in 0..h {
+        let y = y0 + sy as i64;
+        if y < 0 || y >= ph as i64 {
+            continue;
+        }
+        for sx in 0..w {
+            let x = x0 + sx as i64;
+            if x >= 0 && x < pw as i64 {
+                dst[y as usize * pw + x as usize] = pixels[sy * width + sx];
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::scene::Item;
+    use crate::text::Weight;
+    use crate::tree::{Node, compose};
+
+    const BG: u32 = 0x14161A;
+
+    fn at(p: &Pixmap, x: usize, y: usize) -> u32 {
+        p.pixels()[y * p.width + x]
+    }
+
+    fn board() -> Scene {
+        let ui = UiText::embedded().expect("fonts");
+        let img: Arc<[u32]> = vec![0x00FF00; 16].into();
+        let tree = Node::row().pad(8.0).gap(8.0).fill(0x23262D, 0.0).children([
+            Node::column().width(60.0).fill(0x4F8CFF, 4.0),
+            Node::text("Backlog", Weight::Medium, 13.0, 0xE6E8EC),
+            Node::image(4, img),
+        ]);
+        compose(
+            &tree,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 160.0,
+                h: 40.0,
+            },
+            &ui,
+        )
+        .scene
+    }
+
+    #[test]
+    fn the_cpu_backend_draws_quads_text_and_images_in_order() {
+        let mut ui = UiText::embedded().expect("fonts");
+        let mut p = Pixmap::new(160, 40, BG);
+        board().paint(&mut p, &mut ui);
+        assert_eq!(at(&p, 1, 1), 0x23262D, "the panel");
+        assert_eq!(at(&p, 30, 20), 0x4F8CFF, "the block");
+        // Text sits after the block and gap: some pixel there is neither panel nor text colour fully.
+        let text_ink = (76..130)
+            .flat_map(|x| (8..32).map(move |y| (x, y)))
+            .any(|(x, y)| at(&p, x, y) != 0x23262D);
+        assert!(text_ink, "the label drew");
+        let Some(Item::Image { rect, .. }) = board()
+            .items
+            .into_iter()
+            .find(|i| matches!(i, Item::Image { .. }))
+        else {
+            panic!("an image")
+        };
+        assert_eq!(at(&p, rect.x as usize, rect.y as usize), 0x00FF00);
+        assert_eq!(
+            at(&p, rect.x as usize + 4, rect.y as usize),
+            0x23262D,
+            "clipped to the bitmap width"
+        );
+    }
+
+    /// Golden: the same scene must always draw the same pixels.
+    #[test]
+    fn the_board_scene_has_a_stable_fingerprint() {
+        let mut ui = UiText::embedded().expect("fonts");
+        let mut p = Pixmap::new(160, 40, BG);
+        board().paint(&mut p, &mut ui);
+        assert_eq!(p.fingerprint(), (160, 40, 1630996657032951558));
+    }
+}
