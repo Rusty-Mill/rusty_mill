@@ -40,7 +40,6 @@ pub(crate) enum Read {
     /// `card_get`: one card with its recent comments.
     Card { id: String },
     /// `board_whoami`: what the credential may do (see [`write::Access`]).
-    #[allow(dead_code)] // sent by the tab in W2 (#1810)
     Whoami,
 }
 
