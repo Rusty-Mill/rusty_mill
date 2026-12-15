@@ -395,4 +395,148 @@ mod tests {
         assert_eq!(scroll(7, 3, 5), 3);
         assert_eq!(scroll(2, 4, 5), 2);
     }
+
+    use crate::tab::{Head, Line, Stone};
+
+    fn line(t: &str, d: &str, picked: bool) -> Line {
+        Line {
+            title: t.into(),
+            detail: d.into(),
+            picked,
+        }
+    }
+
+    fn shown(status: Status) -> Shown {
+        Shown {
+            project: "wheelhouse".into(),
+            needs: vec![],
+            needs_total: 0,
+            stones: vec![],
+            heads: vec![],
+            lines: vec![],
+            status,
+            detail: None,
+        }
+    }
+
+    /// Every region of the painter in one board: panels, columns, cards.
+    fn busy() -> Shown {
+        let head = |l: &str, n, picked| Head {
+            label: l.into(),
+            count: n,
+            picked,
+        };
+        Shown {
+            needs: vec![
+                line("Approve the render pilot G1 crate split", "", false),
+                line(
+                    "Pick the first-load wasm size budget for the browser build",
+                    "",
+                    false,
+                ),
+            ],
+            needs_total: 5,
+            stones: vec![
+                Stone {
+                    title: "Render pilot".into(),
+                    done: 3,
+                    total: 8,
+                    blocked: 1,
+                },
+                Stone {
+                    title: "Writes".into(),
+                    done: 0,
+                    total: 4,
+                    blocked: 0,
+                },
+                Stone {
+                    title: "Empty milestone with a very long title that must be cut".into(),
+                    done: 0,
+                    total: 0,
+                    blocked: 0,
+                },
+            ],
+            heads: vec![
+                head("Backlog", 12, false),
+                head("Ready", 3, true),
+                head("Doing", 1, false),
+            ],
+            lines: (0..9)
+                .map(|i| {
+                    line(
+                        &format!(
+                            "Render pilot G{i}: a card title long enough to need fitting to the row"
+                        ),
+                        "wheelhouse  claude-cloud  wgpu",
+                        i == 2,
+                    )
+                })
+                .collect(),
+            ..shown(Status::Ready)
+        }
+    }
+
+    fn states() -> Vec<(&'static str, Shown, usize)> {
+        let mut open = busy();
+        open.detail = Some(vec![
+            "#1832 Render pilot G3".into(),
+            "column: backlog".into(),
+            "a comment that is very long and has to be fitted to the width of the pane".into(),
+        ]);
+        let mut failed = shown(Status::Failed(
+            "The board did not answer within 40 s".into(),
+        ));
+        failed.heads = vec![];
+        let mut empty = shown(Status::Ready);
+        empty.heads = vec![Head {
+            label: "Backlog".into(),
+            count: 0,
+            picked: true,
+        }];
+        vec![
+            ("loading", shown(Status::Loading), 0),
+            ("failed", failed, 0),
+            ("empty column", empty, 0),
+            ("busy", busy(), 0),
+            ("busy scrolled", busy(), 3),
+            ("detail", open, 0),
+        ]
+    }
+
+    /// The painter's pixels for each state, pinned before it moved onto the
+    /// render tree and kept to prove the move changed nothing.
+    #[test]
+    fn the_painted_board_is_pixel_stable() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let mut font = UiText::embedded().expect("fonts");
+        let mut got = Vec::new();
+        for (name, what, skip) in states() {
+            for s in [1.0, 1.5, 2.0] {
+                let p = paint(&what, skip, (&chrome, s), &mut font, (900.0, 1000.0));
+                got.push(format!("{name} @{s}: {:?}", p.fingerprint()));
+            }
+        }
+        assert_eq!(got.join("\n"), GOLDEN.trim());
+    }
+
+    const GOLDEN: &str = "
+loading @1: (884, 940, 1957207607313687111)
+loading @1.5: (876, 910, 17519250909962140418)
+loading @2: (868, 880, 14315768273787162972)
+failed @1: (884, 940, 14994247802302338822)
+failed @1.5: (876, 910, 693256276176066633)
+failed @2: (868, 880, 7026610843502799077)
+empty column @1: (884, 940, 1855234707966334355)
+empty column @1.5: (876, 910, 12042957209790934431)
+empty column @2: (868, 880, 5208895817570563317)
+busy @1: (884, 940, 2479499355552113111)
+busy @1.5: (876, 910, 2578092780786090535)
+busy @2: (868, 880, 14893251771692638796)
+busy scrolled @1: (884, 940, 13978215842320711638)
+busy scrolled @1.5: (876, 910, 10805207779398679293)
+busy scrolled @2: (868, 880, 7777640564150992706)
+detail @1: (884, 940, 2228887520955128039)
+detail @1.5: (876, 910, 2624594824107350228)
+detail @2: (868, 880, 13801596949170823794)
+";
 }
