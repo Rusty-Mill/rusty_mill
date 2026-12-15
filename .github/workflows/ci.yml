@@ -340,7 +340,6 @@ jobs:
       term_bench: ${{ steps.plan.outputs.term_bench }}
       key_desktop: ${{ steps.plan.outputs.key_desktop }}
       ai_env_gui: ${{ steps.plan.outputs.ai_env_gui }}
-      tick: ${{ steps.plan.outputs.tick }}
       fair_play: ${{ steps.plan.outputs.fair_play }}
       agui: ${{ steps.plan.outputs.agui }}
       win32: ${{ steps.plan.outputs.win32 }}
@@ -919,79 +918,6 @@ jobs:
             python3 bench/ir_gate.py --bin ../../../../target/release/bench_vt_throughput
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # rusty_tick's web UI (Vite/React). Typecheck, unit tests (jsdom over the
-  # in-memory adapter) and the production build; the Playwright run against
-  # the real binary is the rusty-tick-e2e job below.
-  rusty-tick-web:
-    concurrency:
-      group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-rusty-tick-web
-      queue: max
-      cancel-in-progress: false
-    name: rusty_tick web (typecheck, test, build)
-    needs: plan
-    if: needs.plan.outputs.tick == 'true' && needs.plan.outputs.linux == 'true'
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: crates/apps/rusty_tick/web
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: crates/apps/rusty_tick/web/package-lock.json
-      # The agui packages the UI links as `file:` dependencies: built first.
-      - run: npm ci --no-audit --no-fund && npm run build
-        working-directory: crates/libs/protocol/rusty_agui/packages/agui-core
-      - run: npm ci --no-audit --no-fund && npm run build
-        working-directory: crates/libs/protocol/rusty_agui/packages/agui-react
-      - run: npm ci --no-audit --no-fund
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
-
-  # rusty_tick end to end: Playwright drives the built UI in Chromium against
-  # the real rusty_tick binary (single-user and per-user-token servers).
-  rusty-tick-e2e:
-    concurrency:
-      group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-rusty-tick-e2e
-      queue: max
-      cancel-in-progress: false
-    name: rusty_tick e2e (Playwright)
-    needs: plan
-    if: needs.plan.outputs.tick == 'true' && needs.plan.outputs.linux == 'true'
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: crates/apps/rusty_tick/web
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: crates/apps/rusty_tick/web/package-lock.json
-      - run: cargo build -p rusty_tick
-        working-directory: .
-      # The agui packages the UI links as `file:` dependencies: built first.
-      - run: npm ci --no-audit --no-fund && npm run build
-        working-directory: crates/libs/protocol/rusty_agui/packages/agui-core
-      - run: npm ci --no-audit --no-fund && npm run build
-        working-directory: crates/libs/protocol/rusty_agui/packages/agui-react
-      - run: npm ci --no-audit --no-fund
-      - run: npm run build
-      - run: npx playwright install --with-deps chromium
-      - run: npm run e2e
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure()
-        with:
-          name: rusty-tick-e2e-results
-          path: crates/apps/rusty_tick/web/test-results
-
   # rusty_agui conformance: the headless TypeScript core (packages/agui-core)
   # and the React, Vue and Angular bindings (packages/agui-*) are unit-tested
   # and built,
@@ -1073,7 +999,7 @@ jobs:
           AGUI_ECHO_BIN: ${{ github.workspace }}/target/debug/examples/echo_agent
 
   # rusty_fair_play's web UI (Vite/React), the Fair Play front end: typecheck, unit tests (jsdom over the
-  # in-memory adapter) and the production build. Mirrors rusty-tick-web.
+  # in-memory adapter) and the production build.
   rusty-fair-play-web:
     concurrency:
       group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-rusty-fair-play-web
@@ -2263,8 +2189,6 @@ jobs:
       - data-mesh-monitor
       - rusty-term-web
       - rusty-term-bench
-      - rusty-tick-web
-      - rusty-tick-e2e
       - rusty-agui-conformance
       - rusty-fair-play-web
       - rusty-fair-play-e2e
