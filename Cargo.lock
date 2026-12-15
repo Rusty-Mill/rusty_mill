@@ -10188,6 +10188,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_board_ui"
+version = "0.1.0"
+dependencies = [
+ "rusty_json",
+ "rusty_render",
+]
+
+[[package]]
 name = "rusty_boot"
 version = "0.1.0"
 dependencies = [
@@ -15641,6 +15649,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "platform-windows",
+ "rusty_board_ui",
  "rusty_json",
  "rusty_mux_client",
  "rusty_mux_core",

@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 
 use super::Read;
 use super::Write;
-use super::paint::{INSET, STRIP_H, extra, paint, scroll, size, visible};
-use super::tab::{Key, Shown, Tab};
-use crate::lel::{Board, NO_BOARD, Reply};
+use crate::lel::{Board, NO_BOARD};
+use rusty_board_ui::Reply;
+use rusty_board_ui::paint::{INSET, STRIP_H, extra, paint, scroll, size, visible};
+use rusty_board_ui::tab::{Key, Shown, Tab};
 use rusty_term::gui::{Chrome, ExternalTab, Pixmap, Poster, TabConfirm, TabKey, UiText};
 
 /// The board's answer to a write, as the worker posts it (a read's is `(u64, Reply)`).

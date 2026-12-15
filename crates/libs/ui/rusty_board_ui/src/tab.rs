@@ -23,7 +23,7 @@
 use super::Read;
 use super::view::{self, Card, Column, Detail, Milestone};
 use super::write::{Access, CommentKind, Kind, Settled, Write};
-use crate::lel::Reply;
+use crate::reply::Reply;
 
 /// The line the board's `verbatim` ends with. It says what happened, a press
 /// in the confirm, and not who: the board only knows the credential.
@@ -35,7 +35,7 @@ const MAX_PAGES: usize = 50;
 
 /// What the tab says about its reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Status {
+pub enum Status {
     /// A read is out.
     Loading,
     /// The last read finished.
@@ -49,7 +49,7 @@ pub(crate) enum Status {
 const NEEDS_TAGS: [&str; 2] = ["needs-nano", "gate:owner"];
 
 /// The most rows each extra panel (Needs Nano, progress) shows.
-pub(crate) const PANEL_ROWS: usize = 3;
+pub const PANEL_ROWS: usize = 3;
 
 /// What the read in flight is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,7 +126,7 @@ struct Compose {
 
 /// One line of the card list.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Line {
+pub struct Line {
     pub title: String,
     pub detail: String,
     pub picked: bool,
@@ -134,7 +134,7 @@ pub(crate) struct Line {
 
 /// One entry of the column strip.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Head {
+pub struct Head {
     pub label: String,
     pub count: usize,
     pub picked: bool,
@@ -142,7 +142,7 @@ pub(crate) struct Head {
 
 /// One open milestone's progress.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Stone {
+pub struct Stone {
     pub title: String,
     pub done: u64,
     pub total: u64,
@@ -151,7 +151,7 @@ pub(crate) struct Stone {
 
 /// What the painter draws.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Shown {
+pub struct Shown {
     pub project: String,
     /// Cards waiting on Nano, as the board tags them, and how many in all.
     pub needs: Vec<Line>,
@@ -177,7 +177,7 @@ enum Log {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Tab {
+pub struct Tab {
     projects: Vec<String>,
     project: usize,
     columns: Vec<Column>,
@@ -224,17 +224,17 @@ pub(crate) struct Tab {
 
 impl Tab {
     /// Whether a read is out.
-    pub(crate) fn busy(&self) -> bool {
+    pub fn busy(&self) -> bool {
         self.step.is_some()
     }
 
     /// Whether anything was read yet.
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.columns.is_empty()
     }
 
     /// Drop the read out (the tab was hidden); what was read stays.
-    pub(crate) fn cancel(&mut self) {
+    pub fn cancel(&mut self) {
         self.step = None;
         self.open = None;
         self.writing = None;
@@ -261,7 +261,7 @@ impl Tab {
 
     /// Start reading everything again, keeping what is shown until it ends.
     /// `None` while a read is out.
-    pub(crate) fn start(&mut self) -> Option<Read> {
+    pub fn start(&mut self) -> Option<Read> {
         if self.busy() {
             return None;
         }
@@ -272,7 +272,7 @@ impl Tab {
     }
 
     /// A key: `Some(read)` when it asks the board for something.
-    pub(crate) fn key(&mut self, key: Key) -> Option<Read> {
+    pub fn key(&mut self, key: Key) -> Option<Read> {
         if self.compose.is_some() {
             self.key_composing(key);
             return None;
@@ -315,7 +315,7 @@ impl Tab {
     }
 
     /// Whether the tab is taking typed text (a comment is being written).
-    pub(crate) fn captures_text(&self) -> bool {
+    pub fn captures_text(&self) -> bool {
         self.compose.is_some()
     }
 
@@ -335,7 +335,7 @@ impl Tab {
 
     /// Typed or composed text for the draft. One line: line breaks and other
     /// control characters are dropped. Nothing while a comment is out.
-    pub(crate) fn text(&mut self, text: &str) {
+    pub fn text(&mut self, text: &str) {
         if matches!(self.step, Some(Step::Write)) {
             return;
         }
@@ -431,7 +431,7 @@ impl Tab {
     }
 
     /// The write the last key asked for, taken once by the host.
-    pub(crate) fn outgoing(&mut self) -> Option<Write> {
+    pub fn outgoing(&mut self) -> Option<Write> {
         self.outbox.take()
     }
 
@@ -603,7 +603,7 @@ impl Tab {
 
     /// The confirm to show now (title, body): "Move #n to Column?". The
     /// window answers it through [`Tab::pick`].
-    pub(crate) fn confirm(&self) -> Option<(String, String, &'static str)> {
+    pub fn confirm(&self) -> Option<(String, String, &'static str)> {
         if let Some(rb) = &self.approving {
             let title = format!("Approve {}?", rb.name());
             return Some((title, rb.text.clone(), "Approve"));
@@ -624,7 +624,7 @@ impl Tab {
 
     /// Button `n` of the confirm: `1` sends the move, anything else cancels.
     /// The write returned is sent once; nothing here resends it.
-    pub(crate) fn pick(&mut self, n: usize) -> Option<Write> {
+    pub fn pick(&mut self, n: usize) -> Option<Write> {
         let w = match self.approving.take() {
             Some(rb) => rb.write(),
             None => self.moving.take()?,
@@ -640,7 +640,7 @@ impl Tab {
     /// The board's answer to the write out. A move the board refused is
     /// shown as it came; an accepted one, an unknown outcome or a stale
     /// `if_rev` leads to one read of the card and never a second write.
-    pub(crate) fn wrote(&mut self, reply: &Reply) -> Option<Read> {
+    pub fn wrote(&mut self, reply: &Reply) -> Option<Read> {
         let w = self.writing.take()?;
         self.step = None;
         let settled = w.settle(reply);
@@ -841,7 +841,7 @@ impl Tab {
 
     /// The reply to the read out: its body, or the board's reason. Returns the
     /// next read, if any. A reply with no read out is dropped.
-    pub(crate) fn reply(&mut self, reply: Result<&str, &str>) -> Option<Read> {
+    pub fn reply(&mut self, reply: Result<&str, &str>) -> Option<Read> {
         let step = self.step?;
         let body = match reply {
             Ok(body) => body,
@@ -863,7 +863,7 @@ impl Tab {
 
     /// Ask what changed since the last check. `None` while a read is out or
     /// before anything was read. The first check only notes where the log is.
-    pub(crate) fn poll(&mut self) -> Option<Read> {
+    pub fn poll(&mut self) -> Option<Read> {
         if self.busy() || self.is_empty() || self.approving.is_some() {
             return None;
         }
@@ -1097,7 +1097,7 @@ impl Tab {
     }
 
     /// What to draw now.
-    pub(crate) fn shown(&self) -> Shown {
+    pub fn shown(&self) -> Shown {
         let heads = self
             .columns
             .iter()
@@ -1220,7 +1220,7 @@ fn line(c: &Card, picked: bool) -> Line {
 
 /// A key the tab understands, already mapped from the window's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Key {
+pub enum Key {
     Up,
     Down,
     Left,
