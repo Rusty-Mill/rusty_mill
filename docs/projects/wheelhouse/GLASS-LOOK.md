@@ -1,18 +1,21 @@
 # Wheelhouse: glass as a core look (design note)
 
-Design only. No code, no new crate, no dependency. Direction: glass is a core look of
-Wheelhouse app tabs (D1131, stated). Where it applies is settled: chrome only (D1132, answers Q1020). Facts read from the repo and
-rust-glass on 2026-12-15.
+Design only. No code, no new crate, no dependency. This note is a **proposal**; it
+authorizes no implementation. Decisions it relies on are cited, not restated: D1131 (glass is a
+core look) and D1132 (where it applies and the fallback; remind-me `mem_b9105ca96c7b4b3bb3bcff9b00799d16`,
+D1131 is `mem_85633215c3954560afeed830e5fc741b`). Q1020 is answered by D1132.
 
-Builds on the render layer ([GPUI-RENDER-LAYER.md](GPUI-RENDER-LAYER.md), D1125, PR 2392). If
-that PR has not merged, read this as an addition to it.
+The renderer contract is [RUST-UI-PILOT.md](RUST-UI-PILOT.md) on `main` (wgpu target, CPU and
+canvas fallbacks, crates `rusty_render` and `rusty_render_wgpu`; approvals D1125, `mem_91d4bb602c634429b43ae368ef0cef60`).
+Everything below is this note's proposed extension to it, checked against it on 2026-12-15, and
+a "Proposal" label means it is not decided. rust-glass facts were read on the same date.
 
 ## What "glass" means here
 
 A surface that bends, blurs and tints what is drawn behind it, with a rim light and a soft
 shadow. Prior art: [rust-glass](https://github.com/MasterKPG/rust-glass) (v0.4.0, MIT OR
 Apache-2.0, wgpu 30, native only). **Ideas only: no code and no dependency is taken.** Its
-stack (winit, cosmic-text, wgpu 30, native only) does not fit D1125, and its widgets and layout
+stack (winit, cosmic-text, wgpu 30, native only) does not fit the pilot's renderer contract, and its widgets and layout
 duplicate ours. If a snippet is ever pasted, check the licence header and add attribution.
 
 ## Design
@@ -25,8 +28,7 @@ duplicate ours. If a snippet is ever pasted, check the licence header and add at
    animate; refraction samples inwards along a rounded bevel). Glass that does not overlap
    shares a pass. Shaders are **WGSL only** (rusty_term Q76 / D1085).
 3. **The CPU and canvas backends draw a translucent fill** (tint over a solid backdrop colour,
-   rim line, no blur). This is the fallback-ladder rung from D1125, and it is the only fallback:
-   no fake blur. Fidelity: D1132.
+   rim line, no blur). This is the CPU rung of the pilot's fallback ladder. Fidelity: D1132.
 4. **Glass over glass** works because the scene is ordered: later glass samples what earlier
    glass drew. Cap the depth (two layers) until a view needs more.
 5. **Terminal cells never become glass.** They stay on the cell grid and `rusty_term::gui::gpu`
@@ -57,23 +59,21 @@ function of time and target, so it is golden-testable without a GPU. Written by 
 - **Quality step:** when the GPU cannot keep up, drop shadows first, then draw large blurred
   glass at half resolution, then fall back to the translucent fill. Chosen from measured frame time.
 - **Damage tracking:** redraw only the changed region (glass widens it by its blur radius). A
-  still frame costs close to nothing; frames are scheduled on demand, as in D1125.
+  still frame costs close to nothing; frames are scheduled on demand, as in the pilot note.
 - **Frame budget in CI:** GPU time, passes and allocations per fixed scene, failing a PR that is
   more than 15 percent worse than its base. This also guards the "two renderers drift" risk.
 - **Golden images:** the translucent fallback is bit-exact on native and wasm. The wgpu glass
   is compared with a tolerance. A headless renderer with scripted input and fixed time steps
   drives both.
 
-## Where glass applies (D1132)
+## Where glass applies
 
-**Chrome only**: the tab strip, side bars, sheets, popovers and toasts, in both themes, tinted
-from the existing tokens with no new colour. Dense text (board cards, portfolio tables, the
-Markdown editor) stays on opaque surfaces so the contrast floor holds. The fallback without
-backdrop capture is a translucent fill over a solid backdrop tint, with no fake blur.
+Decided in D1132; read it there. Proposal, not decided: each painter that emits `Glass` is
+listed in the L5 card, and any surface not covered by D1132 stays opaque until Nano rules on it.
 
 ## Slices (not carded)
 
-Each is one PR; docs and code never share one. They slot after D1125's G0 to G4.
+Each is one PR; docs and code never share one. They slot after the pilot's G0 to G4.
 
 | Slice | Content |
 | --- | --- |
@@ -96,4 +96,4 @@ Each is one PR; docs and code never share one. They slot after D1125's G0 to G4.
 
 ## Questions
 
-None open. Q1020 is answered by D1132.
+None open for this note.
