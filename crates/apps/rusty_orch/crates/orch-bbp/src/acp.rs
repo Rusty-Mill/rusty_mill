@@ -280,6 +280,28 @@ const TOOL_KINDS: [&str; 10] = [
     "other",
 ];
 
+/// The number of ACP tool calls in a sealed `acp-tools.jsonl`, or `None`
+/// when the capture is not provably complete: no seal as the last line, a
+/// seal whose count differs from the records before it, any other line not
+/// a record, or an unreadable file. Only a sealed capture may back a count
+/// comparison (D1126, D1133); `None` must never accuse.
+#[must_use]
+pub fn tools_capture_count(text: &str) -> Option<usize> {
+    let mut lines = text.lines().collect::<Vec<_>>();
+    let seal = Value::parse(lines.pop()?).ok()?;
+    if seal.get("end").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let want = usize::try_from(seal.get("records").and_then(Value::as_u64)?).ok()?;
+    let records = lines.iter().enumerate().all(|(i, l)| {
+        Value::parse(l).is_ok_and(|v| {
+            v.get("n").and_then(Value::as_u64) == u64::try_from(i).ok()
+                && v.get("kind").and_then(Value::as_str).is_some()
+        })
+    });
+    (records && lines.len() == want).then_some(want)
+}
+
 /// Where `tool_call` records go (`acp-tools.jsonl`) and how many went.
 struct ToolSink {
     out: Box<dyn Write + Send>,
@@ -351,6 +373,7 @@ impl<R: BufRead, W: Write, L: Write> Client<R, W, L> {
         };
         let end = self.render.end(&turn);
         self.log(&end)?;
+        self.end_tools();
         Ok(turn)
     }
 
@@ -392,6 +415,20 @@ impl<R: BufRead, W: Write, L: Write> Client<R, W, L> {
         self.record_tool(update);
         let text = self.render.update(update);
         self.log(&text)
+    }
+
+    /// Seal the sidecar once the turn ended normally (#1382 C2b, D1133):
+    /// one last line `{"end":true,"records":N}`. A failed or capped sink was
+    /// dropped, so it is never sealed; an unsealed capture reads as
+    /// incomplete (see [`tools_capture_count`]).
+    fn end_tools(&mut self) {
+        let Some(mut sink) = self.tools.take() else {
+            return;
+        };
+        let line = json!({"end": true, "records": sink.kept});
+        // A failed seal leaves the capture unsealed, so incomplete; the
+        // turn is unaffected (D188).
+        let _ = writeln!(sink.out, "{}", line.to_json_string()).and_then(|()| sink.out.flush());
     }
 
     fn record_tool(&mut self, update: &Value) {
