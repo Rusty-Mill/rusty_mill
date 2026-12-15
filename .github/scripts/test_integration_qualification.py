@@ -297,10 +297,11 @@ class CiQualificationTests(unittest.TestCase):
 
     def test_workflow_hooks_only_and_default_off_cli(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        pattern = r'      - name: Qualification [^\n]+\n        if: \$\{\{ false \}\}\n        shell: bash\n        run: python3 \.github/scripts/ci_qualification.py [^\n]+\n'
+        pattern = r"      - name: Qualification [^\n]+\n        if: env\.RUSTY_MILL_QUALIFICATION == 'true'\n        shell: bash\n        run: python3 \.github/scripts/ci_qualification.py [^\n]+\n"
         stripped, count = re.subn(pattern, '', workflow)
         self.assertGreater(count, len(ci_plan.required_job_keys(workflow)))
-        stripped = stripped.replace('      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        if: ${{ false }}\n', '')
+        stripped = stripped.replace("  # Source-only qualification switch; never sourced from vars, inputs or events.\n  RUSTY_MILL_QUALIFICATION: 'false'\n", '')
+        stripped = stripped.replace('      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        if: env.RUSTY_MILL_QUALIFICATION == \'true\'\n', '')
         # SHA256 of ci.yml at implementation base b345bc8ac; works in the
         # ordinary shallow plan-tests checkout without a fetch or remote read.
         self.assertEqual(hashlib.sha256(stripped.encode()).hexdigest(),

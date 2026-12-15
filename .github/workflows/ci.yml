@@ -63,6 +63,8 @@ permissions:
   contents: read
 
 env:
+  # Source-only qualification switch; never sourced from vars, inputs or events.
+  RUSTY_MILL_QUALIFICATION: 'false'
   CARGO_TERM_COLOR: always
   # The Rust toolchain every job builds with (except the MSRV check, which
   # pins its own). Pinned rather than `stable`: Rust 1.99 deprecated
@@ -103,7 +105,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key fmt
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -124,7 +126,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rl-live-test-safety
       - name: Synthetic orchestration tests (no game or desktop)
@@ -143,7 +145,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rb-tape-verifier
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -187,7 +189,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key plan-tests
       - run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
@@ -237,7 +239,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key claude-hooks
       - run: python3 -I -m unittest discover -s .claude/tests -p 'test_remind_me_*.py' -v
@@ -251,7 +253,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key library-tests
       - name: Unit tests
@@ -268,7 +270,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key workflow-lint
       - name: Download verified actionlint
@@ -301,7 +303,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key dependency-policy
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -331,7 +333,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key cargo-deny
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -358,7 +360,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key cargo-shear
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -415,7 +417,7 @@ jobs:
           # a multi-commit push, so fetch complete history here.
           fetch-depth: 0
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key plan
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -606,7 +608,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key clippy
       - uses: ./.github/actions/setup-build-env
@@ -654,7 +656,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key ci-smoke
       - uses: ./.github/actions/setup-build-env
@@ -681,7 +683,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key test
       - uses: ./.github/actions/setup-build-env
@@ -886,7 +888,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key data-mesh-monitor
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -918,7 +920,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-term-web
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -952,7 +954,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-term-bench
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -1009,7 +1011,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-agui-conformance
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -1088,7 +1090,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-fair-play-web
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -1118,7 +1120,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-fair-play-e2e
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -1162,7 +1164,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-key-desktop
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -1200,7 +1202,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key ai-env-gui
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -1272,7 +1274,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key win32-cross-compile-check
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -1311,7 +1313,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-rand-platforms
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -1363,7 +1365,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key multimodal-db-feature-sets
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -1420,7 +1422,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key multimodal-db-msrv
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # 1.89.0
@@ -1477,7 +1479,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key msrv-compile
       - uses: ./.github/actions/setup-build-env
@@ -1518,7 +1520,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-mux-web-wasm
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -1562,7 +1564,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-config-no-std-check
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -1593,7 +1595,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-tls-engine-native
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -1747,7 +1749,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-tls-engine
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -1911,7 +1913,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-tls-fuzz
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -1954,7 +1956,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-conhost-fuzz
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -1994,7 +1996,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rleval-viewer-gl-smoke
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -2040,7 +2042,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rleval-app-feature-sets
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -2073,7 +2075,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rleval-service
       - name: Install into a venv
@@ -2096,7 +2098,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key rleval-image
       - name: docker build
@@ -2130,7 +2132,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key crypto-constant-time
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -2187,7 +2189,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key orch-bbp-acceptance
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -2275,7 +2277,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key two-nat-direct-path
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -2310,7 +2312,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py capture --job-key prune-caches
       - name: Delete superseded rust-cache entries
@@ -2379,9 +2381,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
       - name: Qualification tested-tree aggregation (disabled)
-        if: ${{ false }}
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
         shell: bash
         run: python3 .github/scripts/ci_qualification.py aggregate --job-key required-gate
       - name: Fail if any job failed or was cancelled

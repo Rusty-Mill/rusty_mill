@@ -65,10 +65,12 @@ separate `UNKNOWN` values. P3 #1823 remains blocked.
 
 ## CI work-boundary and aggregation hooks
 
-Every existing required work job has a literal `${{ false }}` step immediately
-after checkout and before its subsequent work. The existing gate has a similarly
-disabled checkout/aggregation hook. `ci_qualification.py` has a second source
-constant `ENABLED = False`, with no enable flag, environment override or dispatch.
+Every existing required work job has a guard on the workflow source constant
+`RUSTY_MILL_QUALIFICATION: 'false'` immediately after checkout and before its
+subsequent work. The existing gate has a similarly disabled checkout/aggregation
+hook. The constant never reads repository variables, inputs or event fields.
+`ci_qualification.py` has a second source constant `ENABLED = False`, with no
+enable flag, environment override or dispatch.
 Removing the hooks reproduces the base workflow byte-for-byte. Existing triggers,
 permissions, matrix selections, needs/gate checks, reuse/retry and uploads remain
 unchanged while disabled. No new dependency or signing service is introduced.
