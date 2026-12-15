@@ -1,8 +1,7 @@
 # Wheelhouse: glass as a core look (design note)
 
 Design only. No code, no new crate, no dependency. Direction: glass is a core look of
-Wheelhouse app tabs (D1131, stated). Where glass applies is open (Q1020); this note
-recommends and marks every part that waits on it. Facts read from the repo and
+Wheelhouse app tabs (D1131, stated). Where it applies is settled: chrome only (D1132, answers Q1020). Facts read from the repo and
 rust-glass on 2026-12-15.
 
 Builds on the render layer ([GPUI-RENDER-LAYER.md](GPUI-RENDER-LAYER.md), D1125, PR 2392). If
@@ -27,7 +26,7 @@ duplicate ours. If a snippet is ever pasted, check the licence header and add at
    shares a pass. Shaders are **WGSL only** (rusty_term Q76 / D1085).
 3. **The CPU and canvas backends draw a translucent fill** (tint over a solid backdrop colour,
    rim line, no blur). This is the fallback-ladder rung from D1125, and it is the only fallback:
-   no fake blur. Fidelity is Q1020.
+   no fake blur. Fidelity: D1132.
 4. **Glass over glass** works because the scene is ordered: later glass samples what earlier
    glass drew. Cap the depth (two layers) until a view needs more.
 5. **Terminal cells never become glass.** They stay on the cell grid and `rusty_term::gui::gpu`
@@ -65,13 +64,12 @@ function of time and target, so it is golden-testable without a GPU. Written by 
   is compared with a tolerance. A headless renderer with scripted input and fixed time steps
   drives both.
 
-## Where glass applies (Q1020, open)
+## Where glass applies (D1132)
 
-Recommended: **chrome only**, meaning the tab strip, side bars, sheets, popovers and toasts, in
-both themes. Dense text (board cards, portfolio tables, the Markdown editor) stays on opaque
-surfaces so the contrast floor holds, and it is the cheapest choice to reverse. Alternatives:
-the same with an opaque CPU fallback, or glass on content panels too. Nothing below depends on
-the answer except which painters emit `Glass`.
+**Chrome only**: the tab strip, side bars, sheets, popovers and toasts, in both themes, tinted
+from the existing tokens with no new colour. Dense text (board cards, portfolio tables, the
+Markdown editor) stays on opaque surfaces so the contrast floor holds. The fallback without
+backdrop capture is a translucent fill over a solid backdrop tint, with no fake blur.
 
 ## Slices (not carded)
 
@@ -84,7 +82,7 @@ Each is one PR; docs and code never share one. They slot after D1125's G0 to G4.
 | L2 | wgpu glass pass: backdrop capture, blur chain, shape shader, quality step |
 | L3 | Springs and the reduced-motion, reduced-transparency and contrast flags |
 | L4 | Frame budget in CI and damage tracking |
-| L5 | Apply to the chrome of the Mill Board tab, behind the Q1020 answer |
+| L5 | Apply to the chrome of the Mill Board tab, per D1132 |
 
 ## Risks
 
@@ -98,5 +96,4 @@ Each is one PR; docs and code never share one. They slot after D1125's G0 to G4.
 
 ## Questions
 
-Q1020: which surfaces are glass, light as well as dark, and how faithful the fallback is.
-Answers are recorded in remind-me, not here.
+None open. Q1020 is answered by D1132.
