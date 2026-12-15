@@ -19,8 +19,8 @@ VERSION = 3
 REPO = 'Rusty-Mill/rusty_mill'
 
 
-def read_json(path: Path) -> Any:
-    """Read a regular local fixture; reject duplicate JSON keys and nonfinite values."""
+def decode_json(data: str | bytes) -> Any:
+    """Decode captured JSON, rejecting duplicate keys and nonfinite values."""
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result = {}
         for key, value in pairs:
@@ -30,9 +30,14 @@ def read_json(path: Path) -> Any:
         return result
     def nonfinite(value: str) -> None:
         raise ValueError('nonfinite JSON value')
+    return json.loads(data, object_pairs_hook=unique, parse_constant=nonfinite)
+
+
+def read_json(path: Path) -> Any:
+    """Read a regular local fixture; reject duplicate JSON keys and nonfinite values."""
     if not path.is_file():
         raise ValueError('fixture must be a regular file')
-    return json.loads(path.read_text(), object_pairs_hook=unique, parse_constant=nonfinite)
+    return decode_json(path.read_text())
 
 
 @dataclass(frozen=True)
