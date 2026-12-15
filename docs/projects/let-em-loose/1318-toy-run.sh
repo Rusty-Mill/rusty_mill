@@ -37,6 +37,7 @@ KEY=$HOME/.config/lel-orch/keys/$KID.pem
 STATE=${LEL_ORCH_STATE:-$HOME/lel-1412/orch-state}
 
 die() { echo "STOP: $*" >&2; exit 1; }
+. "$HERE/1318-call-log-check.sh"   # toy_call_log_ok: the --call-log pre-flight, fixture-tested in 1318-call-log-check.test.sh
 . "$HERE/1318-toy-verdict.sh"   # toy_verdict: the step 7 session check, fixture-tested in 1318-toy-verdict.test.sh
 
 # ---- 0. Pre-flight: read-only checks, in the order that costs least
@@ -67,10 +68,7 @@ WATCHED=$(sed -n 's/^[[:space:]]*revoked:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1
 # host findings (--call-log). The gateway config must name that same `callLog`; never set otherwise.
 CLARGS=()
 if [ -n "${TOY_CALL_LOG:-}" ]; then
-  [[ $TOY_CALL_LOG = /* ]] || die "TOY_CALL_LOG must be an absolute directory"
-  LOGGED=$(sed -n 's/^[[:space:]]*callLog:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' "$GWCFG" 2>/dev/null || true)
-  [ -n "$LOGGED" ] && [ "$(readlink -f "$LOGGED")" = "$(readlink -f "$TOY_CALL_LOG")" ] \
-    || die "the gateway's lelPolicy.callLog is '${LOGGED:-unset}' ($GWCFG), not $TOY_CALL_LOG"
+  toy_call_log_ok "$GWCFG" "$TOY_CALL_LOG" || die "the gateway config does not name TOY_CALL_LOG as its one lelPolicy.callLog"
   CLARGS=(--call-log "$TOY_CALL_LOG")
 fi
 # Builder and worktree dirs are keyed by claim number alone, so a second run's claim could land on the first's.
