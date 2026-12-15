@@ -4,10 +4,15 @@
 //! feeds back the reply; one read is out at a time.
 //!
 //! A failed read keeps the last good data and says why; the next Refresh
-//! tries again. Read-only: no key changes the board.
+//! tries again. The one key that changes the board is Move (card #1811, W3):
+//! in an open card, Up and Down pick a column, Right asks for a confirm, and
+//! the move goes out with the card `rev` Nano saw as `if_rev`. The board
+//! decides; its answer is shown as it came, and a move is never sent twice.
 
 use super::Read;
 use super::view::{self, Card, Column, Detail, Milestone};
+use super::write::{Settled, Write};
+use crate::lel::Reply;
 
 /// The most card pages one read follows (100 cards each): a board that never
 /// stops paging fails the read instead of growing without end.
@@ -44,6 +49,8 @@ enum Step {
     Events,
     /// One card's detail.
     Detail,
+    /// A write is out; its answer comes through [`Tab::wrote`].
+    Write,
 }
 
 /// One line of the card list.
@@ -126,6 +133,14 @@ pub(crate) struct Tab {
     open: Option<(String, Detail)>,
     /// The id of the card whose detail is being read.
     asking: Option<String>,
+    /// The column id the open card would move to; the next one if unset.
+    target: Option<String>,
+    /// A move waiting for Nano's confirm.
+    moving: Option<Write>,
+    /// The move out, until the board answers.
+    writing: Option<Write>,
+    /// The board's last word on a move, shown in the open card.
+    notice: Option<String>,
 }
 
 impl Tab {
@@ -143,7 +158,17 @@ impl Tab {
     pub(crate) fn cancel(&mut self) {
         self.step = None;
         self.open = None;
+        self.writing = None;
+        self.forget_move();
         self.drop_fresh();
+    }
+
+    /// Drop the choice, a confirm and the notice. A write already out stays:
+    /// its answer must still be settled ([`Tab::wrote`]) after Nano left the card.
+    fn forget_move(&mut self) {
+        self.target = None;
+        self.moving = None;
+        self.notice = None;
     }
 
     fn drop_fresh(&mut self) {
@@ -184,6 +209,7 @@ impl Tab {
     /// Keys while a card is open: Left or Enter go back, Refresh reads all
     /// again, a new project closes it; the rest do nothing.
     fn key_in_detail(&mut self, key: Key) -> Option<Read> {
+        self.notice = None;
         match key {
             Key::Left | Key::Enter => self.close_detail(),
             Key::Refresh => return self.start(),
@@ -191,15 +217,174 @@ impl Tab {
                 self.close_detail();
                 return self.cycle();
             }
-            Key::Up | Key::Down | Key::Right => {}
+            Key::Up => self.step_target(false),
+            Key::Down => self.step_target(true),
+            Key::Right => self.ask_move(),
         }
         None
+    }
+
+    /// The column the open card would move to: the one picked, else the one
+    /// after its own (the one before, from the last).
+    fn target(&self) -> Option<&Column> {
+        let (_, d) = self.open.as_ref()?;
+        let at = self.columns.iter().position(|c| c.id == d.column)?;
+        let picked = self.target.as_deref().filter(|t| *t != d.column);
+        picked
+            .and_then(|t| self.columns.iter().find(|c| c.id == t))
+            .or_else(|| self.columns.get(at + 1))
+            .or_else(|| at.checked_sub(1).and_then(|i| self.columns.get(i)))
+    }
+
+    /// Pick the next (or previous) column other than the card's own.
+    fn step_target(&mut self, forward: bool) {
+        let Some((_, d)) = &self.open else {
+            return;
+        };
+        let Some(now) = self.target().map(|c| c.id.as_str()) else {
+            return;
+        };
+        let ids: Vec<&String> = self
+            .columns
+            .iter()
+            .map(|c| &c.id)
+            .filter(|id| **id != d.column)
+            .collect();
+        let Some(i) = ids.iter().position(|id| **id == now) else {
+            return;
+        };
+        let n = ids.len();
+        let j = if forward {
+            (i + 1) % n
+        } else {
+            (i + n - 1) % n
+        };
+        self.target = Some(ids[j].clone());
+    }
+
+    /// Ask for the confirm of the move the open card shows. Nothing is sent
+    /// here, and not while a read or write is out.
+    fn ask_move(&mut self) {
+        if self.busy() {
+            return;
+        }
+        let Some((id, d)) = &self.open else {
+            return;
+        };
+        let (Some(to), Some(if_rev)) = (self.target(), d.rev) else {
+            self.notice =
+                Some("Not moved: no column to move to, or no revision to fence on.".into());
+            return;
+        };
+        self.moving = Some(Write::Move {
+            id: id.clone(),
+            to: to.id.clone(),
+            state: None,
+            if_rev,
+        });
+    }
+
+    fn label(&self, column: &str) -> String {
+        self.columns
+            .iter()
+            .find(|c| c.id == column)
+            .map_or_else(|| column.to_owned(), |c| c.label.clone())
+    }
+
+    /// The confirm to show now (title, body): "Move #n to Column?". The
+    /// window answers it through [`Tab::pick`].
+    pub(crate) fn confirm(&self) -> Option<(String, String)> {
+        let Write::Move { to, .. } = self.moving.as_ref()? else {
+            return None;
+        };
+        let (_, d) = self.open.as_ref()?;
+        let card = d
+            .number
+            .map_or_else(|| d.title.clone(), |n| format!("#{n}"));
+        Some((
+            "Move card".into(),
+            format!("Move {card} to {}?", self.label(to)),
+        ))
+    }
+
+    /// Button `n` of the confirm: `1` sends the move, anything else cancels.
+    /// The write returned is sent once; nothing here resends it.
+    pub(crate) fn pick(&mut self, n: usize) -> Option<Write> {
+        let w = self.moving.take()?;
+        if n != 1 || self.busy() {
+            return None;
+        }
+        self.step = Some(Step::Write);
+        self.writing = Some(w.clone());
+        Some(w)
+    }
+
+    /// The board's answer to the write out. A move the board refused is
+    /// shown as it came; an accepted one, an unknown outcome or a stale
+    /// `if_rev` leads to one read of the card and never a second write.
+    pub(crate) fn wrote(&mut self, reply: &Reply) -> Option<Read> {
+        let w = self.writing.take()?;
+        self.step = None;
+        let settled = w.settle(reply);
+        let said = self.said(&w, &settled);
+        self.target = None;
+        let next = w.after(&settled);
+        if next.is_some() {
+            self.stale = true;
+        }
+        if self.open.is_none() {
+            // Nano left the card: the answer goes in the status line, and the
+            // next poll reads the lists again; no card is reopened.
+            if !matches!(settled, Settled::Done | Settled::Approved { .. }) {
+                self.failed = Some(said);
+            }
+            return None;
+        }
+        self.notice = Some(said);
+        if let Some(Read::Card { id }) = &next {
+            self.asking = Some(id.clone());
+            self.step = Some(Step::Detail);
+        }
+        next
+    }
+
+    /// What the tab tells Nano about a settled move.
+    fn said(&self, w: &Write, settled: &Settled) -> String {
+        match (w, settled) {
+            (Write::Move { to, .. }, Settled::Done | Settled::Approved { .. }) => {
+                format!("Moved to {}.", self.label(to))
+            }
+            (_, Settled::Refused(why)) => format!("Not moved: {why}"),
+            (_, Settled::Stale) => {
+                "Not moved: the card changed since you read it. Read again.".into()
+            }
+            (_, Settled::Unknown(why)) => format!(
+                "Unknown: the board did not confirm the move ({why}). \
+                 The card is read again; check it before moving again."
+            ),
+            (_, Settled::Done | Settled::Approved { .. }) => "Done.".into(),
+        }
+    }
+
+    /// The notice and the move choice, for the open card.
+    fn move_lines(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.notice.iter().cloned().collect();
+        if matches!(self.step, Some(Step::Write)) {
+            out.push("Moving: waiting for the board.".into());
+        } else if let Some(c) = self.target() {
+            out.push(format!(
+                "Move to: {}  (Up and Down choose, Right moves)",
+                c.label
+            ));
+        }
+        out
     }
 
     /// Go back to the list. A reread of the card still out is dropped, so its
     /// reply cannot open the card again.
     fn close_detail(&mut self) {
         self.open = None;
+        self.forget_move();
         if matches!(self.step, Some(Step::Detail)) {
             self.step = None;
             self.asking = None;
@@ -285,6 +470,7 @@ impl Tab {
             Step::Milestones => self.got_milestones(body),
             Step::Events => self.got_events(body),
             Step::Detail => self.got_detail(body),
+            Step::Write => None,
         }
     }
 
@@ -551,7 +737,12 @@ impl Tab {
             heads,
             lines,
             status,
-            detail: self.open.as_ref().map(|(_, d)| detail_lines(d)),
+            detail: self.open.as_ref().map(|(_, d)| {
+                let mut lines = detail_lines(d);
+                let at = 2.min(lines.len());
+                lines.splice(at..at, self.move_lines());
+                lines
+            }),
         }
     }
 }
@@ -1227,5 +1418,172 @@ mod tests {
         let mut e = Tab::default();
         assert_eq!(e.key(Key::Down), None);
         assert!(e.shown().lines.is_empty());
+    }
+
+    const REV_CARD: &str = r#"{"card":{"id":"u1","rev":7,"number":1,"title":"One",
+        "project":"mill_board","column":"ready","tags":[],"comments":[]}}"#;
+
+    /// Card #1 open in the list's first column, read at rev 7.
+    fn opened() -> Tab {
+        let mut t = loaded();
+        t.key(Key::Enter);
+        assert_eq!(t.reply(Ok(REV_CARD)), None);
+        t
+    }
+
+    fn lines(t: &Tab) -> Vec<String> {
+        t.shown().detail.expect("open")
+    }
+
+    fn moved(if_rev: u64) -> Write {
+        Write::Move {
+            id: "1".into(),
+            to: "done".into(),
+            state: None,
+            if_rev,
+        }
+    }
+
+    #[test]
+    fn a_move_asks_a_confirm_first_and_sends_the_rev_it_saw() {
+        let mut t = opened();
+        assert!(lines(&t).contains(&"Move to: Done  (Up and Down choose, Right moves)".into()));
+        assert_eq!(t.confirm(), None, "choosing sends nothing");
+        t.key(Key::Right);
+        assert_eq!(
+            t.confirm(),
+            Some(("Move card".into(), "Move #1 to Done?".into()))
+        );
+        assert_eq!(t.pick(0), None, "Cancel sends nothing");
+        assert_eq!(t.confirm(), None);
+        t.key(Key::Right);
+        assert_eq!(t.pick(1), Some(moved(7)));
+        assert!(t.busy(), "one write at a time");
+        assert_eq!(t.pick(1), None, "the confirm is spent");
+        t.key(Key::Right);
+        assert_eq!(t.confirm(), None, "no second move while one is out");
+    }
+
+    #[test]
+    fn the_board_saying_yes_shows_it_and_reads_the_card_once() {
+        let mut t = opened();
+        t.key(Key::Right);
+        t.pick(1);
+        let next = t.wrote(&Reply {
+            ok: true,
+            body: "{}".into(),
+        });
+        assert_eq!(next, Some(Read::Card { id: "1".into() }));
+        assert!(lines(&t).contains(&"Moved to Done.".into()));
+        assert_eq!(t.reply(Ok(REV_CARD)), None);
+        assert!(
+            lines(&t).contains(&"Moved to Done.".into()),
+            "kept until a key"
+        );
+        t.key(Key::Down);
+        assert!(!lines(&t).iter().any(|l| l.starts_with("Moved")));
+        assert_eq!(t.poll(), Some(Read::Projects), "the list reads again too");
+    }
+
+    #[test]
+    fn a_stale_rev_is_shown_as_the_board_said_it_and_never_resent() {
+        let mut t = opened();
+        t.key(Key::Right);
+        t.pick(1);
+        let why = "card_move: HTTP 409: card is at rev 9, not the rev 7 you saw (if_rev); \
+                   read the card again and confirm";
+        let next = t.wrote(&Reply::failed(why));
+        assert_eq!(next, Some(Read::Card { id: "1".into() }), "one read");
+        assert!(lines(&t).contains(&format!("Not moved: {why}")));
+        let newer = REV_CARD.replace("\"rev\":7", "\"rev\":9");
+        t.reply(Ok(&newer));
+        t.key(Key::Right);
+        assert_eq!(
+            t.pick(1),
+            Some(moved(9)),
+            "only a new confirm on the new rev sends again"
+        );
+    }
+
+    #[test]
+    fn another_refusal_changes_nothing_and_reads_nothing() {
+        let mut t = opened();
+        t.key(Key::Right);
+        t.pick(1);
+        let why = "card_move: HTTP 403: requires capability Admin";
+        assert_eq!(t.wrote(&Reply::failed(why)), None);
+        assert!(!t.busy());
+        assert!(lines(&t).contains(&format!("Not moved: {why}")));
+    }
+
+    #[test]
+    fn a_timeout_says_unknown_and_reads_the_card_without_resending() {
+        let mut t = opened();
+        t.key(Key::Right);
+        t.pick(1);
+        let next = t.wrote(&Reply::failed("The board did not answer within 40 s"));
+        assert_eq!(next, Some(Read::Card { id: "1".into() }));
+        assert!(lines(&t).iter().any(|l| l.starts_with("Unknown: ")));
+        assert_eq!(t.wrote(&Reply::failed("late")), None, "one answer only");
+    }
+
+    #[test]
+    fn up_and_down_choose_a_column_other_than_the_cards_own() {
+        let mut t = opened();
+        t.key(Key::Down);
+        t.key(Key::Right);
+        assert_eq!(t.pick(1).map(|w| w.args().contains("\"done\"")), Some(true));
+        let mut t = opened();
+        t.key(Key::Up);
+        t.key(Key::Right);
+        assert!(
+            t.confirm().is_some_and(|c| c.1.ends_with("Done?")),
+            "wraps, never to its own"
+        );
+    }
+
+    #[test]
+    fn no_rev_means_no_move() {
+        let mut t = loaded();
+        t.key(Key::Enter);
+        t.reply(Ok(CARD));
+        t.key(Key::Right);
+        assert_eq!(t.confirm(), None);
+        assert!(lines(&t).iter().any(|l| l.starts_with("Not moved: ")));
+    }
+
+    #[test]
+    fn leaving_the_card_drops_the_move() {
+        let mut t = opened();
+        t.key(Key::Right);
+        t.key(Key::Left);
+        assert_eq!(t.confirm(), None);
+        assert_eq!(t.pick(1), None);
+    }
+
+    #[test]
+    fn leaving_the_card_while_a_move_is_out_still_settles_its_answer() {
+        let mut t = opened();
+        t.key(Key::Right);
+        t.pick(1);
+        t.key(Key::Left);
+        assert!(t.busy(), "the write is still out");
+        let why = "card_move: HTTP 403: requires capability Admin";
+        assert_eq!(t.wrote(&Reply::failed(why)), None);
+        assert!(!t.busy(), "free again");
+        assert_eq!(t.shown().detail, None, "no card is reopened");
+        assert!(matches!(t.shown().status, Status::Failed(m) if m.contains(why)));
+        let mut t = opened();
+        t.key(Key::Right);
+        t.pick(1);
+        t.key(Key::Left);
+        assert_eq!(
+            t.wrote(&Reply {
+                ok: true,
+                body: "{}".into()
+            }),
+            None
+        );
+        assert_eq!(t.poll(), Some(Read::Projects), "lists read again");
     }
 }

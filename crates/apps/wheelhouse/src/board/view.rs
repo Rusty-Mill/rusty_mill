@@ -81,6 +81,8 @@ pub(crate) struct Note {
 /// One card as `card_get` returns it, with its recent comments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Detail {
+    /// The card's revision when read: what a move's `if_rev` fences on.
+    pub rev: Option<u64>,
     pub number: Option<u64>,
     pub title: String,
     pub project: String,
@@ -285,6 +287,7 @@ pub(crate) fn detail(text: &str) -> Res<Detail> {
         .find_map(|v| v.get("comments_omitted").and_then(Value::as_u64))
         .unwrap_or(0) as usize;
     Ok(Detail {
+        rev: c.get("rev").and_then(Value::as_u64),
         number: c.get("number").and_then(Value::as_u64),
         title: str_of(c, "title")?,
         project: opt("project"),
@@ -409,11 +412,12 @@ mod tests {
 
     #[test]
     fn a_card_reads_with_its_recent_comments() {
-        let t = r#"{"card":{"number":7,"title":"T","project":"p","column":"ready","claim":"a#1",
+        let t = r#"{"card":{"rev":4,"number":7,"title":"T","project":"p","column":"ready","claim":"a#1",
             "state":"going","summary":"S","acceptance":"A","tags":["x"],
             "comments":[{"by":"me","kind":"decision","text":"yes"}]},"comments_omitted":2}"#;
         let d = detail(t).unwrap();
         assert_eq!((d.number, d.title.as_str(), d.omitted), (Some(7), "T", 2));
+        assert_eq!(d.rev, Some(4));
         assert_eq!(d.claim.as_deref(), Some("a#1"));
         assert_eq!(d.notes[0].kind, "decision");
         assert_eq!(detail(r#"{"card":{}}"#), Err(Error::Field("title")));

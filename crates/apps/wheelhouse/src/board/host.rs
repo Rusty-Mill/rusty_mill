@@ -1,16 +1,20 @@
 //! The Mill Board tab as the window hosts it: runs each read the controller
 //! asks for on a worker thread (the board client blocks), paints the result,
-//! and drops it all on close. Read-only: nothing here writes to the board,
-//! and the closed [`Read`] enum could not ask it to.
+//! and drops it all on close. Its one write is the confirmed Move (W3): one
+//! closed [`Write`](super::Write), run once, its answer settled by the tab.
 
 use std::any::Any;
 use std::time::{Duration, Instant};
 
 use super::Read;
+use super::Write;
 use super::paint::{INSET, STRIP_H, extra, paint, scroll, size, visible};
 use super::tab::{Key, Shown, Tab};
 use crate::lel::{Board, NO_BOARD, Reply};
-use rusty_term::gui::{Chrome, ExternalTab, Pixmap, Poster, TabKey, UiText};
+use rusty_term::gui::{Chrome, ExternalTab, Pixmap, Poster, TabConfirm, TabKey, UiText};
+
+/// The board's answer to a write, as the worker posts it (a read's is `(u64, Reply)`).
+struct Wrote(u64, Reply);
 
 /// How often a shown tab asks the board what changed.
 const POLL: Duration = Duration::from_secs(20);
@@ -109,6 +113,23 @@ impl BoardHost {
     }
 }
 
+impl BoardHost {
+    /// Run `write` on a worker thread: once, never again. With no board set
+    /// the answer is that, at once.
+    fn send_write(&mut self, write: Write, poster: &Poster) {
+        self.cover.supersede();
+        self.seq += 1;
+        let seq = self.seq;
+        let Some(board) = self.board.clone() else {
+            let next = self.tab.wrote(&Reply::failed(NO_BOARD));
+            return self.send(next, poster);
+        };
+        self.out = Some(seq);
+        let poster = poster.clone();
+        std::thread::spawn(move || poster.post(Box::new(Wrote(seq, board.run_write(&write)))));
+    }
+}
+
 fn mapped(key: TabKey) -> Option<Key> {
     Some(match key {
         TabKey::Up => Key::Up,
@@ -176,7 +197,24 @@ impl ExternalTab for BoardHost {
         self.tab.cancel();
     }
 
+    fn confirm(&self) -> Option<TabConfirm> {
+        let (title, body) = self.tab.confirm()?;
+        Some(TabConfirm {
+            title,
+            body,
+            buttons: vec!["Cancel".into(), "Move".into()],
+            lead: 1,
+        })
+    }
+
     fn key(&mut self, key: TabKey, poster: &Poster) {
+        if let TabKey::Pick(n) = key {
+            self.painted = None;
+            if let Some(write) = self.tab.pick(n) {
+                self.send_write(write, poster);
+            }
+            return;
+        }
         let Some(key) = mapped(key) else {
             return;
         };
@@ -186,6 +224,20 @@ impl ExternalTab for BoardHost {
     }
 
     fn event(&mut self, payload: Box<dyn Any + Send>, poster: &Poster) {
+        let payload = match payload.downcast::<Wrote>() {
+            Ok(w) => {
+                let Wrote(seq, reply) = *w;
+                if self.out == Some(seq) {
+                    self.out = None;
+                    self.painted = None;
+                    let next = self.tab.wrote(&reply);
+                    let next = self.cover.route(next);
+                    self.send(next, poster);
+                }
+                return;
+            }
+            Err(other) => other,
+        };
         let Ok(reply) = payload.downcast::<(u64, Reply)>() else {
             return;
         };
