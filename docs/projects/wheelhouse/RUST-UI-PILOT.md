@@ -9,10 +9,10 @@ is left as it is.
 
 | Item | Status |
 | --- | --- |
-| Renderer direction: wgpu is the target for native and WASM; the CPU pixmap path (native) and canvas 2D (browser) are the fallbacks | **Confirmed** by Nano on 2026-12-15 (the PR 2381 comment of that date). Replaces this note's first Canvas-2D-first recommendation (Q1016, D1116) |
+| Renderer direction: wgpu is the target for native and WASM; the CPU pixmap path (native) and canvas 2D (browser) are the fallbacks | **Confirmed** by Nano on 2026-12-15 (the PR 2381 comment of that date; item 1 of the row below). Replaces this note's first Canvas-2D-first recommendation (Q1016, D1116) |
 | Reconciling this note into one ordered proposal | **Confirmed** (same comment) |
-| Crate names, the wgpu version, any new dependency (wgpu above 22, `wasm-bindgen`, `web-sys`), layout and text choices | **Proposed**, separately gated (rusty_term D23, D302, D440) |
-| Phase execution and carding of G0 to G7 | **Proposed**, separately gated. Wheelhouse is High in PRIORITIES.md (D1118), which authorises no card by itself |
+| The eight render-layer items of Q1017 (D1125): wgpu target, names `rusty_render` and `rusty_render_wgpu` with `rusty_pixels` folded in, a wgpu above 22 for wasm, `wasm-bindgen` and `web-sys` in the web host, first-party flex layout, `rusty_font` only for text, `rusty_gpu` and `rusty_gui` out of scope, extraction order | **Approved as design direction** by Nano: "8 x I Approve" (project thread cmsg_01Kb6QkF4682cDRBLBgAVcwZPaPtkTM6HuuCWjxSSR1d8S, 2026-12-14) and "All 8 were approved" (cmsg_01Kb6QkF4682cDRBLBgAVcwZAbFtQ2cT4qdSuMyfKFPQU2, 2026-12-15). The record is in remind-me, not in the checked-in decision pack |
+| Each crate creation, each dependency or lockfile change, phase execution and carding of G0 to G7 | **Still separately gated**: its own card and PR (rusty_term D23, D302, D440). Wheelhouse is High in PRIORITIES.md (D1118), which authorises no card by itself |
 | Replacing `ui.html` | **Proposed** as a later decision; the pilot does not replace it |
 | Unchanged and still standing from D1116: serve the wasm files from a directory (Q1015), read-only pilot, `ui.html` kept | Standing |
 
@@ -55,11 +55,11 @@ port: winit and softbuffer today, a JS shim in the browser). Glyphs are rasteris
 first-party flex subset (row, column, gap, grow, padding) rather than `taffy`, because a layout
 crate is a new dependency (D23).
 
-## 2. Crate split (all names proposed, each gated)
+## 2. Crate split (names approved as design direction; each crate still needs its own card)
 
 Justified now because the browser is a second real caller of the pixel layer.
 
-| Crate (proposed) | Layer | Holds | Depends on |
+| Crate | Layer | Holds | Depends on |
 | --- | --- | --- | --- |
 | `rusty_render` | libs/ui | Scene, tree, flex layout, hit-test and focus, theme tokens, text interface, frame scheduling, and the **CPU backend**: `Pixmap`, `Rect`, icons, `UiText` and its fonts, widgets, `Chrome` (what an earlier draft of this note called `rusty_pixels`). No I/O, no wgpu | `rusty_font`, `rusty_term_core` (theme only; to be reconsidered) |
 | `rusty_render_wgpu` | libs/ui | wgpu backend: WGSL pipelines (quad, glyph, image), glyph atlas, instanced draws, surface and device-loss handling | `rusty_render`, `wgpu` |
@@ -82,7 +82,8 @@ windowing; optional dependencies of `rusty_term`, so not callerless) are neither
   No new dependency for native.
 - **Web:** wgpu on `wasm32` uses WebGPU where present, else WebGL2. A wgpu newer than 22 and
   wasm glue (`wasm-bindgen`, `web-sys`, against the D440 plain-`extern "C"` precedent) are likely
-  needed. These are **proposed and gated**, not assumed.
+  needed. Both are approved as direction (Q1017 items 3 and 4); the lockfile change itself is
+  gated to its own card and PR.
 - **Fallback ladder:** WebGPU, then WebGL2, then the CPU backend presented with canvas 2D
   `putImageData`. Native: wgpu, then the existing softbuffer CPU path. The ladder is also the
   answer if wgpu's wasm build is too large.
@@ -156,7 +157,7 @@ until the layer is proven; the terminal stays on cells.
 ## 8. Open items for Nano
 
 Logged in remind-me; cite them, do not restate. Answers to Q1015 and Q1016 are D1116 (Q1016
-superseded as above). Q1017 and D1125 are remind-me records not present in the checked-in
-decision pack, so nothing here relies on them: only the 2026-12-15 confirmation above counts. Still to settle as
-separate gates: names (section 2), the wgpu version and web glue (section 3), the layout and text
-choices (sections 1 and 6), the extraction order against W1 and W2 (G3), and carding.
+superseded as above). The eight render-layer items are Q1017 and D1125, approved as design
+direction (status table). Still to settle, each at its own gate: every crate creation and
+dependency change when its card is opened, the extraction order against W1 and W2 (G3), the size
+budget from G0, and carding.
