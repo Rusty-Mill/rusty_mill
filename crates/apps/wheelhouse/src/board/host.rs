@@ -139,6 +139,7 @@ fn mapped(key: TabKey) -> Option<Key> {
         TabKey::Refresh => Key::Refresh,
         TabKey::Cycle => Key::Cycle,
         TabKey::Enter => Key::Enter,
+        TabKey::Approve => Key::Approve,
         TabKey::Backspace => Key::Backspace,
         TabKey::Escape => Key::Escape,
         _ => return None,
@@ -200,11 +201,11 @@ impl ExternalTab for BoardHost {
     }
 
     fn confirm(&self) -> Option<TabConfirm> {
-        let (title, body) = self.tab.confirm()?;
+        let (title, body, button) = self.tab.confirm()?;
         Some(TabConfirm {
             title,
             body,
-            buttons: vec!["Cancel".into(), "Move".into()],
+            buttons: vec!["Cancel".into(), button.into()],
             lead: 1,
         })
     }
@@ -337,7 +338,7 @@ mod tests {
     fn only_the_boards_keys_are_mapped() {
         assert_eq!(mapped(TabKey::Left), Some(Key::Left));
         assert_eq!(mapped(TabKey::Cycle), Some(Key::Cycle));
-        assert_eq!(mapped(TabKey::Approve), None);
+        assert_eq!(mapped(TabKey::Approve), Some(Key::Approve));
         assert_eq!(mapped(TabKey::Enter), Some(Key::Enter));
         assert_eq!(mapped(TabKey::Backspace), Some(Key::Backspace));
         assert_eq!(mapped(TabKey::Escape), Some(Key::Escape));

@@ -86,7 +86,10 @@ pub(super) fn paint(
     let note = match &what.status {
         Status::Loading => format!("{}  ·  reading…", what.project),
         Status::Ready if what.detail.is_some() => {
-            format!("{}  ·  Left or Enter back, R refresh", what.project)
+            format!(
+                "{}  ·  Left or Enter back, A approve, R refresh",
+                what.project
+            )
         }
         Status::Ready => format!(
             "{}  ·  Enter opens a card, P next project, R refresh",

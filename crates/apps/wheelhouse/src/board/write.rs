@@ -61,7 +61,10 @@ pub(crate) enum Write {
         if_rev: u64,
     },
     /// `card_approve`: `digest` is the `text_digest` of the `card_get` read
-    /// the readback was drawn from.
+    /// the readback was drawn from, and `if_rev` that read's card `rev`. The
+    /// digest does not cover the card's column, so `if_rev` is what binds the
+    /// approval to the transition read back: the board refuses, writing
+    /// nothing, if the card changed since. Always sent.
     Approve {
         id: String,
         to: String,
@@ -70,6 +73,7 @@ pub(crate) enum Write {
         source: String,
         /// Only if the card's own refs name one; never guessed.
         pr_head: Option<String>,
+        if_rev: u64,
     },
     /// `inbox_act` (Let Em Loose, W5): `args` is the JSON that
     /// `lel::act::Request` builds, so its `rev` fence and `dry_run`-first rule
@@ -121,7 +125,7 @@ impl Write {
             return args.clone();
         }
         let mut m = Map::new();
-        if let Self::Move { if_rev, .. } = self {
+        if let Self::Move { if_rev, .. } | Self::Approve { if_rev, .. } = self {
             m.insert("if_rev".to_owned(), (*if_rev).into());
         }
         let mut put = |k: &str, v: &str| m.insert(k.to_owned(), v.into());
@@ -153,6 +157,7 @@ impl Write {
                 verbatim,
                 source,
                 pr_head,
+                ..
             } => {
                 put("id", id);
                 put("to", to);
@@ -180,11 +185,11 @@ impl Write {
         })
     }
 
-    /// Whether `why` is the board's refusal of a move whose `if_rev` is old:
+    /// Whether `why` is the board's refusal of a move or approval whose `if_rev` is old:
     /// nothing was written, but what Nano saw is out of date, so the card is
     /// read again (never the move resent).
     fn stale_rev(&self, why: &str) -> bool {
-        matches!(self, Self::Move { .. }) && why.contains(STALE_REV)
+        matches!(self, Self::Move { .. } | Self::Approve { .. }) && why.contains(STALE_REV)
     }
 
     /// Reads the board's answer to this write.
@@ -321,6 +326,7 @@ mod tests {
             verbatim: s("Approve #1809?\nyes"),
             source: s("wheelhouse:board:card-1809:03e5680676b8a12c"),
             pr_head: pr_head.map(s),
+            if_rev: 7,
         };
         vec![
             Write::Comment {
