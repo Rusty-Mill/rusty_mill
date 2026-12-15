@@ -125,4 +125,15 @@ record count are guesses** until a real backup is measured, and are marked so.
 
 ## Decisions
 
-Pending: card #1112. Nothing here is decided.
+Card #1112 is answered by D1129 (mem_06c28d5e667a4858aedb04c8f5777bd4), Nano, 2026-12-14. Where that decision and the recommendation above differ, D1129 governs.
+
+## Status correction, 2026-12-14
+
+The consumer inventory and the recommendation above were written without
+knowing which programs are still live. Per the owner on 2026-12-14: rusty_tick
+is retired (also remind-me mem_a6977fc75ec24fa2a3b1a063eaccfa0b), the RL eval
+app is frozen, fair play is deployed, and the multimodal server app is retired.
+orch-store is already on segments. The "Consumers placed on the curve" rows for
+rusty_tick, rleval-app and the server tables are therefore not rollout
+candidates, and the rollout order, G4 scope and phase 6 notes in "What the
+numbers suggest" are superseded by D1129. The engine curve above is unchanged.
