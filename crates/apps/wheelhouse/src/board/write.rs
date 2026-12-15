@@ -27,7 +27,11 @@ pub(crate) enum CommentKind {
 }
 
 impl CommentKind {
-    fn name(self) -> &'static str {
+    /// The kinds a person writes, in the order the compose box cycles them.
+    pub(crate) const WRITTEN: [Self; 4] =
+        [Self::Note, Self::Question, Self::Decision, Self::Blocker];
+
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Note => "note",
             Self::Question => "question",

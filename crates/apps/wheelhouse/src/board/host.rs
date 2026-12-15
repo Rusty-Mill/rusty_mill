@@ -1,6 +1,6 @@
 //! The Mill Board tab as the window hosts it: runs each read the controller
 //! asks for on a worker thread (the board client blocks), paints the result,
-//! and drops it all on close. Its one write is the confirmed Move (W3): one
+//! and drops it all on close. Its writes are the confirmed Move (W3) and Comment (W2): one
 //! closed [`Write`](super::Write), run once, its answer settled by the tab.
 
 use std::any::Any;
@@ -139,6 +139,8 @@ fn mapped(key: TabKey) -> Option<Key> {
         TabKey::Refresh => Key::Refresh,
         TabKey::Cycle => Key::Cycle,
         TabKey::Enter => Key::Enter,
+        TabKey::Backspace => Key::Backspace,
+        TabKey::Escape => Key::Escape,
         _ => return None,
     })
 }
@@ -221,6 +223,18 @@ impl ExternalTab for BoardHost {
         self.painted = None;
         let read = self.tab.key(key);
         self.send(read, poster);
+        if let Some(write) = self.tab.outgoing() {
+            self.send_write(write, poster);
+        }
+    }
+
+    fn captures_text(&self) -> bool {
+        self.open && self.tab.captures_text()
+    }
+
+    fn text(&mut self, text: &str, _poster: &Poster) {
+        self.painted = None;
+        self.tab.text(text);
     }
 
     fn event(&mut self, payload: Box<dyn Any + Send>, poster: &Poster) {
@@ -325,6 +339,8 @@ mod tests {
         assert_eq!(mapped(TabKey::Cycle), Some(Key::Cycle));
         assert_eq!(mapped(TabKey::Approve), None);
         assert_eq!(mapped(TabKey::Enter), Some(Key::Enter));
+        assert_eq!(mapped(TabKey::Backspace), Some(Key::Backspace));
+        assert_eq!(mapped(TabKey::Escape), Some(Key::Escape));
         assert_eq!(mapped(TabKey::Pick(1)), None);
     }
 
