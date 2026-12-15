@@ -38,6 +38,8 @@ writing it. Its **base** is the head revision when the first of them opened.
 - Content that is not UTF-8, over the store's limits, or a copy the store refuses: a new file in
   the recovery folder, never over an existing one. If that fails too it stays in memory and is
   lost when the process ends.
+- Content that could be written nowhere makes `mount_vmd` exit with failure at unmount, naming it;
+  a conflict copy or a recovery file is durable and not a failure.
 - Either way the path goes back to showing the store, and a new open starts from it.
 
 ## Editors' save patterns
@@ -74,7 +76,9 @@ with another name is stored as a document until it is renamed or deleted.
 
 `SqliteStore` format 2 adds `deleted` and `moved` to `doc_rev`. A read-write open moves a format 1
 database, in one transaction, after copying it to `<database>.v1.bak`; it stops if another file is
-already there. A read-only open reads both formats and changes nothing. Older builds refuse a
+already there. The `mount_vmd --write` example opens the store for writing before it tries to
+mount, so a failed mount (drive letter taken, WinFsp missing) can follow an upgrade already made.
+A read-only open reads both formats and changes nothing. Older builds refuse a
 format 2 database, so close every program using a store before the first writable open. Q1008
 (one file or two) stays open; merging the files later is a second migration.
 

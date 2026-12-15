@@ -12,10 +12,16 @@
 //! what that refuses and how it behaves beside a writer).
 //!
 //! With `--write` the documents can be edited, created, deleted and renamed; the
-//! database must already be a store, one in the older format is upgraded after a
-//! copy of it is written beside it, and the reports stay read-only. Saves the store cannot hold go to the recovery folder,
-//! `<documents.db>.recovery` unless another is named. Unmount with Enter: ending
-//! the process another way loses what programs still have open.
+//! database must already be a store, and the reports stay read-only. A store in
+//! the older format is upgraded, after a copy of it is written beside it, when
+//! the database is opened for writing, which happens **before** the mount is
+//! attempted: a mount that then fails (drive letter taken, WinFsp missing) does
+//! not mean the store is unchanged. Saves the store cannot hold go to the
+//! recovery folder, `<documents.db>.recovery` unless another is named. Unmount
+//! with Enter: ending the process another way loses what programs still have
+//! open. If content could not be written anywhere, even to the recovery folder,
+//! it is named on screen and the exit status is not success; a conflict copy or
+//! a recovery file is not a failure.
 //!
 //! WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos,
 //! <https://github.com/winfsp/winfsp>.
@@ -107,6 +113,21 @@ fn open_stores(
     Ok((documents, reports.map_err(text)?))
 }
 
+/// How a writable mount ended: the Enter wait, and the paths of drafts that
+/// could be written nowhere (not even to the recovery folder). Conflict copies
+/// and recovery files are durable and not listed here.
+fn outcome(waited: Result<(), String>, lost: &[String]) -> Result<(), String> {
+    if lost.is_empty() {
+        return waited;
+    }
+    let paths = lost.join(", ");
+    let message = format!("{} unsaved file(s) were lost: {paths}", lost.len());
+    match waited {
+        Ok(()) => Err(message),
+        Err(e) => Err(format!("{e}; {message}")),
+    }
+}
+
 fn about() {
     println!("mount_vmd {}\n{ATTRIBUTION}", env!("CARGO_PKG_VERSION"));
 }
@@ -195,15 +216,19 @@ where
     drop(mount);
     fs.save_leftovers();
     report_left_out(fs.unnameable(), fs.failures());
+    let mut lost = Vec::new();
     for rejected in fs.rejected() {
         let path = rejected.path;
         match rejected.kept {
             Kept::Copy(copy) => println!("conflict: {path:?} was also saved as {copy:?}"),
             Kept::File(file) => println!("not stored: {path:?} is in {}", file.display()),
-            Kept::Memory(_) => println!("LOST: {path:?} could not be written anywhere"),
+            Kept::Memory(_) => {
+                println!("LOST: {path:?} could not be written anywhere");
+                lost.push(path);
+            }
         }
     }
-    waited
+    outcome(waited, &lost)
 }
 
 #[cfg(not(all(windows, feature = "winfsp")))]
@@ -243,6 +268,23 @@ mod tests {
 
     fn args(all: &[&str]) -> Vec<String> {
         all.iter().map(|a| (*a).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_draft_kept_nowhere_is_not_a_success() {
+        assert_eq!(outcome(Ok(()), &[]), Ok(()));
+        let lost = ["a.md".to_owned(), "b/c.md".to_owned()];
+        let failed = outcome(Ok(()), &lost).expect_err("lost drafts fail the run");
+        assert!(
+            failed.contains("2 unsaved") && failed.contains("a.md, b/c.md"),
+            "{failed}"
+        );
+        let both = outcome(Err("stdin: closed".to_owned()), &lost).expect_err("both");
+        assert!(both.starts_with("stdin: closed; "), "{both}");
+        assert_eq!(
+            outcome(Err("stdin: closed".to_owned()), &[]),
+            Err("stdin: closed".to_owned())
+        );
     }
 
     #[test]

@@ -40,9 +40,13 @@ progress waits up to five seconds, then fails.
 Add `--write` (and optionally `--recovery <folder>`, default `documents.db.recovery`). Documents
 can be edited, created, deleted and renamed; reports cannot. A database in the older format is
 upgraded, after a copy of it is written to `documents.db.v1.bak`, and older builds then refuse it:
-close other programs using the store first. A save that meets a change made elsewhere appears
+close other programs using the store first. The upgrade happens when the database is opened for
+writing, before the mount is attempted, so a mount that fails (drive letter taken, WinFsp missing)
+does not mean the store is unchanged. A save that meets a change made elsewhere appears
 beside the document as `name (conflict, time).md`; content that is not text goes to the recovery
-folder. Unmount with Enter: ending the process another way loses what programs still have open.
+folder. Unmount with Enter: ending the process another way loses what programs still have open. Content
+that could be written nowhere, not even to the recovery folder, is named and makes the exit status
+a failure; a conflict copy or a recovery file does not.
 Older and deleted versions are read and restored with the `vmd_history` example of
 `rusty_vmd_sqlite`. See [writable-mount.md](../../../../../../docs/projects/rusty_fuse/writable-mount.md).
 
