@@ -9,7 +9,7 @@ is left as it is.
 
 | Item | Status |
 | --- | --- |
-| Renderer direction: wgpu is the target for native and WASM; the CPU pixmap path (native) and canvas 2D (browser) are the fallbacks | **Confirmed** by Nano on 2026-12-15 (relayed in the PR 2381 comment of that date; D1125 item 1 is the owner's earlier approval). Replaces this note's first Canvas-2D-first recommendation (Q1016, D1116) |
+| Renderer direction: wgpu is the target for native and WASM; the CPU pixmap path (native) and canvas 2D (browser) are the fallbacks | **Confirmed** by Nano on 2026-12-15 (the PR 2381 comment of that date). Replaces this note's first Canvas-2D-first recommendation (Q1016, D1116) |
 | Reconciling this note into one ordered proposal | **Confirmed** (same comment) |
 | Crate names, the wgpu version, any new dependency (wgpu above 22, `wasm-bindgen`, `web-sys`), layout and text choices | **Proposed**, separately gated (rusty_term D23, D302, D440) |
 | Phase execution and carding of G0 to G7 | **Proposed**, separately gated. Wheelhouse is High in PRIORITIES.md (D1118), which authorises no card by itself |
@@ -156,7 +156,7 @@ until the layer is proven; the terminal stays on cells.
 ## 8. Open items for Nano
 
 Logged in remind-me; cite them, do not restate. Answers to Q1015 and Q1016 are D1116 (Q1016
-superseded as above). Q1017 and D1125 cover the render-layer questions; this note does not
-claim more of them is approved than the 2026-12-15 comment confirms. Still to settle as
+superseded as above). Q1017 and D1125 are remind-me records not present in the checked-in
+decision pack, so nothing here relies on them: only the 2026-12-15 confirmation above counts. Still to settle as
 separate gates: names (section 2), the wgpu version and web glue (section 3), the layout and text
 choices (sections 1 and 6), the extraction order against W1 and W2 (G3), and carding.
