@@ -1,0 +1,345 @@
+"""Qualification entry-point controls with disposable stores and fake ports only."""
+import base64
+import copy
+from dataclasses import replace
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+import zipfile
+
+import ci_plan
+import ci_qualification as ci
+import integration_advisory as advisory
+import integration_checkout as checkout
+import integration_qualification as qualification
+import integration_readers as readers
+import integration_replay as core
+import integration_service_fixture as fake
+from test_integration_advisory import FIXTURES
+from test_integration_checkout import write_record
+from test_integration_services import ROOT, body
+
+
+def fixture():
+    """Rebind sealed synthetic data to the fixed repo profile, never live facts."""
+    bundle = advisory.sealed_fixture(FIXTURES)
+    def pin(value):
+        if isinstance(value, dict):
+            return {k.replace('/workflows/42/', '/workflows/343040942/'):
+                    v if k == 'total_count' else pin(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [pin(v) for v in value]
+        if type(value) is int:
+            return {1000: 1347460591, 1001: 15368, 42: 343040942}.get(value, value)
+        return value
+    data, owner = pin(bundle['capture.json']), pin(bundle['owner.json'])
+    for key, encoded in data['archives'].items():
+        record, tree, base = checkout.archive_record(base64.b64decode(encoded))
+        record = pin(record)
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, 'w') as archive:
+            archive.writestr(zipfile.ZipInfo('tested-tree.txt', (1980, 1, 1, 0, 0, 0)), tree + ' ' + base + '\n')
+            archive.writestr(zipfile.ZipInfo(checkout.CHECKOUT_FILE, (1980, 1, 1, 0, 0, 0)), checkout.canonical(record))
+        blob = output.getvalue()
+        data['archives'][key] = base64.b64encode(blob).decode()
+        artifact_replies = next(v for k, v in data['http'].items() if '/actions/runs/10001/artifacts?' in k)
+        for reply in artifact_replies:
+            for artifact in reply['json']['artifacts']:
+                if str(artifact['id']) == key:
+                    artifact.update(size_in_bytes=len(blob), digest='sha256:' + hashlib.sha256(blob).hexdigest())
+    p = data['board_projections'][0]
+    profile = qualification.Profile(1, 101, p['card_id'], 'a' * 40, 'b' * 40,
+        ('reviewer',), 'owner', 'integration-observe', 1, owner['epoch'])
+    github = readers.GitHubReads(fake.RawExchange(data['http']), readers.InjectedAuth('synthetic-no-credential'),
+                                1347460591, 15368, 343040942)
+    owner['hold_coverage']['reviews'] = core.digest(github.reviews(1))
+    return profile, data, owner
+
+
+def ports(data, owner):
+    exchange = fake.RawExchange(data['http'])
+    positions = [0]
+    def project(arguments):
+        index = min(positions[0], len(data['board_projections']) - 1)
+        positions[0] += 1
+        return data['board_projections'][index]
+    result = qualification.ReadPorts(exchange, readers.InjectedAuth('synthetic-no-credential'),
+        fake.RawBoard(data['board']), project, lambda request: owner,
+        fake.archives(data, exchange), checkout.ProducerBoundary(fake.RawProducerVerifier(data)))
+    return result, exchange
+
+
+class QualificationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
+        self.db = self.directory / 'shadow.db'
+        self.profile, self.data, self.owner = fixture()
+        # No positive or negative case can connect to a service, even by mistake.
+        self.network = mock.patch.object(socket, 'create_connection', side_effect=AssertionError('network forbidden'))
+        self.network.start()
+        self.addCleanup(self.network.stop)
+
+    def run_entry(self, *, profile=None, data=None, owner=None, at=200, capture='qualification-synthetic', **kw):
+        injected, exchange = ports(data or self.data, owner or self.owner)
+        result = qualification.invoke(profile or self.profile, self.db, capture,
+            ports=injected, clock=lambda: at, enabled=True, opt_in=True, once=True, **kw)
+        return result, exchange
+
+    def test_default_off_has_no_network_clock_or_local_writes(self):
+        with mock.patch.object(qualification, '_private_store', side_effect=AssertionError('write')):
+            result = qualification.invoke(None, self.db, '', clock=lambda: self.fail('clock'))
+        self.assertEqual(result['activation'], 'disabled')
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_opt_in_and_missing_ports_refuse_before_writes(self):
+        for kw in [{}, dict(opt_in=True), dict(opt_in=True, once=True)]:
+            with self.subTest(kw=kw), self.assertRaises(ValueError):
+                qualification.invoke(self.profile, self.db, 'x', clock=lambda: 200, enabled=True, **kw)
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_complete_duplicate_restart_stale_and_private_inventory(self):
+        report, exchange = self.run_entry()
+        self.assertEqual(report['rows'][0]['next_action'], 'evidence supports human review')
+        self.assertFalse(report['fixture_only'])
+        self.assertEqual(report['rows'][0]['queue_entry_attribution'], 'UNKNOWN')
+        self.assertEqual(report['rows'][0]['protected_group_attribution'], 'UNKNOWN')
+        again, new_exchange = self.run_entry()
+        self.assertEqual(again, report)
+        self.assertEqual(new_exchange.calls, [])
+        stale, _ = self.run_entry(at=300)
+        self.assertEqual(stale['rows'][0]['next_action'], 'evidence missing/stale')
+        for path in self.directory.iterdir():
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+        self.assertTrue(exchange.calls)
+        self.assertTrue(all(r.method == 'GET' or
+            (r.method == 'POST' and json.loads(r.body)['query'] == readers.THREAD_QUERY) for r in exchange.requests))
+        self.assertNotIn('synthetic-no-credential', core.canonical(report))
+
+    def test_exact_head_base_and_pr_identity_and_scope(self):
+        for changes in [dict(head='9' * 40), dict(base='9' * 40), dict(pr_id=102),
+                        dict(pr=2), dict(card_id='33333333-3333-4333-8333-333333333333'),
+                        dict(owner='other'), dict(reviewers=('other',)), dict(epoch='00000000-0000-0000-0000-000000000003')]:
+            with self.subTest(changes=changes), tempfile.TemporaryDirectory() as directory:
+                self.db = Path(directory) / 'shadow.db'
+                report, _ = self.run_entry(profile=replace(self.profile, **changes))
+                self.assertNotEqual(report['rows'][0]['next_action'], 'evidence supports human review')
+
+    def test_missing_partial_stale_expired_revoked_and_contradictory_owner(self):
+        cases = [dict(revocations_complete=False), dict(holds_complete=False), dict(repository_id=1),
+                 dict(sequence=0), dict(owner='other')]
+        for changes in cases + [{'authorization': dict(self.owner['authorization'], **c)} for c in
+                               [dict(revoked=True), dict(expires_at=199), dict(issued_at=201)]]:
+            with self.subTest(changes=changes), tempfile.TemporaryDirectory() as directory:
+                self.db = Path(directory) / 'shadow.db'
+                report, _ = self.run_entry(owner=dict(self.owner, **changes))
+                self.assertEqual(report['rows'][0]['next_action'], 'evidence missing/stale')
+
+    def test_partial_projection_dependency_and_changed_revision_fence(self):
+        for mutation in ['partial', 'missing', 'dependency', 'fence']:
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                self.db = Path(directory) / 'shadow.db'
+                data = copy.deepcopy(self.data)
+                if mutation == 'partial': data['board_projections'][0]['complete'] = False
+                if mutation == 'missing': data['board_projections'][0].pop('history')
+                if mutation == 'dependency': body(data, '/pulls/901')['head']['sha'] = '9' * 40
+                if mutation == 'fence':
+                    data['board_projections'].append(dict(data['board_projections'][0], revision=2))
+                report, _ = self.run_entry(data=data)
+                self.assertEqual(report['rows'][0]['next_action'], 'evidence missing/stale')
+
+    def test_producer_absent_stays_unknown_even_with_complete_legacy_metadata(self):
+        injected, _ = ports(self.data, self.owner)
+        report = qualification.invoke(self.profile, self.db, 'no-producer',
+            ports=replace(injected, producer=None), clock=lambda: 200, enabled=True, opt_in=True, once=True)
+        self.assertEqual(report['rows'][0]['next_action'], 'evidence missing/stale')
+
+    def test_wrong_ci_context_job_attempt_checkout_archive_and_incomplete_work(self):
+        for case in ['workflow', 'event', 'head', 'job', 'attempt', 'checkout', 'artifact', 'incomplete', 'ancestry', 'reuse']:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                self.db = Path(directory) / 'shadow.db'
+                data = copy.deepcopy(self.data)
+                if case in {'workflow', 'event', 'head'}:
+                    run = body(data, '/actions/runs/10001')
+                    run[{'workflow': 'workflow_id', 'event': 'event', 'head': 'head_sha'}[case]] = {
+                        'workflow': 1, 'event': 'workflow_dispatch', 'head': '9' * 40}[case]
+                elif case in {'job', 'attempt', 'incomplete'}:
+                    jobs = body(data, '/attempts/1/jobs')
+                    if case == 'incomplete':
+                        jobs['jobs'].pop(0)
+                        jobs['total_count'] -= 1
+                    else:
+                        jobs['jobs'][0]['name' if case == 'job' else 'run_attempt'] = 'wrong' if case == 'job' else 2
+                elif case == 'artifact':
+                    body(data, '/artifacts?')['artifacts'][0]['expired'] = True
+                elif case == 'ancestry':
+                    body(data, '/git/commits/' + 'c' * 40)['parents'].reverse()
+                else:
+                    record = checkout.archive_record(base64.b64decode(data['archives']['40001']))[0]
+                    if case == 'checkout': record['jobs'][0]['checkout']['commit'] = '9' * 40
+                    if case == 'reuse': record['jobs'][0]['mode'] = 'reused'
+                    write_record(data, record)
+                report, _ = self.run_entry(data=data)
+                self.assertNotEqual(report['rows'][0]['next_action'], 'evidence supports human review')
+
+    def test_crash_recovery_through_entry_point(self):
+        expected, _ = self.run_entry()
+        for crash in ['before_commit', 'after_commit']:
+            with self.subTest(crash=crash), tempfile.TemporaryDirectory() as directory:
+                self.db = Path(directory) / 'shadow.db'
+                script = '''import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from test_integration_qualification import fixture, ports
+import integration_qualification as q
+p, d, o = fixture()
+q.invoke(p, Path(sys.argv[2]), 'qualification-synthetic', ports=ports(d, o)[0],
+         clock=lambda: 200, enabled=True, opt_in=True, once=True, crash=sys.argv[3])
+'''
+                child = subprocess.run([sys.executable, '-c', script, str(ROOT / '.github/scripts'),
+                    str(self.db), crash], capture_output=True)
+                self.assertIn(child.returncode, [71, 72], child.stderr)
+                recovered, exchange = self.run_entry()
+                self.assertEqual(recovered, expected)
+                self.assertEqual(exchange.calls, [])
+
+    def test_conflict_and_old_floor_are_not_positive(self):
+        self.run_entry()
+        changed = copy.deepcopy(self.data)
+        body(changed, '/pulls/1')['draft'] = True
+        # The operation fingerprint is identical, so duplicate delivery reads no
+        # mutable service data; a NEW capture is mandatory for fresh observations.
+        report, _ = self.run_entry(data=changed, capture='next-capture')
+        self.assertNotEqual(report['rows'][0]['next_action'], 'evidence supports human review')
+        checkpoint = Path(str(self.db) + '.observer.json')
+        state = json.loads(checkpoint.read_text())
+        state['owner_floor'] = 5
+        checkpoint.write_text(core.canonical(state))
+        report, _ = self.run_entry(capture='old-floor')
+        self.assertEqual(report['rows'][0]['next_action'], 'evidence missing/stale')
+
+    def test_conflicting_exact_operation_delivery_is_quarantined(self):
+        self.run_entry()
+        report, _ = self.run_entry(profile=replace(self.profile, head='9' * 40))
+        self.assertTrue(all(row['next_action'] != 'evidence supports human review' for row in report['rows']))
+
+    def test_trusted_profile_absent_identity_and_invalid_pins(self):
+        for changes in [dict(pr_id=0), dict(card_id='1824'), dict(head='short'), dict(reviewers=()),
+                        dict(owner=''), dict(policy_revision=0)]:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.run_entry(profile=replace(self.profile, **changes))
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_symlink_hardlink_and_public_directory_refuse(self):
+        self.directory.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, 'private_directory'):
+            self.run_entry()
+        self.directory.chmod(0o700)
+        other = self.directory / 'other'
+        other.touch(mode=0o600)
+        self.db.symlink_to(other)
+        with self.assertRaises(ValueError): self.run_entry()
+        self.db.unlink()
+        os.link(other, self.db)
+        with self.assertRaises(ValueError): self.run_entry()
+
+    def test_remote_mutation_denied_independent_of_enabled_or_dry_run(self):
+        github = qualification._PinnedGitHub(self.profile, ports(self.data, self.owner)[0])
+        for target, query in [('/graphql', 'mutation { mergePullRequest }'),
+                              ('/repos/' + readers.REPO + '/issues/1/comments', None),
+                              ('/repos/other/repo', None), ('https://evil.invalid/x', None)]:
+            with self.subTest(target=target), self.assertRaises(readers.Unavailable):
+                github._request(target, query=query, variables={})
+        self.assertEqual(github.exchange.calls, [])
+        self.assertEqual(set(qualification.ReadPorts.__dataclass_fields__),
+            {'exchange', 'auth', 'card', 'projection', 'current', 'archives', 'producer'})
+
+
+class CiQualificationTests(unittest.TestCase):
+    def test_capture_uses_actual_clean_git_work_boundary(self):
+        _, data, _ = fixture()
+        record = checkout.archive_record(base64.b64decode(data['archives']['40001']))[0]
+        context = {k: record[k] for k in ['repository', 'repository_id', 'workflow_id', 'workflow',
+                                         'event', 'provider_head', 'run_id', 'attempt']}
+        with tempfile.TemporaryDirectory() as directory:
+            def git(*args):
+                return subprocess.check_output(['git', *args], cwd=directory, stderr=subprocess.DEVNULL).decode().strip()
+            git('init', '-b', 'main')
+            git('config', 'user.email', 'fixture@example.invalid')
+            git('config', 'user.name', 'Synthetic')
+            (Path(directory) / 'base').write_text('base')
+            git('add', '.')
+            git('commit', '-m', 'base')
+            base = git('rev-parse', 'HEAD')
+            git('switch', '-c', 'topic')
+            (Path(directory) / 'topic').write_text('topic')
+            git('add', '.')
+            git('commit', '-m', 'topic')
+            head = git('rev-parse', 'HEAD')
+            git('switch', 'main')
+            git('merge', '--no-ff', 'topic', '-m', 'synthetic merge')
+            fact = ci.capture(context, key='test', name='test (linux)', job_id=123, cwd=directory)
+            self.assertEqual(fact['receipt']['checkout'], dict(commit=git('rev-parse', 'HEAD'),
+                tree=git('rev-parse', 'HEAD^{tree}'), parents=[base, head]))
+            (Path(directory) / 'base').write_text('dirty')
+            with self.assertRaisesRegex(ValueError, 'dirty'):
+                ci.capture(context, key='test', name='test (linux)', job_id=123, cwd=directory)
+
+    def test_workflow_hooks_only_and_default_off_cli(self):
+        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        pattern = r'      - name: Qualification [^\n]+\n        if: \$\{\{ false \}\}\n        shell: bash\n        run: python3 \.github/scripts/ci_qualification.py [^\n]+\n'
+        stripped, count = re.subn(pattern, '', workflow)
+        self.assertGreater(count, len(ci_plan.required_job_keys(workflow)))
+        stripped = stripped.replace('      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        if: ${{ false }}\n', '')
+        # SHA256 of ci.yml at implementation base b345bc8ac; works in the
+        # ordinary shallow plan-tests checkout without a fetch or remote read.
+        self.assertEqual(hashlib.sha256(stripped.encode()).hexdigest(),
+                         '30b948305ca05aa39318e38f307b0fd3abfc7a9b1bcba4bef4118998a58ec7a0')
+        self.assertFalse(ci.ENABLED)
+        with tempfile.TemporaryDirectory() as directory:
+            for phase in ['capture', 'aggregate']:
+                result = subprocess.run([sys.executable, str(ROOT / '.github/scripts/ci_qualification.py'),
+                    phase, '--job-key', 'test'], cwd=directory, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_aggregate_requires_independent_producer_and_exact_attempt(self):
+        _, data, _ = fixture()
+        blob = base64.b64decode(data['archives']['40001'])
+        record, _, _ = checkout.archive_record(blob)
+        context = {k: record[k] for k in ['repository', 'repository_id', 'workflow_id', 'workflow',
+                                         'event', 'provider_head', 'run_id', 'attempt']}
+        captures = [dict(context=context, receipt=r) for r in record['jobs'] if r['mode'] == 'executed']
+        planned = [r for r in record['jobs'] if r['mode'] == 'planned_out']
+        jobs = body(data, '/actions/runs/10001/attempts/1/jobs')['jobs']
+        gate = next(j for j in jobs if j['id'] == record['producer_job_id'])
+        args = dict(jobs=jobs, gate=gate, planned_out=planned,
+            workflow=(ROOT / '.github/workflows/ci.yml').read_text(), artifact_id=40001)
+        with self.assertRaisesRegex(ValueError, 'authenticated_producer_unavailable'):
+            ci.aggregate(context, captures, **args)
+        verified = ci.aggregate(context, captures,
+            producer=checkout.ProducerBoundary(fake.RawProducerVerifier(data)), **args)
+        self.assertEqual(verified, blob)
+        # Exact bytes, archive identity, full matrix and attempt are bound by
+        # the existing synthetic verifier; a different artifact cannot borrow it.
+        with self.assertRaisesRegex(ValueError, 'verification_failed'):
+            ci.aggregate(context, captures, producer=checkout.ProducerBoundary(fake.RawProducerVerifier(data)),
+                         **dict(args, artifact_id=40002))
+        changed = copy.deepcopy(captures)
+        changed[0]['context'] = dict(context, attempt=2)
+        with self.assertRaisesRegex(ValueError, 'attempt_binding'):
+            ci.aggregate(context, changed, **args)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -852,7 +852,7 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
 
     def test_cargo_deny_runs_every_event_and_blocks(self) -> None:
         deny = self.workflow.split("  cargo-deny:\n")[1].split("  cargo-shear:\n")[0]
-        self.assertNotIn("    if:", deny)
+        self.assertNotRegex(deny, r"(?m)^    if:")  # No job-level selection guard.
         self.assertNotIn("    concurrency:", deny)
         self.assertNotIn("continue-on-error", deny)
         self.assertIn("cargo deny --locked --workspace check", deny)
@@ -860,7 +860,7 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
 
     def test_cargo_shear_runs_every_event_and_is_non_blocking(self) -> None:
         shear = self.workflow.split("  cargo-shear:\n")[1].split("  plan:\n")[0]
-        self.assertNotIn("    if:", shear)
+        self.assertNotRegex(shear, r"(?m)^    if:")  # Step-level inert hooks do not select the job.
         self.assertNotIn("    concurrency:", shear)
         self.assertIn("continue-on-error: true", shear)
         self.assertIn("run: cargo shear", shear)
