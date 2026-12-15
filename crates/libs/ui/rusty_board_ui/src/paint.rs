@@ -73,6 +73,13 @@ fn label(text: &str, weight: Weight, px: f32, color: u32, h: f32) -> Node {
     Node::text(text, weight, px, color).height(h)
 }
 
+/// `child`, `width` px wide, flush with the right edge of its `inner`-wide
+/// stack however narrow that is: placed from the left by `inner - width`, so
+/// an overflowing row spills to the left like text drawn at `x + inner - width`.
+fn flush_right(child: Node, width: f32, inner: f32) -> Node {
+    child.inset(inner - width, 0.0, 0.0, 0.0)
+}
+
 /// `child` between the view's side margins, `h` px high.
 fn padded(h: f32, margin: f32, child: Node) -> Node {
     Node::row()
@@ -139,10 +146,14 @@ fn header(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> No
         spx,
         (inner - used - 16.0 * s).max(1.0),
     );
-    let row = Node::row()
+    let note_w = font.width(&note, Weight::Regular, spx);
+    let row = Node::stack()
         .child(label("Mill Board", Weight::Medium, px, c.text, HEAD_H * s))
-        .child(push())
-        .child(label(&note, Weight::Regular, spx, tone, HEAD_H * s));
+        .child(flush_right(
+            Node::text(&note, Weight::Regular, spx, tone),
+            note_w,
+            inner,
+        ));
     padded(HEAD_H * s, MARGIN * s, row)
 }
 
@@ -196,13 +207,19 @@ fn columns(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> N
 
 /// A panel heading, in the accent so it is found first; `aside` sits at the
 /// far end.
-fn panel_head(text: &str, aside: Option<(&str, u32)>, (c, s): (&Chrome, f32)) -> Node {
+fn panel_head(
+    text: &str,
+    aside: Option<(&str, u32)>,
+    (c, s): (&Chrome, f32),
+    font: &UiText,
+    inner: f32,
+) -> Node {
     let (h, px) = (PANEL_ROW_H * s, SMALL_PX * s);
-    let mut row = Node::row().child(label(text, Weight::Medium, px, c.accent, h));
+    let mut row = Node::stack().child(label(text, Weight::Medium, px, c.accent, h));
     if let Some((more, tone)) = aside {
-        row = row
-            .child(push())
-            .child(label(more, Weight::Regular, px, tone, h));
+        let width = font.width(more, Weight::Regular, px);
+        let text = Node::text(more, Weight::Regular, px, tone);
+        row = row.child(flush_right(text, width, inner));
     }
     padded(h, MARGIN * s, row)
 }
@@ -217,11 +234,8 @@ fn needs(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> Vec
     let head = format!("Needs Nano ({})", what.needs_total);
     let more = (what.needs_total > what.needs.len())
         .then(|| format!("+{} more", what.needs_total - what.needs.len()));
-    let mut out = vec![panel_head(
-        &head,
-        more.as_deref().map(|m| (m, c.muted)),
-        (c, s),
-    )];
+    let aside = more.as_deref().map(|m| (m, c.muted));
+    let mut out = vec![panel_head(&head, aside, (c, s), font, inner)];
     for l in &what.needs {
         let text = font.fit(&l.title, Weight::Regular, px, inner - 12.0 * s);
         let row = Node::row().child(gap_w(12.0 * s)).child(label(
@@ -244,7 +258,7 @@ fn stones(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> Ve
         return vec![];
     }
     let (h, px) = (PANEL_ROW_H * s, SMALL_PX * s);
-    let mut out = vec![panel_head("Progress", None, (c, s))];
+    let mut out = vec![panel_head("Progress", None, (c, s), font, inner)];
     for m in &what.stones {
         let mut tally = format!("{}/{} done", m.done, m.total);
         if m.blocked > 0 {
@@ -273,13 +287,14 @@ fn stones(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> Ve
             .child(push())
             .child(track)
             .child(push());
-        let row = Node::row()
-            .child(gap_w(12.0 * s))
-            .child(label(&title, Weight::Regular, px, c.text, h))
-            .child(push())
+        let end = Node::row()
             .child(centred)
             .child(gap_w(12.0 * s))
-            .child(label(&tally, Weight::Regular, px, c.muted, h));
+            .child(Node::text(&tally, Weight::Regular, px, c.muted));
+        let title = Node::text(&title, Weight::Regular, px, c.text);
+        let row = Node::stack()
+            .child(title.inset(12.0 * s, 0.0, 0.0, 0.0))
+            .child(flush_right(end, tw + (BAR_W + 12.0) * s, inner));
         out.push(padded(h, MARGIN * s, row));
     }
     out.push(gap_h(6.0 * s));
@@ -554,4 +569,42 @@ detail @2: (868, 880, 13801596949170823794)
         // The selected column's bar and the one milestone with progress.
         assert_eq!(bars.count(), 1 + 1);
     }
+
+    /// The same, in windows narrower than the content: the old painter anchored
+    /// right-aligned text at the right edge however far rows overflowed, and
+    /// the tree must too (pinned from the old painter).
+    #[test]
+    fn the_narrow_board_is_pixel_stable() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let mut font = UiText::embedded().expect("fonts");
+        let mut got = Vec::new();
+        for (name, what, skip) in states() {
+            for (vw, s) in [(250.0, 1.0), (160.0, 1.0), (330.0, 2.0)] {
+                let p = paint(&what, skip, (&chrome, s), &mut font, (vw, 1000.0));
+                got.push(format!("{name} {vw}@{s}: {:?}", p.fingerprint()));
+            }
+        }
+        assert_eq!(got.join("\n"), NARROW.trim());
+    }
+
+    const NARROW: &str = "
+loading 250@1: (234, 940, 15364553821466863792)
+loading 160@1: (144, 940, 10020978956433798707)
+loading 330@2: (298, 880, 13759010325955404162)
+failed 250@1: (234, 940, 731007861904610946)
+failed 160@1: (144, 940, 1335683318302014605)
+failed 330@2: (298, 880, 11484493897102688640)
+empty column 250@1: (234, 940, 5288928510163897367)
+empty column 160@1: (144, 940, 5912889873272153228)
+empty column 330@2: (298, 880, 11192447217872600980)
+busy 250@1: (234, 940, 105864265069176637)
+busy 160@1: (144, 940, 13004607839412278768)
+busy 330@2: (298, 880, 6894821817846208813)
+busy scrolled 250@1: (234, 940, 16610746451972320415)
+busy scrolled 160@1: (144, 940, 9050618300454753106)
+busy scrolled 330@2: (298, 880, 193496624961962424)
+detail 250@1: (234, 940, 13427878264941597504)
+detail 160@1: (144, 940, 10316700654747025372)
+detail 330@2: (298, 880, 2818108641570986715)
+";
 }
