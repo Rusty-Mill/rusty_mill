@@ -126,7 +126,7 @@ pub struct Projection {
     pub revision: u64,
     /// Explicit, complete PR-to-card coverage: this one authoritative aggregate.
     pub coverage: Vec<Uuid>,
-    /// True only after complete source validation.
+    /// True only after source validation with capacity for another hold record.
     pub complete: bool,
     /// Exact declaration.
     pub candidate: Candidate,
@@ -282,7 +282,9 @@ impl Source {
             card_id: card.id,
             revision: card.rev,
             coverage,
-            complete: true,
+            // A valid saturated log cannot accept the next hold. Preserve its
+            // history, but never certify clearance from that state.
+            complete: self.history.len() < LIMIT,
             candidate: c,
             dependencies,
             holds,

@@ -524,7 +524,7 @@ def board_projection(p: dict, card: dict, context: dict) -> dict:
                 or p['card_id']!=card['id'] or p['coverage']!=[card['id']]
                 or not core.integer(p['revision']) or p['revision']!=card['rev']
                 or p['history']!=card['pr_source']['history'] or card['pr_source']['source']!=p['source']
-                or not 0<len(p['history'])<=128):raise ValueError()
+                or not 0<len(p['history'])<128):raise ValueError()
         c=p['candidate'];pull=c['pull']
         if (set(c)!={'pull','head','target','base'} or set(pull)!={'repository','repository_id','pr','pr_id'}
                 or pull!={k:context[k] for k in pull} or any(not core.integer(pull[k]) or pull[k]<=0 for k in ['repository_id','pr','pr_id'])

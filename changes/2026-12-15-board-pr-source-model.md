@@ -6,3 +6,5 @@ changelog: Add the fixture-only P1A exact-head Board declaration and hold-histor
 
 - **Added:** typed PR identity, explicit singleton card coverage, immutable revision-fenced hold history and exact annotations on existing dependency edges, committed in the existing Board transaction. An unregistered authenticated model entry supplies bounded projections to the existing observation adapter using disposable fixtures.
 - **Known limitations:** source review only; no installed route, live migration, observation, owner grants, CI receipts or queue action. Multi-card aggregation and cross-repository dependencies fail closed. Independent exact-head review and required CI remain external gates.
+
+- **Fixed during source review:** a valid saturated history is incomplete for clearance, including after a refused new hold. Mutation responses acknowledge the committed Card snapshot without a racing post-commit read; the existing operation id reconciles duplicate delivery.

@@ -459,3 +459,169 @@ fn two_independent_connections_same_revision_have_one_winner() {
     std::fs::remove_dir_all(path.parent().expect("fixture operation succeeds"))
         .expect("fixture operation succeeds");
 }
+
+#[test]
+fn saturated_valid_history_refuses_hold_and_never_proves_adapter_clearance() {
+    let path = temp();
+    let a = card();
+    let b = setup(&path, std::slice::from_ref(&a));
+    let c = candidate();
+    // Distinct, valid operations fill the actual bounded append-only history.
+    for revision in 0..rusty_mill_board::pr_source::LIMIT as u64 {
+        let p = call(
+            &b,
+            request(
+                a.id,
+                revision,
+                c.clone(),
+                Some(declare(revision, c.clone(), json!([]))),
+            ),
+        );
+        assert_eq!(
+            p["complete"],
+            revision + 1 < rusty_mill_board::pr_source::LIMIT as u64
+        );
+    }
+    let revision = rusty_mill_board::pr_source::LIMIT as u64;
+    let before = b.get(a.id).expect("stored saturated card");
+    let projection = call(&b, request(a.id, revision, c.clone(), None));
+    assert_eq!(projection["holds"], json!([]));
+    assert_eq!(projection["complete"], false);
+    assert!(
+        api::pr_source_model(
+            &b,
+            Some(&identity()),
+            request(
+                a.id,
+                revision,
+                c.clone(),
+                Some(update(
+                    revision,
+                    json!({"kind":"place","head":null,"reason":"new authenticated hold"})
+                ))
+            )
+        )
+        .is_err()
+    );
+    assert_eq!(b.get(a.id).expect("card after refusal"), before);
+    assert_eq!(call(&b, request(a.id, revision, c, None)), projection);
+    // Feed the actual disposable Board result into the existing raw fixture CLI
+    // and its existing evaluator/ledger, rather than asserting a Rust flag alone.
+    let payload = path.with_file_name("saturated.json");
+    std::fs::write(
+        &payload,
+        serde_json::to_vec(&json!({"card":before,"projection":projection})).expect("fixture JSON"),
+    )
+    .expect("write fixture");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let result = std::process::Command::new("python3").arg("-c").arg(r#"
+import json, pathlib, subprocess, sys
+from test_integration_board_source import fixture
+from test_integration_services import ROOT
+payload=pathlib.Path(sys.argv[1]);actual=json.loads(payload.read_text());data=fixture()
+data['board']=[dict(card=actual['card'])];data['board_projections']=[actual['projection']]
+data['config']['card_id']=actual['card']['id']
+raw=payload.with_name('raw.json');raw.write_text(json.dumps(data))
+for complete in [False, True]:
+    # Even a contradictory assertion of completeness at the cap is refused.
+    data['board_projections'][0]['complete']=complete;raw.write_text(json.dumps(data))
+    process=subprocess.run([sys.executable,str(ROOT/'.github/scripts/integration_service_fixture.py'),'--once','--opt-in','--raw-fixture',str(raw),'--db',str(payload.with_name(str(complete)+'.db')),'--at','200'],capture_output=True,text=True)
+    assert process.returncode==0,process.stderr
+    result=json.loads(process.stdout)
+    assert not result['shadow']['current'][0]['would_admit'],result
+    assert any('board_projection_invalid_or_incomplete' in g for g in result['gaps']),result['gaps']
+"#).arg(&payload).env("PYTHONPATH", root.join(".github/scripts")).output().expect("run adapter CLI regression");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    drop(b);
+    std::fs::remove_dir_all(path.parent().expect("fixture directory")).expect("cleanup");
+}
+
+/// Deterministically commits an ordinary competing edit before returning the
+/// source write's successful CAS result to Board::apply.
+struct EditAfterCommit {
+    inner: SqliteStore,
+    fired: std::sync::atomic::AtomicBool,
+}
+impl Store for EditAfterCommit {
+    fn keeps_pr_source(&self) -> bool {
+        true
+    }
+    fn get(&self, id: Uuid) -> Result<Option<Card>, rusty_mill_board::domain::BoardError> {
+        self.inner.get(id)
+    }
+    fn list(&self) -> Result<Vec<Card>, rusty_mill_board::domain::BoardError> {
+        self.inner.list()
+    }
+    fn insert(
+        &self,
+        card: &Card,
+        event: Event,
+    ) -> Result<u64, rusty_mill_board::domain::BoardError> {
+        self.inner.insert(card, event)
+    }
+    fn replace(
+        &self,
+        card: &Card,
+        event: Event,
+    ) -> Result<u64, rusty_mill_board::domain::BoardError> {
+        let committed = self.inner.replace(card, event)?;
+        if !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let mut competing = card.clone();
+            competing.rev += 1;
+            competing.title = "concurrent ordinary edit".into();
+            self.inner.replace(
+                &competing,
+                Event::of(&competing, EventKind::Edited, "other authenticated actor"),
+            )?;
+        }
+        Ok(committed)
+    }
+    fn events_since(
+        &self,
+        after: Option<Uuid>,
+        limit: usize,
+    ) -> Result<Vec<Event>, rusty_mill_board::domain::BoardError> {
+        self.inner.events_since(after, limit)
+    }
+    fn last_event_id(&self) -> Result<Option<Uuid>, rusty_mill_board::domain::BoardError> {
+        self.inner.last_event_id()
+    }
+    fn reserve_number(
+        &self,
+        card: Uuid,
+        floor: u64,
+    ) -> Result<u64, rusty_mill_board::domain::BoardError> {
+        self.inner.reserve_number(card, floor)
+    }
+}
+
+#[test]
+fn competing_edit_after_commit_preserves_ack_and_operation_id_reconciliation() {
+    let path = temp();
+    let a = card();
+    let store = SqliteStore::open(&path).expect("disposable store");
+    store
+        .insert(&a, Event::of(&a, EventKind::Created, "fixture"))
+        .expect("insert");
+    let b:Shared=Board::with_clock(Box::new(EditAfterCommit { inner:store,fired:Default::default() }) as Box<dyn Store>,Roles::default(),||100)
+        .with_projects(Projects::parse(r#"{"version":2,"repos":{"rusty_mill":{"github":"Rusty-Mill/rusty_mill"}},"projects":{}}"#).expect("projects"));
+    let c = candidate();
+    let args = request(a.id, 0, c.clone(), Some(declare(0, c, json!([]))));
+    let ack = call(&b, args.clone());
+    assert_eq!(ack["revision"], 1, "ack is the committed source snapshot");
+    assert_eq!(ack["history"][0]["update"]["id"], args["update"]["id"]);
+    assert_eq!(b.get(a.id).expect("concurrent card").rev, 2);
+    let reconciled = call(&b, args);
+    assert_eq!(reconciled["revision"], 2);
+    assert_eq!(
+        reconciled["history"], ack["history"],
+        "operation id reconciles without a second write"
+    );
+    assert_eq!(b.get(a.id).expect("reconciled card").rev, 2);
+    drop(b);
+    std::fs::remove_dir_all(path.parent().expect("directory")).expect("cleanup");
+}

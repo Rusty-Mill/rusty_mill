@@ -1847,8 +1847,8 @@ pub fn pr_source_model(
         if update.if_rev != args.revision {
             return Err(BoardError::Conflict.into());
         }
-        // Return committed card revision. An idempotent duplicate can have an older
-        // if_rev; it returns the current projection only when the candidate still matches.
+        // An idempotent duplicate can have an older if_rev. Its retained
+        // operation record acknowledges the original commit in the returned snapshot.
         match &update.change {
             crate::pr_source::Change::Declare { candidate, .. } if *candidate != args.candidate => {
                 return Err(BoardError::Invalid("PR source candidate mismatch").into());
@@ -1859,13 +1859,16 @@ pub fn pr_source_model(
             }
         }
         let card = b.update_pr_source(args.id, &actor, &update)?;
-        return serde_json::to_value(b.read_pr_source(
-            args.id,
-            &actor,
-            card.rev,
-            &args.candidate,
-        )?)
-        .map_err(|e| CallError::BadArgs(e.to_string()));
+        // Acknowledge the exact snapshot returned by the commit, without a
+        // second store read. A later edit must not turn success into Conflict.
+        // The retained operation id/revision in this history also reconciles a
+        // duplicate delivery against a newer returned card snapshot.
+        let source = card
+            .pr_source
+            .as_ref()
+            .ok_or(BoardError::Invalid("PR source undeclared"))?;
+        return serde_json::to_value(source.project(&card)?)
+            .map_err(|e| CallError::BadArgs(e.to_string()));
     }
     serde_json::to_value(b.read_pr_source(args.id, &actor, args.revision, &args.candidate)?)
         .map_err(|e| CallError::BadArgs(e.to_string()))

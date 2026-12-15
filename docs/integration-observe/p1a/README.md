@@ -46,7 +46,9 @@ head remain gates; the coordinator owns their verification and any later activat
   candidate, dependencies, active hold placement ids and complete history.
   Unknown source, incomplete history, wrong identity/head/base and stale revision
   are errors. Both histories and dependency annotations are bounded at 128;
-  exhaustion is an error, never truncation. History can grow only by appending.
+  a full log remains valid stored history but reports `complete: false`, so it
+  cannot establish clearance. Further appends are refused without changing stored
+  state; history is never truncated. History can grow only by appending.
 
 The model requires a store that explicitly promises atomic source/card/event
 commits. MemStore and the existing SQLite transaction opt in. The retired Tick
@@ -131,3 +133,33 @@ is also absent, so no system setup or repository dependency was changed.
 Clippy with warnings denied, formatting, change fragments and existing checksum
 inventories passed. Both existing observation reports reproduced byte-for-byte.
 These are local fixture results, not required CI or an independent approval.
+
+
+## Review corrections at the existing source branch
+
+The requested corrections in [review comment 7736613301](https://github.com/Rusty-Mill/rusty_mill/pull/2407#issuecomment-7736613301)
+keep the same Card JSON and projection fields. At exactly 128 valid records the
+projection is incomplete for clearance, while all 128 records remain valid and
+immutable. The adapter independently refuses saturated history even if a caller
+contradicts it with `complete: true`. The disposable Board-to-adapter regression
+fills the cap with distinct authenticated operations, refuses a new hold, checks
+that the stored card and projection are unchanged, and passes that actual result
+through the raw fixture CLI and existing evaluator/ledger; neither completeness
+claim can produce a would-admit result. This does not lower the storage cutoff.
+
+A mutation response now projects the exact Card returned by the successful CAS,
+without another store read. That snapshot's immutable history binds the requested
+operation id to its committed revision; it is an acknowledgment at that revision,
+not a claim that it remains the latest card. A deterministic store fixture lands
+an ordinary edit immediately after the source commit and before returning it to
+the wrapper. The response still acknowledges source revision 1, while current
+storage is revision 2. Re-delivery of the original operation id reconciles against
+the newer snapshot without another write or history entry. Current-state reads
+continue to require the exact requested revision. No response shape changes.
+
+Correction validation: all eight P1A Rust integration tests (including the
+Board-to-adapter saturated-state CLI regression and deterministic commit/read race)
+passed, as did the 433 Board library tests, 111 Python integration tests, clippy
+with warnings denied, formatting, change-fragment and checksum checks. Both prior
+observation reports reproduced byte-for-byte. Prior-head CI is not evidence for
+this correction; the new head needs fresh required CI and exact-head review.
