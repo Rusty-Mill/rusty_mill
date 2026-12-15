@@ -235,13 +235,30 @@ def required_job_keys(workflow: str) -> list[str]:
     """Read ci.yml's existing gate dependency keys without evaluating its jobs.
 
     Evidence producers/verifiers must read the workflow from the tested tree.
-    Unknown gate syntax fails closed; this does not change workflow planning.
+    Only a complete literal multiline list is supported. Validate every item
+    through the next sibling property or job end, including any unsupported
+    suffix. Unknown syntax fails closed; this does not change workflow planning.
     """
-    gate = re.search(r"(?ms)^  required-gate:\n(.*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", workflow)
-    needs = re.search(r"(?m)^    needs:\n((?:      - [a-zA-Z0-9_-]+\n)+)", gate[1] if gate else "")
-    if needs is None:
+    gates = re.findall(r"(?ms)^  required-gate:\n(.*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", workflow)
+    if len(gates) != 1:
         raise ValueError("required_job_keys_unavailable")
-    keys = re.findall(r"      - ([a-zA-Z0-9_-]+)", needs[1])
+    # Capture the complete value through the next sibling property or job end.
+    # Matching a run of valid items alone could silently certify just a prefix.
+    declarations = re.findall(
+        r"(?ms)^    needs:([^\n]*)(?:\n|\Z)(.*?)(?=^    [a-zA-Z0-9_-]+:|\Z)", gates[0]
+    )
+    if len(declarations) != 1 or declarations[0][0]:
+        raise ValueError("required_job_keys_unavailable")
+    keys: list[str] = []
+    for line in declarations[0][1].splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = re.fullmatch(r"      - ([a-zA-Z0-9_-]+)", line)
+        if match is None:
+            raise ValueError("required_job_keys_unavailable")
+        keys.append(match[1])
+    if not keys:
+        raise ValueError("required_job_keys_unavailable")
     if len(keys) != len(set(keys)):
         raise ValueError("required_job_keys_duplicate")
     return keys

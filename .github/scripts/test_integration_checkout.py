@@ -223,5 +223,71 @@ class CheckoutTests(unittest.TestCase):
         self.assertIn('plan',keys);self.assertIn('test',keys);self.assertNotIn('required-gate',keys)
         with self.assertRaisesRegex(ValueError,'unavailable'):ci_plan.required_job_keys('required-gate: {}')
 
+    def test_gate_dependency_parser_consumes_complete_disposable_lists(self):
+        entries = "      - fmt\n      - plan-tests\n      - test"
+        endings = {
+            'eof': '',
+            'newline-eof': '\n',
+            'sibling-property': '\n    runs-on: ubuntu-latest\n',
+            'next-job': '\n  later:\n    needs: [unrelated]\n',
+            'comments-and-blanks': '\n\n    # end of declaration\n    runs-on: ubuntu-latest\n',
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'ci.yml'
+            for name, ending in endings.items():
+                with self.subTest(name=name):
+                    path.write_text('jobs:\n  required-gate:\n    needs:\n' + entries + ending)
+                    self.assertEqual(ci_plan.required_job_keys(path.read_text()), ['fmt', 'plan-tests', 'test'])
+            path.write_text('jobs:\n  required-gate:\n    needs:\n      - fmt\n'
+                            '      # another required dependency follows\n\n      - test\n')
+            self.assertEqual(ci_plan.required_job_keys(path.read_text()), ['fmt', 'test'])
+
+    def test_gate_dependency_parser_refuses_malformed_or_unsupported_suffixes(self):
+        suffixes = {
+            'quoted-item': "      - 'test'\n",
+            'flow-item': '      - [test]\n',
+            'mapping-item': '      - test: value\n',
+            'expression-item': '      - ${{ inputs.job }}\n',
+            'alias-item': '      - *required\n',
+            'anchor-item': '      - &required test\n',
+            'inline-comment': '      - test # unsupported scalar syntax\n',
+            'scalar-continuation': '        continued-value\n',
+            'scalar-continuation-after-comment': '\n      # comment\n        continued-value\n',
+            'wrong-indentation': '     - test\n',
+            'nested-list': '        - test\n',
+            'dedented-list': '    - test\n',
+            'tab-indentation': '\t- test\n',
+            'missing-list-marker': '      test\n',
+            'empty-list-item': '      -\n',
+            'unterminated-quote': '      - "test',
+            'trailing-garbage': '      - test unexpected\n',
+            'duplicate-block-declaration': '    needs:\n      - test\n',
+            'duplicate-inline-declaration': '    needs: [test]',
+        }
+        prefix = 'jobs:\n  required-gate:\n    needs:\n      - fmt\n      - plan-tests\n'
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'ci.yml'
+            for name, suffix in suffixes.items():
+                for ending in ['', '\n    runs-on: ubuntu-latest\n']:
+                    with self.subTest(name=name, ending=ending):
+                        path.write_text(prefix + suffix + ending)
+                        with self.assertRaisesRegex(ValueError, 'required_job_keys_unavailable'):
+                            ci_plan.required_job_keys(path.read_text())
+
+    def test_gate_dependency_parser_refuses_empty_inline_duplicate_and_ambiguous_declarations(self):
+        declarations = [
+            'jobs:\n  required-gate:\n    needs:\n    runs-on: ubuntu-latest\n',
+            'jobs:\n  required-gate:\n    needs: [fmt, test]\n',
+            'jobs:\n  required-gate:\n    needs:\n      - fmt\n      - fmt\n',
+            ('jobs:\n  required-gate:\n    needs:\n      - fmt\n'
+             '    runs-on: ubuntu-latest\n    needs:\n      - test\n'),
+            ('jobs:\n  required-gate:\n    needs:\n      - fmt\n'
+             '  required-gate:\n    needs:\n      - test\n'),
+        ]
+        for source in declarations:
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(ValueError, 'required_job_keys_(unavailable|duplicate)'):
+                    ci_plan.required_job_keys(source)
+
 
 if __name__=='__main__':unittest.main()

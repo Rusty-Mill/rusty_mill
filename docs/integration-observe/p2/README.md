@@ -30,8 +30,11 @@ and incomplete/non-two-parent history. It does not use `GITHUB_SHA` as execution
 proof. A future authenticated producer must capture at each required job's work
 boundary; calling this helper in the planning job does not attest later jobs.
 `ci_plan.required_job_keys(workflow_text)` reads the existing gate's dependency
-keys without running a planner or changing selection. The verifier must obtain
-that workflow from the tested tree and authenticate its plan/matrix expansions.
+keys without running a planner or changing selection. It consumes the complete
+literal multiline declaration through the next sibling property or job end;
+malformed/unsupported suffixes and duplicate declarations are unavailable.
+The verifier must obtain that workflow from the tested tree and authenticate its
+plan/matrix expansions.
 
 An `executed` receipt requires a completed successful provider job on this exact
 run/attempt and an identical checkout for all executed required work. A
