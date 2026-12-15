@@ -187,6 +187,7 @@ dependencies = [
  "rusty_json",
  "rusty_serve",
  "rusty_stream",
+ "rusty_tokio",
  "serde_json",
  "tokio",
 ]
@@ -252,12 +253,12 @@ version = "0.1.0"
 dependencies = [
  "adk-core",
  "async-trait",
- "futures",
- "reqwest 0.12.28",
+ "rusty_request",
+ "rusty_stream",
+ "rusty_tokio",
+ "rusty_wiremock",
  "serde",
  "serde_json",
- "tokio",
- "tokio-test",
 ]
 
 [[package]]
@@ -8986,6 +8987,7 @@ dependencies = [
  "rusty_crypto_key",
  "rusty_mcp_server",
  "rusty_oauth",
+ "rusty_stream",
  "rusty_tokio",
  "serde",
  "serde_json",
@@ -9242,7 +9244,6 @@ name = "rp-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "futures-util",
  "jsonwebtoken 12.0.0",
  "reqwest 0.13.4",
  "ring",
@@ -10061,6 +10062,7 @@ dependencies = [
  "rusty_log",
  "rusty_prost",
  "rusty_retry",
+ "rusty_stream",
  "rusty_tls",
  "rusty_tokio",
  "rusty_tonic",
@@ -10121,13 +10123,13 @@ version = "0.1.0"
 name = "rusty_axum"
 version = "0.1.0"
 dependencies = [
- "futures-core",
  "rcgen",
  "rustls",
  "rusty_h2",
  "rusty_http",
  "rusty_hyper",
  "rusty_percent",
+ "rusty_stream",
  "rusty_tls",
  "rusty_tokio",
  "serde",
@@ -10138,8 +10140,8 @@ dependencies = [
 name = "rusty_axum_tokio"
 version = "0.1.0"
 dependencies = [
- "futures-core",
  "rusty_axum",
+ "rusty_stream",
  "rusty_tokio",
  "tokio",
 ]
@@ -13859,17 +13861,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tokio-test"
-version = "0.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f6d24790a10a7af737693a3e8f1d03faef7e6ca0cc99aae5066f533766de545"
-dependencies = [
- "futures-core",
- "tokio",
- "tokio-stream",
-]
-
-[[package]]
 name = "tokio-util"
 version = "0.7.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15148,6 +15139,7 @@ version = "0.1.0"
 dependencies = [
  "rusty-adk",
  "rusty_stream",
+ "rusty_tokio",
  "serde_json",
  "tokio",
 ]

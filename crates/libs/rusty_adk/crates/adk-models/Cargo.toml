@@ -13,7 +13,7 @@ layer = "libs"
 [features]
 default = ["gemini", "anthropic"]
 # Shared HTTP plumbing for the live provider connectors.
-http = ["dep:reqwest"]
+http = ["dep:rusty_request"]
 # Google Gemini via the Generative Language API.
 gemini = ["http"]
 # Anthropic Claude via the Messages API.
@@ -22,12 +22,12 @@ anthropic = ["http"]
 [dependencies]
 adk-core.workspace = true
 async-trait.workspace = true
-futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"], optional = true }
+rusty_request = { workspace = true, optional = true }
+rusty_stream.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["full"] }
-tokio-test.workspace = true
+rusty_tokio.workspace = true
+# Canned-response HTTP server the live-connector tests drive against.
+rusty_wiremock = { workspace = true, features = ["std"] }

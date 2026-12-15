@@ -2,7 +2,6 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use futures_util::{stream, StreamExt};
 use rp_core::{ChatRequest, EmbeddingsRequest, ModelInfo, RateLimitStatus};
 use rp_router::{
     BudgetPeriod, ClientConfig, ClientRole, DispatchTrace, FreeTierStatus, ProviderStats,
@@ -13,7 +12,7 @@ use rusty_axum::response::sse::{Event, KeepAlive, Sse};
 use rusty_axum::{
     ConnectInfo, HeaderMap, IntoResponse, Json, Path, Query, Request, Response, State, StatusCode,
 };
-use rusty_stream::Compat;
+use rusty_stream::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -1672,9 +1671,9 @@ async fn chat_completions_dispatch(
         match state.router.dispatch_stream_traced(&req).await {
             Ok((chunk_stream, trace)) => {
                 let router = state.router.clone();
-                // `ChatStream` is a `rusty_stream`; SSE takes a `futures_core::Stream`.
-                let events = Compat::new(chunk_stream)
-                    .map(move |item| {
+                let mut chunk_stream = chunk_stream;
+                let events = rusty_stream::stream! {
+                    while let Some(item) = chunk_stream.next().await {
                         let event = match item {
                             Ok(chunk) => {
                                 if let Some(name) = &client_name {
@@ -1697,9 +1696,10 @@ async fn chat_completions_dispatch(
                                 .event("error")
                                 .data(json!({"error": {"message": e.to_string()}}).to_string()),
                         };
-                        Ok::<_, Infallible>(event)
-                    })
-                    .chain(stream::once(async { Ok(Event::default().data("[DONE]")) }));
+                        yield Ok::<_, Infallible>(event);
+                    }
+                    yield Ok(Event::default().data("[DONE]"));
+                };
 
                 let mut resp = Sse::new(events)
                     .keep_alive(KeepAlive::default())

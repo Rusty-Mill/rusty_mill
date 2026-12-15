@@ -1,5 +1,4 @@
 //! The Mill Board tab (card #1706, slices S1 and S2): what it may ask the board, how it reads the answers, the controller and the hosted tab. The model is pure: no pixels, no I/O, no store.
-//! how it reads the answers. Pure: no pixels, no I/O, no store.
 //!
 //! [`Read`] is a closed enum of the board's read operations, so a write cannot
 //! be asked for by mistake. The window runs one through the board client
@@ -11,11 +10,13 @@
 use rusty_json::{Map, Value};
 
 pub use host::BoardHost;
+pub(crate) use write::Write;
 
 mod host;
 mod paint;
 pub(crate) mod tab;
 pub(crate) mod view;
+pub(crate) mod write;
 
 /// A read the tab may make. Nothing here changes the board.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +39,8 @@ pub(crate) enum Read {
     Events { after: Option<String> },
     /// `card_get`: one card with its recent comments.
     Card { id: String },
+    /// `board_whoami`: what the credential may do (see [`write::Access`]).
+    Whoami,
 }
 
 /// Cards per `board_list` page.
@@ -53,6 +56,7 @@ impl Read {
             Self::Milestones { .. } => "board_milestones",
             Self::Events { .. } => "board_events",
             Self::Card { .. } => "card_get",
+            Self::Whoami => "board_whoami",
         }
     }
 
@@ -61,7 +65,7 @@ impl Read {
         let mut m = Map::new();
         let mut put = |k: &str, v: Value| m.insert(k.to_owned(), v);
         match self {
-            Self::Projects | Self::Columns => return None,
+            Self::Projects | Self::Columns | Self::Whoami => return None,
             Self::Cards {
                 project,
                 column,
@@ -116,6 +120,10 @@ mod tests {
         assert_eq!(
             (Read::Columns.op(), Read::Columns.args()),
             ("board_columns", None)
+        );
+        assert_eq!(
+            (Read::Whoami.op(), Read::Whoami.args()),
+            ("board_whoami", None)
         );
     }
 

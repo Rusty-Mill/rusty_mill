@@ -22,8 +22,7 @@ rusty_agui = { workspace = true, features = ["serve"] }
 # the `serde` feature is the bridge between the two.
 rusty_json = { workspace = true, features = ["serde"] }
 rusty_stream.workspace = true
-# Stays on tokio: `AdkAgent` drives the runner on this runtime, and the live
-# models in `adk-models` (tier C) use reqwest, which needs a tokio reactor.
+# Stays on tokio: `AdkAgent`'s public API takes a tokio `Handle` (#412).
 tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
@@ -31,6 +30,7 @@ adk-agents.workspace = true
 adk-models = { workspace = true, default-features = false, features = ["anthropic"] }
 adk-sessions.workspace = true
 adk-tools.workspace = true
+rusty_tokio.workspace = true
 rusty_agui = { workspace = true, features = ["serve", "client"] }
 rusty_serve.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

@@ -245,3 +245,27 @@ fn what_cannot_be_read_back_is_refused_and_the_old_value_kept() {
     assert!(matches!(s.put_snapshot("k", deep), Err(Error::Io(_))));
     assert_eq!(s.snapshot("k").unwrap(), Some(snap(1, &["old"])));
 }
+
+/// A second read-only handle sees what the writer commits (card #1794).
+#[test]
+fn differ_sees_reports_written_by_another_handle() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reports.db");
+    let mut writer = SqliteReports::open(&path).unwrap();
+    let reader = SqliteReports::open_read_only(&path).unwrap();
+    let mut differ = rusty_vmd::Differ::new();
+    assert!(differ.poll_reports(&reader).unwrap().is_empty());
+    writer
+        .put_report(rusty_vmd::Report {
+            path: rusty_vmd::ReportPath::parse("reports/a.md").unwrap(),
+            def: rusty_vmd::ViewDef {
+                template: "t".into(),
+                vars: Default::default(),
+                queries: Default::default(),
+            },
+        })
+        .unwrap();
+    let changes = differ.poll_reports(&reader).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, rusty_vmd::ChangeKind::Created);
+}

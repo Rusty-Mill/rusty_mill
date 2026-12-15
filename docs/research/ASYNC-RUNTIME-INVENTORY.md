@@ -151,16 +151,17 @@ The library half of `adk-a2a` moved too. Its tests keep `tokio` as a
 dev-dependency because they serve `rusty_a2a` over axum and call it with
 reqwest. These libraries need no runtime of their own: the SQLite sessions
 run each query on a thread and return the result on a `rusty_tokio`
-oneshot. Streams cross into tier C at two places, both through
-`rusty_stream::Compat`: the model stream from `adk-models` (in
-`adk-agents`) and the streaming client of `rusty_a2a` (in `adk-a2a`).
-Three crates still run on tokio because they drive a tier C crate:
-- `adk-agui` and `agui-agent-server`: `AdkAgent` drives runs on the runtime
-  it is given, and the live models in `adk-models` use reqwest. A loopback
-  test covers this.
-- `weather-agent`: it uses the same live models.
+oneshot. `adk-models` moved in card #1282: its live models use
+`rusty_request` and its streams are `rusty_stream`, so `adk-agents` no
+longer needs `rusty_stream::Compat` (only `adk-a2a` does, for the streaming
+client of `rusty_a2a`). The live models do not stream natively yet.
+Three crates still run on tokio by choice, not because of `adk-models`:
+- `adk-agui` and `agui-agent-server`: `AdkAgent::new` takes a tokio
+  `Handle`, so moving them is a public API change (card #412). A loopback
+  test covers a live model on tokio with the `rusty_tokio` fallback runtime.
+- `weather-agent`: it installs the fallback runtime for the live models.
 
-They move when `adk-models` moves. `adk-mcp` and `mcp-tool-server` moved to
+They move with #412. `adk-mcp` and `mcp-tool-server` moved to
 `rusty_tokio` in card #719: tool calls now run on the caller's `rusty_tokio`
 runtime, and `serve_stream` takes `rusty_tokio::io` readers and writers.
 
@@ -185,11 +186,11 @@ dev-dependency only to host the tonic oracle server.
 `AsyncBufRead for io::Take` and `Debug for Notify`, now in `rusty_tokio`.
 
 #910 (in part): `rp-core`'s `ChatStream` is a `rusty_stream::BoxStream`, so
-`rp-core` has no async dependency and `rp-router` drops `futures`. The
-`futures-core` edge is `rp-server` (`rusty_axum`'s `Sse`), through
-`rusty_stream::Compat`. `rp-providers` decodes SSE with `rusty_stream::sse` (#1254,
-G7) and has neither `eventsource-stream` nor `futures-util`; `adk-models`,
-`rusty_a2a` and `rusty-ibm-acp` still use `eventsource-stream` until M3.
+`rp-core` has no async dependency and `rp-router` drops `futures`. `rusty_axum`'s
+streamed bodies and `Sse` take `rusty_stream::Stream` (#1253), so `rp-server` has no
+`Compat` edge or `futures-util` (#1257). `rp-providers` decodes SSE with `rusty_stream::sse` (#1254,
+G7) and has neither `eventsource-stream` nor `futures-util`; `adk-models`
+and `rusty_a2a` still use `eventsource-stream` until M3 (`rusty-ibm-acp` was removed on 2026-12-05).
 `rp-mcp` is off tokio (#910): its native tools and gateway block on a
 `rusty_tokio` handle, the caller's runtime or the fallback.
 
@@ -262,7 +263,7 @@ through `Cargo.lock`. The counts are not a vetted audit.
 | `rp-mcp` | `apps/rusty_provider/crates/mcp` | — | — | — (on `rusty_tokio`, #910) | — | rp-core, rp-router, rusty-mcp-client, rusty_mcp_server | — | done |
 | `rp-providers` | `apps/rusty_provider/crates/providers` | t(dev) | 7 | t::test×110 | — (rusty_request, #687) | rp-core | G7 | B |
 | `rp-router` | `apps/rusty_provider/crates/router` | f t | 5 | t::test×156, t::time::sleep×33, t::spawn×7, t::task::spawn_blocking×4, f::stream::StreamExt×1, f::stream×1, +2 | tokio-postgres, tokio-postgres-rustls | rp-core, rp-providers | G1 G5 G7 G9 | C |
-| `rp-server` | `apps/rusty_provider/crates/server` | fu t | 6 | t::test×133, t::time::timeout×3, fu::StreamExt×2, t::sync::Semaphore::new×2, t::net::TcpListener::bind×2, t::spawn×2, +5 | axum, tower-http | rp-core, rp-mcp, rp-router, rusty_mcp_axum, rusty_mcp_server | G1 G4 G7 G9 | C |
+| `rp-server` | `apps/rusty_provider/crates/server` | t | 6 | t::test×133, t::time::timeout×3, t::sync::Semaphore::new×2, t::net::TcpListener::bind×2, t::spawn×2, +5 | axum, tower-http | rp-core, rp-mcp, rp-router, rusty_mcp_axum, rusty_mcp_server | G1 G4 G7 G9 | C |
 | `remind_me_core` | `apps/rusty_remind_me/crates/remind_me_core` | t | 1 | t::runtime::Builder::new_current_thread×1 | aws-config, aws-sdk-s3, sha256 | — | G1 G9 | C |
 | `remind_me_remote` | `apps/rusty_remind_me/crates/remind_me_remote` | t | 4 | t::test×29, t::net::TcpListener::bind×4, t::spawn×3, t::runtime::Builder::new_multi_thread×1, t::sync::Mutex×1, t::sync::Mutex::const_new×1, +2 | axum, sha256 | remind_me_core, rusty_mcp_axum, rusty_mcp_server | G1 G2 G9 | C |
 | `skillopt-cli` | `apps/rusty_skillopt/crates/skillopt-cli` | — | 0 | — (`#[rusty_tokio::main]`, card #1283) | — | skillopt-core, skillopt-model | — | done |
@@ -301,7 +302,7 @@ through `Cargo.lock`. The counts are not a vetted audit.
 | `adk-graph` | `libs/rusty_adk/crates/adk-graph` | as f t tt(dev) | 4 | t::test×21, t::sync::mpsc×2, f::future::BoxFuture×1, f::StreamExt×1, f::stream::BoxStream×1, as::try_stream!×1, +1 | — | — | G7 | B |
 | `adk-macros` | `libs/rusty_adk/crates/adk-macros` | t(dev) | 1 | t::test×7 | — | — | — | A |
 | `adk-mcp` | `libs/rusty_adk/crates/adk-mcp` | — | 0 | — (on `rusty_tokio`, card #719) | — | adk-tools, rusty-mcp-client, rusty_mcp_axum, rusty_mcp_server | — | done |
-| `adk-models` | `libs/rusty_adk/crates/adk-models` | f t tt(dev) | 2 | t::test×6, f::stream×2, f::stream::BoxStream×2, f::stream::StreamExt×1 | reqwest | — | G7 G9 | C |
+| `adk-models` | `libs/rusty_adk/crates/adk-models` | — | 0 | — | — | — | — | A |
 | `adk-runner` | `libs/rusty_adk/crates/adk-runner` | as f t(dev) tt(dev) | 1 | t::test×8, f::stream::BoxStream×1, f::StreamExt×1, as::try_stream!×1 | — | adk-agents, adk-graph | G7 | B |
 | `adk-sessions` | `libs/rusty_adk/crates/adk-sessions` | t tt(dev) | 5 | t::test×52, t::task::spawn_blocking×1 | — | — | G1 | A |
 | `adk-tools` | `libs/rusty_adk/crates/adk-tools` | f | 1 | f::future::BoxFuture×1 | — | — | G7 | B |

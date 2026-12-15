@@ -2478,6 +2478,31 @@ impl<S: Store> Board<S> {
         by: &Actor,
         state: Option<&str>,
     ) -> Result<Card, BoardError> {
+        self.move_card_fenced(id, to, by, state, None)
+    }
+
+    /// [`Board::move_card_with_state`], but only if the card is still at revision `if_rev`
+    /// (what the mover last saw). The check runs inside the same write as the move, so no
+    /// writer can slip in between; a stale revision is [`BoardError::StaleRev`] and nothing
+    /// is written. `None` means no fence.
+    ///
+    /// # Errors
+    /// As [`Board::move_card_with_state`], and [`BoardError::StaleRev`] on a stale revision.
+    pub fn move_card_fenced(
+        &self,
+        id: Uuid,
+        to: &Column,
+        by: &Actor,
+        state: Option<&str>,
+        if_rev: Option<u64>,
+    ) -> Result<Card, BoardError> {
+        let fence = |c: &Card| match if_rev {
+            Some(expected) if c.rev != expected => Err(BoardError::StaleRev {
+                expected,
+                actual: c.rev,
+            }),
+            _ => Ok(()),
+        };
         let with_state = |moved: Card| -> Result<Card, BoardError> {
             let Some(state) = state else { return Ok(moved) };
             crate::domain::check_state(state)?;
@@ -2491,6 +2516,7 @@ impl<S: Store> Board<S> {
         let flow = self.flow();
         match self.move_rules() {
             MoveRules::Enforced => self.apply_in(&flow, id, by, EventKind::Moved, |c, now| {
+                fence(c)?;
                 self.check_starts(&flow, c, to)?;
                 crate::duties::check_move(c, &flow, to, by)?;
                 let moved = c.move_to(&flow, to, by, now)?;
@@ -2502,6 +2528,7 @@ impl<S: Store> Board<S> {
             }),
             MoveRules::Open => {
                 let card = self.apply_in(&flow, id, by, EventKind::Moved, |c, now| {
+                    fence(c)?;
                     self.check_starts(&flow, c, to)?;
                     crate::duties::check_move(c, &flow, to, by)?;
                     let moved = c.move_freely(&flow, to, by, now)?;

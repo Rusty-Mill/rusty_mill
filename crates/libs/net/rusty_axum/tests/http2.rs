@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use futures_core::Stream;
 use rcgen::{CertificateParams, KeyPair};
 use rusty_axum::response::sse::{Event, Sse};
 use rusty_axum::routing::{get, post};
@@ -26,6 +25,7 @@ use rusty_http::body::response_framing;
 use rusty_http::head::RequestHead;
 use rusty_http::{HeaderMap, Method, Version};
 use rusty_hyper::{connect, Body, ClientHandle, ConnectOptions, HeaderField};
+use rusty_stream::Stream;
 use rusty_tls::{AsyncTlsStream, TlsAcceptor, TrustPolicy};
 use rusty_tokio::io::{AsyncReadExt, AsyncWriteExt, TcpListener, TcpStream};
 use rusty_tokio::sync::oneshot;

@@ -15,7 +15,7 @@ layer = "libs"
 # The framework this layer plugs into.
 rusty_axum = { workspace = true }
 # To wrap a streamed body (`Stream`), as rusty_axum itself does.
-futures-core = { workspace = true }
+rusty_stream = { workspace = true }
 # The runtime being bridged to: only `Handle` and its `enter` guard, behind
 # the `rt` feature. Consumers bring the runtime itself. This crate is the one
 # place in the rusty_axum stack that names tokio, so that rusty_axum never

@@ -9,7 +9,6 @@ use std::pin::Pin;
 use std::task::{ready, Context, Poll};
 use std::time::Duration;
 
-use futures_core::Stream;
 use rcgen::{CertificateParams, KeyPair};
 use rusty_axum::response::sse::{Event, KeepAlive, Sse};
 use rusty_axum::routing::{get, post};
@@ -21,6 +20,7 @@ use rusty_http::async_tokio::AsyncTransport;
 use rusty_http::body::{response_framing, Framing};
 use rusty_http::head::{RequestHead, ResponseHead};
 use rusty_http::{HeaderMap, Method, Version};
+use rusty_stream::Stream;
 use rusty_tls::{AsyncTlsStream, TlsAcceptor, TrustPolicy};
 use rusty_tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, TcpListener, TcpStream};
 use rusty_tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};

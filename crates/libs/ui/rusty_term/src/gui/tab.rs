@@ -29,6 +29,12 @@ pub enum TabKey {
     Refresh,
     /// P: cycle to the next choice, such as a project.
     Cycle,
+    /// Backspace: delete the last typed character. Sent only while the tab
+    /// [captures text](ExternalTab::captures_text).
+    Backspace,
+    /// Esc: discard what is being typed. Sent only while the tab captures
+    /// text; otherwise Esc does nothing (D105).
+    Escape,
     /// Button `n` of [`TabConfirm::buttons`] was pressed; `0` is Cancel
     /// (also Esc or a click off the panel).
     Pick(usize),
@@ -109,6 +115,16 @@ pub trait ExternalTab {
     fn close(&mut self);
     /// A key while open; the rest are dropped by the window.
     fn key(&mut self, key: TabKey, poster: &Poster);
+    /// Whether the tab is taking typed text (a compose box has focus). While
+    /// true the window gives it every printable key and IME
+    /// commit through [`text`](Self::text), plus [`TabKey::Backspace`] and
+    /// [`TabKey::Escape`], and the command letters (A, R, P) are text.
+    fn captures_text(&self) -> bool {
+        false
+    }
+    /// Typed or IME-committed text (paste is not routed yet); called only while
+    /// [`captures_text`](Self::captures_text) is true.
+    fn text(&mut self, _text: &str, _poster: &Poster) {}
     /// A payload the tab posted through its [`Poster`].
     fn event(&mut self, payload: Box<dyn Any + Send>, poster: &Poster);
     /// Paint for `chrome` at `scale` in a window `view` px wide and high.

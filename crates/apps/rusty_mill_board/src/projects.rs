@@ -35,6 +35,8 @@ use crate::domain::{DEFAULT_PROJECT, ProjectStatus};
 
 /// Longest repository or project name.
 const MAX_NAME: usize = 40;
+/// The longest alias, in bytes.
+const MAX_ALIAS: usize = 60;
 /// The key that introduces the several-repositories form.
 const REPOS_KEY: &str = "repos";
 
@@ -93,9 +95,25 @@ pub struct RepoInfo {
     pub github: Option<String>,
 }
 
+/// How far a project has got: an idea, a design, or built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// Only an idea so far.
+    Idea,
+    /// Designed, not built.
+    Designed,
+    /// Built.
+    Built,
+}
+
 /// One project: the paths it owns in each repository it touches.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Project {
+    /// Other names the project goes by (any spelling), unique across names and aliases.
+    aliases: Vec<String>,
+    /// How far it has got, if known.
+    stage: Option<Stage>,
     /// repository -> paths (empty for a repository's own project).
     edges: Paths,
     /// The repository to use when only one can be named; always one of `edges`.
@@ -109,6 +127,12 @@ pub struct ProjectInfo<'a> {
     pub repos: &'a BTreeMap<String, Vec<String>>,
     /// The repository to use when only one can be named.
     pub default_repo: &'a str,
+    /// Other names the project goes by.
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    pub aliases: &'a [String],
+    /// How far the project has got, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<Stage>,
 }
 
 /// A project as written in a version 2 file.
@@ -118,6 +142,10 @@ struct ProjectFile {
     repos: Paths,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     default_repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage: Option<Stage>,
 }
 
 /// A version 2 file.
@@ -151,6 +179,7 @@ impl Default for Projects {
         let own = Project {
             edges: Paths::from([(DEFAULT_PROJECT.to_owned(), Vec::new())]),
             default_repo: DEFAULT_PROJECT.to_owned(),
+            ..Project::default()
         };
         Self {
             repos: BTreeMap::from([(DEFAULT_PROJECT.to_owned(), RepoInfo::default())]),
@@ -255,6 +284,8 @@ impl Projects {
                 Project {
                     edges,
                     default_repo,
+                    aliases: p.aliases,
+                    stage: p.stage,
                 },
             );
         }
@@ -281,6 +312,7 @@ impl Projects {
                     Project {
                         edges: Paths::from([(repo.clone(), paths)]),
                         default_repo: repo.clone(),
+                        ..Project::default()
                     },
                 );
             }
@@ -337,12 +369,32 @@ impl Projects {
                 }
             }
         }
+        let mut taken: BTreeMap<String, &str> = projects
+            .keys()
+            .chain(repos.keys())
+            .map(|n| (n.to_ascii_lowercase(), n.as_str()))
+            .collect();
+        for (name, project) in &projects {
+            for alias in &project.aliases {
+                if alias.trim() != alias || alias.is_empty() || alias.len() > MAX_ALIAS {
+                    return Err(format!(
+                        "projects: {name:?}: alias {alias:?} must be 1-{MAX_ALIAS} characters with no surrounding space"
+                    ));
+                }
+                if let Some(other) = taken.insert(alias.to_ascii_lowercase(), name) {
+                    return Err(format!(
+                        "projects: alias {alias:?} of {name:?} is already the name or alias of {other:?}"
+                    ));
+                }
+            }
+        }
         for repo in repos.keys() {
             projects.insert(
                 repo.clone(),
                 Project {
                     edges: Paths::from([(repo.clone(), Vec::new())]),
                     default_repo: repo.clone(),
+                    ..Project::default()
                 },
             );
         }
@@ -372,6 +424,7 @@ impl Projects {
             Project {
                 edges: Paths::from([(repo.to_owned(), paths.to_vec())]),
                 default_repo: repo.to_owned(),
+                ..Project::default()
             },
         );
         Self::build(repos, projects)
@@ -526,6 +579,7 @@ impl Projects {
             Project {
                 edges: Paths::from([(repo.to_owned(), paths.to_vec())]),
                 default_repo: repo.to_owned(),
+                ..Project::default()
             },
         );
         Self::build(repos, projects)
@@ -552,14 +606,33 @@ impl Projects {
         Self::from_repos(listed)
     }
 
-    /// This registry with the facts (GitHub slugs) of `old`'s repositories that it still has.
-    /// A listing carries only names and paths, so a rebuild from one would otherwise drop them.
+    /// This registry with the facts (GitHub slugs) of `old`'s repositories that it still has,
+    /// and the aliases and stage of `old`'s projects that it still has (an alias that now
+    /// collides with a name is dropped). A listing carries only names and paths, so a rebuild
+    /// from one would otherwise drop them.
     #[must_use]
     pub fn keeping_facts_of(mut self, old: &Self) -> Self {
         for (repo, info) in &mut self.repos {
             if let Some(kept) = old.repos.get(repo) {
                 *info = kept.clone();
             }
+        }
+        let mut taken: std::collections::BTreeSet<String> = self
+            .projects
+            .keys()
+            .map(|n| n.to_ascii_lowercase())
+            .collect();
+        for (name, project) in &mut self.projects {
+            let Some(kept) = old.projects.get(name) else {
+                continue;
+            };
+            project.stage = kept.stage;
+            project.aliases = kept
+                .aliases
+                .iter()
+                .filter(|a| taken.insert(a.to_ascii_lowercase()))
+                .cloned()
+                .collect();
         }
         self
     }
@@ -598,7 +671,9 @@ impl Projects {
     /// If serialisation fails.
     pub fn file_json(&self) -> Result<String, String> {
         let explicit = self.explicit();
-        let older = explicit.values().all(|p| p.edges.len() == 1)
+        let older = explicit
+            .values()
+            .all(|p| p.edges.len() == 1 && p.aliases.is_empty() && p.stage.is_none())
             && self.repos.values().all(|r| r.github.is_none());
         let value = if older {
             let mut repos: BTreeMap<&str, BTreeMap<&str, &Vec<String>>> = self
@@ -629,6 +704,8 @@ impl Projects {
             let file = ProjectFile {
                 repos: p.edges,
                 default_repo: multi.then_some(p.default_repo),
+                aliases: p.aliases,
+                stage: p.stage,
             };
             (name, file)
         });
@@ -691,7 +768,21 @@ impl Projects {
         Some(ProjectInfo {
             repos: &p.edges,
             default_repo: &p.default_repo,
+            aliases: &p.aliases,
+            stage: p.stage,
         })
+    }
+
+    /// The project `name` stands for: a project name, or an alias of one (ignoring case).
+    /// Names and aliases are unique ignoring case, so at most one project matches.
+    pub fn resolve(&self, name: &str) -> Option<&str> {
+        self.projects
+            .iter()
+            .find(|(n, p)| {
+                n.eq_ignore_ascii_case(name)
+                    || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(name))
+            })
+            .map(|(canonical, _)| canonical.as_str())
     }
 
     /// The project's own paths in its default repository (empty for a repository's own project,
@@ -900,6 +991,76 @@ mod tests {
             "a repository's own project is implied, not written: {json}"
         );
         assert_eq!(Projects::parse(&json).expect("again"), p);
+    }
+
+    #[test]
+    fn aliases_and_stage_round_trip_and_resolve() {
+        let json = r#"{"version": 2, "repos": {"mill": {}},
+            "projects": {"remind_me": {"repos": {"mill": ["rm"]},
+                "aliases": ["remind-me", "Remind Me"], "stage": "built"}}}"#;
+        let p = Projects::parse(json).expect("parse");
+        let info = p.info("remind_me").expect("info");
+        assert_eq!(info.aliases, ["remind-me", "Remind Me"]);
+        assert_eq!(info.stage, Some(Stage::Built));
+        assert_eq!(p.resolve("remind_me"), Some("remind_me"));
+        assert_eq!(p.resolve("REMIND ME"), Some("remind_me"));
+        assert_eq!(p.resolve("REMIND_ME"), Some("remind_me"));
+        assert_eq!(p.resolve("Mill"), Some("mill"));
+        assert_eq!(p.resolve("nope"), None);
+        // Aliases and stage survive an edit and a save, and force the version 2 file.
+        let edited = p
+            .with_project("mill", "other", &["o".to_owned()])
+            .expect("add");
+        assert_eq!(edited.resolve("remind-me"), Some("remind_me"));
+        let saved = Projects::parse(&edited.file_json().expect("json")).expect("reload");
+        assert_eq!(saved, edited);
+        assert_eq!(
+            saved.info("remind_me").expect("info").stage,
+            Some(Stage::Built)
+        );
+    }
+
+    #[test]
+    fn a_listing_rebuild_keeps_aliases_and_stage() {
+        let old = Projects::parse(
+            r#"{"version": 2, "repos": {"mill": {}},
+            "projects": {"a": {"repos": {"mill": ["x"]}, "aliases": ["Alpha", "b2"], "stage": "idea"}}}"#,
+        )
+        .expect("parse");
+        let listed: BTreeMap<String, Paths> =
+            serde_json::from_value(serde_json::to_value(&old).expect("json")).expect("map");
+        let mut listed = listed;
+        listed
+            .get_mut("mill")
+            .expect("repo")
+            .insert("b2".to_owned(), vec!["y".to_owned()]);
+        let rebuilt = Projects::from_listing(listed)
+            .expect("rebuild")
+            .keeping_facts_of(&old);
+        let info = rebuilt.info("a").expect("info");
+        assert_eq!(info.stage, Some(Stage::Idea));
+        assert_eq!(
+            info.aliases,
+            ["Alpha"],
+            "b2 is a project now, so it is no longer an alias"
+        );
+    }
+
+    #[test]
+    fn an_alias_may_not_collide_or_be_blank() {
+        let with = |alias: &str| {
+            Projects::parse(&format!(
+                r#"{{"version": 2, "repos": {{"mill": {{}}}},
+                "projects": {{"a": {{"repos": {{"mill": ["x"]}}, "aliases": ["{alias}"]}},
+                              "b": {{"repos": {{"mill": ["y"]}}, "aliases": ["Bee"]}}}}}}"#
+            ))
+        };
+        assert!(with("fine").is_ok());
+        assert!(with("b").is_err(), "a project name");
+        assert!(with("BEE").is_err(), "another alias, ignoring case");
+        assert!(with("mill").is_err(), "a repository name");
+        assert!(with("").is_err());
+        assert!(with(" pad").is_err());
     }
 
     #[test]
