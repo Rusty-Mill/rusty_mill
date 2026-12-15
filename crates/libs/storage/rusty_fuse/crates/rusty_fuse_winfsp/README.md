@@ -74,6 +74,7 @@ cargo run -p rusty_vmd_sqlite --example vmd_transfer -- export <documents.db> <f
   version stays in the history. Documents not in the folder are left alone, and the folder is only read.
 - **export** writes the newest version of every document, byte for byte. A file already there with
   other content is never overwritten and nothing is deleted; it is listed and the rest is exported.
+- The database must not be inside the notes folder or be one of its files (checked after resolving links and `..`); both commands refuse that before touching anything.
 - Not `.md` files, links and a top-level `reports` folder are skipped and listed. Files that are not
   UTF-8, are over 64 MiB or have a name the store cannot hold are refused and listed, and the exit
   status is then a failure. The last line counts imported, unchanged, skipped and refused.

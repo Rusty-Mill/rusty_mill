@@ -24,11 +24,14 @@
 //! exit status is then a failure: files that are not UTF-8 text, are over 64 MiB,
 //! or have a name the store cannot hold. Names are case-sensitive in the store, so
 //! on Windows export refuses a second name that differs only in case.
+//! The database must be outside the notes folder (any spelling of its path, link or
+//! alias is resolved first); otherwise both commands refuse before touching anything.
 //! Close the mount first: both commands expect to be the only writer.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -131,6 +134,8 @@ struct Scan {
     documents: Vec<DocPath>,
     skipped: Vec<(String, &'static str)>,
     refused: Vec<(String, String)>,
+    /// Every regular file seen, whatever became of it: the database must be none of them.
+    files: Vec<PathBuf>,
 }
 
 /// Lists `root` without following any link; opens nothing for writing.
@@ -173,6 +178,7 @@ fn scan(root: &Path, rel: &str, depth: usize, found: &mut Scan) -> Result<(), St
                 scan(root, &format!("{here}/"), depth + 1, found)?;
             }
         } else if kind.is_file() {
+            found.files.push(entry.path());
             match classify(&here) {
                 Class::Document(path) => found.documents.push(path),
                 Class::Skip(why) => found.skipped.push((here, why)),
@@ -241,12 +247,73 @@ fn io(e: std::io::Error) -> String {
     e.to_string()
 }
 
+/// Whether two metadata records are one file on disk (a hard link, or one path spelled
+/// two ways). `None` where the platform gives no stable file identity (std offers it on
+/// Unix only), so the caller must assume the worst.
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> Option<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(a.dev() == b.dev() && a.ino() == b.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        None
+    }
+}
+
+/// The path with every link, `..` and case difference resolved. A database that does
+/// not exist yet is resolved through its folder.
+fn resolve(path: &Path) -> Result<PathBuf, String> {
+    let shown = |e: std::io::Error| format!("{}: {e}", path.display());
+    if path.exists() {
+        return path.canonicalize().map_err(shown);
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| format!("{}: not a file name", path.display()))?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok(parent.canonicalize().map_err(shown)?.join(name))
+}
+
+/// Refuses a database that is, or lies inside, `folder`, or is one of `files` by another
+/// name. Run before the database is opened for writing: an empty file passes as a new
+/// store, and opening it would turn a note into a database.
+fn keep_apart(folder: &Path, db: &Path, files: &[PathBuf]) -> Result<(), String> {
+    let (root, target) = (resolve(folder)?, resolve(db)?);
+    let inside = format!(
+        "{}: the database must be outside the notes folder",
+        db.display()
+    );
+    if target.starts_with(&root) {
+        return Err(inside);
+    }
+    let Ok(db_meta) = fs::metadata(&target) else {
+        return Ok(());
+    };
+    // Without file identity, an empty database could be any empty note (the only kind
+    // the store would accept and then overwrite), so that pair is refused.
+    let alias = |f: &PathBuf| {
+        fs::metadata(f)
+            .is_ok_and(|m| same_file(&db_meta, &m).unwrap_or(db_meta.len() == 0 && m.len() == 0))
+    };
+    if files.iter().any(alias) {
+        return Err(inside);
+    }
+    Ok(())
+}
+
 fn import(folder: &Path, db: &Path, out: &mut impl Write) -> Result<Summary, String> {
     if !folder.is_dir() {
         return Err(format!("{}: not a folder", folder.display()));
     }
     let mut found = Scan::default();
     scan(folder, "", 0, &mut found)?;
+    keep_apart(folder, db, &found.files)?;
     // Opened after the folder is known to be readable; refuses what is not a store.
     let mut store = SqliteStore::open(db).map_err(|e| format!("{}: {e}", db.display()))?;
     let files = FileStore::new(folder).map_err(|e| e.to_string())?;
@@ -278,51 +345,95 @@ fn import(folder: &Path, db: &Path, out: &mut impl Write) -> Result<Summary, Str
     Ok(sum)
 }
 
-/// Writes one document through the library's no-overwrite transfer.
-fn export_one(files: &mut FileStore, path: &DocPath, body: &str) -> Result<bool, String> {
-    let mut one = MemStore::new();
-    one.write(path, body, None, 0).map_err(|e| e.to_string())?;
-    match copy_documents(&one, files, now()) {
-        Ok(done) => Ok(!done.copied.is_empty()),
-        Err(Error::Conflict { .. }) => Err("a file with other content is already there".to_owned()),
-        Err(Error::PathConflict { with, .. }) => Err(format!(
-            "it clashes with {with}, which is a file or a folder"
-        )),
-        Err(Error::PathAlias { .. }) => {
-            Err("another name here is read as the same file".to_owned())
+/// Why the library refused to write `body` at `path`, in plain words.
+fn export_refusal(e: Error) -> String {
+    match e {
+        Error::Conflict { .. } => "a file with other content is already there".to_owned(),
+        Error::PathConflict { with, .. } => {
+            format!("it clashes with {with}, which is a file or a folder")
         }
-        Err(other) => Err(other.to_string()),
+        Error::PathAlias { .. } => "another name here is read as the same file".to_owned(),
+        other => other.to_string(),
     }
+}
+
+/// Copies `docs` through the library's no-overwrite transfer. Tried as one batch,
+/// which lists the destination once; if the library refuses the batch, each document
+/// is tried alone so every refusal is reported against its own file.
+fn export_batch(
+    files: &mut FileStore,
+    docs: &[(DocPath, String)],
+    out: &mut impl Write,
+    sum: &mut Summary,
+) -> Result<(), String> {
+    let mut all = MemStore::new();
+    for (path, body) in docs {
+        all.write(path, body, None, 0).map_err(|e| e.to_string())?;
+    }
+    if copy_documents(&all, files, now()).is_ok() {
+        sum.added += docs.len();
+        return Ok(());
+    }
+    for (path, body) in docs {
+        let mut one = MemStore::new();
+        one.write(path, body, None, 0).map_err(|e| e.to_string())?;
+        match copy_documents(&one, files, now()) {
+            Ok(_) => sum.added += 1,
+            Err(e) => {
+                sum.refused += 1;
+                writeln!(out, "NOT exported {path}: {}", export_refusal(e)).map_err(io)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn export(db: &Path, folder: &Path, out: &mut impl Write) -> Result<Summary, String> {
     // Refuses anything that is not already a store, and changes nothing.
     let store = SqliteStore::open_read_only(db).map_err(|e| format!("{}: {e}", db.display()))?;
+    if folder.exists() {
+        keep_apart(folder, db, &[])?;
+    }
     if !folder.exists() {
         fs::create_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     }
     let mut files = FileStore::new(folder).map_err(|e| e.to_string())?;
     let mut sum = Summary::default();
-    let mut taken: std::collections::BTreeMap<String, DocPath> = Default::default();
-    for path in store.list("").map_err(|e| e.to_string())? {
-        let alias = files.alias_key(path.as_str());
-        let result = match taken.get(&alias) {
-            Some(first) => Err(format!("its name is read as the same file as {first}")),
-            None => store
-                .read(&path, None)
-                .map_err(|e| e.to_string())
-                .and_then(|doc| export_one(&mut files, &path, &doc.body)),
-        };
-        taken.entry(alias).or_insert_with(|| path.clone());
-        match result {
-            Ok(true) => sum.added += 1,
-            Ok(false) => sum.unchanged += 1,
-            Err(why) => {
-                sum.refused += 1;
-                writeln!(out, "NOT exported {path}: {why}").map_err(io)?;
-            }
-        }
+    // What the folder holds now, by the name the platform reads it under; listed once.
+    let mut taken: BTreeMap<String, DocPath> = BTreeMap::new();
+    let mut there: BTreeSet<DocPath> = BTreeSet::new();
+    for path in files.list("").map_err(|e| e.to_string())? {
+        taken.insert(files.alias_key(path.as_str()), path.clone());
+        there.insert(path);
     }
+    let mut pending = Vec::new();
+    for path in store.list("").map_err(|e| e.to_string())? {
+        let body = store.read(&path, None).map_err(|e| e.to_string())?.body;
+        let alias = files.alias_key(path.as_str());
+        let refusal = match taken.get(&alias) {
+            Some(first) if *first != path => {
+                Some(format!("its name is read as the same file as {first}"))
+            }
+            Some(_) if there.contains(&path) => {
+                match files.read(&path, None).map_err(|e| e.to_string())? {
+                    doc if doc.body == body => {
+                        sum.unchanged += 1;
+                        continue;
+                    }
+                    _ => Some("a file with other content is already there".to_owned()),
+                }
+            }
+            _ => None,
+        };
+        if let Some(why) = refusal {
+            sum.refused += 1;
+            writeln!(out, "NOT exported {path}: {why}").map_err(io)?;
+            continue;
+        }
+        taken.insert(alias, path.clone());
+        pending.push((path, body));
+    }
+    export_batch(&mut files, &pending, out, &mut sum)?;
     writeln!(out, "{}", sum.line("exported")).map_err(io)?;
     Ok(sum)
 }
@@ -658,5 +769,164 @@ mod tests {
             folder: &out_dir,
         });
         assert_eq!(fs::read(out_dir.join("a.md")).expect("r"), b"new");
+    }
+
+    /// Imports with `db` naming a note; it must be refused with every note unchanged.
+    fn refuses_db_at(src: &Path, db: &Path, notes: &[(&str, &[u8])]) {
+        let mut out = Vec::new();
+        let err = run(&import_cmd(src, db), &mut out).expect_err("refused");
+        assert!(err.contains("outside the notes folder"), "{err}");
+        for (rel, body) in notes {
+            assert_eq!(fs::read(src.join(rel)).expect("read"), *body, "{rel}");
+        }
+    }
+
+    fn notes_with_an_empty_one(src: &Path) -> [(&'static str, &'static [u8]); 3] {
+        let notes: [(&str, &[u8]); 3] =
+            [("empty.md", b""), ("full.md", b"text"), ("sub/e.md", b"")];
+        for (rel, body) in notes {
+            put(src, rel, body);
+        }
+        notes
+    }
+
+    #[test]
+    fn a_database_that_is_an_empty_note_is_refused_however_it_is_spelled() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let src = tmp.path().join("notes");
+        let notes = notes_with_an_empty_one(&src);
+        refuses_db_at(&src, &src.join("empty.md"), &notes);
+        refuses_db_at(&src, &src.join("full.md"), &notes);
+        refuses_db_at(&src, &src.join("sub").join("e.md"), &notes);
+        refuses_db_at(&src, &src.join("sub").join("..").join("empty.md"), &notes);
+        refuses_db_at(&src, &src.join("..").join("notes").join("empty.md"), &notes);
+        refuses_db_at(&src, &src, &notes);
+        refuses_db_at(&src, &src.join("sub").join("new.db"), &notes);
+        refuses_db_at(&src, &src.join("not-yet").join("..").join("new.db"), &notes);
+        assert!(!src.join("new.db").exists() && !src.join("sub").join("new.db").exists());
+    }
+
+    #[test]
+    fn a_relative_spelling_is_resolved_too() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let src = tmp.path().join("notes");
+        let notes = notes_with_an_empty_one(&src);
+        // Relative to the working directory, without changing it for other tests.
+        let cwd = std::env::current_dir().expect("cwd");
+        let relative = pathdiff(&src.join("empty.md"), &cwd);
+        if let Some(rel) = relative {
+            refuses_db_at(&src, &rel, &notes);
+        }
+    }
+
+    /// `to` as a path relative to `from`, when both are on one drive.
+    fn pathdiff(to: &Path, from: &Path) -> Option<PathBuf> {
+        let (to, from) = (to.canonicalize().ok()?, from.canonicalize().ok()?);
+        let (to_c, from_c): (Vec<_>, Vec<_>) =
+            (to.components().collect(), from.components().collect());
+        if to_c.first() != from_c.first() {
+            return None;
+        }
+        let common = to_c.iter().zip(&from_c).take_while(|(a, b)| a == b).count();
+        let mut out = PathBuf::new();
+        from_c[common..].iter().for_each(|_| out.push(".."));
+        to_c[common..].iter().for_each(|c| out.push(c));
+        Some(out)
+    }
+
+    #[test]
+    fn a_hard_link_to_a_note_is_refused() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let src = tmp.path().join("notes");
+        let notes = notes_with_an_empty_one(&src);
+        let link = tmp.path().join("alias.db");
+        fs::hard_link(src.join("empty.md"), &link).expect("hard link");
+        refuses_db_at(&src, &link, &notes);
+        assert_eq!(fs::metadata(&link).expect("meta").len(), 0, "still empty");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_to_a_note_is_refused() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let src = tmp.path().join("notes");
+        let notes = notes_with_an_empty_one(&src);
+        let link = tmp.path().join("sym.db");
+        std::os::unix::fs::symlink(src.join("empty.md"), &link).expect("symlink");
+        refuses_db_at(&src, &link, &notes);
+    }
+
+    // Creating a symbolic link on Windows needs a privilege or developer mode, so the
+    // symlink case runs on Unix only; Windows is covered by the hard link and case tests.
+
+    #[cfg(windows)]
+    #[test]
+    fn a_different_case_is_the_same_file_on_windows() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let src = tmp.path().join("notes");
+        let notes = notes_with_an_empty_one(&src);
+        let shouted = src.join("EMPTY.MD");
+        refuses_db_at(&src, &shouted, &notes);
+        let upper = PathBuf::from(src.to_string_lossy().to_uppercase())
+            .join("sub")
+            .join("NEW.DB");
+        refuses_db_at(&src, &upper, &notes);
+    }
+
+    #[test]
+    fn export_refuses_a_folder_that_holds_the_database() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let out_dir = tmp.path().join("out");
+        let db = out_dir.join("d.db");
+        fs::create_dir_all(&out_dir).expect("dir");
+        let mut store = SqliteStore::open(&db).expect("create");
+        store
+            .write(&dp("d.db"), "would replace the database", None, 1)
+            .expect("w");
+        drop(store);
+        let before = fs::read(&db).expect("read");
+        let mut out = Vec::new();
+        let err = run(
+            &Command::Export {
+                db: &db,
+                folder: &out_dir,
+            },
+            &mut out,
+        )
+        .expect_err("refused");
+        assert!(err.contains("outside the notes folder"), "{err}");
+        assert_eq!(fs::read(&db).expect("read"), before);
+        let sub = out_dir.join("sub");
+        fs::create_dir_all(&sub).expect("dir");
+        assert!(
+            run(
+                &Command::Export {
+                    db: &db,
+                    folder: &sub
+                },
+                &mut out
+            )
+            .is_ok(),
+            "a sibling folder is fine"
+        );
+    }
+
+    #[test]
+    fn one_clash_in_export_is_reported_alone() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (db, out_dir) = (tmp.path().join("d.db"), tmp.path().join("out"));
+        let mut store = SqliteStore::open(&db).expect("create");
+        for name in ["a.md", "n.md", "z.md"] {
+            store.write(&dp(name), name, None, 1).expect("w");
+        }
+        drop(store);
+        fs::create_dir_all(out_dir.join("n.md")).expect("a folder where a note goes");
+        let (sum, text) = go(&Command::Export {
+            db: &db,
+            folder: &out_dir,
+        });
+        assert_eq!((sum.added, sum.refused), (2, 1));
+        assert!(text.contains("NOT exported n.md:"), "{text}");
+        assert_eq!(fs::read(out_dir.join("z.md")).expect("r"), b"z.md");
     }
 }
