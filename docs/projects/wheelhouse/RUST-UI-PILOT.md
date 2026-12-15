@@ -1,149 +1,162 @@
 # Wheelhouse: one Rust UI for Mill Board, native and WASM (design note, card #1802)
 
-Design only. No code, no new crate, until Nano approves this note. Facts below were read
-from the repo on 2026-12-14. Status of every decision here: **Proposed**.
+Design only. No code, no new crate, no dependency, until each gate below is passed. Facts
+were read from the repo on 2026-12-14 and 2026-12-15. This is the one canonical note for the
+pilot's renderer and slices; PR 2392 holds an earlier, separate draft of the render layer and
+is left as it is.
+
+## Status: what is confirmed and what is proposed
+
+| Item | Status |
+| --- | --- |
+| Renderer direction: wgpu is the target for native and WASM; the CPU pixmap path (native) and canvas 2D (browser) are the fallbacks | **Confirmed** by Nano on 2026-12-15 (relayed in the PR 2381 comment of that date; D1125 item 1 is the owner's earlier approval). Replaces this note's first Canvas-2D-first recommendation (Q1016, D1116) |
+| Reconciling this note into one ordered proposal | **Confirmed** (same comment) |
+| Crate names, the wgpu version, any new dependency (wgpu above 22, `wasm-bindgen`, `web-sys`), layout and text choices | **Proposed**, separately gated (rusty_term D23, D302, D440) |
+| Phase execution and carding of G0 to G7 | **Proposed**, separately gated. Wheelhouse is High in PRIORITIES.md (D1118), which authorises no card by itself |
+| Replacing `ui.html` | **Proposed** as a later decision; the pilot does not replace it |
+| Unchanged and still standing from D1116: serve the wasm files from a directory (Q1015), read-only pilot, `ui.html` kept | Standing |
 
 ## Summary
 
-Write the Mill Board front end once in Rust. Wheelhouse already does: the Mill Board tab is a
-pure controller and view model (`crates/apps/wheelhouse/src/board`) that draws into a CPU
-`Pixmap`. The pilot compiles that same code to WASM, blits the pixmap to a canvas, and sends
-the controller's reads to the board's own HTTP API.
-
-Two recommendations differ from the card's wording:
-
-1. **No wgpu for the UI.** The app tabs are CPU pixmaps today, not GPU draws. Present the
-   same pixmap with canvas 2D `putImageData` (the route D441 already took for the mux web
-   client). wgpu stays an option, not a dependency.
-2. **The web UI is not replaced by the pilot.** The pilot is read-only (S1 to S5); `ui.html`
-   is the only UI that writes. Replacement is a later decision, gated on write parity (#1798).
+Write the Mill Board front end once in Rust. Wheelhouse's Mill Board tab is already a pure
+controller and view model (`crates/apps/wheelhouse/src/board`) that paints into a CPU `Pixmap`.
+The pilot keeps that controller, has the painter emit a scene of typed primitives, draws the
+scene with wgpu (Vulkan, DX12 and Metal natively; WebGPU, then WebGL2, in the browser), and falls
+back to the CPU backend when there is no GPU path. The browser build reaches the board through its
+own `POST /api/<op>`. It is read-only and the existing web UI stays.
 
 ## What exists (read from the repo)
 
 | Fact | Where |
 | --- | --- |
-| App-tab pixel layer: `Pixmap`, `Rect`, icons, `UiText` (two embedded Instrument Sans files, 137 KB, rasterised by `rusty_font`), widgets, `Chrome` (colours from `rusty_term_core::Theme`). Lives in `rusty_term::gui`, behind the `gui` feature (winit, softbuffer, accesskit). | `crates/libs/ui/rusty_term/src/gui/{paint,text,widgets,chrome}.rs` |
-| Tabs paint CPU pixmaps (`0xRRGGBB` `u32`); the window blits them. wgpu 22 is used only by the terminal cell renderer (`gui-gpu`). | `ExternalTab::painted`, `gui/gpu.rs` |
-| Mill Board tab: closed `Read` enum, pure parsers (`view.rs`), pure controller (`tab.rs`, returns the next `Read`, does no I/O), `paint.rs`; `host.rs` runs reads on a worker thread through `rusty_mill_board --call`. The GUI never holds the token (Nano, 2026-11-30). | `crates/apps/wheelhouse/src/board/` |
-| Web UI: one `ui.html` (2,023 lines) embedded in the board binary, served at `/` and `/inbox`; calls `POST /api/<op>` with a Bearer token it keeps in `localStorage`; same origin, no CORS. | `rusty_mill_board/src/{ui.html,web.rs}` |
-| Board server checks `Host`, takes a shared token, per-agent tokens or OAuth, and applies role and project scope per credential. | `web.rs` |
-| Precedent: `rusty_mux_web`, a wasm `cdylib` with plain `extern "C"` exports, no `wasm-bindgen`, plus a small `www` page (C15, D440, D441, D680). | `docs/projects/mux/C15-WEB-CLIENT.md` |
-| `rusty_font`, `rusty_json` and `rusty_term_core` pass `cargo check --target wasm32-unknown-unknown` (run 2026-12-14). | this session |
+| App-tab pixel layer: `Pixmap`, `Rect`, icons, `UiText` (two embedded Instrument Sans files, 137 KB, rasterised by `rusty_font`), widgets, `Chrome` (colours from `rusty_term_core::Theme`). In `rusty_term::gui`, behind the `gui` feature (winit, softbuffer, accesskit) | `crates/libs/ui/rusty_term/src/gui/{paint,text,widgets,chrome}.rs` |
+| Tabs paint CPU pixmaps (`0xRRGGBB` `u32`); the window blits them. wgpu 22 (optional `gui-gpu`) draws only the terminal cell renderer: glyph atlas and instanced quads | `ExternalTab::painted`, `gui/gpu.rs` |
+| Mill Board tab: closed `Read` enum, pure parsers (`view.rs`), pure controller (`tab.rs`, returns the next `Read`, no I/O), `paint.rs`; `host.rs` runs reads on a worker thread through `rusty_mill_board --call`. The GUI never holds the token (Nano, 2026-11-30) | `crates/apps/wheelhouse/src/board/` |
+| Web UI: one `ui.html` (2,023 lines) embedded in the board binary, served at `/` and `/inbox`; `POST /api/<op>` with a Bearer token kept in `localStorage`; same origin, no CORS | `rusty_mill_board/src/{ui.html,web.rs}` |
+| Board server: `Host` check; shared token, per-agent tokens or OAuth (server side only); role and project scope per credential | `web.rs` |
+| Precedent: `rusty_mux_web`, a wasm `cdylib` with plain `extern "C"` exports, no `wasm-bindgen` (C15, rusty_term D440, D441, D680) | `docs/projects/mux/C15-WEB-CLIENT.md` |
+| `rusty_font`, `rusty_json` and `rusty_term_core` pass `cargo check --target wasm32-unknown-unknown` (run 2026-12-14) | session |
+| `text.rs` imports `Glyph` and `rasterize_id` from `gui/font.rs`, which holds terminal-cell code (`Shaper`, `config`, `png_decode`). Only a `rusty_font`-based glyph rasteriser can move | `gui/{text,font}.rs`; `rusty-term-expert` |
 
-## 1. Crate split
+## 1. Architecture: controller and scene stay pure; backends and hosts are adapters
 
-Justified now because the browser is a second real caller of the pixel layer (no
-abstraction before two call sites). Three new crates; each is a new name, so each needs
-Nano's approval and stays Proposed until he accepts it on the PR (D37).
+Three phases, as in a GPUI-style layer: the controller's model becomes a **tree** (`view(&Model)
+-> Tree`, pure and golden-testable without a GPU), layout and paint turn the tree into a
+**scene** (quads, glyph runs, images; paths and shadows only when a view needs them), and a
+**backend** presents the scene. Frames are scheduled on demand (a dirty flag and one
+request-frame call; `requestAnimationFrame` only while dirty), not by a fixed loop. Input,
+hit-testing and one focus owner per tab come from the tree; the tab seam from #1705 stays.
 
-| Crate | Layer | Holds | Depends on |
+Not taken from GPUI: copied code (ideas only; check any licence before pasting a snippet), an
+entity map, subscriptions, an async executor or a 120 fps loop (no abstraction before two call
+sites; state stays owned by the tab), and a native-only platform layer (the platform edge is a
+port: winit and softbuffer today, a JS shim in the browser). Glyphs are rasterised with
+`rusty_font` on every target, so native and web pixels are comparable; layout is a small
+first-party flex subset (row, column, gap, grow, padding) rather than `taffy`, because a layout
+crate is a new dependency (D23).
+
+## 2. Crate split (all names proposed, each gated)
+
+Justified now because the browser is a second real caller of the pixel layer.
+
+| Crate (proposed) | Layer | Holds | Depends on |
 | --- | --- | --- | --- |
-| `rusty_pixels` | libs/ui | `Pixmap`, `Rect`, icons, `UiText` and its fonts, widgets, `Chrome`, and the small glyph rasteriser `UiText` needs | `rusty_font`, `rusty_term_core`. No winit, no I/O. |
-| `rusty_board_ui` | libs/ui | The tab's `Read` enum, parsers, controller, painting, moved unchanged from `wheelhouse/src/board` | `rusty_pixels`, `rusty_json` |
-| `rusty_board_web` | apps (`cdylib`) | `extern "C"` exports, the wasm host, and `www/` (a small page and JS for canvas, input, `fetch`) | `rusty_board_ui` |
+| `rusty_render` | libs/ui | Scene, tree, flex layout, hit-test and focus, theme tokens, text interface, frame scheduling, and the **CPU backend**: `Pixmap`, `Rect`, icons, `UiText` and its fonts, widgets, `Chrome` (what an earlier draft of this note called `rusty_pixels`). No I/O, no wgpu | `rusty_font`, `rusty_term_core` (theme only; to be reconsidered) |
+| `rusty_render_wgpu` | libs/ui | wgpu backend: WGSL pipelines (quad, glyph, image), glyph atlas, instanced draws, surface and device-loss handling | `rusty_render`, `wgpu` |
+| `rusty_board_ui` | libs/ui | The tab's `Read` enum, parsers, controller, `view()`, moved from `wheelhouse/src/board` | `rusty_render`, `rusty_json` |
+| `rusty_board_web` | apps (`cdylib`) | Browser host: canvas, input, `fetch`, accessibility mirror, and `www/` | `rusty_board_ui`, `rusty_render_wgpu` |
 
-Wheelhouse keeps only `host.rs` (child process, threads) and depends on `rusty_board_ui`.
-`rusty_term::gui` re-exports the moved types, so nothing downstream changes. This follows
-ports and adapters: the controller already returns an opaque read and takes the reply, so a
-host is a thin adapter. Native runs it through the client process; the browser runs it
-through `fetch`.
+Wheelhouse keeps only `host.rs` (child process, threads). `rusty_term::gui` re-exports the moved
+types, so nothing downstream changes. Splitting wgpu out keeps the core cheap to check for
+`wasm32` and lets the CPU path ship as a small bundle. `rusty-term-expert` found no recorded
+decision against moving the pixel layer; the move takes only a `rusty_font`-based glyph rasteriser
+(about 100 lines, to be confirmed), not `font.rs` or `shape.rs`.
 
-Checked with `rusty-term-expert`: no D-number forbids moving the pixel layer, and it adds no
-third-party dependency (D23). One real obstacle: `text.rs` imports `Glyph` and
-`rasterize_id` from `gui/font.rs`, which is terminal-cell code (`Shaper`, `config`,
-`png_decode`). The move must take only a rusty_font-based `Glyph` and `rasterize_id`
-(about 100 lines to be confirmed in P1), not `font.rs` or `shape.rs`.
+Out of scope and unchanged: terminal cells stay on the cell grid and `gui/gpu.rs` (Nano,
+2026-12-07). The repo's `rusty_gpu` and `rusty_gui` (sovereign `no_std` CPU rasteriser and
+windowing; optional dependencies of `rusty_term`, so not callerless) are neither used nor replaced.
 
-## 2. wgpu and the WASM path
+## 3. wgpu and the WASM path
 
-The card asks whether the renderer can sit on wgpu for both targets. It can, but the board UI
-does not need it: lists, text and bars repaint on events, not per frame. Reasons not to:
+- **Native:** wgpu 22 is already in the repo for the terminal. A tab can use the same device.
+  No new dependency for native.
+- **Web:** wgpu on `wasm32` uses WebGPU where present, else WebGL2. A wgpu newer than 22 and
+  wasm glue (`wasm-bindgen`, `web-sys`, against the D440 plain-`extern "C"` precedent) are likely
+  needed. These are **proposed and gated**, not assumed.
+- **Fallback ladder:** WebGPU, then WebGL2, then the CPU backend presented with canvas 2D
+  `putImageData`. Native: wgpu, then the existing softbuffer CPU path. The ladder is also the
+  answer if wgpu's wasm build is too large.
+- **Shaders:** WGSL written by us, a handful of pipelines.
+- **Measurement and fallback criteria (spike G0):** wasm size of each rung, first paint at
+  1440x900 and 2x scale, repaint time for a scroll, and a size budget agreed with Nano. The CPU
+  path is kept if the wgpu bundle misses the budget or a rung is unavailable. Parity: a golden
+  image of one fixed board reply from the CPU backend, bit-exact on native and wasm, and from
+  the wgpu backend within a tolerance on native and web.
 
-- The UI renderer is already a CPU rasteriser and works; wgpu would be a second renderer
-  for it, with a GPU text path to build.
-- wgpu in a wasm build is a large dependency (WebGPU/WebGL back ends, shader compiler),
-  against the repo's minimal-dependency rule (D23, D302).
-- Canvas 2D `putImageData` with a damaged rectangle needs no new dependency and matches
-  D441 ("WebGL only if a measured need appears").
-
-The pilot measures, in P0: wasm size, first paint time at 1440x900 and 2x scale, repaint time
-for a scroll. If a measured need appears, the one change is the present step (upload the
-pixmap as a texture); the controller and painting do not move. Also noted, not used: the
-repo's `rusty_gpu` and `rusty_gui` crates (sovereign `no_std` presenter and windowing) have
-no callers in `rusty_term` today; they are outside this pilot.
-
-Risk to test in P0: native and wasm must paint the same pixels. A golden pixmap hash of one
-fixed board reply, taken on both targets, proves it (f32 and SIMD paths in `rusty_font`).
-
-## 3. How the browser reaches the board, and authenticates
+## 4. How the browser reaches the board, and authenticates
 
 **Serve the wasm build from the board itself**, beside the existing page (for example
-`/ui/rust/`). Then it is same origin: the same `POST /api/<op>` path, the same `Host`
-check, no CORS, no change to the API's shape. Hosting it elsewhere would force CORS onto
-the board, which is an API change; not recommended.
+`/ui/rust/`): same origin, the same `POST /api/<op>`, the same `Host` check, no CORS and no
+change to the API's shape. Hosting elsewhere would force CORS onto the board, which is an API
+change; not recommended.
 
-Authentication reuses what the web UI does:
+- The page gets a token the way `ui.html` does today: URL fragment or a pasted token, kept in
+  `localStorage`. The board's OAuth support is server side only (endpoints, bearer validation);
+  `ui.html` has no OAuth client. A browser OAuth flow (client registration, redirect, PKCE,
+  token lifecycle in the JS host) is real work and **deferred** out of the pilot.
+- **The wasm module never holds the token.** The JS shim attaches the `Authorization` header to
+  each request, which keeps Wheelhouse's rule in the browser too.
+- The board decides what each credential sees. The pilot's `Read` enum is closed and read-only,
+  so it cannot ask for a write. Writes belong to #1798 and go through the same `/api/<op>` and
+  gates; this note adds none.
+- The wasm files reach the board as a served directory built in CI, not an embedded committed
+  binary (D1116, Q1015): no build-order coupling and a small board change.
 
-- The page gets a token the way `ui.html` does today: URL fragment, or a pasted token, kept
-  in `localStorage`. The board's OAuth support (`with_oauth`) is the server side only
-  (endpoints, bearer validation); `ui.html` has no OAuth client. A browser OAuth flow
-  (client registration, redirect, PKCE, token lifecycle in the JS host) is real work and
-  **deferred**: out of the pilot.
-- **The wasm module never holds the token.** The JS shim attaches the `Authorization`
-  header to each request. This keeps Wheelhouse's rule (the UI code never holds the token)
-  in the browser too, and a bug in the Rust UI cannot leak it.
-- The board decides what each credential sees, exactly as now. The pilot's `Read` enum is
-  closed and read-only, so it cannot ask for a write. Writes belong to #1798 and go through
-  the same `/api/<op>` and gates; this note adds none.
+## 5. The current web UI
 
-Open: how the wasm bytes reach the board binary. `ui.html` is `include_str!`; a wasm file
-built from another crate makes the board's build depend on a wasm build. Options: the board
-serves a directory given by a flag and CI builds the wasm (recommended: no build-order
-coupling, and it is a small board change), or the board embeds a committed binary (rejected:
-build artefacts in the repo). Q1015.
+Unchanged by the pilot. `ui.html` keeps `/` and `/inbox` and stays the only UI with writes,
+settings, the roadmap and the decision inbox. Replacing it would be proposed later as its own
+decision, after write parity (#1798), the accessibility mirror shipping, and a week of use.
+Deleting `ui.html` is out of scope.
 
-## 4. The current web UI
+## 6. Risks and trade-offs
 
-Unchanged by the pilot. `ui.html` keeps `/` and `/inbox`, and stays the only UI with writes,
-settings, the roadmap and the decision inbox. The pilot lives at its own path. Only after
-all of these hold would a replacement be proposed, as a separate decision for Nano: write
-parity (#1798), the accessibility mitigation below shipped, and a week of use. Deleting
-`ui.html` is out of scope.
-
-## 5. Trade-offs to accept
-
-| Cost | Mitigation proposed | Remaining cost |
+| Risk or cost | Mitigation | Remaining cost |
 | --- | --- | --- |
-| No native text selection, find-in-page or screen reader on a canvas | Because the view model is pure, emit a visually hidden DOM mirror of it (list, buttons, headings) from the same data; native Wheelhouse already has accesskit | Selection by mouse still absent; a mirror is extra work (own slice, P5) |
-| Heavier first load | Measure in P0; ship compressed; the fonts are 137 KB of it | Always more than `ui.html` |
-| Clipboard, IME, touch, high-DPI | Shim handles scale and copy of a card number; IME and touch deferred | Not parity with a DOM page |
-| Two UIs to keep in step | The pilot is read-only and short lived by design | Until the decision in section 4 |
+| No native text selection, find-in-page or screen reader on a canvas | A visually hidden DOM mirror generated from the tree (the tree is data); native feeds the tree to `accesskit` | Mouse selection stays absent; the mirror is its own slice |
+| **Text rendering:** `rusty_font` rasterises glyphs; shaping (ligatures, bidi, complex scripts), subpixel positioning, fallback fonts and atlas eviction are unproven | Latin only in the pilot, stated; a text interface so a shaper can slot in; a shaper (cosmic-text, swash) is a dependency question on a measured need. The Markdown editor tab (#1799) is the real test | Not general text |
+| First-load size: wgpu's wasm build, shader path, fonts (137 KB) | Measure in G0; budget with Nano; compress; lazy-load the wgpu backend; CPU backend loads first | Always heavier than `ui.html` |
+| WebGPU availability, WebGL2 limits | The fallback ladder; test each rung in CI where possible | Three code paths |
+| Scope creep into a general toolkit | Pilot surface only: lists, text, bars, buttons, scrolling; anything else needs a second real caller | Discipline |
+| Two renderers drifting | One scene, shared golden tests, one theme source | Tolerance on GPU output |
+| Input: IME, touch, clipboard, high-DPI on web | Deferred and listed as a known gap | Not DOM parity |
+| Two UIs in step | The pilot is read-only and short lived by design | Until the decision in section 5 |
 
-No embedded webview (wry): out of scope, as the card says.
+No embedded webview (wry): out of scope.
 
-## 6. Slices
+## 7. Slices (proposed, ordered, each separately gated and carded)
 
-Each slice is one PR; docs and code never share one. Each new crate waits for Nano's name
-approval. None starts before he approves this note.
+Each is one PR; docs and code never share one. None starts before its gate. They replace the
+earlier P0 to P6 list and keep the same intent.
 
 | Slice | Content |
 | --- | --- |
-| P0 | Spike, thrown away: compile `rusty_term::gui`'s pixel layer plus the Mill Board view to wasm, report size, timings, golden-hash match. Settles section 2. |
-| P1 | Extract `rusty_pixels`; `rusty_term::gui` re-exports; native tests unchanged and green. |
-| P2 | Extract `rusty_board_ui` from `wheelhouse/src/board`; Wheelhouse keeps `host.rs`. No behaviour change. |
-| P3 | `rusty_board_web`: columns for one project in a browser against a local board, token in the shim, board serves the files (Q1015). |
-| P4 | S3 to S5 parity in the browser: needs-Nano and progress, polling by `board_events`, card detail. |
-| P5 | Accessibility mirror and find-in-page. |
-| P6 | Review for Nano: keep, fold into the web UI plan with #1798, or stop. |
+| G0 | Throwaway spike: a scene with quads and a `rusty_font` glyph atlas drawn by wgpu on native, WebGPU and WebGL; report sizes, first paint, repaint, golden match, and the CPU fallback's size. Settles section 3 |
+| G1 | Extract `rusty_render` with the CPU backend; `rusty_term::gui` re-exports; native tests unchanged |
+| G2 | Scene, flex layout and hit-test with golden tests; no wgpu |
+| G3 | `rusty_board_ui`: `view()` returns a tree; Wheelhouse keeps `host.rs`. Follows or rebases on the write cards W1 and W2 (#1809, #1810), which also edit the board controller |
+| G4 | `rusty_render_wgpu` behind a feature in Wheelhouse: the Mill Board tab on wgpu, CPU fallback kept |
+| G5 | `rusty_board_web`: columns for one project in a browser against a local board; token in the shim; the board serves the files; fallback ladder |
+| G6 | S3 to S5 parity in the browser, then the accessibility mirror and find-in-page |
+| G7 | Review for Nano: keep, widen (Markdown editor tab #1799), fold into the web UI plan with #1798, or stop |
 
-## Questions for Nano
+Other tabs (#1707 Portfolio, #1705 Let Em Loose) keep painting through the existing pixmap
+until the layer is proven; the terminal stays on cells.
 
-1. **Approve this note, and the three crate names `rusty_pixels`, `rusty_board_ui`,
-   `rusty_board_web`?** Recommended: yes. Alternative: different names, or only P0 first.
-2. **Q1015: how does the board get the wasm files?** a) it serves a directory named by a
-   flag, CI builds the wasm (recommended); b) embeds a committed binary.
-3. **Q1016: canvas 2D now, wgpu only on a measured need?** a) yes (recommended); b) build
-   the wgpu present step in the pilot regardless.
+## 8. Open items for Nano
 
-Q1015 and Q1016 are logged in remind-me (non-blocking, defaults as recommended). Answers are
-logged there too, and this note then cites the numbers.
+Logged in remind-me; cite them, do not restate. Answers to Q1015 and Q1016 are D1116 (Q1016
+superseded as above). Q1017 and D1125 cover the render-layer questions; this note does not
+claim more of them is approved than the 2026-12-15 comment confirms. Still to settle as
+separate gates: names (section 2), the wgpu version and web glue (section 3), the layout and text
+choices (sections 1 and 6), the extraction order against W1 and W2 (G3), and carding.

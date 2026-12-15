@@ -1,8 +1,8 @@
 ---
 category: Added
-changelog: Design note for one Rust Mill Board UI, native in Wheelhouse and WASM in the browser (card #1802).
+changelog: Design note for one Rust Mill Board UI on wgpu, native in Wheelhouse and WASM in the browser, with CPU and canvas 2D fallbacks (card #1802).
 ---
 ## 2026-12-14 - Wheelhouse Rust UI pilot design note
 
-- **Added:** `docs/projects/wheelhouse/RUST-UI-PILOT.md`: crate split, WASM and wgpu path, browser access and auth, fate of the web UI, slices. Docs only; awaits Nano's approval.
-- **Known limitations:** Nothing is built. Sizes and timings are unmeasured until slice P0.
+- **Added:** `docs/projects/wheelhouse/RUST-UI-PILOT.md`: wgpu as the render target with CPU and canvas 2D fallbacks, scene and controller split, proposed crate split, browser access and auth, fate of the web UI, slices G0 to G7. Docs only.
+- **Known limitations:** Nothing is built. Names, wgpu version, new dependencies, phase execution, carding and any UI replacement are proposed and separately gated. Sizes and timings are unmeasured until slice G0.
