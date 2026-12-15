@@ -12,6 +12,8 @@ import tempfile
 import unittest
 import zipfile
 
+import integration_checkout as checkout
+from ci_plan import required_job_keys
 import integration_observe as adapter
 import integration_readers as readers
 import integration_replay as core
@@ -59,7 +61,7 @@ def raw_fixture(stage='pre_enqueue'):
                    check_suite=dict(id=suite),status='completed',conclusion='success')
         page(prefix+f'/commits/{head}/check-runs?check_name=required-gate&filter=latest',dict(check_runs=[check]))
         run=dict(id=run_id,run_number=10+i,run_attempt=1,head_sha=head,event=event,workflow_id=42,
-                 check_suite_id=suite,repository=profile,path='.github/workflows/ci.yml')
+                 check_suite_id=suite,repository=profile,path='.github/workflows/ci.yml',status='completed',conclusion='success')
         page(prefix+f'/actions/workflows/42/runs?head_sha={head}&event={event}',dict(workflow_runs=[run]))
         add(prefix+f'/actions/runs/{run_id}',run)
         page(prefix+f'/actions/runs/{run_id}/attempts/1/jobs',dict(jobs=[dict(id=50001+i,name='required-gate',
@@ -67,8 +69,23 @@ def raw_fixture(stage='pre_enqueue'):
              head_sha=head,status='completed',conclusion='success',completed_at=STAMP)]))
         page(prefix+f'/actions/runs/{run_id}/artifacts?name=tested-tree',dict(artifacts=[dict(id=artifact,
              name='tested-tree',expired=False,workflow_run=dict(id=run_id,repository_id=1000,head_sha=head))]))
+        keys=required_job_keys((ROOT/'.github/workflows/ci.yml').read_text())
+        receipts=[]
+        jobs=http['GET '+prefix+f'/actions/runs/{run_id}/attempts/1/jobs?per_page=100&page=1'][0]['json']
+        for index,job_key in enumerate(keys):
+            job_id=60001+i*100+index
+            jobs['jobs'].append(dict(id=job_id,name=job_key,run_id=run_id,run_attempt=1,head_sha=head,
+                                     status='completed',conclusion='success',completed_at=STAMP))
+            receipts.append(dict(id=job_id,key=job_key,name=job_key,mode='executed',
+                                 checkout=dict(commit=commit,tree=TREE,parents=[BASE,HEAD])))
+        jobs['total_count']=len(jobs['jobs'])
+        record=dict(schema=checkout.SCHEMA,repository=REPO,repository_id=1000,workflow_id=42,
+                    workflow='.github/workflows/ci.yml',event=event,provider_head=head,run_id=run_id,attempt=1,
+                    producer_job_id=50001+i,required_keys=keys,jobs=receipts)
         blob=io.BytesIO()
-        with zipfile.ZipFile(blob,'w') as z:z.writestr(zipfile.ZipInfo(adapter.TESTED_RECORD_FILE,(1980,1,1,0,0,0)),TREE+' '+BASE+'\n')
+        with zipfile.ZipFile(blob,'w') as z:
+            z.writestr(zipfile.ZipInfo(adapter.TESTED_RECORD_FILE,(1980,1,1,0,0,0)),TREE+' '+BASE+'\n')
+            z.writestr(zipfile.ZipInfo(checkout.CHECKOUT_FILE,(1980,1,1,0,0,0)),checkout.canonical(record))
         archives[str(artifact)]=base64.b64encode(blob.getvalue()).decode()
         body_digest='sha256:'+hashlib.sha256(blob.getvalue()).hexdigest()
         artifact_key='GET '+prefix+f'/actions/runs/{run_id}/artifacts?name=tested-tree&per_page=100&page=1'
@@ -94,6 +111,8 @@ def body(data,contains):
     return data['http'][key(data,contains)][0]['json']
 
 
+SyntheticProducerVerifier=fixture.RawProducerVerifier
+
 class ServiceTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
@@ -101,7 +120,7 @@ class ServiceTests(unittest.TestCase):
 
     def github(self,data):
         exchange=fixture.RawExchange(data['http'])
-        return readers.GitHubReads(exchange,readers.InjectedAuth('synthetic-no-credential'),1000,1001,42,archives=fixture.archives(data,exchange)),exchange
+        return readers.GitHubReads(exchange,readers.InjectedAuth('synthetic-no-credential'),1000,1001,42,archives=fixture.archives(data,exchange),producer=checkout.ProducerBoundary(SyntheticProducerVerifier(data))),exchange
 
     def cli(self,data,at=200,crash=None,code=0):
         path=self.path/'raw.json';path.write_text(json.dumps(data))
@@ -155,10 +174,10 @@ class ServiceTests(unittest.TestCase):
             raw=body(data,contains);run=raw['workflow_runs'][0] if 'workflow_runs' in raw else raw
             run['run_attempt']=2
         jobs=data['http'].pop(key(data,'/attempts/1/jobs'))
-        jobs[0]['json']['jobs'][0]['run_attempt']=2
+        for job in jobs[0]['json']['jobs']:job['run_attempt']=2
         data['http']['GET /repos/'+REPO+'/actions/runs/10001/attempts/2/jobs?per_page=100&page=1']=jobs
         gh,_=self.github(data);gh.pull(1)
-        with self.assertRaisesRegex(readers.Unavailable,'artifact_attempt_unprovable'):gh.required_ci(1,'pre_enqueue',None)
+        with self.assertRaisesRegex(readers.Unavailable,'checkout_context_binding'):gh.required_ci(1,'pre_enqueue',None)
 
     def test_dependency_must_be_ancestor_of_applicable_base(self):
         data=raw_fixture();gh,_=self.github(data)

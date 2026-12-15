@@ -209,6 +209,44 @@ def tested_record(head: str = "HEAD", cwd: str | None = None) -> str:
     return " ".join(result.stdout.split())
 
 
+def tested_checkout(cwd: str | None = None) -> dict[str, object]:
+    """Capture a clean actual checkout for an inert per-job provenance receipt.
+
+    Call at the work boundary, before writing receipt files outside the checkout.
+    This is separate from the legacy two-field Linux reuse record. No workflow
+    invokes this helper. Authentication of the job/work boundary is external.
+    """
+    dirty = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+        check=True, capture_output=True, text=True, cwd=cwd,
+    ).stdout
+    if dirty:
+        raise ValueError("tested_checkout_dirty")
+    result = subprocess.run(
+        ["git", "show", "-s", "--format=%H %T %P", "HEAD"],
+        check=True, capture_output=True, text=True, cwd=cwd,
+    ).stdout.split()
+    if len(result) != 4 or not all(re.fullmatch(r"[0-9a-f]{40}", v) for v in result):
+        raise ValueError("tested_checkout_two_ordered_parents_required")
+    return dict(commit=result[0], tree=result[1], parents=result[2:])
+
+
+def required_job_keys(workflow: str) -> list[str]:
+    """Read ci.yml's existing gate dependency keys without evaluating its jobs.
+
+    Evidence producers/verifiers must read the workflow from the tested tree.
+    Unknown gate syntax fails closed; this does not change workflow planning.
+    """
+    gate = re.search(r"(?ms)^  required-gate:\n(.*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", workflow)
+    needs = re.search(r"(?m)^    needs:\n((?:      - [a-zA-Z0-9_-]+\n)+)", gate[1] if gate else "")
+    if needs is None:
+        raise ValueError("required_job_keys_unavailable")
+    keys = re.findall(r"      - ([a-zA-Z0-9_-]+)", needs[1])
+    if len(keys) != len(set(keys)):
+        raise ValueError("required_job_keys_duplicate")
+    return keys
+
+
 def queued_pr_head(cwd: str | None = None) -> str:
     """Return the PR head a merge-queue commit merges (its second parent)."""
     result = subprocess.run(

@@ -12,13 +12,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 import hashlib
 import http.client
-import io
 import json
 import re
 import ssl
 from typing import Any, Callable, Protocol
 from urllib.parse import parse_qs, urlencode, urlsplit
-import zipfile
+
+import integration_checkout as checkout
 
 from ci_plan import TESTED_RECORD_FILE
 import integration_replay as core
@@ -209,8 +209,10 @@ class GitHubReads:
     inactivity timeout. Late responses are unusable and no later read starts.
     """
     def __init__(self, exchange: Exchange, auth: InjectedAuth, repository_id: int,
-                 app_id: int, workflow_id: int, *, archives: ArtifactArchives | None = None) -> None:
+                 app_id: int, workflow_id: int, *, archives: ArtifactArchives | None = None,
+                 producer: checkout.ProducerBoundary | None = None) -> None:
         self.archives=archives
+        self.producer=producer or checkout.ProducerBoundary()
         self.exchange,self.auth=exchange,auth
         self.repository_id,self.app_id,self.workflow_id=repository_id,app_id,workflow_id
         self.calls=0
@@ -422,15 +424,16 @@ class GitHubReads:
         if (job['check_run_url']!=expected or job['run_id']!=run['id'] or job['run_attempt']!=attempt
                 or job['head_sha']!=head or job['status']!='completed' or check['status']!='completed'
                 or job['conclusion']!=check['conclusion']):raise Unavailable('latest_gate_attempt_binding')
-        # Artifact APIs do not provide an authenticated attempt field. Do not use
-        # creation timestamps to attribute an earlier attempt's artifact to a rerun.
-        if attempt!=1:raise Unavailable('tested_tree_artifact_attempt_unprovable')
+        if run.get('status')!='completed' or run.get('conclusion')!='success':
+            raise Unavailable('latest_run_not_successful')
         artifacts=self.pages(f'/actions/runs/{run["id"]}/artifacts?name=tested-tree','artifacts')
-        artifacts=[a for a in artifacts if a['name']=='tested-tree' and a['expired'] is False]
-        if len(artifacts)!=1:raise Unavailable('tested_artifact_ambiguous_or_missing')
+        artifacts=[a for a in artifacts if a['name']=='tested-tree']
+        if len(artifacts)!=1 or artifacts[0]['expired'] is not False:
+            raise Unavailable('tested_artifact_ambiguous_or_missing')
         artifact=artifacts[0];binding=artifact['workflow_run']
         if binding['id']!=run['id'] or binding['repository_id']!=self.repository_id or binding['head_sha']!=head:
             raise Unavailable('artifact_run_binding')
+        if not core.integer(artifact['id']) or artifact['id']<1:raise Unavailable('artifact_identity')
         size=artifact['size_in_bytes']
         if not core.integer(size) or not 0<size<=MAX_BODY:raise Unavailable('artifact_metadata_size_budget')
         if self.archives is None:raise Unavailable('artifact_download_reader_unavailable')
@@ -449,28 +452,43 @@ class GitHubReads:
         if digest is not None and actual!=digest:raise Unavailable('artifact_archive_digest_mismatch')
         self.audit.append(dict(operation='artifact.archive',repository=REPO,run_id=run['id'],
                                artifact_id=artifact['id'],archive_digest=actual,provider_digest=digest))
-        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-            matches=[info for info in archive.infolist() if info.filename==TESTED_RECORD_FILE]
-            if len(matches)!=1 or matches[0].is_dir():raise Unavailable('tested_record_missing_or_ambiguous')
-            info=matches[0]
-            if info.file_size>MAX_BODY:raise Unavailable('artifact_member_budget')
-            values=archive.read(info).decode().split()
-        if len(values)!=2:raise Unavailable('tested_record_shape')
-        tree,base=map(sha,values)
-        if event=='merge_group':commit_sha=head
-        else:
-            # The current PR merge object is an immutable content/parent anchor,
-            # not an assertion that run.head_sha is the executed merge commit.
-            commit_sha=pull['merge_commit_sha']
-            if not commit_sha:raise Unavailable('pr_merge_commit_anchor_unavailable')
-        commit=self.commit(sha(commit_sha))
-        if commit['tree']!=tree or commit['parents']!=[base,pull['head']['sha']]:
+        context=dict(repository=REPO,repository_id=self.repository_id,workflow_id=self.workflow_id,
+                     workflow=run['path'],event=event,provider_head=head,run_id=run['id'],attempt=attempt)
+        try:
+            record,tree,base=checkout.archive_record(blob)
+            tested=checkout.verify_record(record,context,jobs,job,tree,base,pull['head']['sha'])
+            if any(seconds(j['completed_at'])>seconds(job['completed_at']) for j in jobs):
+                raise Unavailable('required_work_completed_after_gate')
+            self.producer.authenticate(checkout.producer_request(context,artifact['id'],blob,record),record)
+        except (ValueError,KeyError,TypeError) as exc:
+            raise Unavailable(str(exc)) from None
+        if self.clock is not None and self.clock()>self.deadline:raise Unavailable('artifact_admission_deadline')
+        # The manifest names the actual checkout. The current PR synthetic merge
+        # ref is mutable and is neither the run head nor proof of execution.
+        commit=self.commit(sha(tested['commit']))
+        if commit!=dict(sha=tested['commit'],tree=tree,parents=[base,pull['head']['sha']]):
             raise Unavailable('historical_pr_tested_commit_anchor_unavailable')
+        if event=='merge_group' and commit['sha']!=head:raise Unavailable('group_tested_checkout')
+        # Detect a newer attempt/run admitted while materializing/verifying.
+        final=self.get('/actions/runs/'+str(run['id']))
+        for key in ['id','run_number','run_attempt','head_sha','event','workflow_id','check_suite_id','status','conclusion']:
+            if final[key]!=run[key]:raise Unavailable('run_advanced_during_checkout_join')
+        current=self.pages(f'/actions/workflows/{self.workflow_id}/runs?head_sha={head}&event={event}','workflow_runs')
+        applicable=[r for r in current if r['workflow_id']==self.workflow_id and r['head_sha']==head and r['event']==event]
+        if (not applicable or any(not core.integer(r['run_number']) for r in applicable)
+                or max(r['run_number'] for r in applicable)!=run['run_number']
+                or sum(r['run_number']==run['run_number'] for r in applicable)!=1
+                or any(r['id']!=run['id'] or r['run_attempt']!=attempt
+                       for r in applicable if r['run_number']==run['run_number'])):
+            raise Unavailable('run_advanced_during_checkout_join')
         return dict(id=run['id'],run_id=run['id'],attempt=attempt,repository_id=self.repository_id,repository=REPO,
                     workflow_id=self.workflow_id,workflow=run['path'],app_id=self.app_id,app=check['app']['slug'],
                     event=event,head=head,base=base,tested_commit=commit['sha'],required_binding_complete=True,
                     jobs_complete=True,tested_tree=dict(run_id=run['id'],attempt=attempt,expired=False,
-                        file=TESTED_RECORD_FILE,artifact_id=artifact['id'],tree=tree,first_parent=base),
+                        file=TESTED_RECORD_FILE,artifact_id=artifact['id'],tree=tree,first_parent=base,
+                        checkout_file=checkout.CHECKOUT_FILE,archive_digest=actual,parents=commit['parents']),
+                    checkout_manifest_digest=hashlib.sha256(checkout.canonical(record)).hexdigest(),
+                    required_jobs=record['jobs'],
                     jobs=[dict(id=job['id'],run_id=job['run_id'],attempt=job['run_attempt'],head=job['head_sha'],
                                name=job['name'],status=job['status'],conclusion=job['conclusion'],
                                completed_at=seconds(job['completed_at']))])
