@@ -893,6 +893,11 @@ struct WindowState<'a> {
     /// The first hosted tab's chip as last seen by [`Self::tick_tab`]: another
     /// window's read can change it, so a change repaints this one.
     tab_badge: Option<Badge>,
+    /// Bumped whenever a hosted tab opens, closes or starts or stops capturing
+    /// text, so a composition can tell its editor from a later one (D1130).
+    tab_gen: u64,
+    /// Where the composition in progress began.
+    ime_owner: ImeOwner<ImeDest>,
     /// The trusted link origins (C63, D69-D72).
     links: link_policy::Policy,
     /// The (pane, remote port) forwards the user agreed to, for this
@@ -5090,8 +5095,12 @@ impl WindowState<'_> {
         let mut next = None;
         for n in 0..self.hosted.len() {
             let poster = self.poster(n)?;
-            self.hosted[n].covered(self.overlay.is_some());
-            let due = self.hosted[n].tick(now, &poster);
+            let covered = self.overlay.is_some();
+            let due = self.watch_capture(n, |t| {
+                t.covered(covered);
+                t.tick(now, &poster)
+            });
+            let due = due.flatten();
             next = next.into_iter().chain(due).min();
         }
         let badge = self.hosted.first().and_then(|t| t.badge());
@@ -6998,6 +7007,7 @@ impl WindowState<'_> {
     }
 
     fn tab_close(&mut self) {
+        self.tab_gen += 1;
         for tab in &mut self.hosted {
             tab.close();
         }
@@ -7013,9 +7023,21 @@ impl WindowState<'_> {
     fn tab_start(&mut self) {
         for n in 0..self.hosted.len() {
             if let Some(poster) = self.poster(n) {
-                self.hosted[n].start(&poster);
+                self.watch_capture(n, |t| t.start(&poster));
             }
         }
+    }
+
+    /// Run `f` on hosted tab `n`; if it started or stopped capturing text
+    /// meanwhile (a key, a worker's reply or a timer), that is a new focus,
+    /// so a composition begun before it cannot finish in the next editor.
+    fn watch_capture<R>(
+        &mut self,
+        n: usize,
+        f: impl FnOnce(&mut dyn ExternalTab) -> R,
+    ) -> Option<R> {
+        let tab = self.hosted.get_mut(n)?;
+        Some(watched(tab.as_mut(), &mut self.tab_gen, f))
     }
 
     /// Show hosted tab `n`'s page; the others close, one page shows.
@@ -7023,6 +7045,7 @@ impl WindowState<'_> {
         let Some(poster) = self.poster(n) else {
             return;
         };
+        self.tab_gen += 1;
         for (i, tab) in self.hosted.iter_mut().enumerate() {
             if i != n {
                 tab.close();
@@ -7038,8 +7061,57 @@ impl WindowState<'_> {
     fn tab_key(&mut self, key: &Key, repeat: bool) {
         let m = self.mods;
         let plain = !(m.control_key() || m.alt_key() || m.super_key());
+        if self.tab_captures() {
+            match typed(key, plain, repeat) {
+                Some(Typed::Text(t)) => self.tab_text(&t),
+                Some(Typed::Key(k)) => self.tab_send(k),
+                None => {}
+            }
+            return;
+        }
         if let Some(mapped) = tab_key_for(key, plain, repeat) {
             self.tab_send(mapped);
+        }
+    }
+
+    /// Where composed text would go now, by the layer that owns the keyboard.
+    fn ime_dest(&self) -> ImeDest {
+        let tab = self
+            .open_tab()
+            .map(|n| (n, self.overlay.is_none() && self.tab_captures()));
+        let target = ime_commit_target(
+            self.searching.is_some(),
+            self.overlay.is_some() || self.overview.is_open(),
+            self.copy_mode.is_some(),
+        );
+        pick_ime_dest(
+            self.palette.is_open(),
+            self.popover_open() || self.explorer.owns_keys(),
+            tab,
+            self.tab_gen,
+            target,
+            self.pane().map(|p| p.id),
+        )
+    }
+
+    /// Whether the open hosted tab is taking typed text.
+    fn tab_captures(&self) -> bool {
+        self.open_tab()
+            .and_then(|n| self.hosted.get(n))
+            .is_some_and(|t| t.captures_text())
+    }
+
+    /// Give the open tab typed, pasted or composed text, then repaint.
+    fn tab_text(&mut self, text: &str) {
+        let Some(n) = self.open_tab() else {
+            return;
+        };
+        let Some(poster) = self.poster(n) else {
+            return;
+        };
+        self.watch_capture(n, |t| t.text(text, &poster));
+        if let Some(window) = &self.window {
+            window.request_redraw();
         }
     }
 
@@ -7051,7 +7123,7 @@ impl WindowState<'_> {
         let Some(poster) = self.poster(n) else {
             return;
         };
-        self.hosted[n].key(key, &poster);
+        self.watch_capture(n, |t| t.key(key, &poster));
         self.tab_sync_confirm();
         if let Some(window) = &self.window {
             window.request_redraw();
@@ -7094,9 +7166,7 @@ impl WindowState<'_> {
         let Some(poster) = self.poster(n) else {
             return;
         };
-        if let Some(tab) = self.hosted.get_mut(n) {
-            tab.event(payload, &poster);
-        }
+        self.watch_capture(n, |t| t.event(payload, &poster));
         self.tab_sync_confirm();
         if let Some(window) = &self.window {
             window.request_redraw();
@@ -7826,7 +7896,8 @@ impl WindowState<'_> {
                     return;
                 }
                 // The hosted tab takes arrows and drops the rest (D105: Esc does
-                // nothing); the prefix still reaches its handler.
+                // nothing unless the tab captures text, D1130); the prefix
+                // still reaches its handler.
                 if self.tab_open()
                     && self.overlay.is_none()
                     && !self.popover_open()
@@ -8004,12 +8075,16 @@ impl WindowState<'_> {
             WindowEvent::Ime(ime) => match ime {
                 Ime::Preedit(text, _) if self.palette.is_open() => {
                     // The palette field owns composition while it's open.
+                    let dest = self.ime_dest();
+                    self.ime_owner.preedit(text.is_empty(), dest);
                     self.palette.set_preedit(&text);
                     if let Some(window) = &self.window {
                         window.request_redraw();
                     }
                 }
                 Ime::Preedit(text, _) => {
+                    let dest = self.ime_dest();
+                    self.ime_owner.preedit(text.is_empty(), dest);
                     if let Some(p) = self.pane() {
                         p.grid.lock().ime_preedit = text;
                     }
@@ -8022,30 +8097,20 @@ impl WindowState<'_> {
                     if let Some(p) = self.pane() {
                         p.grid.lock().ime_preedit.clear();
                     }
-                    // The palette owns composed text while it's open, and a
-                    // popover or confirm drops it: neither reaches the shell.
-                    if self.palette.is_open() {
-                        self.palette.set_preedit("");
-                        let out = self.palette.key(palette::Key::Char(text.to_string()));
-                        self.palette_out(out);
+                    // Text goes where the composition began; if that owner is
+                    // gone (tab closed or switched, focus moved) it is dropped.
+                    let dest = self.ime_dest();
+                    if !self.ime_owner.commit(dest) {
                         return;
                     }
-                    if self.popover_open() || self.explorer.owns_keys() || self.tab_open() {
-                        return;
-                    }
-                    // The find bar owns composed text while it's open — mirror
-                    // `search_key`'s `Key::Character` arm above instead of
-                    // leaking the committed IME text into the background
-                    // shell underneath it. An open overlay (settings/shell
-                    // menu) or copy mode has no free-text field of its own,
-                    // so committed text is simply dropped rather than
-                    // reaching the child either.
-                    match ime_commit_target(
-                        self.searching.is_some(),
-                        self.overlay.is_some() || self.overview.is_open(),
-                        self.copy_mode.is_some(),
-                    ) {
-                        ImeCommitTarget::SearchBar => {
+                    match dest {
+                        ImeDest::Palette => {
+                            self.palette.set_preedit("");
+                            let out = self.palette.key(palette::Key::Char(text.to_string()));
+                            self.palette_out(out);
+                        }
+                        ImeDest::Tab(..) => self.tab_text(&text),
+                        ImeDest::Search => {
                             if let Some(q) = self.searching.as_mut() {
                                 q.push_str(&text);
                             }
@@ -8054,18 +8119,22 @@ impl WindowState<'_> {
                                 window.request_redraw();
                             }
                         }
-                        ImeCommitTarget::Pane => {
+                        ImeDest::Pane(_) => {
                             self.pacer.input(Instant::now());
                             if let Some(p) = self.pane_mut() {
                                 let _ = p.writer.write(text.as_bytes());
                             }
                             self.snap_to_bottom();
                         }
-                        ImeCommitTarget::Dropped => {}
+                        // A popover, the explorer, a tab that takes no text,
+                        // an overlay or copy mode: no text field of its own,
+                        // so the text must not reach the shell underneath.
+                        ImeDest::Dropped => {}
                     }
                 }
                 Ime::Enabled => {}
                 Ime::Disabled => {
+                    self.ime_owner.cancel();
                     if let Some(p) = self.pane() {
                         p.grid.lock().ime_preedit.clear();
                     }
@@ -8503,6 +8572,8 @@ impl<'a> App<'a> {
             settings_page: None,
             hosted: (self.hosted)(),
             tab_badge: None,
+            tab_gen: 0,
+            ime_owner: ImeOwner::default(),
             links: load_trust(),
             forward_trust: load_forward_trust(),
             forward_asks: ForwardAsks::default(),
@@ -9074,6 +9145,98 @@ fn ime_commit_target(searching: bool, overlay: bool, copy_mode: bool) -> ImeComm
     }
 }
 
+/// Where composed text lands. A tab carries its place and focus generation,
+/// a pane its id, so a composition cannot finish in a different editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImeDest {
+    Palette,
+    Tab(usize, u64),
+    Search,
+    Pane(u64),
+    Dropped,
+}
+
+/// Run `f` on `tab`, and count a new focus in `gen` if the tab started or
+/// stopped capturing text meanwhile.
+fn watched<R>(
+    tab: &mut dyn ExternalTab,
+    gen_: &mut u64,
+    f: impl FnOnce(&mut dyn ExternalTab) -> R,
+) -> R {
+    let before = tab.captures_text();
+    let out = f(&mut *tab);
+    if tab.captures_text() != before {
+        *gen_ += 1;
+    }
+    out
+}
+
+/// The pure choice behind `ime_dest`. `tab` is the open hosted tab and
+/// whether it takes text now.
+fn pick_ime_dest(
+    palette: bool,
+    blocked: bool,
+    tab: Option<(usize, bool)>,
+    tab_gen: u64,
+    target: ImeCommitTarget,
+    pane: Option<u64>,
+) -> ImeDest {
+    if palette {
+        return ImeDest::Palette;
+    }
+    if blocked {
+        return ImeDest::Dropped;
+    }
+    if let Some((n, takes)) = tab {
+        return if takes {
+            ImeDest::Tab(n, tab_gen)
+        } else {
+            ImeDest::Dropped
+        };
+    }
+    match target {
+        ImeCommitTarget::SearchBar => ImeDest::Search,
+        ImeCommitTarget::Pane => pane.map_or(ImeDest::Dropped, ImeDest::Pane),
+        ImeCommitTarget::Dropped => ImeDest::Dropped,
+    }
+}
+
+/// Who a composition began in. winit sends an empty preedit just before a
+/// commit, so an empty preedit clears visuals only and never the owner; the
+/// owner ends at the commit, or at `Disabled`.
+#[derive(Debug)]
+struct ImeOwner<D> {
+    began: Option<D>,
+}
+
+impl<D> Default for ImeOwner<D> {
+    fn default() -> Self {
+        Self { began: None }
+    }
+}
+
+impl<D: Copy + PartialEq> ImeOwner<D> {
+    /// A preedit arrived while `now` owns the keyboard. Non-empty text starts
+    /// a composition, unless one is already running.
+    fn preedit(&mut self, empty: bool, now: D) {
+        if !empty && self.began.is_none() {
+            self.began = Some(now);
+        }
+    }
+
+    /// A commit arrived while `now` owns the keyboard: whether to deliver it.
+    /// A direct commit (no composition) belongs to `now`. A late one whose
+    /// owner is gone is dropped.
+    fn commit(&mut self, now: D) -> bool {
+        self.began.take().is_none_or(|began| began == now)
+    }
+
+    /// The input method ended without a commit.
+    fn cancel(&mut self) {
+        self.began = None;
+    }
+}
+
 /// What a file dropped on the window writes to the focused pane: its
 /// shell-quoted path plus a space (so several drops land as separate
 /// arguments), with the same bracketed-paste handling as a clipboard paste.
@@ -9642,8 +9805,191 @@ fn tab_key_for(key: &Key, plain: bool, repeat: bool) -> Option<TabKey> {
     }
 }
 
+/// What a key is while a hosted tab captures text.
+#[derive(Debug, PartialEq, Eq)]
+enum Typed {
+    Text(String),
+    Key(TabKey),
+}
+
+/// The meaning of `key` for a tab that takes typed text: printable keys are
+/// text (Shift allowed; Ctrl, Alt and Cmd chords are dropped), Enter, Esc,
+/// Backspace and the arrows are keys. A held Enter is dropped (`repeat`).
+fn typed(key: &Key, plain: bool, repeat: bool) -> Option<Typed> {
+    use winit::keyboard::NamedKey;
+    if !plain {
+        return None;
+    }
+    match key {
+        Key::Named(NamedKey::Escape) => Some(Typed::Key(TabKey::Escape)),
+        Key::Named(NamedKey::Backspace) => Some(Typed::Key(TabKey::Backspace)),
+        Key::Named(NamedKey::Space) => Some(Typed::Text(" ".into())),
+        Key::Character(c) => Some(Typed::Text(c.to_string())),
+        Key::Named(NamedKey::Enter) => (!repeat).then_some(Typed::Key(TabKey::Enter)),
+        _ => tab_key_for(key, true, repeat)
+            .filter(|k| !matches!(k, TabKey::Approve | TabKey::Refresh | TabKey::Cycle))
+            .map(Typed::Key),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// A hosted tab whose capture state a test flips from outside, as a
+    /// worker reply or a timer would.
+    struct Stub(std::rc::Rc<std::cell::Cell<bool>>);
+
+    impl super::ExternalTab for Stub {
+        fn title(&self) -> &'static str {
+            "stub"
+        }
+        fn captures_text(&self) -> bool {
+            self.0.get()
+        }
+        fn is_open(&self) -> bool {
+            true
+        }
+        fn open(&mut self, _: &super::Poster) {}
+        fn close(&mut self) {}
+        fn key(&mut self, _: super::TabKey, _: &super::Poster) {}
+        fn event(&mut self, _: Box<dyn std::any::Any + Send>, _: &super::Poster) {}
+        fn repaint(&mut self, _: super::Chrome, _: f32, _: (f32, f32)) {}
+        fn painted(&self) -> Option<(&super::Pixmap, (usize, usize))> {
+            None
+        }
+    }
+
+    #[test]
+    fn any_callback_that_changes_capture_starts_a_new_focus() {
+        use super::{ImeDest, ImeOwner, pick_ime_dest, watched};
+        use std::{cell::Cell, rc::Rc};
+        let flag = Rc::new(Cell::new(true));
+        let mut tab = Stub(flag.clone());
+        let mut gen_ = 0;
+        let dest = |g| {
+            pick_ime_dest(
+                false,
+                false,
+                Some((0, true)),
+                g,
+                super::ImeCommitTarget::Pane,
+                Some(1),
+            )
+        };
+        // A composition begins in the first editor.
+        let mut owner = ImeOwner::default();
+        owner.preedit(false, dest(gen_));
+        // A reply (not a key) ends it and a second editor takes over.
+        watched(&mut tab, &mut gen_, |_| flag.set(false));
+        watched(&mut tab, &mut gen_, |_| flag.set(true));
+        assert_eq!(gen_, 2);
+        assert_eq!(dest(gen_), ImeDest::Tab(0, 2));
+        assert!(!owner.commit(dest(gen_)), "late commit dropped");
+        // A callback that leaves capture alone changes nothing.
+        owner.preedit(false, dest(gen_));
+        watched(&mut tab, &mut gen_, |_| ());
+        assert_eq!(gen_, 2);
+        assert!(owner.commit(dest(gen_)), "same editor still delivers");
+    }
+
+    #[test]
+    fn composed_text_goes_to_the_layer_that_owns_the_keyboard() {
+        use super::{ImeCommitTarget as T, ImeDest as D, pick_ime_dest as pick};
+        let pane = Some(7);
+        assert_eq!(pick(false, false, None, 0, T::Pane, pane), D::Pane(7));
+        assert_eq!(pick(false, false, None, 0, T::SearchBar, pane), D::Search);
+        assert_eq!(
+            pick(true, true, Some((0, true)), 0, T::Pane, pane),
+            D::Palette
+        );
+        assert_eq!(
+            pick(false, true, Some((0, true)), 0, T::Pane, pane),
+            D::Dropped
+        );
+        // A hosted tab that takes text gets it, tagged with its generation;
+        // one that does not swallows it, and the pane under it never sees it.
+        assert_eq!(
+            pick(false, false, Some((1, true)), 3, T::Pane, pane),
+            D::Tab(1, 3)
+        );
+        assert_eq!(
+            pick(false, false, Some((1, false)), 3, T::Pane, pane),
+            D::Dropped
+        );
+        // Same tab, new generation: a different destination.
+        assert_ne!(
+            pick(false, false, Some((1, true)), 4, T::Pane, pane),
+            D::Tab(1, 3)
+        );
+        assert_eq!(pick(false, false, None, 0, T::Pane, None), D::Dropped);
+    }
+
+    #[test]
+    fn a_composition_finishes_only_where_it_began() {
+        use super::ImeOwner;
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum D {
+            Editor(u8),
+            Pane,
+        }
+        let mut o = ImeOwner::default();
+        // Same owner, with the empty preedit winit sends before the commit.
+        o.preedit(false, D::Editor(1));
+        o.preedit(true, D::Editor(1));
+        assert!(o.commit(D::Editor(1)), "same owner delivers");
+        // Editor closes, focus falls to the pane: the late commit is dropped.
+        o.preedit(false, D::Editor(1));
+        o.preedit(true, D::Editor(1));
+        assert!(!o.commit(D::Pane), "editor to pane dropped");
+        // Reverse switch: begun in the pane, an editor now has focus.
+        o.preedit(false, D::Pane);
+        o.preedit(true, D::Pane);
+        assert!(!o.commit(D::Editor(2)), "pane to editor dropped");
+        // A new editor generation is a different owner.
+        o.preedit(false, D::Editor(1));
+        assert!(!o.commit(D::Editor(2)), "editor to editor dropped");
+        // Ownership ended with each commit: a direct commit still delivers.
+        assert!(o.commit(D::Editor(2)), "direct commit delivers");
+        // Disabled forgets a composition that never committed.
+        o.preedit(false, D::Pane);
+        o.cancel();
+        assert!(o.commit(D::Editor(2)));
+        // A later preedit does not steal a running composition.
+        o.preedit(false, D::Pane);
+        o.preedit(false, D::Editor(2));
+        assert!(o.commit(D::Pane));
+    }
+
+    #[test]
+    fn a_capturing_tab_gets_letters_as_text_and_editing_keys_as_keys() {
+        use super::{Typed, typed};
+        use winit::keyboard::{Key, NamedKey};
+        let text = |s: &str| Some(Typed::Text(s.into()));
+        assert_eq!(typed(&Key::Character("a".into()), true, false), text("a"));
+        assert_eq!(typed(&Key::Named(NamedKey::Space), true, false), text(" "));
+        assert_eq!(typed(&Key::Character("a".into()), false, false), None);
+        for k in [NamedKey::Backspace, NamedKey::Escape, NamedKey::ArrowUp] {
+            assert_eq!(typed(&Key::Named(k), false, false), None, "chord dropped");
+        }
+        let key = |k| Some(Typed::Key(k));
+        assert_eq!(
+            typed(&Key::Named(NamedKey::Escape), true, false),
+            key(super::TabKey::Escape)
+        );
+        assert_eq!(
+            typed(&Key::Named(NamedKey::Backspace), true, false),
+            key(super::TabKey::Backspace)
+        );
+        assert_eq!(
+            typed(&Key::Named(NamedKey::Enter), true, false),
+            key(super::TabKey::Enter)
+        );
+        assert_eq!(typed(&Key::Named(NamedKey::Enter), true, true), None);
+        assert_eq!(
+            typed(&Key::Named(NamedKey::ArrowUp), true, false),
+            key(super::TabKey::Up)
+        );
+    }
+
     #[test]
     fn read_shader_reads_small_files_and_bounds_big_ones() {
         let dir = std::env::temp_dir().join(format!("rt-shader-{}", std::process::id()));

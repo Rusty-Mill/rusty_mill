@@ -1,17 +1,20 @@
 //! The Mill Board tab as the window hosts it: runs each read the controller
 //! asks for on a worker thread (the board client blocks), paints the result,
-//! and drops it all on close. The only write is Approve: the tab hands over
-//! one [`Write`] when Nano presses the confirm's Approve button, and the
-//! answer goes back to the tab, which never resends it.
+//! and drops it all on close. Its one write is the confirmed Move (W3): one
+//! closed [`Write`](super::Write), run once, its answer settled by the tab.
 
 use std::any::Any;
 use std::time::{Duration, Instant};
 
+use super::Read;
+use super::Write;
 use super::paint::{INSET, STRIP_H, extra, paint, scroll, size, visible};
 use super::tab::{Key, Shown, Tab};
-use super::{Read, Write};
 use crate::lel::{Board, NO_BOARD, Reply};
 use rusty_term::gui::{Chrome, ExternalTab, Pixmap, Poster, TabConfirm, TabKey, UiText};
+
+/// The board's answer to a write, as the worker posts it (a read's is `(u64, Reply)`).
+struct Wrote(u64, Reply);
 
 /// How often a shown tab asks the board what changed.
 const POLL: Duration = Duration::from_secs(20);
@@ -50,9 +53,6 @@ impl Cover {
         self.held = None;
     }
 }
-
-/// The board's answer to the write out, tagged with its call number.
-struct Wrote(u64, Reply);
 
 /// What a painting was made for: colours, DPI scale, window size, scroll and content.
 type Look = (Chrome, f32, usize, usize, usize, Shown);
@@ -114,15 +114,14 @@ impl BoardHost {
 }
 
 impl BoardHost {
-    /// Run the one `card_approve` on a worker thread. Its answer comes back
-    /// as [`Wrote`] and is read once by the tab.
+    /// Run `write` on a worker thread: once, never again. With no board set
+    /// the answer is that, at once.
     fn send_write(&mut self, write: Write, poster: &Poster) {
         self.cover.supersede();
         self.seq += 1;
         let seq = self.seq;
         let Some(board) = self.board.clone() else {
-            self.out = None;
-            let next = self.tab.settle(&Reply::failed(NO_BOARD));
+            let next = self.tab.wrote(&Reply::failed(NO_BOARD));
             return self.send(next, poster);
         };
         self.out = Some(seq);
@@ -199,22 +198,20 @@ impl ExternalTab for BoardHost {
         self.tab.cancel();
     }
 
-    /// The Approve confirm, while the tab has a readback waiting. Cancel is
-    /// first and has focus; Enter therefore never approves.
     fn confirm(&self) -> Option<TabConfirm> {
-        let rb = self.tab.asking_to_approve()?;
+        let (title, body, button) = self.tab.confirm()?;
         Some(TabConfirm {
-            title: rb.title(),
-            body: rb.body().to_owned(),
-            buttons: vec!["Cancel".to_owned(), "Approve".to_owned()],
+            title,
+            body,
+            buttons: vec!["Cancel".into(), button.into()],
             lead: 1,
         })
     }
 
     fn key(&mut self, key: TabKey, poster: &Poster) {
-        if let TabKey::Pick(button) = key {
+        if let TabKey::Pick(n) = key {
             self.painted = None;
-            if let Some(write) = self.tab.pick(button) {
+            if let Some(write) = self.tab.pick(n) {
                 self.send_write(write, poster);
             }
             return;
@@ -231,14 +228,14 @@ impl ExternalTab for BoardHost {
         let payload = match payload.downcast::<Wrote>() {
             Ok(w) => {
                 let Wrote(seq, reply) = *w;
-                if self.out != Some(seq) {
-                    return;
+                if self.out == Some(seq) {
+                    self.out = None;
+                    self.painted = None;
+                    let next = self.tab.wrote(&reply);
+                    let next = self.cover.route(next);
+                    self.send(next, poster);
                 }
-                self.out = None;
-                self.painted = None;
-                let next = self.tab.settle(&reply);
-                let next = self.cover.route(next);
-                return self.send(next, poster);
+                return;
             }
             Err(other) => other,
         };

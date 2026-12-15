@@ -8,7 +8,7 @@
 //! Nano saw, leads to one re-read of the card and never to a second write
 //! (G4, G5). [`Access`] only hides keys the credential cannot use.
 //!
-//! No UI calls this yet: W2 to W4 wire Comment, Move and Approve in.
+//! Move is wired in by W3 (#1811); Comment and Approve by W2 and W4.
 #![allow(dead_code)] // wired by W2 to W4 (#1810 to #1812)
 
 use rusty_json::{Map, Value};
@@ -48,11 +48,13 @@ pub(crate) enum Write {
         /// An open question or blocker this comment answers.
         resolves: Option<String>,
     },
-    /// `card_move`.
+    /// `card_move`. `if_rev` is the card `rev` Nano saw: the board refuses
+    /// the move, writing nothing, if the card changed since. Always sent.
     Move {
         id: String,
         to: String,
         state: Option<String>,
+        if_rev: u64,
     },
     /// `card_approve`: `digest` is the `text_digest` of the `card_get` read
     /// the readback was drawn from.
@@ -65,6 +67,10 @@ pub(crate) enum Write {
         /// Only if the card's own refs name one; never guessed.
         pr_head: Option<String>,
     },
+    /// `inbox_act` (Let Em Loose, W5): `args` is the JSON that
+    /// `lel::act::Request` builds, so its `rev` fence and `dry_run`-first rule
+    /// stay where they are.
+    InboxAct { args: String },
 }
 
 /// What a write is, for [`Access`].
@@ -73,6 +79,7 @@ pub(crate) enum Kind {
     Comment,
     Move,
     Approve,
+    InboxAct,
 }
 
 impl Write {
@@ -82,6 +89,7 @@ impl Write {
             Self::Comment { .. } => "card_comment",
             Self::Move { .. } => "card_move",
             Self::Approve { .. } => "card_approve",
+            Self::InboxAct { .. } => "inbox_act",
         }
     }
 
@@ -90,20 +98,28 @@ impl Write {
             Self::Comment { .. } => Kind::Comment,
             Self::Move { .. } => Kind::Move,
             Self::Approve { .. } => Kind::Approve,
+            Self::InboxAct { .. } => Kind::InboxAct,
         }
     }
 
-    /// The card the write is about.
-    pub(crate) fn card(&self) -> &str {
+    /// The card the write is about; an inbox decision is about none.
+    pub(crate) fn card(&self) -> Option<&str> {
         match self {
-            Self::Comment { id, .. } | Self::Move { id, .. } | Self::Approve { id, .. } => id,
+            Self::Comment { id, .. } | Self::Move { id, .. } | Self::Approve { id, .. } => Some(id),
+            Self::InboxAct { .. } => None,
         }
     }
 
     /// The client's `--call-args` JSON: the board's own argument names, and
     /// optional ones only when set.
     pub(crate) fn args(&self) -> String {
+        if let Self::InboxAct { args } = self {
+            return args.clone();
+        }
         let mut m = Map::new();
+        if let Self::Move { if_rev, .. } = self {
+            m.insert("if_rev".to_owned(), (*if_rev).into());
+        }
         let mut put = |k: &str, v: &str| m.insert(k.to_owned(), v.into());
         match self {
             Self::Comment {
@@ -119,7 +135,7 @@ impl Write {
                     put("resolves", r);
                 }
             }
-            Self::Move { id, to, state } => {
+            Self::Move { id, to, state, .. } => {
                 put("id", id);
                 put("to", to);
                 if let Some(s) = state {
@@ -143,6 +159,7 @@ impl Write {
                     put("pr_head", h);
                 }
             }
+            Self::InboxAct { .. } => {}
         }
         // A map of strings always serializes.
         rusty_json::to_string(&Value::Object(m)).unwrap_or_default()
@@ -151,12 +168,19 @@ impl Write {
     /// The one read that follows `settled`: the card again, unless the board
     /// refused (nothing changed). A write is never sent twice.
     pub(crate) fn after(&self, settled: &Settled) -> Option<Read> {
-        match settled {
-            Settled::Refused(_) => None,
-            _ => Some(Read::Card {
-                id: self.card().to_owned(),
-            }),
+        if matches!(settled, Settled::Refused(why) if !self.stale_rev(why)) {
+            return None;
         }
+        Some(Read::Card {
+            id: self.card()?.to_owned(),
+        })
+    }
+
+    /// Whether `why` is the board's refusal of a move whose `if_rev` is old:
+    /// nothing was written, but what Nano saw is out of date, so the card is
+    /// read again (never the move resent).
+    fn stale_rev(&self, why: &str) -> bool {
+        matches!(self, Self::Move { .. }) && why.contains(STALE_REV)
     }
 
     /// Reads the board's answer to this write.
@@ -181,6 +205,9 @@ impl Write {
 
 /// What the board said the card's text did to the digest fence.
 const STALE: &str = "changed since it was read back";
+
+/// What the board says when a move's `if_rev` no longer matches the card.
+const STALE_REV: &str = "(if_rev)";
 
 fn refusal(reply: &Reply) -> Settled {
     if reply.outcome_unknown() {
@@ -257,6 +284,7 @@ impl Access {
             Kind::Comment => self.authenticated,
             Kind::Move => self.authenticated && !self.caps.is_empty(),
             Kind::Approve => self.authenticated && (self.has("approve") || self.has("admin")),
+            Kind::InboxAct => self.authenticated && self.has("admin"),
         }
     }
 
@@ -307,14 +335,29 @@ mod tests {
                 id: s("#1809"),
                 to: s("building"),
                 state: None,
+                if_rev: 3,
             },
             Write::Move {
                 id: s("#1809"),
                 to: s("blocked"),
                 state: Some(s("waits")),
+                if_rev: 4,
             },
             approve(None),
             approve(Some("abc123")),
+            Write::InboxAct {
+                args: s(r#"{"id":"T1/msg:12/3","rev":41,"dry_run":true,"action":"approve"}"#),
+            },
+            Write::InboxAct {
+                args: s(
+                    r#"{"id":"T1/msg:30/1","rev":7,"dry_run":false,"action":"reject","reason":"out of scope"}"#,
+                ),
+            },
+            Write::InboxAct {
+                args: s(
+                    r#"{"id":"T1/msg:31/2","rev":9,"dry_run":false,"action":"choose","chosen":21}"#,
+                ),
+            },
         ]
     }
 
@@ -336,7 +379,10 @@ mod tests {
                 "card_move",
                 "card_move",
                 "card_approve",
-                "card_approve"
+                "card_approve",
+                "inbox_act",
+                "inbox_act",
+                "inbox_act"
             ]
         );
     }
@@ -378,6 +424,8 @@ mod tests {
             Some("decision")
         );
         assert!(args[2].get("state").is_none());
+        assert_eq!(args[2].get("if_rev").and_then(Value::as_u64), Some(3));
+        assert_eq!(args[3].get("if_rev").and_then(Value::as_u64), Some(4));
         assert!(args[4].get("pr_head").is_none());
         assert_eq!(
             args[5].get("pr_head").and_then(Value::as_str),
@@ -442,6 +490,22 @@ mod tests {
     }
 
     #[test]
+    fn an_inbox_decision_is_sent_as_built_and_needs_no_card_read() {
+        let w = &samples()[6];
+        assert_eq!(w.kind(), Kind::InboxAct);
+        assert_eq!(w.card(), None);
+        assert_eq!(w.after(&Settled::Done), None);
+        let who = |c: &str| {
+            Access::parse(&format!(
+                r#"{{"authenticated":true,"capabilities":["{c}"]}}"#
+            ))
+            .unwrap()
+        };
+        assert!(who("admin").allows(Kind::InboxAct));
+        assert!(!who("approve").allows(Kind::InboxAct));
+    }
+
+    #[test]
     fn a_stale_or_unknown_answer_leads_to_one_read_and_no_second_write() {
         let w = &samples()[4];
         let card = Some(Read::Card { id: s("#1809") });
@@ -466,6 +530,20 @@ mod tests {
         ));
         assert_eq!(w.after(&refused), None, "a refusal changed nothing");
         assert_eq!(w.after(&Settled::Done), card, "re-read after every write");
+    }
+
+    #[test]
+    fn a_stale_rev_refusal_is_shown_and_leads_to_one_read_never_a_resend() {
+        let w = &samples()[2];
+        let why = "card_move: HTTP 409: card is at rev 5, not the rev 3 you saw (if_rev); \
+                   read the card again and confirm";
+        let settled = w.settle(&Reply::failed(why));
+        assert_eq!(settled, Settled::Refused(why.to_owned()));
+        assert_eq!(w.after(&settled), Some(Read::Card { id: s("#1809") }));
+        let other = w.settle(&Reply::failed(
+            "card_move: HTTP 403: requires capability Admin",
+        ));
+        assert_eq!(w.after(&other), None, "an ordinary refusal changed nothing");
     }
 
     #[test]

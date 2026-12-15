@@ -96,12 +96,8 @@ pub(super) fn paint(
             what.project
         ),
         Status::Failed(why) => format!("{}  ·  read failed: {why}", what.project),
-        Status::Wrote { text, .. } => format!("{}  ·  {text}", what.project),
     };
-    let tone = if matches!(
-        what.status,
-        Status::Failed(_) | Status::Wrote { ok: false, .. }
-    ) {
+    let tone = if matches!(what.status, Status::Failed(_)) {
         c.accent
     } else {
         c.muted

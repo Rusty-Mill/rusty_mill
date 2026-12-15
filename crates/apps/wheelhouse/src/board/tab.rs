@@ -4,12 +4,15 @@
 //! feeds back the reply; one read is out at a time.
 //!
 //! A failed read keeps the last good data and says why; the next Refresh
-//! tries again. The one write is Approve (card #1812, W4): `A` in the card
-//! detail reads who may approve, then the card again, and asks for a confirm
-//! that shows that readback; only the confirm's Approve button sends
-//! `card_approve`, with the digest of that read. The board decides; its
-//! refusal is shown as it came, and a stale or unknown answer leads to one
-//! re-read, never a second write.
+//! tries again. The one key that changes the board is Move (card #1811, W3):
+//! in an open card, Up and Down pick a column, Right asks for a confirm, and
+//! the move goes out with the card `rev` Nano saw as `if_rev`. The board
+//! decides; its answer is shown as it came, and a move is never sent twice.
+//!
+//! The other is Approve (card #1812, W4): `A` in an open card reads
+//! `board_whoami`, then the card again, and asks for a confirm that shows that
+//! readback; only the confirm's Approve button sends the one `card_approve`,
+//! with that read's digest. A stale or unknown answer leads to one re-read.
 
 use super::Read;
 use super::view::{self, Card, Column, Detail, Milestone};
@@ -33,9 +36,6 @@ pub(crate) enum Status {
     Ready,
     /// The last read failed, with the board's reason.
     Failed(String),
-    /// What the last Approve came to, in words; `ok` is false for a refusal
-    /// or an unknown outcome.
-    Wrote { ok: bool, text: String },
 }
 
 /// The board's own tags for work that waits on Nano. The tab computes no
@@ -58,18 +58,18 @@ enum Step {
     Events,
     /// One card's detail.
     Detail,
+    /// A write is out; its answer comes through [`Tab::wrote`].
+    Write,
     /// `board_whoami`, before an Approve readback.
     Access,
     /// The card read an Approve confirm is drawn from.
     Readback,
-    /// The `card_approve` call is out.
-    Writing,
 }
 
 /// A card read back to Nano for Approve: what the confirm shows, and what the
 /// write sends. Built from one `card_get`, so the digest is that read's.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Readback {
+struct Readback {
     id: String,
     number: Option<u64>,
     to: String,
@@ -80,16 +80,6 @@ pub(crate) struct Readback {
 }
 
 impl Readback {
-    /// The confirm's title: it names the card, so a stray key cannot approve.
-    pub(crate) fn title(&self) -> String {
-        format!("Approve {}?", self.name())
-    }
-
-    /// The readback text the confirm shows.
-    pub(crate) fn body(&self) -> &str {
-        &self.text
-    }
-
     fn name(&self) -> String {
         self.number
             .map_or_else(|| self.id.clone(), |n| format!("#{n}"))
@@ -192,10 +182,16 @@ pub(crate) struct Tab {
     open: Option<(String, Detail)>,
     /// The id of the card whose detail is being read.
     asking: Option<String>,
-    /// The Approve readback awaiting Nano's answer, or its write in flight.
+    /// The column id the open card would move to; the next one if unset.
+    target: Option<String>,
+    /// A move waiting for Nano's confirm.
+    moving: Option<Write>,
+    /// An Approve readback waiting for Nano's confirm.
     approving: Option<Readback>,
-    /// What the last Approve came to.
-    note: Option<(bool, String)>,
+    /// The write out, until the board answers.
+    writing: Option<Write>,
+    /// The board's last word on a move, shown in the open card.
+    notice: Option<String>,
 }
 
 impl Tab {
@@ -213,8 +209,18 @@ impl Tab {
     pub(crate) fn cancel(&mut self) {
         self.step = None;
         self.open = None;
-        self.approving = None;
+        self.writing = None;
+        self.forget_move();
         self.drop_fresh();
+    }
+
+    /// Drop the choice, a confirm and the notice. A write already out stays:
+    /// its answer must still be settled ([`Tab::wrote`]) after Nano left the card.
+    fn forget_move(&mut self) {
+        self.target = None;
+        self.moving = None;
+        self.approving = None;
+        self.notice = None;
     }
 
     fn drop_fresh(&mut self) {
@@ -237,7 +243,6 @@ impl Tab {
 
     /// A key: `Some(read)` when it asks the board for something.
     pub(crate) fn key(&mut self, key: Key) -> Option<Read> {
-        self.note = None;
         if self.open.is_some() {
             return self.key_in_detail(key);
         }
@@ -257,6 +262,7 @@ impl Tab {
     /// Keys while a card is open: Left or Enter go back, Refresh reads all
     /// again, a new project closes it; the rest do nothing.
     fn key_in_detail(&mut self, key: Key) -> Option<Read> {
+        self.notice = None;
         match key {
             Key::Left | Key::Enter => self.close_detail(),
             Key::Refresh => return self.start(),
@@ -264,21 +270,21 @@ impl Tab {
                 self.close_detail();
                 return self.cycle();
             }
+            Key::Up => self.step_target(false),
+            Key::Down => self.step_target(true),
+            Key::Right => self.ask_move(),
             Key::Approve => return self.begin_approve(),
-            Key::Up | Key::Down | Key::Right => {}
         }
         None
     }
 
     /// Where Approve would take the open card: the board's pending filing if
     /// it holds one, else the one gate the board marks out of its column.
-    /// `None` when the board marks no gate or more than one (the tab never
-    /// picks between gates). The pull request head comes only from the
-    /// board's own pending filing.
+    /// `None` when the board marks no gate or more than one, or when pending
+    /// filings disagree (the tab never picks between gates or heads). The pull
+    /// request head comes only from the board's pending filing.
     fn gate_of(&self, d: &Detail) -> Option<(String, Option<String>)> {
         if let Some(first) = d.waiting.first() {
-            // Filings that disagree on the gate or the head need Nano's
-            // choice on the board; the tab never picks the oldest or newest.
             return d
                 .waiting
                 .iter()
@@ -292,36 +298,27 @@ impl Tab {
         }
     }
 
-    fn label(&self, id: &str) -> String {
-        let found = self.columns.iter().find(|c| c.id == id);
-        found.map_or_else(|| id.to_owned(), |c| c.label.clone())
-    }
-
-    fn say(&mut self, ok: bool, text: String) {
-        self.note = Some((ok, text));
+    fn no_gate(d: &Detail) -> String {
+        let name = d.number.map_or("This card".into(), |n| format!("#{n}"));
+        format!(
+            "{name} has no single gate to approve (none marked, several, or pending filings that differ)."
+        )
     }
 
     /// `A` on the open card: ask the board what the credential may do, then
     /// read the card back. Nothing is written yet. `None` with a read out or
     /// no gate to approve.
     fn begin_approve(&mut self) -> Option<Read> {
-        if self.busy() || self.approving.is_some() {
+        if self.busy() || self.moving.is_some() || self.approving.is_some() {
             return None;
         }
         let (id, d) = self.open.as_ref()?;
-        let (id, name) = (
-            id.clone(),
-            d.number.map_or("this card".into(), |n| format!("#{n}")),
-        );
         if self.gate_of(d).is_none() {
-            self.say(
-                false,
-                format!("{name} has no single gate to approve (none marked, several, or pending filings that differ)"),
-            );
+            self.notice = Some(Self::no_gate(d));
             return None;
         }
         self.failed = None;
-        self.asking = Some(id);
+        self.asking = Some(id.clone());
         self.step = Some(Step::Access);
         Some(Read::Whoami)
     }
@@ -335,7 +332,7 @@ impl Tab {
         if !access.allows(Kind::Approve) {
             self.step = None;
             self.asking = None;
-            self.say(false, "read-only: this credential cannot approve".into());
+            self.notice = Some("Read-only: this credential cannot approve.".into());
             return None;
         }
         self.step = Some(Step::Readback);
@@ -351,15 +348,12 @@ impl Tab {
         };
         let id = self.asking.take().unwrap_or_default();
         self.step = None;
-        let name = d.number.map_or_else(|| id.clone(), |n| format!("#{n}"));
         let Some((to, pr_head)) = self.gate_of(&d).filter(|_| !d.digest.is_empty()) else {
+            self.notice = Some(Self::no_gate(&d));
             self.open = Some((id, d));
-            self.say(
-                false,
-                format!("{name} has no single gate to approve (none marked, several, or pending filings that differ)"),
-            );
             return None;
         };
+        let name = d.number.map_or_else(|| id.clone(), |n| format!("#{n}"));
         let mut text = format!(
             "{name}  {}\nGate: {} to {}",
             d.title,
@@ -381,77 +375,194 @@ impl Tab {
         None
     }
 
-    /// The readback waiting for Nano's answer, while no call is out.
-    pub(crate) fn asking_to_approve(&self) -> Option<&Readback> {
-        self.approving.as_ref().filter(|_| !self.busy())
+    /// The column the open card would move to: the one picked, else the one
+    /// after its own (the one before, from the last).
+    fn target(&self) -> Option<&Column> {
+        let (_, d) = self.open.as_ref()?;
+        let at = self.columns.iter().position(|c| c.id == d.column)?;
+        let picked = self.target.as_deref().filter(|t| *t != d.column);
+        picked
+            .and_then(|t| self.columns.iter().find(|c| c.id == t))
+            .or_else(|| self.columns.get(at + 1))
+            .or_else(|| at.checked_sub(1).and_then(|i| self.columns.get(i)))
     }
 
-    /// Nano's answer to the confirm: button 1 is Approve and sends the one
-    /// `card_approve`; anything else (Cancel, Esc, a click away) drops it.
-    pub(crate) fn pick(&mut self, button: usize) -> Option<Write> {
-        let rb = self.asking_to_approve()?;
-        if button != 1 {
-            self.approving = None;
-            return None;
-        }
-        let write = rb.write();
-        self.step = Some(Step::Writing);
-        Some(write)
-    }
-
-    /// The board's answer to the write: say what it came to and, unless the
-    /// board refused, read the card again once. The write is never resent.
-    pub(crate) fn settle(&mut self, reply: &Reply) -> Option<Read> {
-        if self.step != Some(Step::Writing) {
-            return None;
-        }
-        let rb = self.approving.take()?;
-        let write = rb.write();
-        let settled = write.settle(reply);
-        let name = rb.name();
-        let (ok, text) = match &settled {
-            Settled::Done => (true, format!("approved {name}")),
-            Settled::Approved { moved: true } => (true, format!("approved {name}: the card moved")),
-            Settled::Approved { moved: false } => (
-                true,
-                format!(
-                    "approval of {name} recorded; the board holds it until its own confirmation"
-                ),
-            ),
-            Settled::Stale => (
-                false,
-                format!("{name} changed since it was read back: nothing approved, read it again"),
-            ),
-            Settled::Refused(why) => (false, format!("{name} not approved: {why}")),
-            Settled::Unknown(why) => (
-                false,
-                format!(
-                    "{name}: the board's answer is unknown ({why}); check the card before trying again"
-                ),
-            ),
+    /// Pick the next (or previous) column other than the card's own.
+    fn step_target(&mut self, forward: bool) {
+        let Some((_, d)) = &self.open else {
+            return;
         };
-        self.say(ok, text);
+        let Some(now) = self.target().map(|c| c.id.as_str()) else {
+            return;
+        };
+        let ids: Vec<&String> = self
+            .columns
+            .iter()
+            .map(|c| &c.id)
+            .filter(|id| **id != d.column)
+            .collect();
+        let Some(i) = ids.iter().position(|id| **id == now) else {
+            return;
+        };
+        let n = ids.len();
+        let j = if forward {
+            (i + 1) % n
+        } else {
+            (i + n - 1) % n
+        };
+        self.target = Some(ids[j].clone());
+    }
+
+    /// Ask for the confirm of the move the open card shows. Nothing is sent
+    /// here, and not while a read or write is out.
+    fn ask_move(&mut self) {
+        if self.busy() || self.approving.is_some() {
+            return;
+        }
+        let Some((id, d)) = &self.open else {
+            return;
+        };
+        let (Some(to), Some(if_rev)) = (self.target(), d.rev) else {
+            self.notice =
+                Some("Not moved: no column to move to, or no revision to fence on.".into());
+            return;
+        };
+        self.moving = Some(Write::Move {
+            id: id.clone(),
+            to: to.id.clone(),
+            state: None,
+            if_rev,
+        });
+    }
+
+    fn label(&self, column: &str) -> String {
+        self.columns
+            .iter()
+            .find(|c| c.id == column)
+            .map_or_else(|| column.to_owned(), |c| c.label.clone())
+    }
+
+    /// The confirm to show now (title, body, the primary button): "Move #n to
+    /// Column?" or an Approve readback naming the card. The window answers it
+    /// through [`Tab::pick`]; Cancel is always the first button.
+    pub(crate) fn confirm(&self) -> Option<(String, String, &'static str)> {
+        if let Some(rb) = &self.approving {
+            let title = format!("Approve {}?", rb.name());
+            return Some((title, rb.text.clone(), "Approve"));
+        }
+        let Write::Move { to, .. } = self.moving.as_ref()? else {
+            return None;
+        };
+        let (_, d) = self.open.as_ref()?;
+        let card = d
+            .number
+            .map_or_else(|| d.title.clone(), |n| format!("#{n}"));
+        Some((
+            "Move card".into(),
+            format!("Move {card} to {}?", self.label(to)),
+            "Move",
+        ))
+    }
+
+    /// Button `n` of the confirm: `1` sends the write, anything else cancels.
+    /// The write returned is sent once; nothing here resends it.
+    pub(crate) fn pick(&mut self, n: usize) -> Option<Write> {
+        let w = match self.approving.take() {
+            Some(rb) => rb.write(),
+            None => self.moving.take()?,
+        };
+        if n != 1 || self.busy() {
+            return None;
+        }
+        self.step = Some(Step::Write);
+        self.writing = Some(w.clone());
+        Some(w)
+    }
+
+    /// The board's answer to the write out. A move the board refused is
+    /// shown as it came; an accepted one, an unknown outcome or a stale
+    /// `if_rev` leads to one read of the card and never a second write.
+    pub(crate) fn wrote(&mut self, reply: &Reply) -> Option<Read> {
+        let w = self.writing.take()?;
         self.step = None;
-        // Going back to the list meanwhile drops the re-read, as for any card.
-        self.open.as_ref()?;
-        let again = write.after(&settled)?;
-        let Read::Card { id } = &again else {
+        let settled = w.settle(reply);
+        let said = self.said(&w, &settled);
+        self.target = None;
+        let next = w.after(&settled);
+        if next.is_some() {
+            self.stale = true;
+        }
+        if self.open.is_none() {
+            // Nano left the card: the answer goes in the status line, and the
+            // next poll reads the lists again; no card is reopened.
+            if !matches!(settled, Settled::Done | Settled::Approved { .. }) {
+                self.failed = Some(said);
+            }
             return None;
-        };
-        self.asking = Some(id.clone());
-        self.step = Some(Step::Detail);
-        Some(again)
+        }
+        self.notice = Some(said);
+        if let Some(Read::Card { id }) = &next {
+            self.asking = Some(id.clone());
+            self.step = Some(Step::Detail);
+        }
+        next
+    }
+
+    /// What the tab tells Nano about a settled move.
+    fn said(&self, w: &Write, settled: &Settled) -> String {
+        match (w, settled) {
+            (Write::Move { to, .. }, Settled::Done | Settled::Approved { .. }) => {
+                format!("Moved to {}.", self.label(to))
+            }
+            (Write::Approve { .. }, Settled::Approved { moved: true } | Settled::Done) => {
+                "Approved: the card moved.".into()
+            }
+            (Write::Approve { .. }, Settled::Approved { moved: false }) => {
+                "Approval recorded; the board holds it until its own confirmation.".into()
+            }
+            (Write::Approve { .. }, Settled::Refused(why)) => format!("Not approved: {why}"),
+            (Write::Approve { .. }, Settled::Stale) => {
+                "Not approved: the card changed since it was read back. Read it again.".into()
+            }
+            (Write::Approve { .. }, Settled::Unknown(why)) => format!(
+                "Unknown: the board did not confirm the approval ({why}). \
+                 The card is read again; check it before approving again."
+            ),
+            (_, Settled::Refused(why)) => format!("Not moved: {why}"),
+            (_, Settled::Stale) => {
+                "Not moved: the card changed since you read it. Read again.".into()
+            }
+            (_, Settled::Unknown(why)) => format!(
+                "Unknown: the board did not confirm the move ({why}). \
+                 The card is read again; check it before moving again."
+            ),
+            (_, Settled::Done | Settled::Approved { .. }) => "Done.".into(),
+        }
+    }
+
+    /// The notice and the move choice, for the open card.
+    fn move_lines(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.notice.iter().cloned().collect();
+        if matches!(self.step, Some(Step::Write)) {
+            out.push("Moving: waiting for the board.".into());
+        } else if let Some(c) = self.target() {
+            out.push(format!(
+                "Move to: {}  (Up and Down choose, Right moves)",
+                c.label
+            ));
+        }
+        out
     }
 
     /// Go back to the list. A reread of the card still out is dropped, so its
     /// reply cannot open the card again.
     fn close_detail(&mut self) {
         self.open = None;
-        if matches!(self.step, Some(Step::Access | Step::Readback)) {
-            self.step = None;
-            self.asking = None;
-        }
-        if matches!(self.step, Some(Step::Detail)) {
+        self.forget_move();
+        if matches!(
+            self.step,
+            Some(Step::Detail | Step::Access | Step::Readback)
+        ) {
             self.step = None;
             self.asking = None;
         }
@@ -536,10 +647,9 @@ impl Tab {
             Step::Milestones => self.got_milestones(body),
             Step::Events => self.got_events(body),
             Step::Detail => self.got_detail(body),
+            Step::Write => None,
             Step::Access => self.got_access(body),
             Step::Readback => self.got_readback(body),
-            // Only `settle` takes the write's answer.
-            Step::Writing => None,
         }
     }
 
@@ -780,13 +890,7 @@ impl Tab {
         let status = match (&self.failed, self.busy()) {
             (Some(why), _) => Status::Failed(why.clone()),
             (None, true) => Status::Loading,
-            (None, false) => match &self.note {
-                Some((ok, text)) => Status::Wrote {
-                    ok: *ok,
-                    text: text.clone(),
-                },
-                None => Status::Ready,
-            },
+            (None, false) => Status::Ready,
         };
         let stones = self
             .stones
@@ -812,7 +916,12 @@ impl Tab {
             heads,
             lines,
             status,
-            detail: self.open.as_ref().map(|(_, d)| detail_lines(d)),
+            detail: self.open.as_ref().map(|(_, d)| {
+                let mut lines = detail_lines(d);
+                let at = 2.min(lines.len());
+                lines.splice(at..at, self.move_lines());
+                lines
+            }),
         }
     }
 }
@@ -1492,6 +1601,173 @@ mod tests {
         assert!(e.shown().lines.is_empty());
     }
 
+    const REV_CARD: &str = r#"{"card":{"id":"u1","rev":7,"number":1,"title":"One",
+        "project":"mill_board","column":"ready","tags":[],"comments":[]}}"#;
+
+    /// Card #1 open in the list's first column, read at rev 7.
+    fn opened() -> Tab {
+        let mut t = loaded();
+        t.key(Key::Enter);
+        assert_eq!(t.reply(Ok(REV_CARD)), None);
+        t
+    }
+
+    fn lines(t: &Tab) -> Vec<String> {
+        t.shown().detail.expect("open")
+    }
+
+    fn moved(if_rev: u64) -> Write {
+        Write::Move {
+            id: "1".into(),
+            to: "done".into(),
+            state: None,
+            if_rev,
+        }
+    }
+
+    #[test]
+    fn a_move_asks_a_confirm_first_and_sends_the_rev_it_saw() {
+        let mut t = opened();
+        assert!(lines(&t).contains(&"Move to: Done  (Up and Down choose, Right moves)".into()));
+        assert_eq!(t.confirm(), None, "choosing sends nothing");
+        t.key(Key::Right);
+        assert_eq!(
+            t.confirm(),
+            Some(("Move card".into(), "Move #1 to Done?".into(), "Move"))
+        );
+        assert_eq!(t.pick(0), None, "Cancel sends nothing");
+        assert_eq!(t.confirm(), None);
+        t.key(Key::Right);
+        assert_eq!(t.pick(1), Some(moved(7)));
+        assert!(t.busy(), "one write at a time");
+        assert_eq!(t.pick(1), None, "the confirm is spent");
+        t.key(Key::Right);
+        assert_eq!(t.confirm(), None, "no second move while one is out");
+    }
+
+    #[test]
+    fn the_board_saying_yes_shows_it_and_reads_the_card_once() {
+        let mut t = opened();
+        t.key(Key::Right);
+        t.pick(1);
+        let next = t.wrote(&Reply {
+            ok: true,
+            body: "{}".into(),
+        });
+        assert_eq!(next, Some(Read::Card { id: "1".into() }));
+        assert!(lines(&t).contains(&"Moved to Done.".into()));
+        assert_eq!(t.reply(Ok(REV_CARD)), None);
+        assert!(
+            lines(&t).contains(&"Moved to Done.".into()),
+            "kept until a key"
+        );
+        t.key(Key::Down);
+        assert!(!lines(&t).iter().any(|l| l.starts_with("Moved")));
+        assert_eq!(t.poll(), Some(Read::Projects), "the list reads again too");
+    }
+
+    #[test]
+    fn a_stale_rev_is_shown_as_the_board_said_it_and_never_resent() {
+        let mut t = opened();
+        t.key(Key::Right);
+        t.pick(1);
+        let why = "card_move: HTTP 409: card is at rev 9, not the rev 7 you saw (if_rev); \
+                   read the card again and confirm";
+        let next = t.wrote(&Reply::failed(why));
+        assert_eq!(next, Some(Read::Card { id: "1".into() }), "one read");
+        assert!(lines(&t).contains(&format!("Not moved: {why}")));
+        let newer = REV_CARD.replace("\"rev\":7", "\"rev\":9");
+        t.reply(Ok(&newer));
+        t.key(Key::Right);
+        assert_eq!(
+            t.pick(1),
+            Some(moved(9)),
+            "only a new confirm on the new rev sends again"
+        );
+    }
+
+    #[test]
+    fn another_refusal_changes_nothing_and_reads_nothing() {
+        let mut t = opened();
+        t.key(Key::Right);
+        t.pick(1);
+        let why = "card_move: HTTP 403: requires capability Admin";
+        assert_eq!(t.wrote(&Reply::failed(why)), None);
+        assert!(!t.busy());
+        assert!(lines(&t).contains(&format!("Not moved: {why}")));
+    }
+
+    #[test]
+    fn a_timeout_says_unknown_and_reads_the_card_without_resending() {
+        let mut t = opened();
+        t.key(Key::Right);
+        t.pick(1);
+        let next = t.wrote(&Reply::failed("The board did not answer within 40 s"));
+        assert_eq!(next, Some(Read::Card { id: "1".into() }));
+        assert!(lines(&t).iter().any(|l| l.starts_with("Unknown: ")));
+        assert_eq!(t.wrote(&Reply::failed("late")), None, "one answer only");
+    }
+
+    #[test]
+    fn up_and_down_choose_a_column_other_than_the_cards_own() {
+        let mut t = opened();
+        t.key(Key::Down);
+        t.key(Key::Right);
+        assert_eq!(t.pick(1).map(|w| w.args().contains("\"done\"")), Some(true));
+        let mut t = opened();
+        t.key(Key::Up);
+        t.key(Key::Right);
+        assert!(
+            t.confirm().is_some_and(|c| c.1.ends_with("Done?")),
+            "wraps, never to its own"
+        );
+    }
+
+    #[test]
+    fn no_rev_means_no_move() {
+        let mut t = loaded();
+        t.key(Key::Enter);
+        t.reply(Ok(CARD));
+        t.key(Key::Right);
+        assert_eq!(t.confirm(), None);
+        assert!(lines(&t).iter().any(|l| l.starts_with("Not moved: ")));
+    }
+
+    #[test]
+    fn leaving_the_card_drops_the_move() {
+        let mut t = opened();
+        t.key(Key::Right);
+        t.key(Key::Left);
+        assert_eq!(t.confirm(), None);
+        assert_eq!(t.pick(1), None);
+    }
+
+    #[test]
+    fn leaving_the_card_while_a_move_is_out_still_settles_its_answer() {
+        let mut t = opened();
+        t.key(Key::Right);
+        t.pick(1);
+        t.key(Key::Left);
+        assert!(t.busy(), "the write is still out");
+        let why = "card_move: HTTP 403: requires capability Admin";
+        assert_eq!(t.wrote(&Reply::failed(why)), None);
+        assert!(!t.busy(), "free again");
+        assert_eq!(t.shown().detail, None, "no card is reopened");
+        assert!(matches!(t.shown().status, Status::Failed(m) if m.contains(why)));
+        let mut t = opened();
+        t.key(Key::Right);
+        t.pick(1);
+        t.key(Key::Left);
+        assert_eq!(
+            t.wrote(&Reply {
+                ok: true,
+                body: "{}".into()
+            }),
+            None
+        );
+        assert_eq!(t.poll(), Some(Read::Projects), "lists read again");
+    }
+
     const GATED: &str = r#"{"columns":[{"id":"ready","label":"Ready","kind":"queue"},
         {"id":"review","label":"Review","kind":"work"},{"id":"done","label":"Done","kind":"done"}],
         "transitions":[{"from":"ready","to":"review","cap":"move","gate":true},
@@ -1528,15 +1804,21 @@ mod tests {
         }
     }
 
+    /// What the open card says about the last Approve.
+    fn said(t: &Tab) -> String {
+        t.notice.clone().unwrap_or_default()
+    }
+
     #[test]
     fn approve_reads_who_may_then_the_card_and_asks_before_writing() {
         let mut t = at_gate();
         confirming(&mut t);
-        let rb = t.asking_to_approve().expect("confirm");
-        assert_eq!(rb.title(), "Approve #1?");
-        assert_eq!(rb.body(), "#1  One\nGate: Ready to Review");
+        let (title, body, button) = t.confirm().expect("confirm");
+        assert_eq!(title, "Approve #1?");
+        assert_eq!(body, "#1  One\nGate: Ready to Review");
+        assert_eq!(button, "Approve");
         assert_eq!(t.pick(0), None, "Cancel writes nothing");
-        assert!(t.asking_to_approve().is_none());
+        assert!(t.confirm().is_none());
     }
 
     #[test]
@@ -1544,6 +1826,13 @@ mod tests {
         let mut t = at_gate();
         confirming(&mut t);
         assert_eq!(t.key(Key::Enter), None, "Enter never approves");
+        assert!(t.open.is_none(), "it only goes back");
+    }
+
+    #[test]
+    fn the_approval_carries_the_readback_digest_and_neutral_audit_text() {
+        let mut t = at_gate();
+        confirming(&mut t);
         let Write::Approve {
             id,
             to,
@@ -1563,6 +1852,7 @@ mod tests {
             verbatim,
             "#1  One\nGate: Ready to Review\nApprove pressed in the Wheelhouse confirm"
         );
+        assert!(!verbatim.contains("Nano"), "no claim of who pressed");
         assert_eq!(source, "wheelhouse:board:card-1:03e5680676b8a12c");
         assert_eq!(pr_head, None, "a head is never guessed");
         assert!(t.busy(), "one write out, no second");
@@ -1575,13 +1865,10 @@ mod tests {
         let mut t = at_gate();
         confirming(&mut t);
         sent(&mut t);
-        let again = t.settle(&ok_reply(r#"{"outcome":"moved"}"#));
+        let again = t.wrote(&ok_reply(r#"{"outcome":"moved"}"#));
         assert_eq!(again, Some(Read::Card { id: "u1".into() }));
         assert_eq!(t.reply(Ok(AT_GATE)), None);
-        let Status::Wrote { ok, text } = t.shown().status else {
-            panic!("no outcome shown");
-        };
-        assert!(ok && text.contains("approved #1"), "{text}");
+        assert!(said(&t).contains("Approved"), "{}", said(&t));
     }
 
     #[test]
@@ -1589,12 +1876,9 @@ mod tests {
         let mut t = at_gate();
         confirming(&mut t);
         sent(&mut t);
-        t.settle(&ok_reply(r#"{"outcome":"recorded"}"#));
+        t.wrote(&ok_reply(r#"{"outcome":"recorded"}"#));
         t.reply(Ok(AT_GATE));
-        let Status::Wrote { ok, text } = t.shown().status else {
-            panic!()
-        };
-        assert!(ok && text.contains("recorded"), "{text}");
+        assert!(said(&t).contains("recorded"), "{}", said(&t));
     }
 
     #[test]
@@ -1607,11 +1891,11 @@ mod tests {
             let mut t = at_gate();
             confirming(&mut t);
             sent(&mut t);
-            assert_eq!(t.settle(&reply), Some(Read::Card { id: "u1".into() }));
-            assert!(t.asking_to_approve().is_none(), "the confirmation is void");
+            assert_eq!(t.wrote(&reply), Some(Read::Card { id: "u1".into() }));
+            assert!(t.confirm().is_none(), "the confirmation is void");
             assert_eq!(t.reply(Ok(AT_GATE)), None);
             assert_eq!(t.pick(1), None, "nothing resends");
-            assert!(matches!(t.shown().status, Status::Wrote { ok: false, .. }));
+            assert!(said(&t).contains("changed since"), "{}", said(&t));
         }
     }
 
@@ -1622,16 +1906,13 @@ mod tests {
         confirming(&mut t);
         sent(&mut t);
         assert_eq!(
-            t.settle(&Reply {
+            t.wrote(&Reply {
                 ok: false,
                 body: why.into()
             }),
             None
         );
-        let Status::Wrote { ok, text } = t.shown().status else {
-            panic!()
-        };
-        assert!(!ok && text.contains(why), "{text}");
+        assert!(said(&t).contains(why), "{}", said(&t));
         assert_eq!(t.pick(1), None);
     }
 
@@ -1641,15 +1922,9 @@ mod tests {
         confirming(&mut t);
         sent(&mut t);
         let late = Reply::failed("The board did not answer in time");
-        assert_eq!(t.settle(&late), Some(Read::Card { id: "u1".into() }));
-        let Status::Loading = t.shown().status else {
-            panic!()
-        };
+        assert_eq!(t.wrote(&late), Some(Read::Card { id: "u1".into() }));
         t.reply(Ok(AT_GATE));
-        let Status::Wrote { ok, text } = t.shown().status else {
-            panic!()
-        };
-        assert!(!ok && text.contains("unknown"), "{text}");
+        assert!(said(&t).contains("Unknown"), "{}", said(&t));
         assert_eq!(t.pick(1), None);
     }
 
@@ -1658,11 +1933,8 @@ mod tests {
         let mut t = at_gate();
         assert_eq!(t.key(Key::Approve), Some(Read::Whoami));
         assert_eq!(t.reply(Ok(WHO_READER)), None);
-        assert!(!t.busy() && t.asking_to_approve().is_none());
-        let Status::Wrote { ok, text } = t.shown().status else {
-            panic!()
-        };
-        assert!(!ok && text.contains("read-only"), "{text}");
+        assert!(!t.busy() && t.confirm().is_none());
+        assert!(said(&t).contains("Read-only"), "{}", said(&t));
     }
 
     #[test]
@@ -1687,7 +1959,7 @@ mod tests {
         assert_eq!(t.key(Key::Approve), Some(Read::Whoami));
         t.reply(Ok(WHO_ADMIN));
         assert_eq!(t.reply(Ok(&AT_GATE.replace("ready", "done"))), None);
-        assert!(t.asking_to_approve().is_none());
+        assert!(t.confirm().is_none());
     }
 
     #[test]
@@ -1701,9 +1973,9 @@ mod tests {
         t.reply(Ok(WHO_ADMIN));
         t.reply(Ok(card));
         assert!(
-            t.asking_to_approve()
+            t.confirm()
                 .unwrap()
-                .body()
+                .1
                 .ends_with("Pull request head: abc123")
         );
         let Write::Approve { to, pr_head, .. } = sent(&mut t) else {
@@ -1735,10 +2007,19 @@ mod tests {
             "its late reply changes nothing"
         );
         let mut t = at_gate();
-        t.stale = false;
-        t.columns = view::columns(GATED).unwrap();
-        t.open = Some(("u1".into(), view::detail(AT_GATE).unwrap()));
         confirming(&mut t);
         assert_eq!(t.poll(), None, "no read while the confirm is up");
+    }
+
+    #[test]
+    fn approve_and_move_confirms_never_overlap() {
+        let mut t = at_gate();
+        confirming(&mut t);
+        assert_eq!(t.key(Key::Right), None);
+        assert_eq!(
+            t.confirm().unwrap().2,
+            "Approve",
+            "Right did not start a move"
+        );
     }
 }

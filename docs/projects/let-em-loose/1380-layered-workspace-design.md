@@ -119,6 +119,15 @@ because the session's source path differs from the base build's. It needs `/srv`
 reflink (Fedora's default is btrfs; Q70 checks the box). Without reflink, orch falls back to a cold
 `cache/target` and logs it.
 
+**Refresh command (Nano, 2026-12-11, the toy run showed nothing warmed `base/target`):**
+`rusty_orch workspace refresh --workspace <root>/<project> --repo <repo> --commit <sha> -- <build command>...`.
+It runs `ensure_commit` (so the base stays bound to `--repo`, S2), then `refresh_target`: the build runs in the
+read-only view of `<sha>` with `CARGO_TARGET_DIR` set to a fresh staging dir, outside any jail, and the result
+is swapped in as `base/target` under `lock` only if it succeeds. It is a separate operator command, not part of
+admission, so no builder waits on a build and orch's launch path never runs repo build scripts. Run it after
+merges from a timer or by hand, on a reviewed commit of the main branch only: the build runs the repo's build
+scripts with orch's privileges. Until it has run, sessions start cold and log it.
+
 ## 6. Cleanup and disk budget
 
 An empty cgroup does not tell a crash from a session still being prepared before launch or being

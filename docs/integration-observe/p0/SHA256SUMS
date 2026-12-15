@@ -1,0 +1,6 @@
+db2fe9b8c6eef062538a36159e3fddc2253725ce5de6b71561b0fe94f0338efe  docs/integration-observe/p0/README.md
+9f3cb73b422984f22533ad504e3bb515378d03b307d301ea21f36b0d150472d8  docs/integration-observe/p0/cases.json
+2299f221e1fbb7ab8effbfecf56a3a6e9e60cd842ae93a697f0d0eff34ecbe1f  docs/integration-observe/p0/results.json
+5510b38ff8cac5a2a15aed70003e24b6ae15eb050e2770fc66b0b03e628c095b  .github/scripts/test_integration_queue_contracts.py
+f421a5e5de9e1845c0b3cec87acff44a365e8d2942440bf59449ac98381a5c73  changes/2026-12-14-p0-queue-contracts.md
+29dd37e5a82d155445f81170aa17125b9ce996910c9bf48b4a46ec2c7a5857a9  docs/integration-observe/p0/lost-ack.json
