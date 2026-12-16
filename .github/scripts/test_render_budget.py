@@ -28,6 +28,11 @@ class RenderBudgetTests(unittest.TestCase):
         self.assertEqual(render_budget.compare(scenes(instance_bytes=1000), scenes(instance_bytes=1150))[1], [])
         self.assertEqual(len(render_budget.compare(scenes(instance_bytes=1000), scenes(instance_bytes=1151))[1]), 1)
 
+    def test_exactly_fifteen_percent_passes_despite_float_rounding(self) -> None:
+        # 2880 * 1.15 == 3311.9999999999995 in floats; the limit is exact.
+        self.assertEqual(render_budget.compare(scenes(instance_bytes=2880), scenes(instance_bytes=3312))[1], [])
+        self.assertEqual(len(render_budget.compare(scenes(instance_bytes=2880), scenes(instance_bytes=3313))[1]), 1)
+
     def test_a_new_allocation_fails_from_zero(self) -> None:
         self.assertEqual(len(render_budget.compare(scenes(), scenes(allocations=1))[1]), 1)
 

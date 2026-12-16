@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import sys
 
-LIMIT = 1.15
+LIMIT_PERCENT = 115  # exact integer comparison: no float rounding at the boundary
 GATED = ("passes", "draws", "copies", "instance_bytes", "allocations")
 
 
@@ -48,7 +48,7 @@ def compare(base: dict, head: dict) -> tuple[list[str], list[str]]:
             continue
         for metric in GATED:
             a, b = was[metric], now[metric]
-            worse = b > a * LIMIT
+            worse = b * 100 > a * LIMIT_PERCENT
             lines.append(f"{scene:16} {metric:15} {a:>10} -> {b:>10}{'  WORSE' if worse else ''}")
             if worse:
                 failures.append(f"{scene}: {metric} {a} -> {b} (more than 15% worse)")
