@@ -45,7 +45,7 @@ pub struct Gpu {
     atlas_bind: wgpu::BindGroup,
     image_layout: wgpu::BindGroupLayout,
     atlas: Atlas,
-    pictures: HashMap<(usize, usize), Picture>,
+    pictures: HashMap<(usize, usize, usize), Picture>,
     instances: wgpu::Buffer,
     lost: Arc<AtomicBool>,
     fault: Arc<Mutex<Option<String>>>,
@@ -284,7 +284,14 @@ impl Gpu {
             Some(b) => b,
             None => {
                 self.atlas.reset();
-                batch::build(scene, text, &mut self.atlas).ok_or(Error::AtlasFull)?
+                match batch::build(scene, text, &mut self.atlas) {
+                    Some(b) => b,
+                    None => {
+                        // Slots were reserved for glyphs never uploaded: forget them.
+                        self.atlas.reset();
+                        return Err(Error::AtlasFull);
+                    }
+                }
             }
         };
         for (slot, glyph) in &batch.uploads {
@@ -317,7 +324,7 @@ impl Gpu {
 
     /// Bind groups for the batch's images, uploading those not seen before
     /// and dropping those no longer used.
-    fn pictures(&mut self, batch: &Batch) -> Result<Vec<(usize, usize)>, Error> {
+    fn pictures(&mut self, batch: &Batch) -> Result<Vec<(usize, usize, usize)>, Error> {
         let max = self.device.limits().max_texture_dimension_2d as usize;
         for p in self.pictures.values_mut() {
             p.used = false;
@@ -328,7 +335,7 @@ impl Gpu {
             if img.width > max || rows > max {
                 return Err(Error::TooLarge { what: "image", max });
             }
-            let key = (img.pixels.as_ptr() as usize, img.pixels.len());
+            let key = (img.pixels.as_ptr() as usize, img.pixels.len(), img.width);
             keys.push(key);
             if let Some(p) = self.pictures.get_mut(&key) {
                 p.used = true;

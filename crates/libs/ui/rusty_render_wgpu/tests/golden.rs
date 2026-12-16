@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use rusty_render::paint::CLEAR;
-use rusty_render::{Node, Pixmap, Rect, Scene, UiText, Weight, compose};
+use rusty_render::{Item, Node, Pixmap, Rect, Scene, TextRun, UiText, Weight, compose};
 use rusty_render_wgpu::{Error, Gpu};
 
 const BG: u32 = 0x14161A;
@@ -154,6 +154,65 @@ fn a_scene_wider_than_its_target_is_clipped_not_an_error() {
         .paint(&scene, &mut ui, (100, 50), Some(BG))
         .expect("paint");
     assert!(compare(&cpu, &gpu).0 <= 2);
+}
+
+/// A frame too big for the atlas is an error, and the glyphs it half
+/// placed are forgotten: the next frame draws as the CPU does.
+#[test]
+fn an_oversized_frame_leaves_the_atlas_usable() {
+    let Some(mut g) = gpu() else { return };
+    let mut ui = UiText::embedded().expect("fonts");
+    let huge = Scene {
+        items: (40..=140)
+            .map(|px| {
+                Item::Text(TextRun {
+                    x: 0.0,
+                    baseline: 20.0,
+                    text: "MWQ@".into(),
+                    weight: Weight::Regular,
+                    px: px as f32,
+                    color: 0xFFFFFF,
+                })
+            })
+            .collect(),
+    };
+    let r = g.paint(&huge, &mut ui, (64, 64), Some(BG));
+    assert!(matches!(r, Err(Error::AtlasFull)), "{:?}", r.err());
+    let scene = board(200.0, 90.0, &ui);
+    let mut cpu = Pixmap::new(200, 90, BG);
+    scene.paint(&mut cpu, &mut ui);
+    let gpu = g
+        .paint(&scene, &mut ui, (200, 90), Some(BG))
+        .expect("paint");
+    assert!(compare(&cpu, &gpu).0 <= 2);
+}
+
+/// The same pixels read at two row widths are two images.
+#[test]
+fn one_bitmap_drawn_at_two_widths_matches_the_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let mut ui = UiText::embedded().expect("fonts");
+    let pixels: Arc<[u32]> = (0..6u32)
+        .map(|i| 0x30_0000 + i * 0x2A_1507)
+        .collect::<Vec<_>>()
+        .into();
+    let at = |x, width| Item::Image {
+        rect: Rect {
+            x,
+            y: 1.0,
+            w: 3.0,
+            h: 2.0,
+        },
+        width,
+        pixels: Arc::clone(&pixels),
+    };
+    let scene = Scene {
+        items: vec![at(1.0, 3), at(6.0, 2)],
+    };
+    let mut cpu = Pixmap::new(12, 5, BG);
+    scene.paint(&mut cpu, &mut ui);
+    let gpu = g.paint(&scene, &mut ui, (12, 5), Some(BG)).expect("paint");
+    assert_eq!(compare(&cpu, &gpu).0, 0);
 }
 
 #[test]

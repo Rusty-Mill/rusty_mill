@@ -59,7 +59,7 @@ impl Batch {
     }
 
     fn image(&mut self, width: usize, pixels: &Arc<[u32]>) -> usize {
-        let same = |i: &Image| Arc::ptr_eq(&i.pixels, pixels);
+        let same = |i: &Image| i.width == width && Arc::ptr_eq(&i.pixels, pixels);
         self.images.iter().position(same).unwrap_or_else(|| {
             self.images.push(Image {
                 width,
@@ -258,6 +258,22 @@ mod tests {
         let b = run(vec![at(0.0), at(5.0)]);
         assert_eq!(b.images.len(), 1);
         assert_eq!(b.runs.len(), 1);
+    }
+
+    #[test]
+    fn one_bitmap_at_two_widths_is_two_textures() {
+        let img: Arc<[u32]> = vec![1; 6].into();
+        let at = |x, width| Item::Image {
+            rect: Rect {
+                x,
+                y: 0.0,
+                w: 3.0,
+                h: 2.0,
+            },
+            width,
+            pixels: Arc::clone(&img),
+        };
+        assert_eq!(run(vec![at(0.0, 3), at(5.0, 2)]).images.len(), 2);
     }
 
     #[test]
