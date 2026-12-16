@@ -107,7 +107,12 @@ impl Raster {
             Ok(pixmap) => Some(pixmap),
             Err(e) => {
                 eprintln!("wheelhouse: board back on the CPU: {e}");
-                self.gpu = Gpu::Off;
+                // Never dropped here: wgpu's queue drop waits for the device
+                // to go idle, without a limit, which a stalled driver would
+                // never do. The renderer is leaked, once, with the process.
+                if let Gpu::Ready(dead) = std::mem::replace(&mut self.gpu, Gpu::Off) {
+                    std::mem::forget(dead);
+                }
                 None
             }
         }
@@ -175,7 +180,13 @@ mod tests {
         use std::cell::Cell;
         use std::rc::Rc;
 
-        struct Stalled(Rc<Cell<usize>>);
+        /// Stalls like a stuck driver, and blocks (here: records) if dropped.
+        struct Stalled(Rc<Cell<usize>>, Rc<Cell<bool>>);
+        impl Drop for Stalled {
+            fn drop(&mut self) {
+                self.1.set(true);
+            }
+        }
         impl Draw for Stalled {
             fn draw(
                 &mut self,
@@ -192,9 +203,9 @@ mod tests {
 
         let (mut ui, tab) = (UiText::embedded().expect("fonts"), Tab::default());
         let (c, view) = (chrome(), (400.0, 300.0));
-        let calls = Rc::new(Cell::new(0));
+        let (calls, dropped) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
         let mut raster = Raster::new();
-        raster.gpu = Gpu::Ready(Box::new(Stalled(Rc::clone(&calls))));
+        raster.gpu = Gpu::Ready(Box::new(Stalled(Rc::clone(&calls), Rc::clone(&dropped))));
         let want = paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
         for _ in 0..3 {
             let got = raster.paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
@@ -202,5 +213,9 @@ mod tests {
         }
         assert_eq!(calls.get(), 1, "later paints never ask the GPU again");
         assert!(matches!(raster.gpu, Gpu::Off));
+        assert!(
+            !dropped.get(),
+            "the stalled renderer is not torn down on the paint path"
+        );
     }
 }
