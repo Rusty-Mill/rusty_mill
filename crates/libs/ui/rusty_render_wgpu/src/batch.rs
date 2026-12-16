@@ -18,10 +18,12 @@ pub(crate) enum Kind {
     Glyph,
     /// An index into [`Batch::images`].
     Image(usize),
+    /// A glass surface: needs the backdrop pass.
+    Glass,
 }
 
 /// Instances `start..end` are drawn by the pipeline for `kind`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Run {
     pub kind: Kind,
     pub start: u32,
@@ -38,18 +40,47 @@ pub(crate) struct Batch {
     pub bytes: Vec<u8>,
     pub runs: Vec<Run>,
     pub images: Vec<Image>,
+    /// Whether any run is [`Kind::Glass`].
+    pub has_glass: bool,
     /// Glyph bitmaps the atlas has not got yet.
     pub uploads: Vec<(Slot, Rc<Glyph>)>,
 }
 
+/// The most a glass edge may bend its backdrop, px: what the blur chain
+/// captures around a panel is sized for it.
+pub(crate) const MAX_REFRACTION: f32 = 24.0;
+
+/// How far past a panel the backdrop is captured: the bend
+/// (`MAX_REFRACTION` plus 12% dispersion) and an eighth-size texel's filter.
+pub(crate) const REACH: f32 = 48.0;
+
 impl Batch {
+    /// Whether what a panel at `rect` samples (its box and `REACH` around it)
+    /// reaches an instance already in `run`.
+    fn overlaps(&self, run: &Run, rect: [f32; 4]) -> bool {
+        (run.start..run.end).any(|n| {
+            let at = n as usize * STRIDE;
+            let f = |k: usize| {
+                let b = &self.bytes[at + 4 * k..at + 4 * k + 4];
+                f32::from_ne_bytes([b[0], b[1], b[2], b[3]])
+            };
+            f(0) < rect[0] + rect[2] + REACH
+                && rect[0] - REACH < f(0) + f(2)
+                && f(1) < rect[1] + rect[3] + REACH
+                && rect[1] - REACH < f(1) + f(3)
+        })
+    }
+
     fn push(&mut self, kind: Kind, rect: [f32; 4], a: [f32; 4], b: [f32; 4]) {
+        // Glass reads what is behind it, so a panel over another starts a new
+        // run: its backdrop is captured after the first is drawn.
+        let split = kind == Kind::Glass && self.runs.last().is_some_and(|r| self.overlaps(r, rect));
         for v in rect.into_iter().chain(a).chain(b) {
             self.bytes.extend_from_slice(&v.to_ne_bytes());
         }
         let n = (self.bytes.len() / STRIDE) as u32;
         match self.runs.last_mut() {
-            Some(run) if run.kind == kind => run.end = n,
+            Some(run) if run.kind == kind && !split => run.end = n,
             _ => self.runs.push(Run {
                 kind,
                 start: n - 1,
@@ -85,7 +116,20 @@ const RIM_OPACITY: f32 = 0.6;
 
 /// `scene`'s instances in paint order, or `None` when the atlas ran out of
 /// room (the caller resets it and tries once more).
+#[cfg(test)]
 pub(crate) fn build(scene: &Scene, text: &mut UiText, atlas: &mut Atlas) -> Option<Batch> {
+    build_with(scene, text, atlas, false)
+}
+
+/// As [`build`]; with `glass`, [`Item::Glass`] becomes a [`Kind::Glass`]
+/// instance for the backdrop pass, otherwise the CPU painter's translucent
+/// fallback (two quads).
+pub(crate) fn build_with(
+    scene: &Scene,
+    text: &mut UiText,
+    atlas: &mut Atlas,
+    glass: bool,
+) -> Option<Batch> {
     let mut out = Batch::default();
     for item in &scene.items {
         match item {
@@ -110,14 +154,29 @@ pub(crate) fn build(scene: &Scene, text: &mut UiText, atlas: &mut Atlas) -> Opti
                 [*radius, *width, 1.0, 0.0],
                 rgb(*color),
             ),
-            // L1: the translucent fallback, as the CPU draws it. The backdrop
-            // pass (card #1842) replaces this.
             Item::Glass {
                 rect,
                 radius,
                 material,
             } => {
                 let r = [rect.x, rect.y, rect.w, rect.h];
+                if glass {
+                    // a = (radius, refraction px, blur px, opacity); b = tint
+                    // and rim as exact integers (0xRRGGBB fits an f32).
+                    out.has_glass = true;
+                    out.push(
+                        Kind::Glass,
+                        r,
+                        [
+                            *radius,
+                            material.refraction.clamp(0.0, MAX_REFRACTION),
+                            material.blur,
+                            material.opacity.clamp(0.0, 1.0),
+                        ],
+                        [material.tint as f32, material.rim as f32, 0.0, 0.0],
+                    );
+                    continue;
+                }
                 out.push(
                     Kind::Quad,
                     r,
