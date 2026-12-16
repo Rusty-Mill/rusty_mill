@@ -38,6 +38,32 @@ pub struct Document {
     pub body: String,
 }
 
+/// One document to move: from a live document to another path (D1110).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Move {
+    pub from: DocPath,
+    /// The head `from` must still have.
+    pub from_base: RevId,
+    pub to: DocPath,
+    /// The head `to` must still have; `None` when nothing may be there.
+    pub to_base: Option<RevId>,
+}
+
+impl Move {
+    /// Refuses moves that name a path twice, as every adapter must.
+    ///
+    /// # Errors
+    /// [`Error::BadPath`] with that path.
+    pub fn check_distinct(moves: &[Move]) -> Result<(), Error> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut paths = moves.iter().flat_map(|m| [&m.from, &m.to]);
+        match paths.find(|p| !seen.insert(*p)) {
+            Some(twice) => Err(Error::BadPath(twice.to_string())),
+            None => Ok(()),
+        }
+    }
+}
+
 /// The one storage port for authored documents. The editor, the mount and the
 /// MCP surface depend only on this; SQLite or a file tree are adapters.
 pub trait DocStore {
@@ -46,7 +72,8 @@ pub trait DocStore {
     /// The document at `ts` (or its head when `None`). An adapter with no
     /// history, such as a plain file tree, returns [`Error::Unsupported`] for `Some`.
     fn read(&self, path: &DocPath, ts: Option<Ts>) -> Result<Document, Error>;
-    /// Appends a revision. `base` must equal the current head id (`None` to create),
+    /// Appends a revision. `base` must equal the current head id (`None` to create,
+    /// also over a deleted document, whose revision numbers go on),
     /// otherwise [`Error::Conflict`]: compare-and-set, never overwrite. A path
     /// that is a proper ancestor or descendant of an existing one (see
     /// [`crate::conflicts`]) is [`Error::PathConflict`].
@@ -57,8 +84,34 @@ pub trait DocStore {
         base: Option<RevId>,
         now: Ts,
     ) -> Result<Rev, Error>;
-    /// Full revision history, oldest first (empty if the adapter keeps none).
+    /// Full revision history, oldest first (empty if the adapter keeps none). A
+    /// deletion is a revision too, with the hash of the empty body.
     fn history(&self, path: &DocPath) -> Result<Vec<Rev>, Error>;
+
+    /// Deletes the document, keeping its history (D1110): it is no longer
+    /// listed or read, and earlier revisions stay. `base` must be its head.
+    ///
+    /// # Errors
+    /// [`Error::Conflict`], [`Error::NotFound`], and [`Error::Unsupported`] (the
+    /// default) for an adapter that could not recover what it deleted.
+    fn delete(&mut self, path: &DocPath, base: RevId, now: Ts) -> Result<(), Error> {
+        let _ = (path, base, now);
+        Err(Error::Unsupported("delete"))
+    }
+
+    /// Moves documents in one step, all or none (D1110): each `to` gets a new
+    /// revision with the content of its `from`, and each `from` is deleted.
+    /// Returns the new revision of each `to`, in order. No path may be named
+    /// twice.
+    ///
+    /// # Errors
+    /// [`Error::Conflict`] when a base is stale, [`Error::PathConflict`] under
+    /// the file/directory rule, [`Error::BadPath`] for a path named twice,
+    /// [`Error::NotFound`], and [`Error::Unsupported`] (the default).
+    fn move_all(&mut self, moves: &[Move], now: Ts) -> Result<Vec<Rev>, Error> {
+        let _ = (moves, now);
+        Err(Error::Unsupported("move"))
+    }
 }
 
 /// Reports and their pushed snapshots. Separate from documents on purpose.

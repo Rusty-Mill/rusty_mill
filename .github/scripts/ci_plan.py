@@ -209,6 +209,61 @@ def tested_record(head: str = "HEAD", cwd: str | None = None) -> str:
     return " ".join(result.stdout.split())
 
 
+def tested_checkout(cwd: str | None = None) -> dict[str, object]:
+    """Capture a clean actual checkout for an inert per-job provenance receipt.
+
+    Call at the work boundary, before writing receipt files outside the checkout.
+    This is separate from the legacy two-field Linux reuse record. No workflow
+    invokes this helper. Authentication of the job/work boundary is external.
+    """
+    dirty = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+        check=True, capture_output=True, text=True, cwd=cwd,
+    ).stdout
+    if dirty:
+        raise ValueError("tested_checkout_dirty")
+    result = subprocess.run(
+        ["git", "show", "-s", "--format=%H %T %P", "HEAD"],
+        check=True, capture_output=True, text=True, cwd=cwd,
+    ).stdout.split()
+    if len(result) != 4 or not all(re.fullmatch(r"[0-9a-f]{40}", v) for v in result):
+        raise ValueError("tested_checkout_two_ordered_parents_required")
+    return dict(commit=result[0], tree=result[1], parents=result[2:])
+
+
+def required_job_keys(workflow: str) -> list[str]:
+    """Read ci.yml's existing gate dependency keys without evaluating its jobs.
+
+    Evidence producers/verifiers must read the workflow from the tested tree.
+    Only a complete literal multiline list is supported. Validate every item
+    through the next sibling property or job end, including any unsupported
+    suffix. Unknown syntax fails closed; this does not change workflow planning.
+    """
+    gates = re.findall(r"(?ms)^  required-gate:\n(.*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", workflow)
+    if len(gates) != 1:
+        raise ValueError("required_job_keys_unavailable")
+    # Capture the complete value through the next sibling property or job end.
+    # Matching a run of valid items alone could silently certify just a prefix.
+    declarations = re.findall(
+        r"(?ms)^    needs:([^\n]*)(?:\n|\Z)(.*?)(?=^    [a-zA-Z0-9_-]+:|\Z)", gates[0]
+    )
+    if len(declarations) != 1 or declarations[0][0]:
+        raise ValueError("required_job_keys_unavailable")
+    keys: list[str] = []
+    for line in declarations[0][1].splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = re.fullmatch(r"      - ([a-zA-Z0-9_-]+)", line)
+        if match is None:
+            raise ValueError("required_job_keys_unavailable")
+        keys.append(match[1])
+    if not keys:
+        raise ValueError("required_job_keys_unavailable")
+    if len(keys) != len(set(keys)):
+        raise ValueError("required_job_keys_duplicate")
+    return keys
+
+
 def queued_pr_head(cwd: str | None = None) -> str:
     """Return the PR head a merge-queue commit merges (its second parent)."""
     result = subprocess.run(

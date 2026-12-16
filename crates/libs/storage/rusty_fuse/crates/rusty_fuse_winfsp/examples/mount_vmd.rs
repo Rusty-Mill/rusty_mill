@@ -1,13 +1,27 @@
-//! Mounts a SQLite virtualized markdown store read-only, until Enter is pressed.
+//! Mounts a SQLite virtualized markdown store, until Enter is pressed. Read-only
+//! unless `--write` is given.
 //!
 //! ```text
-//! cargo run -p rusty_fuse_winfsp --example mount_vmd -- <documents.db> <mount point> [--reports <reports.db>]
+//! cargo run -p rusty_fuse_winfsp --example mount_vmd -- <documents.db> <mount point> \
+//!     [--reports <reports.db>] [--write [--recovery <folder>]]
 //! ```
 //!
 //! The mount point is a free drive letter (`X:`) or a directory that does not
-//! exist yet. Nothing can be written through the mount, and the databases are
-//! opened read-only (`open_read_only` in `rusty_vmd_sqlite` says what that
-//! refuses and how it behaves beside a writer).
+//! exist yet. Without `--write` nothing can be written through the mount, and the
+//! databases are opened read-only (`open_read_only` in `rusty_vmd_sqlite` says
+//! what that refuses and how it behaves beside a writer).
+//!
+//! With `--write` the documents can be edited, created, deleted and renamed; the
+//! database must already be a store, and the reports stay read-only. A store in
+//! the older format is upgraded, after a copy of it is written beside it, when
+//! the database is opened for writing, which happens **before** the mount is
+//! attempted: a mount that then fails (drive letter taken, WinFsp missing) does
+//! not mean the store is unchanged. Saves the store cannot hold go to the
+//! recovery folder, `<documents.db>.recovery` unless another is named. Unmount
+//! with Enter: ending the process another way loses what programs still have
+//! open. If content could not be written anywhere, even to the recovery folder,
+//! it is named on screen and the exit status is not success; a conflict copy or
+//! a recovery file is not a failure.
 //!
 //! WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos,
 //! <https://github.com/winfsp/winfsp>.
@@ -22,8 +36,8 @@ use std::process::ExitCode;
 use rusty_fuse_winfsp::ATTRIBUTION;
 use rusty_vmd_sqlite::{SqliteReports, SqliteStore};
 
-const USAGE: &str =
-    "usage: mount_vmd <documents.db> <mount point> [--reports <reports.db>] | --about";
+const USAGE: &str = "usage: mount_vmd <documents.db> <mount point> [--reports <reports.db>] \
+     [--write [--recovery <folder>]] | --about";
 
 /// What the command line asked for.
 #[derive(Debug, PartialEq)]
@@ -33,22 +47,58 @@ enum Command {
         documents: PathBuf,
         point: String,
         reports: Option<PathBuf>,
+        /// The recovery folder; present only when writing was asked for.
+        write: Option<PathBuf>,
     },
 }
 
 fn parse(args: &[String]) -> Result<Command, String> {
+    let usage = || USAGE.to_owned();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (documents, point, reports) = match args.as_slice() {
-        ["--about" | "--version"] => return Ok(Command::About),
-        [documents, point] => (documents, point, None),
-        [documents, point, "--reports", reports] => (documents, point, Some(reports)),
-        _ => return Err(USAGE.to_owned()),
+    if let ["--about" | "--version"] = args.as_slice() {
+        return Ok(Command::About);
+    }
+    let [documents, point, flags @ ..] = args.as_slice() else {
+        return Err(usage());
     };
+    let (mut reports, mut recovery, mut write) = (None, None, false);
+    let mut flags = flags.iter();
+    while let Some(&flag) = flags.next() {
+        match flag {
+            "--write" if !write => write = true,
+            "--reports" if reports.is_none() => {
+                reports = Some(PathBuf::from(flags.next().ok_or_else(usage)?));
+            }
+            "--recovery" if recovery.is_none() => {
+                recovery = Some(PathBuf::from(flags.next().ok_or_else(usage)?));
+            }
+            _ => return Err(usage()),
+        }
+    }
+    if recovery.is_some() && !write {
+        return Err(usage());
+    }
+    let beside = || PathBuf::from(format!("{documents}.recovery"));
     Ok(Command::Mount {
         documents: PathBuf::from(documents),
         point: (*point).to_owned(),
-        reports: reports.map(PathBuf::from),
+        reports,
+        write: write.then(|| recovery.unwrap_or_else(beside)),
     })
+}
+
+/// Whether `folder` would lie inside the drive or directory mounted at `point`.
+fn inside(folder: &Path, point: &str) -> Result<bool, String> {
+    let full = |p: &Path| {
+        let full = std::path::absolute(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        Ok::<_, String>(PathBuf::from(full.to_string_lossy().to_lowercase()))
+    };
+    // `X:` alone means the current directory of that drive, not its root.
+    let root = match point.ends_with(':') {
+        true => format!("{point}\\"),
+        false => point.to_owned(),
+    };
+    Ok(full(folder)?.starts_with(full(Path::new(&root))?))
 }
 
 /// Opens both databases read-only, before anything is mounted. A file that is
@@ -63,47 +113,126 @@ fn open_stores(
     Ok((documents, reports.map_err(text)?))
 }
 
+/// How a writable mount ended: the Enter wait, and the paths of drafts that
+/// could be written nowhere (not even to the recovery folder). Conflict copies
+/// and recovery files are durable and not listed here.
+fn outcome(waited: Result<(), String>, lost: &[String]) -> Result<(), String> {
+    if lost.is_empty() {
+        return waited;
+    }
+    let paths = lost.join(", ");
+    let message = format!("{} unsaved file(s) were lost: {paths}", lost.len());
+    match waited {
+        Ok(()) => Err(message),
+        Err(e) => Err(format!("{e}; {message}")),
+    }
+}
+
 fn about() {
-    println!(
-        "mount_vmd {} (read-only)\n{ATTRIBUTION}",
-        env!("CARGO_PKG_VERSION")
-    );
+    println!("mount_vmd {}\n{ATTRIBUTION}", env!("CARGO_PKG_VERSION"));
 }
 
 #[cfg(all(windows, feature = "winfsp"))]
-fn mount(documents: &Path, point: &str, reports: Option<&Path>) -> Result<(), String> {
-    let (docs, reports) = open_stores(documents, reports)?;
+fn mount(
+    documents: &Path,
+    point: &str,
+    reports: Option<&Path>,
+    write: Option<&Path>,
+) -> Result<(), String> {
+    // Also the check before writing: a path that is not already a store is refused,
+    // where `SqliteStore::open` would create one.
+    let (mut docs, reports) = open_stores(documents, reports)?;
+    if let Some(recovery) = write {
+        if inside(recovery, point)? {
+            return Err("the recovery folder must be outside the mount point".to_owned());
+        }
+        std::fs::create_dir_all(recovery).map_err(|e| format!("{}: {e}", recovery.display()))?;
+        drop(docs);
+        docs = SqliteStore::open(documents).map_err(|e| e.to_string())?;
+    }
     match reports {
-        Some(reports) => serve(rusty_vmd::Vmd::new(docs, reports), point),
-        None => serve(rusty_vmd::Vmd::new(docs, rusty_vmd::MemStore::new()), point),
+        Some(reports) => serve(rusty_vmd::Vmd::new(docs, reports), point, write),
+        None => serve(
+            rusty_vmd::Vmd::new(docs, rusty_vmd::MemStore::new()),
+            point,
+            write,
+        ),
     }
 }
 
 #[cfg(all(windows, feature = "winfsp"))]
-fn serve<R>(vmd: rusty_vmd::Vmd<SqliteStore, R>, point: &str) -> Result<(), String>
-where
-    R: rusty_vmd::ReportStore + Send + 'static,
-{
-    let fs = std::sync::Arc::new(rusty_fuse_vmd::VmdFs::new(vmd));
-    let mount = rusty_fuse_winfsp::mount_ro(fs.clone(), point).map_err(|e| e.to_string())?;
-    println!("mounted read-only on {point}; press Enter to unmount");
+fn wait_for_enter(mount: &rusty_fuse_winfsp::Mount) -> Result<(), String> {
     let waited = std::io::stdin().read_line(&mut String::new());
     for entry in mount.skipped() {
         let name = String::from_utf8_lossy(&entry.name);
         println!("left out (Windows cannot name it): {name:?}");
     }
-    drop(mount);
-    for path in fs.unnameable() {
-        println!("left out (name too long): {path:?}");
-    }
-    for (path, error) in fs.failures() {
-        println!("failed: {path:?}: {error}");
-    }
     waited.map(drop).map_err(|e| format!("stdin: {e}"))
 }
 
+#[cfg(all(windows, feature = "winfsp"))]
+fn report_left_out(unnameable: Vec<String>, failures: Vec<(String, rusty_vmd::Error)>) {
+    for path in unnameable {
+        println!("left out (name too long): {path:?}");
+    }
+    for (path, error) in failures {
+        println!("failed: {path:?}: {error}");
+    }
+}
+
+/// Milliseconds since the Unix epoch.
+#[cfg(all(windows, feature = "winfsp"))]
+fn now() -> rusty_vmd::Ts {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+#[cfg(all(windows, feature = "winfsp"))]
+fn serve<R>(
+    vmd: rusty_vmd::Vmd<SqliteStore, R>,
+    point: &str,
+    write: Option<&Path>,
+) -> Result<(), String>
+where
+    R: rusty_vmd::ReportStore + Send + 'static,
+{
+    use rusty_fuse_vmd::{Kept, VmdFs};
+    let text = |e: rusty_fuse_winfsp::MountError| e.to_string();
+
+    let Some(recovery) = write else {
+        let fs = std::sync::Arc::new(VmdFs::new(vmd));
+        let mount = rusty_fuse_winfsp::mount_ro(fs.clone(), point).map_err(text)?;
+        println!("mounted read-only on {point}; press Enter to unmount");
+        let waited = wait_for_enter(&mount);
+        drop(mount);
+        report_left_out(fs.unnameable(), fs.failures());
+        return waited;
+    };
+    let fs = std::sync::Arc::new(VmdFs::writable(vmd, now, recovery));
+    let mount = rusty_fuse_winfsp::mount_rw(fs.clone(), point).map_err(text)?;
+    println!("mounted WRITABLE on {point}; press Enter to unmount");
+    let waited = wait_for_enter(&mount);
+    drop(mount);
+    fs.save_leftovers();
+    report_left_out(fs.unnameable(), fs.failures());
+    let mut lost = Vec::new();
+    for rejected in fs.rejected() {
+        let path = rejected.path;
+        match rejected.kept {
+            Kept::Copy(copy) => println!("conflict: {path:?} was also saved as {copy:?}"),
+            Kept::File(file) => println!("not stored: {path:?} is in {}", file.display()),
+            Kept::Memory(_) => {
+                println!("LOST: {path:?} could not be written anywhere");
+                lost.push(path);
+            }
+        }
+    }
+    outcome(waited, &lost)
+}
+
 #[cfg(not(all(windows, feature = "winfsp")))]
-fn mount(_: &Path, _: &str, _: Option<&Path>) -> Result<(), String> {
+fn mount(_: &Path, _: &str, _: Option<&Path>, _: Option<&Path>) -> Result<(), String> {
     Err("mounting needs Windows and the `winfsp` feature".to_owned())
 }
 
@@ -118,9 +247,10 @@ fn main() -> ExitCode {
             documents,
             point,
             reports,
+            write,
         } => {
             about();
-            mount(&documents, &point, reports.as_deref())
+            mount(&documents, &point, reports.as_deref(), write.as_deref())
         }
     });
     match done {
@@ -141,6 +271,23 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_kept_nowhere_is_not_a_success() {
+        assert_eq!(outcome(Ok(()), &[]), Ok(()));
+        let lost = ["a.md".to_owned(), "b/c.md".to_owned()];
+        let failed = outcome(Ok(()), &lost).expect_err("lost drafts fail the run");
+        assert!(
+            failed.contains("2 unsaved") && failed.contains("a.md, b/c.md"),
+            "{failed}"
+        );
+        let both = outcome(Err("stdin: closed".to_owned()), &lost).expect_err("both");
+        assert!(both.starts_with("stdin: closed; "), "{both}");
+        assert_eq!(
+            outcome(Err("stdin: closed".to_owned()), &[]),
+            Err("stdin: closed".to_owned())
+        );
+    }
+
+    #[test]
     fn parses_a_mount_with_and_without_reports() {
         let plain = parse(&args(&["d.db", "X:"]));
         assert!(matches!(plain, Ok(Command::Mount { reports: None, .. })));
@@ -150,6 +297,36 @@ mod tests {
             Ok(Command::Mount { reports: Some(r), .. }) if r == Path::new("r.db")
         ));
         assert_eq!(parse(&args(&["--about"])), Ok(Command::About));
+    }
+
+    #[test]
+    fn writing_is_only_on_request_and_has_a_recovery_folder() {
+        let write = |all: &[&str]| match parse(&args(all)) {
+            Ok(Command::Mount { write, .. }) => write,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(write(&["d.db", "X:"]), None);
+        assert_eq!(
+            write(&["d.db", "X:", "--write"]),
+            Some(PathBuf::from("d.db.recovery"))
+        );
+        assert_eq!(
+            write(&["d.db", "X:", "--recovery", "r", "--write"]),
+            Some(PathBuf::from("r"))
+        );
+        assert_eq!(
+            parse(&args(&["d.db", "X:", "--recovery", "r"])),
+            Err(USAGE.to_owned())
+        );
+    }
+
+    #[test]
+    fn a_recovery_folder_inside_the_mount_is_noticed() {
+        assert_eq!(inside(Path::new("mnt/r"), "MNT"), Ok(true));
+        assert_eq!(inside(Path::new("mnt.recovery"), "mnt"), Ok(false));
+        if cfg!(windows) {
+            assert_eq!(inside(Path::new("x:\\r"), "X:"), Ok(true));
+        }
     }
 
     #[test]

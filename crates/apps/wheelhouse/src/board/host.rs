@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 
 use super::Read;
 use super::Write;
-use super::paint::{INSET, STRIP_H, extra, paint, scroll, size, visible};
-use super::tab::{Key, Shown, Tab};
-use crate::lel::{Board, NO_BOARD, Reply};
+use crate::lel::{Board, NO_BOARD};
+use rusty_board_ui::Reply;
+use rusty_board_ui::paint::{INSET, STRIP_H, extra, paint, scroll, size, visible};
+use rusty_board_ui::tab::{Key, Shown, Tab};
 use rusty_term::gui::{Chrome, ExternalTab, Pixmap, Poster, TabConfirm, TabKey, UiText};
 
 /// The board's answer to a write, as the worker posts it (a read's is `(u64, Reply)`).
@@ -139,6 +140,7 @@ fn mapped(key: TabKey) -> Option<Key> {
         TabKey::Refresh => Key::Refresh,
         TabKey::Cycle => Key::Cycle,
         TabKey::Enter => Key::Enter,
+        TabKey::Approve => Key::Approve,
         TabKey::Backspace => Key::Backspace,
         TabKey::Escape => Key::Escape,
         _ => return None,
@@ -200,11 +202,11 @@ impl ExternalTab for BoardHost {
     }
 
     fn confirm(&self) -> Option<TabConfirm> {
-        let (title, body) = self.tab.confirm()?;
+        let (title, body, button) = self.tab.confirm()?;
         Some(TabConfirm {
             title,
             body,
-            buttons: vec!["Cancel".into(), "Move".into()],
+            buttons: vec!["Cancel".into(), button.into()],
             lead: 1,
         })
     }
@@ -337,7 +339,7 @@ mod tests {
     fn only_the_boards_keys_are_mapped() {
         assert_eq!(mapped(TabKey::Left), Some(Key::Left));
         assert_eq!(mapped(TabKey::Cycle), Some(Key::Cycle));
-        assert_eq!(mapped(TabKey::Approve), None);
+        assert_eq!(mapped(TabKey::Approve), Some(Key::Approve));
         assert_eq!(mapped(TabKey::Enter), Some(Key::Enter));
         assert_eq!(mapped(TabKey::Backspace), Some(Key::Backspace));
         assert_eq!(mapped(TabKey::Escape), Some(Key::Escape));

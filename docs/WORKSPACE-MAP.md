@@ -98,6 +98,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | libs | rusty_axum | rusty_axum | An in-house web framework replacing axum: a router, extractors, responses and SSE over rusty_http's types, runtime-free at its core |
 | libs | rusty_axum_tokio | rusty_axum_tokio | Migration bridge: lets rusty_axum handlers that still call tokio libraries run on rusty_tokio, by entering a tokio runtime on every poll. Deleted when the last consumer leaves tokio. |
 | libs | rusty_bbp | rusty_bbp | Blackboard Protocol core: records, rules, lifecycle for multi-vendor agents collaborating on one software task. Pure, no I/O. |
+| libs | rusty_board_ui | rusty_board_ui | The Mill Board tab as pure data: the read enum, reply parsers, controller and painter. No I/O, no windowing. |
 | libs | rusty_bot | rusty_bot | Per-bot sandboxes for AG-UI agents: a BotSpec confined by rusty_sandbox (its own workspace, read roots, limits, a process group), a Fleet that starts and stops them, and the rusty-bot binary |
 | libs | rusty_channel | rusty_channel | Chat channels for AG-UI agents: a sans-IO Channel trait mapping an inbound message to a RunAgentInput and reply events back, with Slack, Microsoft Teams and SMS (Twilio) adapters |
 | libs | rusty_conhost | rusty_conhost | Our own Windows console host: a sans-I/O console engine over ConDrv, with a pty-shaped front end. |
@@ -114,8 +115,8 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | libs | rusty_fuse | rusty_fuse | rusty_fuse port: the backend-agnostic Filesystem trait and its types. No I/O, no unsafe, no OS calls. |
 | libs | rusty_fuse | rusty_fuse_conformance | Test support for rusty_fuse: an in-memory memfs backend, a shared fixture tree and assertions every backend must pass. |
 | libs | rusty_fuse | rusty_fuse_passthrough | Read-only rusty_fuse reference backend that mirrors a plain host directory (NTFS, ext4, APFS) through the Filesystem port. |
-| libs | rusty_fuse | rusty_fuse_vmd | Read-only rusty_fuse backend over the rusty_vmd document and report surface: documents at their paths, rendered reports under reports/. |
-| libs | rusty_fuse | rusty_fuse_winfsp | rusty_fuse read-only Windows adapter for the WinFsp driver (Tier A, ADR-0014). Binds winfsp-x64.dll at run time; no external crates. |
+| libs | rusty_fuse | rusty_fuse_vmd | rusty_fuse backend over the rusty_vmd document and report surface: documents at their paths, rendered reports under reports/; read-only unless made writable. |
+| libs | rusty_fuse | rusty_fuse_winfsp | rusty_fuse Windows adapter, read-only or writable, for the WinFsp driver (Tier A, ADR-0014). Binds winfsp-x64.dll at run time; no external crates. |
 | libs | rusty_git | rusty_git | Pure Rust implementation of Git object model, index, refs, and CLI binary |
 | libs | rusty_gpu | rusty_gpu | A #![no_std] + alloc sovereign CPU software framebuffer presenter and SIMD vector rasterizer |
 | libs | rusty_gui | rusty_gui | A #![no_std] + alloc sovereign OS windowing, event loop, and clipboard manager crate |
@@ -143,6 +144,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | libs | rusty_proxmox | rusty_proxmox | Async client for the Proxmox VE REST API: nodes, guest lifecycle, snapshots, cluster resources, storage, and backups. |
 | libs | rusty_rag | rusty_rag | Sovereign AI Retrieval-Augmented Generation (RAG) &amp; Question Answering Engine for Rusty Mill |
 | libs | rusty_rdp | rusty_rdp | A minimal, dependency-free implementation of the Remote Desktop Protocol (RDP) wire format in Rust. |
+| libs | rusty_render | rusty_render | Retained-mode UI rendering primitives: a CPU pixmap, interface text, widgets and chrome colours. No I/O, no windowing. |
 | libs | rusty_request | rusty_request | An async HTTP client -- a Rust take on Python's requests, built on rusty_tokio and rusty_http. |
 | libs | rusty_routine | rusty_routine | Routines for AG-UI agents: a cron schedule that posts a RunAgentInput on time, disabled after too many consecutive failures |
 | libs | rusty_sandbox | rusty_sandbox | Fail-closed sandboxed execution for untrusted processes: a filesystem allowlist (Landlock), socket rules (seccomp), hard rlimits and a process-group job, behind an Executor port with a sans-IO spec |

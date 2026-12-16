@@ -72,8 +72,31 @@ impl NodeTable {
         record.lookups = record.lookups.saturating_sub(nlookup);
         if record.lookups == 0 {
             if let Some(record) = self.by_id.remove(&id) {
-                self.by_path.remove(&record.path);
+                // A rename may have given the path to another node since.
+                if self.by_path.get(&record.path) == Some(&id) {
+                    self.by_path.remove(&record.path);
+                }
             }
+        }
+    }
+
+    /// Moves the node at `from`, and every node below it, to `to`. A node
+    /// already at a destination keeps its id but is no longer found by path.
+    pub(crate) fn rename(&mut self, from: &str, to: &str) {
+        let below = format!("{from}/");
+        let moving: Vec<(String, NodeId)> = self
+            .by_path
+            .iter()
+            .filter(|(path, _)| *path == from || path.starts_with(&below))
+            .map(|(path, &id)| (path.clone(), id))
+            .collect();
+        for (path, id) in moving {
+            self.by_path.remove(&path);
+            let path = format!("{to}{}", &path[from.len()..]);
+            if let Some(record) = self.by_id.get_mut(&id) {
+                record.path.clone_from(&path);
+            }
+            self.by_path.insert(path, id);
         }
     }
 }
@@ -92,6 +115,21 @@ mod tests {
         table.forget(a, 1);
         assert_eq!(table.path(a), None);
         assert_ne!(table.lookup("a".into()), a, "ids are never reused");
+    }
+
+    #[test]
+    fn a_rename_keeps_ids_and_takes_what_is_below() {
+        let mut table = NodeTable::new();
+        let (dir, file) = (table.lookup("d".into()), table.lookup("d/a".into()));
+        let (other, over) = (table.lookup("dx".into()), table.lookup("e/a".into()));
+        table.rename("d", "e");
+        assert_eq!(
+            (table.path(dir), table.path(file)),
+            (Some("e"), Some("e/a"))
+        );
+        assert_eq!(table.path(other), Some("dx"), "a prefix is not below");
+        table.forget(over, 1);
+        assert_eq!(table.lookup("e/a".into()), file, "the path stays with it");
     }
 
     #[test]

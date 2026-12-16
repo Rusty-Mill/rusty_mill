@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use rusty_fuse::{
     Attr, Cookie, DirEntry, DirSink, Entry, Errno, Filesystem, Handle, Name, NodeId, NodeKind, Ttl,
-    Verifier,
+    Verifier, Writable,
 };
 
 use crate::FixtureItem;
@@ -53,7 +53,11 @@ impl Node {
     }
 }
 
-/// An in-memory backend. Built with `add_*`; served read-only through the port.
+/// The largest file a write may make, so a wild offset cannot take all memory.
+const FILE_MAX: usize = 16 * 1024 * 1024;
+
+/// An in-memory backend. Built with `add_*`; existing files take writes through
+/// [`Writable`], which needs no handle state.
 ///
 /// Node ids are indexes into a vector plus one, never reused; `forget` is a
 /// no-op because nothing is ever freed.
@@ -133,7 +137,7 @@ impl MemFs {
     /// # Errors
     /// `NoEnt` when absent, plus the `add_dir` errors.
     pub fn unlink(&self, parent: NodeId, name: Name<'_>) -> Result<(), Errno> {
-        let mut nodes = self.write()?;
+        let mut nodes = self.write_lock()?;
         let dir = dir_mut(&mut nodes, parent)?;
         dir.children.remove(name.as_bytes()).ok_or(Errno::NoEnt)?;
         dir.version += 1;
@@ -141,7 +145,7 @@ impl MemFs {
     }
 
     fn insert(&self, parent: NodeId, name: Name<'_>, node: Node) -> Result<NodeId, Errno> {
-        let mut nodes = self.write()?;
+        let mut nodes = self.write_lock()?;
         let id = NodeId::new(nodes.len() as u64 + 1).ok_or(Errno::Io)?;
         let dir = dir_mut(&mut nodes, parent)?;
         if dir.children.contains_key(name.as_bytes()) {
@@ -166,9 +170,29 @@ impl MemFs {
         self.nodes.read().map_err(|_| Errno::Io)
     }
 
-    fn write(&self) -> Result<RwLockWriteGuard<'_, Vec<Node>>, Errno> {
+    fn write_lock(&self) -> Result<RwLockWriteGuard<'_, Vec<Node>>, Errno> {
         self.nodes.write().map_err(|_| Errno::Io)
     }
+}
+
+/// The file `id`, to change.
+fn file_mut(nodes: &mut [Node], id: NodeId) -> Result<&mut Node, Errno> {
+    let index = usize::try_from(id.get() - 1).map_err(|_| Errno::Stale)?;
+    let file = nodes.get_mut(index).ok_or(Errno::Stale)?;
+    match file.kind {
+        NodeKind::File => Ok(file),
+        NodeKind::Dir => Err(Errno::IsDir),
+        NodeKind::Symlink => Err(Errno::Inval),
+    }
+}
+
+/// `len` as a size a file may have.
+fn sized(len: u64) -> Result<usize, Errno> {
+    let len = usize::try_from(len).map_err(|_| Errno::FileTooLarge)?;
+    if len > FILE_MAX {
+        return Err(Errno::FileTooLarge);
+    }
+    Ok(len)
 }
 
 fn node(nodes: &[Node], id: NodeId) -> Result<&Node, Errno> {
@@ -267,10 +291,42 @@ impl Filesystem for MemFs {
     }
 }
 
+impl Writable for MemFs {
+    fn write(&self, id: NodeId, _fh: Handle, offset: u64, data: &[u8]) -> Result<usize, Errno> {
+        let end = offset.checked_add(data.len() as u64);
+        let end = sized(end.ok_or(Errno::FileTooLarge)?)?;
+        let mut nodes = self.write_lock()?;
+        let file = file_mut(&mut nodes, id)?;
+        if data.is_empty() {
+            return Ok(0);
+        }
+        if file.data.len() < end {
+            file.data.resize(end, 0);
+        }
+        file.data[end - data.len()..end].copy_from_slice(data);
+        file.mtime = SystemTime::now();
+        Ok(data.len())
+    }
+
+    fn set_len(&self, id: NodeId, _fh: Handle, len: u64) -> Result<(), Errno> {
+        let len = sized(len)?;
+        let mut nodes = self.write_lock()?;
+        let file = file_mut(&mut nodes, id)?;
+        file.data.resize(len, 0);
+        file.mtime = SystemTime::now();
+        Ok(())
+    }
+
+    // Writes are already where they will stay.
+    fn flush(&self, _id: NodeId, _fh: Handle) -> Result<(), Errno> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{assert_fixture, assert_symlink, collect_dir};
+    use crate::{assert_fixture, assert_symlink, assert_writable, collect_dir};
 
     fn name(s: &str) -> Name<'_> {
         Name::try_from(s).expect("valid test name")
@@ -320,5 +376,12 @@ mod tests {
         let (names, fresh) = collect_dir(&fs, NodeId::ROOT);
         assert_ne!(fresh, verifier);
         assert_eq!(names, vec![b"dir".to_vec()]);
+    }
+
+    #[test]
+    fn memfs_passes_the_write_assertions() {
+        let fs = MemFs::with_fixture().expect("fixture");
+        assert_fixture(&fs);
+        assert_writable(&fs);
     }
 }

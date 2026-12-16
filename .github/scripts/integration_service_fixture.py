@@ -8,6 +8,8 @@ import json
 from pathlib import Path
 from typing import Callable
 
+import integration_checkout as checkout
+from ci_plan import required_job_keys
 import integration_observe as adapter
 import integration_replay as core
 from integration_readers import ConnectorArtifactArchives, GitHubReads, InjectedAuth, MillBoardReads, Request, Response
@@ -63,6 +65,31 @@ def archives(data: dict, exchange: RawExchange, *, clock: Callable[[],int] = lam
     return ConnectorArtifactArchives(source.download,source.materialize,clock=clock)
 
 
+class RawProducerVerifier:
+    """Offline exact-archive allowlist, used only by the explicit raw fixture CLI.
+
+    Snapshot expected bindings at construction so test input mutation cannot
+    authenticate an archive from a different producer/job/attempt automatically.
+    This models a privileged verifier; hashes here are not production proof.
+    """
+    def __init__(self, data: dict) -> None:
+        self.allowed={}
+        for artifact,encoded in data['archives'].items():
+            blob=base64.b64decode(encoded)
+            try:record,_,_=checkout.archive_record(blob)
+            except ValueError:continue
+            context={k:record[k] for k in checkout.ProducerRequest.__dataclass_fields__
+                     if k not in {'artifact_id','archive_digest','producer_job_id','manifest_digest'}}
+            request=checkout.producer_request(context,int(artifact),blob,record)
+            self.allowed[request]=True
+
+    def verify(self, request: checkout.ProducerRequest, manifest: dict,
+               issue: Callable[[checkout.ProducerRequest], object]) -> object:
+        if (request not in self.allowed or manifest['required_keys']!=required_job_keys((Path(__file__).parents[1]/'workflows/ci.yml').read_text())):
+            raise ValueError('synthetic_unbound_producer')
+        return issue(request)
+
+
 class RawBoard:
     def __init__(self, replies: list[dict]) -> None:self.replies,self.calls=replies,[]
     def __call__(self, operation: str, arguments: dict) -> dict:
@@ -78,8 +105,15 @@ def once(path: Path, db: Path, at: int, crash: str | None = None) -> dict:
     if data['fixture_only'] is not True:raise ValueError('fixture_required')
     config=core.record(adapter.Config,data['config']);config.validate()
     exchange=RawExchange(data['http']);board=RawBoard(data['board'])
+    # P1A remains fixture-only: no callable or service route can be selected by JSON.
+    projections=data.get('board_projections')
+    projection_index=[0]
+    def project(arguments: dict) -> dict:
+        index=projection_index[0];projection_index[0]+=1
+        return projections[min(index,len(projections)-1)]
     result=observe_services(config,db,GitHubReads(exchange,InjectedAuth('synthetic-no-credential'),
-        config.repository_id,config.app_id,config.workflow_id,archives=archives(data,exchange,clock=lambda:at)),MillBoardReads(board),clock=lambda:at,
+        config.repository_id,config.app_id,config.workflow_id,archives=archives(data,exchange,clock=lambda:at),
+        producer=checkout.ProducerBoundary(RawProducerVerifier(data))),MillBoardReads(board,projection=project if projections is not None else None),clock=lambda:at,
         once=True,opt_in=True,crash=crash)
     result.update(raw_fixture_only=True,http_reads=len(exchange.calls),board_reads=len(board.calls))
     return result

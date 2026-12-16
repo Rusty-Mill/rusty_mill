@@ -1,8 +1,10 @@
-//! A read-only rusty_fuse backend over [`rusty_vmd::Vmd`]: documents at their
-//! paths, rendered reports under `reports/`.
+//! A rusty_fuse backend over [`rusty_vmd::Vmd`]: documents at their paths,
+//! rendered reports under `reports/`.
 //!
 //! [`VmdFs`] implements [`rusty_fuse::Filesystem`], so any adapter can mount a
-//! virtualized markdown store. `rusty_vmd` knows nothing about mounts.
+//! virtualized markdown store. `rusty_vmd` knows nothing about mounts. It is
+//! read-only; [`VmdFs::writable`] makes a [`WritableVmdFs`], which also takes
+//! writes (card #1795).
 //!
 //! # Behaviour
 //! - **Directories are implied by path prefixes.** A directory exists while at
@@ -25,7 +27,8 @@
 //! - **Names.** A path with a segment longer than [`NAME_MAX`] bytes cannot be
 //!   a port name. It is left out and recorded in [`VmdFs::unnameable`]. Names a
 //!   particular OS cannot spell are its adapter's concern.
-//! - **Read-only.** Opening for writing fails with [`Errno::ReadOnly`].
+//! - **Read-only.** Opening a [`VmdFs`] for writing fails with
+//!   [`Errno::ReadOnly`].
 //!
 //! Every call that resolves a directory lists the whole store, which suits
 //! stores of the expected size, not very large ones.
@@ -34,8 +37,16 @@
 
 #![forbid(unsafe_code)]
 
+mod names;
+mod namespace;
+mod overlay;
+mod save;
 mod table;
 mod tree;
+mod write;
+
+pub use save::{Kept, Rejected};
+pub use write::WritableVmdFs;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -48,6 +59,7 @@ use rusty_fuse::{
 };
 use rusty_vmd::{DocStore, ReportStore, Vmd};
 
+use overlay::Overlay;
 use table::NodeTable;
 use tree::Node;
 
@@ -73,6 +85,8 @@ pub struct VmdFs<D, R> {
     handles: Mutex<HandleMap>,
     next_handle: AtomicU64,
     record: Mutex<Record>,
+    /// What exists only in memory; empty unless this serves a writable mount.
+    overlay: Mutex<Overlay>,
 }
 
 /// Milliseconds since the epoch as a system time; the epoch if out of range.
@@ -80,6 +94,15 @@ fn time(ms: u64) -> SystemTime {
     UNIX_EPOCH
         .checked_add(Duration::from_millis(ms))
         .unwrap_or(UNIX_EPOCH)
+}
+
+/// Copies from `content` at `offset` into `buf`, returning the bytes copied.
+fn copy_at(content: &[u8], offset: u64, buf: &mut [u8]) -> usize {
+    let start = usize::try_from(offset).map_or(content.len(), |o| o.min(content.len()));
+    let rest = &content[start..];
+    let count = rest.len().min(buf.len());
+    buf[..count].copy_from_slice(&rest[..count]);
+    count
 }
 
 fn attr(node: &Node) -> Attr {
@@ -117,6 +140,7 @@ where
             handles: Mutex::new(HashMap::new()),
             next_handle: AtomicU64::new(1),
             record: Mutex::new(Record::default()),
+            overlay: Mutex::new(Overlay::default()),
         }
     }
 
@@ -141,6 +165,11 @@ where
         self.record.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    // A leaf lock: nothing else is taken while it is held.
+    fn overlay(&self) -> MutexGuard<'_, Overlay> {
+        self.overlay.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Records the cause, says so once without naming the path, and answers `Io`.
     fn fail(&self, path: &str, error: rusty_vmd::Error) -> Errno {
         self.note(path, error);
@@ -154,8 +183,34 @@ where
             record.failures.insert(path.to_owned(), error);
         }
         if first {
-            eprintln!("rusty_fuse_vmd: a read or render failed; see VmdFs::failures");
+            eprintln!("rusty_fuse_vmd: a read, write or render failed; see VmdFs::failures");
         }
+    }
+
+    /// Records a cause without saying so: for a refusal the program is told of,
+    /// or that has its own report.
+    fn remember(&self, path: &str, error: rusty_vmd::Error) {
+        let mut record = self.record();
+        if record.failures.len() < RECORD_MAX || record.failures.contains_key(path) {
+            record.failures.insert(path.to_owned(), error);
+        }
+    }
+
+    /// The errno for a change or read the store refused. An expected refusal
+    /// (a stale base, a missing or clashing path, a bad name) is only recorded;
+    /// anything else is a failure, and is said once.
+    fn refuse(&self, path: &str, error: rusty_vmd::Error) -> Errno {
+        use rusty_vmd::Error;
+        let errno = match &error {
+            Error::Conflict { .. } => Errno::Conflict,
+            Error::PathConflict { .. } => Errno::Exists,
+            Error::NotFound(_) => Errno::NoEnt,
+            Error::Unsupported(_) => Errno::NotSupported,
+            Error::BadPath(_) | Error::Reserved(_) => Errno::Inval,
+            _ => return self.fail(path, error),
+        };
+        self.remember(path, error);
+        errno
     }
 
     fn leave_out(&self, path: &str) {
@@ -198,6 +253,7 @@ where
                 self.leave_out(&entry.path);
             }
         }
+        self.overlay().add_to(&mut paths);
         Ok(paths)
     }
 
@@ -205,6 +261,19 @@ where
     fn resolve(&self, path: &str) -> Result<Node, Errno> {
         if path.is_empty() {
             return Ok(Node::Dir);
+        }
+        {
+            let overlay = self.overlay();
+            if overlay.files.contains(path) {
+                // Its content is the writer's draft; here it only exists.
+                return Ok(Node::File {
+                    content: Arc::from([]),
+                    at: 0,
+                });
+            }
+            if overlay.aside.contains_key(path) {
+                return Err(Errno::NoEnt);
+            }
         }
         let vmd = self.vmd()?;
         // A file is read directly. Anything else is a directory if something
@@ -287,6 +356,8 @@ where
     ) -> Result<Verifier, Errno> {
         let path = self.path(dir)?;
         let paths = self.listable(&*self.vmd()?)?;
+        let held = format!("{path}/");
+        let empty_directory = paths.contains(&held);
         let children = tree::children(&paths, &path).map_err(|clash| {
             let with = clash.clone();
             self.fail(
@@ -297,7 +368,7 @@ where
                 },
             )
         })?;
-        if children.is_empty() && !path.is_empty() {
+        if children.is_empty() && !path.is_empty() && !empty_directory {
             return Err(match self.resolve(&path) {
                 Ok(Node::File { .. } | Node::Unrendered(_)) => Errno::NotDir,
                 Ok(Node::Dir) => Errno::Stale,
@@ -344,11 +415,7 @@ where
                 _ => return Err(Errno::BadHandle),
             }
         };
-        let start = usize::try_from(offset).map_or(content.len(), |o| o.min(content.len()));
-        let rest = &content[start..];
-        let count = rest.len().min(buf.len());
-        buf[..count].copy_from_slice(&rest[..count]);
-        Ok(count)
+        Ok(copy_at(&content, offset, buf))
     }
 
     // `release` and `forget` cannot report errors; a lock is only poisoned

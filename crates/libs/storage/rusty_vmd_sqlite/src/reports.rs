@@ -10,6 +10,8 @@ use std::path::Path;
 
 const REPORTS: Schema = Schema {
     app_id: 0x564D_4452, // "VMDR"
+    version: 1,
+    older: None,
     tables: &[
         (
             "report",
@@ -38,13 +40,18 @@ pub struct SqliteReports {
 impl SqliteReports {
     /// Opens (creating if needed) the report database at `path`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
-        let conn = init(connect(path.as_ref(), &REPORTS)?, &REPORTS)?.into_raw();
+        let conn = init(
+            connect(path.as_ref(), &REPORTS)?,
+            &REPORTS,
+            Some(path.as_ref()),
+        )?
+        .into_raw();
         Ok(Self { conn })
     }
 
     /// A private in-memory database; nothing persists.
     pub fn open_in_memory() -> Result<Self, Error> {
-        let conn = init(Connection::open_in_memory().map_err(io)?, &REPORTS)?.into_raw();
+        let conn = init(Connection::open_in_memory().map_err(io)?, &REPORTS, None)?.into_raw();
         Ok(Self { conn })
     }
 
@@ -134,7 +141,7 @@ impl ReportStore for SqliteReports {
         let tx = (self.conn)
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(io)?;
-        if let Some(with) = conflicting(&tx, "report", "path", path)? {
+        if let Some(with) = conflicting(&tx, "report", "path", path, "1")? {
             return Err(Error::PathConflict {
                 path: path.to_owned(),
                 with,

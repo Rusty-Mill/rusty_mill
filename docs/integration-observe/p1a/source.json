@@ -1,0 +1,129 @@
+{
+  "card": {
+    "id": "11111111-1111-4111-8111-111111111111",
+    "number": 1787,
+    "rev": 1,
+    "project": "rusty_mill",
+    "claim": null,
+    "comments": [],
+    "deps": [
+      "22222222-2222-4222-8222-222222222222"
+    ],
+    "pr_source": {
+      "source": "mill-board-pr-v1",
+      "history": [
+        {
+          "update": {
+            "id": "33333333-3333-4333-8333-333333333333",
+            "if_rev": 0,
+            "change": {
+              "kind": "declare",
+              "candidate": {
+                "pull": {
+                  "repository": "Rusty-Mill/rusty_mill",
+                  "repository_id": 1000,
+                  "pr": 1,
+                  "pr_id": 101
+                },
+                "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "target": "main",
+                "base": null
+              },
+              "dependencies": [
+                {
+                  "card": "22222222-2222-4222-8222-222222222222",
+                  "pull": {
+                    "repository": "Rusty-Mill/rusty_mill",
+                    "repository_id": 1000,
+                    "pr": 901,
+                    "pr_id": 1901
+                  },
+                  "head": "ffffffffffffffffffffffffffffffffffffffff"
+                }
+              ],
+              "coverage": [
+                "11111111-1111-4111-8111-111111111111"
+              ]
+            }
+          },
+          "actor": "fixture-owner",
+          "at_ms": 100,
+          "revision": 1
+        }
+      ]
+    }
+  },
+  "projection": {
+    "source": "mill-board-pr-v1",
+    "card_id": "11111111-1111-4111-8111-111111111111",
+    "revision": 1,
+    "coverage": [
+      "11111111-1111-4111-8111-111111111111"
+    ],
+    "complete": true,
+    "candidate": {
+      "pull": {
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "pr": 1,
+        "pr_id": 101
+      },
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "target": "main",
+      "base": null
+    },
+    "dependencies": [
+      {
+        "card": "22222222-2222-4222-8222-222222222222",
+        "pull": {
+          "repository": "Rusty-Mill/rusty_mill",
+          "repository_id": 1000,
+          "pr": 901,
+          "pr_id": 1901
+        },
+        "head": "ffffffffffffffffffffffffffffffffffffffff"
+      }
+    ],
+    "holds": [],
+    "history": [
+      {
+        "update": {
+          "id": "33333333-3333-4333-8333-333333333333",
+          "if_rev": 0,
+          "change": {
+            "kind": "declare",
+            "candidate": {
+              "pull": {
+                "repository": "Rusty-Mill/rusty_mill",
+                "repository_id": 1000,
+                "pr": 1,
+                "pr_id": 101
+              },
+              "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "target": "main",
+              "base": null
+            },
+            "dependencies": [
+              {
+                "card": "22222222-2222-4222-8222-222222222222",
+                "pull": {
+                  "repository": "Rusty-Mill/rusty_mill",
+                  "repository_id": 1000,
+                  "pr": 901,
+                  "pr_id": 1901
+                },
+                "head": "ffffffffffffffffffffffffffffffffffffffff"
+              }
+            ],
+            "coverage": [
+              "11111111-1111-4111-8111-111111111111"
+            ]
+          }
+        },
+        "actor": "fixture-owner",
+        "at_ms": 100,
+        "revision": 1
+      }
+    ]
+  }
+}

@@ -50,6 +50,9 @@ pub mod mergewatch;
 pub mod metrics;
 pub mod migrate;
 pub mod milestones;
+// Inert P1B model: no transport, CLI, key discovery or production caller.
+#[allow(dead_code)]
+mod owner_authority;
 pub mod page;
 pub mod projects;
 pub mod receipts;
@@ -70,3 +73,6 @@ pub mod tick;
 pub mod trace;
 pub mod web;
 pub mod workflow;
+
+/// Fixture-only exact-head Board source model (P1A); no registered route.
+pub mod pr_source;
