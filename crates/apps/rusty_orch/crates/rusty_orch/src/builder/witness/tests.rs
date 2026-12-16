@@ -198,6 +198,7 @@ fn target<'a>(bbp: &'a Path, dir: &'a Path) -> Target<'a> {
         dir,
         task: "t1",
         claim: 7,
+        tools: None,
     }
 }
 
@@ -315,7 +316,7 @@ fn rejected_files_still_spend_the_total_budget() {
     for n in 0..6 {
         fs::write(root.join(JTI).join(format!("s{n}.jsonl")), vec![b'x'; 400]).expect("log");
     }
-    let f = findings_within(&root, JTI, 1000);
+    let f = findings_within(&root, JTI, 1000, None);
     assert_eq!(f.len(), 6);
     let spent = f
         .iter()
@@ -343,7 +344,7 @@ fn the_total_budget_is_never_passed_not_even_by_the_probe() {
     let r = held.read("s0.jsonl", 100, &mut budget);
     assert!(matches!(r, Read1::Unreadable(w) if w.contains("over 100")));
     assert_eq!(budget, 499);
-    let f = findings_within(&root, JTI, 600);
+    let f = findings_within(&root, JTI, 600, None);
     assert!(
         f[1..]
             .iter()
@@ -471,4 +472,115 @@ fn a_failed_revocation_skips_every_log_read_and_post() {
     assert_eq!(notes.len(), 1);
     assert!(notes[0].contains("token was not revoked: list not writable"));
     assert!(!root.join("argv").exists());
+}
+
+/// A sealed one-session log with `allowed` forwarded calls and one denial.
+fn sealed_root(name: &str, allowed: usize) -> PathBuf {
+    let root = temp(name);
+    let mut entries = vec![("allow", "t", "ok"); allowed];
+    entries.push(("deny", "u", "no"));
+    let (bytes, count, head) = chain(&entries);
+    fs::write(root.join(JTI).join("s1.jsonl"), bytes).expect("log");
+    fs::write(root.join(JTI).join("s1.head"), head_file(count, &head)).expect("head");
+    root
+}
+
+fn tools_file(root: &Path, kinds: &[&str], tail: &str) -> PathBuf {
+    let mut text = String::new();
+    for (n, k) in kinds.iter().enumerate() {
+        text.push_str(&format!("{{\"n\":{n},\"kind\":\"{k}\"}}\n"));
+    }
+    if tail.is_empty() {
+        text.push_str(&format!("{{\"end\":true,\"records\":{}}}\n", kinds.len()));
+    }
+    text.push_str(tail);
+    let path = root.join("acp-tools.jsonl");
+    fs::write(&path, text).expect("tools");
+    path
+}
+
+fn count_finding(root: &Path, reported: Option<u64>) -> Option<String> {
+    findings_within(root, JTI, MAX_TOTAL_BYTES, reported)
+        .into_iter()
+        .find(|f| f.op.ends_with("-count"))
+        .map(|f| f.text)
+}
+
+#[test]
+fn fewer_acp_records_than_forwarded_calls_is_noted_with_counts_only() {
+    let root = sealed_root("under", 3);
+    let text = count_finding(&root, Some(1)).expect("noted");
+    assert!(text.contains("forwarded 3 calls") && text.contains("reported 1 tool calls"));
+    assert!(
+        !text.contains("\"t\"") && !text.contains("tool t"),
+        "{text}"
+    );
+}
+
+#[test]
+fn equal_or_more_acp_records_is_not_a_mismatch() {
+    let root = sealed_root("equal", 3);
+    assert!(count_finding(&root, Some(3)).is_none());
+    assert!(count_finding(&root, Some(9)).is_none());
+}
+
+#[test]
+fn no_capture_or_an_unsealed_log_says_nothing() {
+    let root = sealed_root("nocap", 3);
+    assert!(count_finding(&root, None).is_none());
+    fs::remove_file(root.join(JTI).join("s1.head")).expect("rm head");
+    assert!(count_finding(&root, Some(0)).is_none(), "unsealed");
+}
+
+#[test]
+fn a_complete_capture_counts_and_a_damaged_one_does_not() {
+    let root = temp("tools");
+    let ok = tools_file(&root, &["read", "other"], "");
+    assert_eq!(count_tools(&ok), Some(2));
+    assert_eq!(count_tools(&tools_file(&root, &[], "")), Some(0));
+    assert_eq!(
+        count_tools(&tools_file(&root, &["read"], "{\"n\":1")),
+        None,
+        "torn"
+    );
+    assert_eq!(
+        count_tools(&tools_file(&root, &["read"], "{\"n\":5,\"kind\":\"x\"}\n")),
+        None,
+        "gap"
+    );
+    assert_eq!(
+        count_tools(&tools_file(&root, &["read"], "{\"n\":1}\n")),
+        None,
+        "no kind"
+    );
+    assert_eq!(count_tools(&root.join("missing.jsonl")), None);
+    let unsealed = root.join("unsealed.jsonl");
+    fs::write(&unsealed, "{\"n\":0,\"kind\":\"read\"}\n").expect("unsealed");
+    assert_eq!(
+        count_tools(&unsealed),
+        None,
+        "a clean prefix is not complete"
+    );
+    let short = root.join("short.jsonl");
+    fs::write(
+        &short,
+        "{\"n\":0,\"kind\":\"read\"}\n{\"end\":true,\"records\":2}\n",
+    )
+    .expect("short");
+    assert_eq!(count_tools(&short), None, "seal count mismatch");
+    let link = root.join("link.jsonl");
+    symlink(&ok, &link).expect("symlink");
+    assert_eq!(count_tools(&link), None, "symlink refused");
+}
+
+#[test]
+fn run_posts_the_count_note_from_the_captured_file() {
+    let root = sealed_root("runcount", 3);
+    let tools = tools_file(&root, &["other"], "");
+    let bbp = fake_bbp(&root, "{\"Posted\":1}");
+    let mut to = target(&bbp, &root);
+    to.tools = Some(&tools);
+    assert!(run(&root, JTI, &to).is_empty());
+    let argv = fs::read_to_string(root.join("argv")).expect("argv");
+    assert!(argv.contains("ACP under-reported"), "{argv}");
 }
