@@ -157,23 +157,27 @@ floor; it needs Nano's answer before it is carded and is not part of the SDK's f
 | Markdown editor tab (#1799) | Built on the tree when its slices start | Third caller; decides wrap and text input |
 | Settings page, LEL tab, terminal cells | **Stay as they are** (D1156) | Owned by `rusty-term-expert`; no new call site |
 
-## Slice plan (not carded)
+## Slice plan
 
-One card and one PR each; docs and code never share one. Existing cards are named, not changed.
+One card and one PR each; docs and code never share one. Status as of 2026-12-16; cards are
+backlog and none has started.
 
-| Slice | Content | Depends on | Notes |
+| Slice | Content | Depends on | Card status |
 | --- | --- | --- | --- |
-| U1 | `Node::glass`, `Frame::with_flags`, goldens on native and wasm | L1 #1841, L3 #1843 (both merged) | Additive public API; D1156. Unblocks L5 |
-| L5 (#1845, exists) | Glass on the Mill Board chrome, flags filled by the host | U1; U2 if the header floats over cards | Waits on nothing else now |
-| U2 | Scroll and clip node; board drops its `skip` arithmetic | none | Needed by L5's header; Portfolio is the second caller |
-| U3 | `Look` and shared metrics; glass preset on `Chrome` | U1, U2 | Changes `rusty_board_ui` signatures: ask first |
-| U4 | Portfolio tab onto the tree | U1 to U3, D1156 | Under #1707; own card |
-| U5 | Input routing helper | U4 (two callers on the tree) | Replaces hand-written key maps |
-| U6 | Button and list-row nodes | first need: write confirmations | By demand only |
-| U7 | Roles and labels on `Node`; DOM mirror and `accesskit` | G6 #1835 | One tree feeds both |
-| W | Glass on the WebGPU rung; check against D1141 | G5 PR B (#1834), L2 | WebGL2 and canvas keep the tint fill |
-| S, P, H, X, T, K | The acceptance-target slices above | S first; the rest wait for S (Q1032) | **Not carded.** Only S is proposed for carding, and only if Nano agrees |
-| L4 (#1844), L6 (#1846, exist) | Frame budget and damage tracking; opt-in opacity | L4: any; L6: Nano's answer | `Frame` is `PartialEq`, so a scene diff gives L4 its damage region |
+| U1 | `Node::glass`, `Frame::with_flags`, goldens on native and wasm | L1 #1841, L3 #1843 (merged) | Carded #1851. Additive API approved (D1156). Unblocks L5 |
+| L5 | Glass on the Mill Board chrome, flags filled by the host | U1; also U2 if the header floats over cards | Existing #1845. Starts after U1 (and U2 if floating) |
+| U2 | Scroll and clip node; board drops its `skip` arithmetic | none | Carded #1852 |
+| U3 | `Look` and shared metrics; glass preset on `Chrome` | U1, U2 | Carded #1853. Changes `rusty_board_ui` signatures: own ask before code |
+| U4 | Portfolio tab onto the tree | L5, U1 to U3 (D1156 order) | Carded #1854. Under #1707 |
+| U5 | Input routing helper | U4 (two callers on the tree) | Carded #1855. New public API: own ask before code |
+| U6 | Button and list-row nodes | first need: write confirmations | Not carded; by demand |
+| U7 | Roles and labels on `Node`; DOM mirror and `accesskit` | G6 #1835 | Not carded; goes with #1835 |
+| W | Glass on the WebGPU rung; check against D1141 | G5 PR B (#1834), L2 | Not carded |
+| S | Inventory of the Nexus frontend against the SDK | Nexus repo access | Docs PR 2439 (open, stacked on this one); no card |
+| P, H, X, T, K | Acceptance-target slices above | S reports; Q1032 | Not carded; wait for Nano |
+| L4, L6 | Frame budget and damage tracking; opt-in opacity | L4: any; L6: Nano's answer | Existing #1844, #1846 |
+
+`Frame` is `PartialEq`, so a scene diff gives L4 its damage region.
 
 ## Risks
 
