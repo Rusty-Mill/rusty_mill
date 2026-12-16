@@ -13,10 +13,17 @@
 //! `\\?\UNC\server\share\…`), which git does not accept as a `--git-dir`.
 //! Every path handed to git is first spelled in the plain form when that
 //! form names the same file, and the path is refused otherwise.
+//!
+//! Library operations that read or mutate worktree administration serialize
+//! through one private lock directory in the canonical repository. A lock is
+//! held only for the library call, never for a task's execution. Contention
+//! waits up to 30 seconds; an abandoned lock fails closed and is not stolen.
+//! External git invocations must be quiesced separately.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// One repository whose worktrees share its object store.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +72,7 @@ impl Repo {
     /// # Errors
     /// When git refuses.
     pub fn add_branch(&self, dir: &Path, branch: &str, base: &str) -> Result<PathBuf, String> {
+        let _admin = AdminLock::acquire(&self.git_dir())?;
         if !dir.exists() {
             let reference = format!("refs/heads/{branch}");
             let verify = [
@@ -97,6 +105,7 @@ impl Repo {
     /// # Errors
     /// When the leftover cannot be removed or git refuses.
     pub fn add_detached(&self, dir: &Path, rev: &str) -> Result<PathBuf, String> {
+        let _admin = AdminLock::acquire(&self.git_dir())?;
         if dir.symlink_metadata().is_ok() {
             std::fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
@@ -118,6 +127,7 @@ impl Repo {
     /// # Errors
     /// When git refuses.
     pub fn remove(&self, dir: &Path) -> Result<(), String> {
+        let _admin = AdminLock::acquire(&self.git_dir())?;
         let target = git_path(dir)?;
         self.git(&[
             os("worktree"),
@@ -133,6 +143,12 @@ impl Repo {
     /// # Errors
     /// When `dir` is not one of this repository's worktrees.
     pub fn admin_dir(&self, dir: &Path) -> Result<PathBuf, String> {
+        let _admin = AdminLock::acquire(&self.git_dir())?;
+        self.admin_dir_locked(dir)
+    }
+
+    // Caller holds the repository administration lock.
+    fn admin_dir_locked(&self, dir: &Path) -> Result<PathBuf, String> {
         let name = dir.file_name().ok_or("worktree has no name")?;
         let admin = self.git_dir().join("worktrees").join(name);
         admin
@@ -147,6 +163,7 @@ impl Repo {
     /// # Errors
     /// When the state cannot be read.
     pub fn changed(&self, dir: &Path) -> Result<Vec<String>, String> {
+        let _admin = AdminLock::acquire(&self.git_dir())?;
         let out = self.in_worktree(
             dir,
             &[
@@ -164,6 +181,7 @@ impl Repo {
     /// # Errors
     /// When git refuses.
     pub fn discard(&self, dir: &Path) -> Result<(), String> {
+        let _admin = AdminLock::acquire(&self.git_dir())?;
         self.in_worktree(dir, &[os("reset"), os("--hard"), os("-q")])?;
         self.in_worktree(dir, &[os("clean"), os("-fdq")])?;
         Ok(())
@@ -175,6 +193,7 @@ impl Repo {
     /// # Errors
     /// When git refuses.
     pub fn commit(&self, dir: &Path, message: &str, author: Author<'_>) -> Result<bool, String> {
+        let _admin = AdminLock::acquire(&self.git_dir())?;
         self.in_worktree(dir, &[os("add"), os("-A")])?;
         if self
             .in_worktree(dir, &[os("diff"), os("--cached"), os("--quiet")])
@@ -211,7 +230,7 @@ impl Repo {
 
     /// git on the worktree at `dir`, through its admin directory.
     fn in_worktree(&self, dir: &Path, tail: &[&OsStr]) -> Result<String, String> {
-        let admin = git_path(&self.admin_dir(dir)?)?;
+        let admin = git_path(&self.admin_dir_locked(dir)?)?;
         let work = git_path(dir)?;
         let base = [
             os("--git-dir"),
@@ -222,6 +241,48 @@ impl Repo {
         run(&[&base[..], tail].concat())
     }
 }
+
+// Git's per-worktree locks do not serialize enumeration/removal of sibling
+// admin records. One canonical repository guard spans whole library operations,
+// including prune + add, across threads, Repo instances and host processes.
+// Never remove this directory unless this guard created it: a crashed holder
+// leaves subsequent operations unavailable, rather than guessing ownership.
+struct AdminLock(PathBuf);
+
+impl AdminLock {
+    fn acquire(git_dir: &Path) -> Result<Self, String> {
+        Self::until(git_dir, Instant::now() + Duration::from_secs(30))
+    }
+
+    fn until(git_dir: &Path, deadline: Instant) -> Result<Self, String> {
+        let path = git_dir.join("rusty-worktree-admin.lock");
+        loop {
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if Instant::now() >= deadline {
+                        return Err(format!(
+                            "{}: repository administration locked",
+                            path.display()
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
+        }
+    }
+}
+
+impl Drop for AdminLock {
+    fn drop(&mut self) {
+        // Failure leaves administration blocked; never remove another path.
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod admin_tests;
 
 fn os(s: &str) -> &OsStr {
     OsStr::new(s)
