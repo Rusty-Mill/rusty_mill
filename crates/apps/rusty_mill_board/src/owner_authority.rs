@@ -1226,4 +1226,65 @@ mod tests {
             Err("durable_floor_locked")
         );
     }
+
+    #[test]
+    fn durable_floor_lost_ack_preserves_prefix_and_epoch_across_restart() {
+        let f = Fixture::new();
+        let mut model = f.open(f.floor(), true).unwrap();
+        let empty_backup = fs::read(f.path()).unwrap();
+        f.apply(&mut model, f.gesture()).unwrap();
+        let current = fs::read(f.path()).unwrap();
+        drop(model);
+        let floor_path = f.dir.join("retained-floor.json");
+        rusty_atomic_file::write_private(&floor_path, &serde_json::to_vec(&f.floor()).unwrap())
+            .unwrap();
+        assert_eq!(
+            read_with_floor_commit(
+                &f.path(),
+                &f.key,
+                f.policy(),
+                &floor_path,
+                &f.operation(),
+                &f.coverage(),
+                200,
+                |path, bytes| {
+                    rusty_atomic_file::write_private(path, bytes)?;
+                    Err(std::io::Error::other("disposable lost acknowledgement"))
+                }
+            ),
+            Err("durable_floor_commit_uncertain")
+        );
+        let committed = fs::read(&floor_path).unwrap();
+        let floor: Floor = serde_json::from_slice(&committed).unwrap();
+        assert_eq!(floor.sequence, 1);
+        assert_eq!(floor.epoch, f.floor().epoch);
+        let read = || {
+            read_with_durable_floor(
+                &f.path(),
+                &f.key,
+                f.policy(),
+                &floor_path,
+                &f.operation(),
+                &f.coverage(),
+                201,
+            )
+        };
+        rusty_atomic_file::write_private(&f.path(), &empty_backup).unwrap();
+        assert!(
+            read().is_err(),
+            "older backup remains below the acknowledged-or-not floor"
+        );
+        assert_eq!(fs::read(&floor_path).unwrap(), committed);
+        let mut old_epoch: Signed<State> = serde_json::from_slice(&current).unwrap();
+        old_epoch.body.epoch = Uuid::from_u128(1);
+        rusty_atomic_file::write_private(
+            &f.path(),
+            &serde_json::to_vec(&sign(&f.key, old_epoch.body).unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(read(), Err("journal_policy_or_epoch_changed"));
+        assert_eq!(fs::read(&floor_path).unwrap(), committed);
+        rusty_atomic_file::write_private(&f.path(), &current).unwrap();
+        assert_eq!(read().unwrap(), f.snapshot);
+    }
 }

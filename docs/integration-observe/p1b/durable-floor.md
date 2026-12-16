@@ -25,7 +25,8 @@ is still undetectable and does not provide recovery assurance.
 The actual durable-read result runs through the existing Rust-to-Python P1B
 boundary/service/evaluator/ledger regression. Additional disposable tests cover
 revocation, stale replicas, a restored old journal, clock rollback, missing floor,
-floor commit failure and a retained crash lock. Reads leave journal bytes intact.
+floor commit failure, lost acknowledgement after durable replacement, retained
+epoch/prefix checks across reopening, and a retained crash lock. Reads leave journal bytes intact.
 
 ```sh
 cargo test -p rusty_mill_board --lib owner_authority
