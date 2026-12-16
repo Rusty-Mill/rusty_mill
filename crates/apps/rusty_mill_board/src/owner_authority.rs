@@ -270,8 +270,10 @@ fn read_with_floor_commit(
     let mut lifecycle = Lifecycle::open(journal, key, policy, floor.clone(), false)?;
     let result = lifecycle.snapshot(operation, coverage, now);
     // Retain revocation/high-sequence observations even when no grant is effective.
+    // A visible equal floor may follow a rename whose parent sync failed. Every
+    // successful read must confirm durability, even on a same-clock retry.
     // Failure returns no projection; reopening must re-verify both retained stores.
-    if lifecycle.floor != floor {
+    if result.is_ok() || lifecycle.floor != floor {
         let updated = serde_json::to_vec(&lifecycle.floor).map_err(|_| "durable_floor_invalid")?;
         commit(floor_path, &updated).map_err(|_| "durable_floor_commit_uncertain")?;
     }
@@ -1224,6 +1226,63 @@ mod tests {
                 201
             ),
             Err("durable_floor_locked")
+        );
+    }
+
+    #[test]
+    fn durable_floor_same_clock_retry_must_reconfirm_visible_replacement() {
+        let f = Fixture::new();
+        let mut model = f.open(f.floor(), true).unwrap();
+        f.apply(&mut model, f.gesture()).unwrap();
+        let journal = fs::read(f.path()).unwrap();
+        drop(model);
+        let floor_path = f.dir.join("retained-floor.json");
+        rusty_atomic_file::write_private(&floor_path, &serde_json::to_vec(&f.floor()).unwrap())
+            .unwrap();
+        let read = |commit| {
+            read_with_floor_commit(
+                &f.path(),
+                &f.key,
+                f.policy(),
+                &floor_path,
+                &f.operation(),
+                &f.coverage(),
+                200,
+                commit,
+            )
+        };
+        // Model the atomic writer's documented uncertain outcome: the private
+        // file is synced and renamed, but parent-directory sync never succeeds.
+        let uncertain: fn(&Path, &[u8]) -> std::io::Result<()> = |path, bytes| {
+            let temporary = path.with_extension("unsynced-replacement");
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut file = options.open(&temporary)?;
+            std::io::Write::write_all(&mut file, bytes)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(temporary, path)?;
+            Err(std::io::Error::other("injected parent sync failure"))
+        };
+        for _ in 0..3 {
+            assert_eq!(read(uncertain), Err("durable_floor_commit_uncertain"));
+            let visible: Floor = serde_json::from_slice(&fs::read(&floor_path).unwrap()).unwrap();
+            assert_eq!(visible.sequence, 1);
+            assert_eq!(visible.observed_at, 200);
+            assert_eq!(fs::read(f.path()).unwrap(), journal);
+        }
+        // Only a confirmed replacement permits evidence at the same clock and
+        // equal floor. Even a subsequent equal-floor read must call the writer.
+        assert_eq!(
+            read(rusty_atomic_file::write_private),
+            Ok(f.snapshot.clone())
+        );
+        assert_eq!(read(uncertain), Err("durable_floor_commit_uncertain"));
+        assert_eq!(
+            read(rusty_atomic_file::write_private),
+            Ok(f.snapshot.clone())
         );
     }
 

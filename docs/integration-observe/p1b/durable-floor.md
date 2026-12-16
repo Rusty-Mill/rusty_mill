@@ -16,7 +16,11 @@ verification and atomic private floor publication. It precedes the existing
 journal lock. The current projection is returned only after floor persistence.
 Revocation or another negative read still retains a successfully authenticated
 higher prefix/time anchor before returning failure. A failed/uncertain floor
-commit returns no projection. Reopening verifies both retained stores. Missing
+commit returns no projection. Every successful read repeats the existing private
+atomic publication, including an equal floor at the same timestamp: visibility
+after rename does not prove a previous parent-directory sync succeeded. Repeated
+uncertain commits keep returning no evidence until publication confirms durability.
+Reopening verifies both retained stores. Missing
 floors are never initialized; leftover crash locks fail closed and are never
 removed automatically. The configured parent directories and retained floor must
 remain independently protected from journal backup/restore; losing all anchors
@@ -25,7 +29,8 @@ is still undetectable and does not provide recovery assurance.
 The actual durable-read result runs through the existing Rust-to-Python P1B
 boundary/service/evaluator/ledger regression. Additional disposable tests cover
 revocation, stale replicas, a restored old journal, clock rollback, missing floor,
-floor commit failure, lost acknowledgement after durable replacement, retained
+floor commit failure, visible replacement before parent sync with repeated same-clock
+equal-floor retries, lost acknowledgement after durable replacement, retained
 epoch/prefix checks across reopening, and a retained crash lock. Reads leave journal bytes intact.
 
 ```sh
