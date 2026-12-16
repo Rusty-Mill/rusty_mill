@@ -283,29 +283,78 @@ def repair(
     return None
 
 
-def read_suite(root: Path) -> dict[str, str]:
+@dataclass(frozen=True)
+class Published:
+    """A published suite as raw bytes: the four files and the profile sidecar beside its root."""
+
+    files: dict[str, bytes]
+    profiles: bytes
+
+    def text(self) -> dict[str, str]:
+        """The files decoded for the model prompts, line endings untouched."""
+        return {f: b.decode("utf-8") for f, b in self.files.items()}
+
+
+def sidecar(root: Path) -> Path:
+    return root.parent / f"{root.name}.profiles.json"
+
+
+def read_suite(root: Path) -> Published:
+    """Capture a suite's bytes once, before any model call; refuse one that is incomplete or unreadable."""
     missing = [f for f in FILES if not (root / f).is_file()]
     if missing:
         raise SystemExit(f"{root} lacks {', '.join(missing)}")
-    return {f: (root / f).read_text() for f in FILES}
+    if not sidecar(root).is_file():
+        raise SystemExit(f"{sidecar(root)} missing")
+    got = Published({f: (root / f).read_bytes() for f in FILES}, sidecar(root).read_bytes())
+    try:
+        got.text()
+        json.loads(got.profiles)
+    except (UnicodeDecodeError, ValueError) as e:
+        raise SystemExit(f"{root}: unreadable suite or profile set ({type(e).__name__})") from e
+    return got
 
 
-def read_profiles(root: Path) -> dict:
-    """The profile set beside a suite root, kept as is in repair mode so only the test file changes."""
-    path = root.parent / f"{root.name}.profiles.json"
-    if not path.is_file():
-        raise SystemExit(f"{path} missing")
-    return json.loads(path.read_text())
-
-
-def write_suite(out: Path, files: dict[str, str], profiles: dict) -> None:
+def claim_empty(out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     if any(out.iterdir()):
         raise SystemExit(f"{out} is not empty; refusing to overwrite a suite")
+
+
+def write_repaired(out: Path, src: Published, target: str, new: str) -> Published:
+    """Publish `src` with only `target` replaced; every other byte, the sidecar included, goes through as read.
+
+    Returns the published bytes, read back, and refuses if any kept byte changed."""
+    blobs = dict(src.files)
+    blobs[target] = new.encode("utf-8")
+    claim_empty(out)
+    for f in FILES:
+        (out / f).write_bytes(blobs[f])
+        os.chmod(out / f, 0o644)
+    sidecar(out).write_bytes(src.profiles)
+    got = Published({f: (out / f).read_bytes() for f in FILES}, sidecar(out).read_bytes())
+    drift = [f for f in FILES if got.files[f] != blobs[f]] + (["profiles"] if got.profiles != src.profiles else [])
+    if drift:
+        raise SystemExit(f"published bytes differ from what was meant for {', '.join(drift)}")
+    return got
+
+
+def write_suite(out: Path, files: dict[str, str], profiles: dict) -> None:
+    claim_empty(out)
     for f in FILES:
         (out / f).write_text(files[f])
         os.chmod(out / f, 0o644)
     (out.parent / f"{out.name}.profiles.json").write_text(json.dumps(profiles, indent=2) + "\n")
+
+
+def report_repair(got: Published, src: Published, out: Path) -> None:
+    """Sizes and digests of the published bytes, each marked unchanged when it matches the input byte for byte."""
+    def line(name: str, b: bytes, was: bytes) -> str:
+        same = " (unchanged)" if b == was else ""
+        return f"{name} {len(b)} bytes sha256 {hashlib.sha256(b).hexdigest()}{same}"
+    for f in FILES:
+        print(line(f, got.files[f], src.files[f]))
+    print(line(f"profiles {sidecar(out)}", got.profiles, src.profiles))
 
 
 def main(argv: list[str]) -> int:
@@ -336,9 +385,8 @@ def main(argv: list[str]) -> int:
     intent = a.intent.read_text()
     print(f"intent {a.intent} sha256 {hashlib.sha256(intent.encode()).hexdigest()}")
     log, models = Log(a.log), Models(a.author, a.reviewer)
-    old = read_suite(a.from_) if a.repair else {}
-    if a.repair:
-        read_profiles(a.from_)  # fail before any model call
+    src = read_suite(a.from_) if a.repair else None  # captured once, before any model call
+    old = src.text() if src else {}
 
     def run(m: Models) -> dict[str, str] | None:
         if a.repair:
@@ -357,7 +405,11 @@ def main(argv: list[str]) -> int:
     if files is None:
         print(f"still flagged after {a.rounds} rounds; no suite written. Log: {log.path}")
         return 1
-    write_suite(a.out, files, read_profiles(a.from_) if a.repair else profile_set(a.read_root, env))
+    if src:
+        report_repair(write_repaired(a.out, src, a.repair, files[a.repair]), src, a.out)
+        print(f"log {log.path}")
+        return 0
+    write_suite(a.out, files, profile_set(a.read_root, env))
     for f in FILES:
         b = files[f].encode()
         same = " (unchanged)" if old.get(f) == files[f] else ""

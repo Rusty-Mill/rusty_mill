@@ -30,8 +30,8 @@ LLAMA_SWAP=192.168.10.104:8080 python3 -I holdout_gen.py \
   --out ~/holdout-v2 --log ~/holdout-gen-log
 ```
 
-Expect `match.py`, `image.py` and `resume.py` marked `(unchanged)` and a new hash for
-`safety.py`. Exit 1 with "still flagged" means the reviewer kept flagging the new file:
+Expect `match.py`, `image.py`, `resume.py` and the `profiles` line marked `(unchanged)`
+(compared byte for byte with `--from`) and a new hash for `safety.py`. Exit 1 with "still flagged" means the reviewer kept flagging the new file:
 rerun with `--rounds 5`, or stop and tell me. If gpt-oss keeps failing, the script swaps
 author and reviewer itself (D264).
 
