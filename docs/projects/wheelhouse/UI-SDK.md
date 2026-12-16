@@ -2,10 +2,9 @@
 
 Design only. No code, no new crate, no dependency. Choices approved in D1156; implementation
 starts per card, each gated as stated below. Facts were read from `main` at
-`22053d16` on 2026-12-16. Decisions are cited, not restated: D1125 (render layer, wgpu target),
-D1131 and D1132 (glass is a core look; chrome only), D1140 and D1141 (WebGL2 lazy; about 150 KB
-gz first load), D1142 (opt-in panel opacity, proposal), D1143 (wgpu 31), D1146 (web glue crates,
-WebGPU rung only). Choices: Q1028 to Q1031, answered by D1156.
+`22053d16` on 2026-12-16. Decisions are cited by number, not restated: D1125, D1131, D1132,
+D1140, D1141, D1142, D1143, D1146 (render layer, glass, web budget, web glue crates) and D1156
+(this note's choices, answering Q1028 to Q1031).
 
 ## Finding: most of the SDK already exists
 
@@ -33,6 +32,30 @@ One correction to the brief: **PR 2433 (glass L3) has merged**, so L5 (#1845) no
 - Add nothing without two real call sites. Each addition below names its two.
 - The SDK knows no backend, no OS and no network. Hosts read settings and the clock and pass them in.
 
+## Acceptance target: rebuild the Nexus frontend on it
+
+Nano's end goal (2026-12-16): take the SDK and rebuild the Nexus frontend, and apps like it.
+Nexus now lives in its own repository, which this session cannot read, so what its frontend
+needs is **not yet known**; the list below is what any app of that kind needs, checked against
+the plan. Sizing it against the real frontend is slice S (Q1032).
+
+The target adds a rule: **the SDK must build and run from outside `rusty_mill`**, with no
+Wheelhouse code. The two callers the principles ask for become Wheelhouse and an out-of-tree app.
+
+| Need | Today | Gap and proposed slice |
+| --- | --- | --- |
+| Consume from another repo | ADR-0013: git dependency pinned to a `libs-*` tag; no crates.io. Works for `rusty_render` and `rusty_render_wgpu` | **P**: a tiny out-of-tree consumer built by tag in CI proves it. `rusty_render` pulls `rusty_term_core` (feature `gui`) only for `Theme`, so an outside app inherits the terminal core; decouple the theme or accept the cost (the pilot note already marks it "to be reconsidered"). Stated API stability per tag |
+| A window and event loop | Hosts are Wheelhouse (winit through `rusty_term::gui`) and `rusty_board_web`; the SDK has none | **H**: a reusable native host: window, wgpu surface, `Input` translation, clock, `Flags` from the OS, on-demand frames. Wheelhouse adopts it |
+| Browser target | `rusty_board_web` is board-specific; wasm glue crates approved for its WebGPU rung only (D1146) | **X**: a generic web host (canvas, input, fetch shim, DOM mirror). Needs its own approval for the glue crates beyond D1146 |
+| Text input | Display only; Latin; no caret, selection, IME or clipboard | **T**: editable text field and multi-line editor, shared with the Markdown editor tab (#1799). The largest unknown; shaping and bidi stay a dependency question on measured need |
+| Widget coverage | Plan has button and list row (U6) | **K**: checkbox, tabs, tree, menu and popover, dialog, tooltip, splitter, text field. Pick from Nexus's real screens (S), not from a catalogue |
+| Large lists and trees | U2 clips and scrolls; every row still builds | Windowed rows (build only visible) in U2 or K |
+| Fonts, icons, images | Two embedded fonts (137 KB), built-in icon set, `Item::Image` | Custom fonts and an icon source decided in S; SVG is not assumed |
+| Accessibility | Flags, then roles and labels (U7) | Same for any app; U7 is already planned |
+| Docs and examples | This note only | A short gallery app as part of P, so a new app copies a working one |
+
+Not an SDK concern: data, networking and app state. The app owns them; views are pure functions of its model.
+
 ## Crate boundaries
 
 ```
@@ -45,7 +68,7 @@ rusty_render_wgpu   rusty_board_ui (Mill Board view model + view())
   hosts: wheelhouse (native), rusty_board_web (browser)      wheelhouse/portfolio (stays put)
 ```
 
-- **No new crate now** (Q1028; recommended). Everything lives in `rusty_render`, which already
+- **No new crate now** (D1156). Everything lives in `rusty_render`, which already
   builds for `wasm32` and runs its goldens there in CI (PR 2432). A `rusty_ui` split is justified
   only if the widget code outgrows the primitives or a consumer wants nodes without the CPU backend.
 - Painters stay with their data: board in `rusty_board_ui`, Portfolio in `wheelhouse/src/portfolio`.
@@ -90,7 +113,7 @@ stays pure. Hosts translate winit, DOM or `TabKey` events into `Input`; the SDK 
 **Widgets as node builders (new, by demand, slice U6).**
 Start with the ones a tab needs next: button and list row for the board's write confirmations
 (`WRITE-ACTIONS.md`), then switch and segmented if a tab needs them. The pixmap versions stay
-for the settings page (Q1031).
+for the settings page (D1156).
 
 **Accessibility (slice U7, with G6 #1835).**
 `Node` gains an optional role and label; `Frame` exposes them as a list of (rect, role, label).
@@ -132,7 +155,7 @@ floor; it needs Nano's answer before it is carded and is not part of the SDK's f
 | Portfolio tab | `paint.rs` becomes `view() -> Node`, same seam as the board (U4); gets the glass preset | Second caller; keeps its host and `painted` cache. Read-only, no new keys |
 | Browser board (`rusty_board_web`) | Same `view()`; CPU canvas rung exists (#2428). WebGPU rung (G5 PR B, D1146) draws glass with the L2 pass; WebGL2 (lazy, D1140) and canvas draw the translucent fill | Size is already over D1141 (172 KB gz); every slice reports its wasm delta |
 | Markdown editor tab (#1799) | Built on the tree when its slices start | Third caller; decides wrap and text input |
-| Settings page, LEL tab, terminal cells | **Stay as they are** (Q1031) | Owned by `rusty-term-expert`; no new call site |
+| Settings page, LEL tab, terminal cells | **Stay as they are** (D1156) | Owned by `rusty-term-expert`; no new call site |
 
 ## Slice plan (not carded)
 
@@ -140,15 +163,16 @@ One card and one PR each; docs and code never share one. Existing cards are name
 
 | Slice | Content | Depends on | Notes |
 | --- | --- | --- | --- |
-| U1 | `Node::glass`, `Frame::with_flags`, goldens on native and wasm | L1 #1841, L3 #1843 (both merged) | Additive public API; Q1029. Unblocks L5 |
+| U1 | `Node::glass`, `Frame::with_flags`, goldens on native and wasm | L1 #1841, L3 #1843 (both merged) | Additive public API; D1156. Unblocks L5 |
 | L5 (#1845, exists) | Glass on the Mill Board chrome, flags filled by the host | U1; U2 if the header floats over cards | Waits on nothing else now |
 | U2 | Scroll and clip node; board drops its `skip` arithmetic | none | Needed by L5's header; Portfolio is the second caller |
 | U3 | `Look` and shared metrics; glass preset on `Chrome` | U1, U2 | Changes `rusty_board_ui` signatures: ask first |
-| U4 | Portfolio tab onto the tree | U1 to U3, Q1030 | Under #1707; own card |
+| U4 | Portfolio tab onto the tree | U1 to U3, D1156 | Under #1707; own card |
 | U5 | Input routing helper | U4 (two callers on the tree) | Replaces hand-written key maps |
 | U6 | Button and list-row nodes | first need: write confirmations | By demand only |
 | U7 | Roles and labels on `Node`; DOM mirror and `accesskit` | G6 #1835 | One tree feeds both |
 | W | Glass on the WebGPU rung; check against D1141 | G5 PR B (#1834), L2 | WebGL2 and canvas keep the tint fill |
+| S, P, H, X, T, K | The acceptance-target slices above | S first; the rest wait for S (Q1032) | **Not carded.** Only S is proposed for carding, and only if Nano agrees |
 | L4 (#1844), L6 (#1846, exist) | Frame budget and damage tracking; opt-in opacity | L4: any; L6: Nano's answer | `Frame` is `PartialEq`, so a scene diff gives L4 its damage region |
 
 ## Risks
@@ -163,10 +187,8 @@ One card and one PR each; docs and code never share one. Existing cards are name
 
 ## Choices and cards
 
-Nano chose the recommended option on all four (D1156, answers Q1028 to Q1031): grow
-`rusty_render` in place; U1 approved (additive API only); Portfolio moves after L5; the settings
-page and LEL tab stay on their pixmap widgets. Later signature or API additions (U3, U5) still
-need their own ask before code.
+The choices are D1156 (answers Q1028 to Q1031); read them there. U3 and U5 change or add public
+API and still need their own ask before code.
 
 Carded 2026-12-16: U1 #1851, U2 #1852, U3 #1853, U4 #1854, U5 #1855. Not carded: U6 (by
 demand), U7 (with G6 #1835), W (after G5 PR B, #1834). Existing: L5 #1845, L4 #1844, L6 #1846.
