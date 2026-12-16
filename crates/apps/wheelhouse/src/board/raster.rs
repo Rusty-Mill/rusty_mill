@@ -9,11 +9,41 @@ use rusty_term::gui::{Chrome, Pixmap, UiText};
 #[cfg(feature = "gpu")]
 const SWITCH: &str = "WHEELHOUSE_GPU";
 
+/// A GPU painter of the board. Its draw is bounded (the real one gives up
+/// after a time limit), so a stalled driver costs one frame, not the window.
+#[cfg(feature = "gpu")]
+trait Draw {
+    fn draw(
+        &mut self,
+        what: &Shown,
+        skip: usize,
+        look: (&Chrome, f32),
+        font: &mut UiText,
+        view: (f32, f32),
+    ) -> Result<Pixmap, String>;
+}
+
+#[cfg(feature = "gpu")]
+impl Draw for rusty_render_wgpu::Gpu {
+    fn draw(
+        &mut self,
+        what: &Shown,
+        skip: usize,
+        look: (&Chrome, f32),
+        font: &mut UiText,
+        view: (f32, f32),
+    ) -> Result<Pixmap, String> {
+        let (scene, size) = rusty_board_ui::paint::scene(what, skip, look, font, view);
+        self.paint(&scene, font, size, None)
+            .map_err(|e| e.to_string())
+    }
+}
+
 /// Whether the GPU has been tried, and with what result.
 #[cfg(feature = "gpu")]
 enum Gpu {
     Untried,
-    Ready(Box<rusty_render_wgpu::Gpu>),
+    Ready(Box<dyn Draw>),
     /// No adapter, or one that failed: draw on the CPU from here on.
     Off,
 }
@@ -73,8 +103,7 @@ impl Raster {
         let Gpu::Ready(gpu) = &mut self.gpu else {
             return None;
         };
-        let (scene, size) = rusty_board_ui::paint::scene(what, skip, look, font, view);
-        match gpu.paint(&scene, font, size, None) {
+        match gpu.draw(what, skip, look, font, view) {
             Ok(pixmap) => Some(pixmap),
             Err(e) => {
                 eprintln!("wheelhouse: board back on the CPU: {e}");
@@ -136,5 +165,42 @@ mod tests {
             .max()
             .unwrap_or(0);
         assert!(worst <= 2, "off by {worst}");
+    }
+
+    /// A GPU that never finishes is an error from its bounded draw: that
+    /// frame is the CPU's, and so is every later one.
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn a_stalled_gpu_costs_one_cpu_frame_and_then_stays_off() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        struct Stalled(Rc<Cell<usize>>);
+        impl Draw for Stalled {
+            fn draw(
+                &mut self,
+                _: &Shown,
+                _: usize,
+                _: (&Chrome, f32),
+                _: &mut UiText,
+                _: (f32, f32),
+            ) -> Result<Pixmap, String> {
+                self.0.set(self.0.get() + 1);
+                Err("the GPU did not finish in time".into())
+            }
+        }
+
+        let (mut ui, tab) = (UiText::embedded().expect("fonts"), Tab::default());
+        let (c, view) = (chrome(), (400.0, 300.0));
+        let calls = Rc::new(Cell::new(0));
+        let mut raster = Raster::new();
+        raster.gpu = Gpu::Ready(Box::new(Stalled(Rc::clone(&calls))));
+        let want = paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
+        for _ in 0..3 {
+            let got = raster.paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
+            assert_eq!(got, want, "a CPU frame");
+        }
+        assert_eq!(calls.get(), 1, "later paints never ask the GPU again");
+        assert!(matches!(raster.gpu, Gpu::Off));
     }
 }

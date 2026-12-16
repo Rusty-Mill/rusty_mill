@@ -38,6 +38,8 @@ pub enum Error {
     Surface(String),
     /// A render target of this format is not supported.
     Format(wgpu::TextureFormat),
+    /// The GPU did not finish reading a frame back within its time limit.
+    Timeout,
     /// One frame has more glyph area than the atlas holds.
     AtlasFull,
     /// A target or image is larger than the device's texture limit.
@@ -53,6 +55,7 @@ impl fmt::Display for Error {
             Self::SurfaceLost => f.write_str("the window surface was lost"),
             Self::Surface(e) => write!(f, "window surface: {e}"),
             Self::Format(t) => write!(f, "unsupported target format {t:?}"),
+            Self::Timeout => f.write_str("the GPU did not finish in time"),
             Self::AtlasFull => f.write_str("a frame's glyphs do not fit the atlas"),
             Self::TooLarge { what, max } => write!(f, "{what} is over the {max} px texture limit"),
         }

@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rusty_render::paint::CLEAR;
 use rusty_render::{Pixmap, Scene, UiText};
@@ -13,6 +15,9 @@ use crate::atlas::Atlas;
 use crate::batch::{self, Batch, Kind, STRIDE};
 
 const ATLAS: u32 = 1024;
+/// The longest a readback may take, polling and mapping together. A driver
+/// that never finishes is an [`Error::Timeout`], not a frozen caller.
+const READBACK_BUDGET: Duration = Duration::from_secs(2);
 const SHADER: &str = include_str!("shader.wgsl");
 
 /// What a render target may be: the two formats the shader's blend is exact on.
@@ -49,6 +54,30 @@ pub struct Gpu {
     instances: wgpu::Buffer,
     lost: Arc<AtomicBool>,
     fault: Arc<Mutex<Option<String>>>,
+}
+
+/// The value `rx` receives, while `poll` drives the device in slices of at
+/// most 10 ms, or [`Error::Timeout`] once `budget` has gone.
+fn wait_for<T>(
+    rx: &Receiver<T>,
+    budget: Duration,
+    mut poll: impl FnMut(Duration) -> Result<(), Error>,
+) -> Result<T, Error> {
+    let end = Instant::now() + budget;
+    loop {
+        match rx.try_recv() {
+            Ok(v) => return Ok(v),
+            Err(TryRecvError::Disconnected) => {
+                return Err(Error::Device("the readback was dropped".into()));
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Error::Timeout);
+        }
+        poll(left.min(Duration::from_millis(10)))?;
+    }
 }
 
 fn layout_entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
@@ -515,12 +544,17 @@ impl Gpu {
         buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Device(e.to_string()))?;
-        rx.recv()
-            .map_err(|e| Error::Device(e.to_string()))?
-            .map_err(|e| Error::Device(e.to_string()))?;
+        let poll = |slice: Duration| {
+            let wait = wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(slice),
+            };
+            match self.device.poll(wait) {
+                Ok(_) | Err(wgpu::PollError::Timeout) => Ok(()),
+                Err(e) => Err(Error::Device(e.to_string())),
+            }
+        };
+        wait_for(&rx, READBACK_BUDGET, poll)?.map_err(|e| Error::Device(e.to_string()))?;
         let data = buf
             .slice(..)
             .get_mapped_range()
@@ -546,5 +580,44 @@ impl Gpu {
         buf.unmap();
         self.check()?;
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    /// A readback that never completes: the wait ends at its budget.
+    #[test]
+    fn a_readback_that_never_completes_times_out() {
+        let (_tx, rx) = channel::<u8>();
+        let start = Instant::now();
+        let mut polls = 0;
+        let r = wait_for(&rx, Duration::from_millis(50), |slice| {
+            polls += 1;
+            std::thread::sleep(slice);
+            Ok(())
+        });
+        assert!(matches!(r, Err(Error::Timeout)), "{:?}", r.err());
+        assert!(polls > 1, "it kept polling until the budget");
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_readback_that_completes_is_returned() {
+        let (tx, rx) = channel();
+        let r = wait_for(&rx, Duration::from_secs(1), |_| {
+            tx.send(7u8).map_err(|e| Error::Device(e.to_string()))
+        });
+        assert!(matches!(r, Ok(7)));
+    }
+
+    #[test]
+    fn a_dropped_callback_is_an_error_not_a_wait() {
+        let (tx, rx) = channel::<u8>();
+        drop(tx);
+        let r = wait_for(&rx, Duration::from_secs(1), |_| Ok(()));
+        assert!(matches!(r, Err(Error::Device(_))));
     }
 }
