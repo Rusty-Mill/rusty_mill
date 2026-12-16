@@ -145,6 +145,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | libs | rusty_rag | rusty_rag | Sovereign AI Retrieval-Augmented Generation (RAG) &amp; Question Answering Engine for Rusty Mill |
 | libs | rusty_rdp | rusty_rdp | A minimal, dependency-free implementation of the Remote Desktop Protocol (RDP) wire format in Rust. |
 | libs | rusty_render | rusty_render | Retained-mode UI rendering primitives: a CPU pixmap, interface text, widgets and chrome colours. No I/O, no windowing. |
+| libs | rusty_render_wgpu | rusty_render_wgpu | The wgpu backend for rusty_render scenes: WGSL pipelines for quads, glyphs and images, a glyph atlas, surface and device-loss handling. |
 | libs | rusty_request | rusty_request | An async HTTP client -- a Rust take on Python's requests, built on rusty_tokio and rusty_http. |
 | libs | rusty_routine | rusty_routine | Routines for AG-UI agents: a cron schedule that posts a RunAgentInput on time, disabled after too many consecutive failures |
 | libs | rusty_sandbox | rusty_sandbox | Fail-closed sandboxed execution for untrusted processes: a filesystem allowlist (Landlock), socket rules (seccomp), hard rlimits and a process-group job, behind an Executor port with a sans-IO spec |

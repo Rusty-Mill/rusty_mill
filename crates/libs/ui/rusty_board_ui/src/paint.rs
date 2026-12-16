@@ -4,7 +4,7 @@
 //! colours are the chrome's, none is new. Status is words, never colour alone.
 
 use super::tab::{Line, Shown, Status};
-use rusty_render::{Chrome, Node, Pixmap, Rect, UiText, Weight, compose};
+use rusty_render::{Chrome, Node, Pixmap, Rect, Scene, UiText, Weight, compose};
 
 /// The strip above the view and the view's inset from it and the sides.
 pub const STRIP_H: f32 = 52.0;
@@ -357,15 +357,15 @@ fn cards(
         .collect()
 }
 
-/// The tab drawn on a fresh pixmap: lay [`view`] out over the view's box and
-/// draw its scene with the CPU backend.
-pub fn paint(
+/// The tab as a scene, and its size in px: lay [`view`] out over the view's
+/// box. A backend draws it.
+pub fn scene(
     what: &Shown,
     skip: usize,
     look: (&Chrome, f32),
     font: &mut UiText,
     view_px: (f32, f32),
-) -> Pixmap {
+) -> (Scene, (usize, usize)) {
     let (w, h) = size(view_px, look.1);
     let whole = Rect {
         x: 0.0,
@@ -374,8 +374,20 @@ pub fn paint(
         h: h as f32,
     };
     let tree = view(what, skip, look, font, (w, h));
+    (compose(&tree, whole, font).scene, (w, h))
+}
+
+/// The tab drawn on a fresh pixmap with the CPU backend.
+pub fn paint(
+    what: &Shown,
+    skip: usize,
+    look: (&Chrome, f32),
+    font: &mut UiText,
+    view_px: (f32, f32),
+) -> Pixmap {
+    let (scene, (w, h)) = scene(what, skip, look, font, view_px);
     let mut out = Pixmap::clear(w, h);
-    compose(&tree, whole, font).scene.paint(&mut out, font);
+    scene.paint(&mut out, font);
     out
 }
 

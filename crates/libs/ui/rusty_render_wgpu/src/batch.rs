@@ -1,0 +1,316 @@
+//! A scene turned into instance data: pure, so it is tested without a GPU.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use rusty_render::glyph::Glyph;
+use rusty_render::{Item, Scene, UiText};
+
+use crate::atlas::{Atlas, Placed, Slot};
+
+/// Bytes in one instance: three `vec4<f32>`.
+pub(crate) const STRIDE: usize = 48;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// Fills and borders: both are a rounded box by distance.
+    Quad,
+    Glyph,
+    /// An index into [`Batch::images`].
+    Image(usize),
+}
+
+/// Instances `start..end` are drawn by the pipeline for `kind`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Run {
+    pub kind: Kind,
+    pub start: u32,
+    pub end: u32,
+}
+
+pub(crate) struct Image {
+    pub width: usize,
+    pub pixels: Arc<[u32]>,
+}
+
+#[derive(Default)]
+pub(crate) struct Batch {
+    pub bytes: Vec<u8>,
+    pub runs: Vec<Run>,
+    pub images: Vec<Image>,
+    /// Glyph bitmaps the atlas has not got yet.
+    pub uploads: Vec<(Slot, Rc<Glyph>)>,
+}
+
+impl Batch {
+    fn push(&mut self, kind: Kind, rect: [f32; 4], a: [f32; 4], b: [f32; 4]) {
+        for v in rect.into_iter().chain(a).chain(b) {
+            self.bytes.extend_from_slice(&v.to_ne_bytes());
+        }
+        let n = (self.bytes.len() / STRIDE) as u32;
+        match self.runs.last_mut() {
+            Some(run) if run.kind == kind => run.end = n,
+            _ => self.runs.push(Run {
+                kind,
+                start: n - 1,
+                end: n,
+            }),
+        }
+    }
+
+    fn image(&mut self, width: usize, pixels: &Arc<[u32]>) -> usize {
+        let same = |i: &Image| i.width == width && Arc::ptr_eq(&i.pixels, pixels);
+        self.images.iter().position(same).unwrap_or_else(|| {
+            self.images.push(Image {
+                width,
+                pixels: Arc::clone(pixels),
+            });
+            self.images.len() - 1
+        })
+    }
+}
+
+fn rgb(c: u32) -> [f32; 4] {
+    let ch = |s: u32| ((c >> s) & 0xff) as f32 / 255.0;
+    [ch(16), ch(8), ch(0), 0.0]
+}
+
+/// `scene`'s instances in paint order, or `None` when the atlas ran out of
+/// room (the caller resets it and tries once more).
+pub(crate) fn build(scene: &Scene, text: &mut UiText, atlas: &mut Atlas) -> Option<Batch> {
+    let mut out = Batch::default();
+    for item in &scene.items {
+        match item {
+            Item::Quad {
+                rect,
+                radius,
+                color,
+            } => out.push(
+                Kind::Quad,
+                [rect.x, rect.y, rect.w, rect.h],
+                [*radius, 0.0, 0.0, 0.0],
+                rgb(*color),
+            ),
+            Item::Border {
+                rect,
+                radius,
+                width,
+                color,
+            } => out.push(
+                Kind::Quad,
+                [rect.x, rect.y, rect.w, rect.h],
+                [*radius, *width, 1.0, 0.0],
+                rgb(*color),
+            ),
+            Item::Text(t) => {
+                // The CPU painter's placement: whole-pixel pen and baseline.
+                let (ox, oy) = (t.x.round() as i32, t.baseline.round() as i32);
+                for placed in text.layout(&t.text, t.weight, t.px) {
+                    let g = &placed.glyph;
+                    if g.width == 0 || g.height == 0 {
+                        continue;
+                    }
+                    let slot = match atlas.place(g) {
+                        Placed::Old(slot) => slot,
+                        Placed::New(slot) => {
+                            out.uploads.push((slot, Rc::clone(g)));
+                            slot
+                        }
+                        Placed::Full => return None,
+                    };
+                    let (x, y) = (ox + placed.x + g.left, oy + g.top);
+                    out.push(
+                        Kind::Glyph,
+                        [x as f32, y as f32, g.width as f32, g.height as f32],
+                        [slot.x as f32, slot.y as f32, 0.0, 0.0],
+                        rgb(t.color),
+                    );
+                }
+            }
+            Item::Image {
+                rect,
+                width,
+                pixels,
+            } => {
+                if *width == 0 {
+                    continue;
+                }
+                // The CPU blit: unscaled, clipped to the rect and the bitmap.
+                let w = (rect.w as usize).min(*width);
+                let h = (rect.h as usize).min(pixels.len() / width);
+                if w == 0 || h == 0 {
+                    continue;
+                }
+                let kind = Kind::Image(out.image(*width, pixels));
+                out.push(
+                    kind,
+                    [rect.x.round(), rect.y.round(), w as f32, h as f32],
+                    [0.0; 4],
+                    [0.0; 4],
+                );
+            }
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusty_render::{Rect, TextRun, Weight};
+
+    fn quad(x: f32) -> Item {
+        Item::Quad {
+            rect: Rect {
+                x,
+                y: 0.0,
+                w: 4.0,
+                h: 4.0,
+            },
+            radius: 0.0,
+            color: 0xFF8000,
+        }
+    }
+
+    fn text(s: &str) -> Item {
+        Item::Text(TextRun {
+            x: 2.0,
+            baseline: 12.0,
+            text: s.into(),
+            weight: Weight::Regular,
+            px: 13.0,
+            color: 0xFFFFFF,
+        })
+    }
+
+    fn run(items: Vec<Item>) -> Batch {
+        let mut ui = UiText::embedded().expect("fonts");
+        build(&Scene { items }, &mut ui, &mut Atlas::new(512)).expect("fits")
+    }
+
+    #[test]
+    fn neighbours_of_one_kind_share_a_run_and_order_is_kept() {
+        let img: Arc<[u32]> = vec![1; 8].into();
+        let b = run(vec![
+            quad(0.0),
+            quad(5.0),
+            text("hi"),
+            Item::Image {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 4.0,
+                    h: 2.0,
+                },
+                width: 4,
+                pixels: img,
+            },
+            quad(9.0),
+        ]);
+        let kinds: Vec<_> = b.runs.iter().map(|r| r.kind).collect();
+        assert_eq!(kinds, [Kind::Quad, Kind::Glyph, Kind::Image(0), Kind::Quad]);
+        assert_eq!(
+            b.runs[0],
+            Run {
+                kind: Kind::Quad,
+                start: 0,
+                end: 2
+            }
+        );
+        assert_eq!(b.bytes.len() / STRIDE, b.runs.last().unwrap().end as usize);
+    }
+
+    #[test]
+    fn a_colour_is_three_unit_floats() {
+        let b = run(vec![quad(0.0)]);
+        let f = |i: usize| f32::from_ne_bytes(b.bytes[i * 4..i * 4 + 4].try_into().unwrap());
+        assert_eq!(
+            [f(8), f(9), f(10)],
+            [1.0, 128.0 / 255.0, 0.0].map(|v: f32| v)
+        );
+    }
+
+    #[test]
+    fn each_distinct_glyph_is_uploaded_once() {
+        let b = run(vec![text("aa"), text("a")]);
+        assert_eq!(b.bytes.len() / STRIDE, 3, "three glyph instances");
+        assert_eq!(b.uploads.len(), 1, "one bitmap");
+    }
+
+    #[test]
+    fn spaces_draw_nothing() {
+        assert!(run(vec![text("   ")]).runs.is_empty());
+    }
+
+    #[test]
+    fn the_same_image_twice_is_one_texture() {
+        let img: Arc<[u32]> = vec![1; 4].into();
+        let at = |x| Item::Image {
+            rect: Rect {
+                x,
+                y: 0.0,
+                w: 2.0,
+                h: 2.0,
+            },
+            width: 2,
+            pixels: Arc::clone(&img),
+        };
+        let b = run(vec![at(0.0), at(5.0)]);
+        assert_eq!(b.images.len(), 1);
+        assert_eq!(b.runs.len(), 1);
+    }
+
+    #[test]
+    fn one_bitmap_at_two_widths_is_two_textures() {
+        let img: Arc<[u32]> = vec![1; 6].into();
+        let at = |x, width| Item::Image {
+            rect: Rect {
+                x,
+                y: 0.0,
+                w: 3.0,
+                h: 2.0,
+            },
+            width,
+            pixels: Arc::clone(&img),
+        };
+        assert_eq!(run(vec![at(0.0, 3), at(5.0, 2)]).images.len(), 2);
+    }
+
+    #[test]
+    fn an_image_is_clipped_to_its_bitmap_and_an_empty_one_is_skipped() {
+        let img: Arc<[u32]> = vec![1; 6].into(); // 3 wide, 2 high
+        let big = Item::Image {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 99.0,
+                h: 99.0,
+            },
+            width: 3,
+            pixels: Arc::clone(&img),
+        };
+        let none = Item::Image {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 9.0,
+                h: 9.0,
+            },
+            width: 0,
+            pixels: img,
+        };
+        let b = run(vec![big, none]);
+        let f = |i: usize| f32::from_ne_bytes(b.bytes[i * 4..i * 4 + 4].try_into().unwrap());
+        assert_eq!(b.bytes.len() / STRIDE, 1);
+        assert_eq!([f(2), f(3)], [3.0, 2.0]);
+    }
+
+    #[test]
+    fn a_full_atlas_stops_the_build() {
+        let mut ui = UiText::embedded().expect("fonts");
+        let scene = Scene {
+            items: vec![text("abc")],
+        };
+        assert!(build(&scene, &mut ui, &mut Atlas::new(4)).is_none());
+    }
+}
