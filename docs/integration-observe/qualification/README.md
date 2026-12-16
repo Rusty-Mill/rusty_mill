@@ -54,10 +54,21 @@ private caller-owned POSIX directory and refuses public permissions, links and
 multiply-linked store files. It creates only the existing private ledger,
 checkpoint and lock names. The directory must be dedicated to this operation
 and outside live stores. Namespace replacement by another process with access
-to that directory is outside this precondition. Prior pending delivery can be
-recovered, but is never returned as another capture's positive result. Duplicate
-capture IDs reuse historical evidence; a new capture ID is needed for new reads.
-Existing expiry and conflict/quarantine behavior remain authoritative.
+to that directory is outside this precondition. Before consuming a pending or
+cached delivery, the existing writer lock protects a check of its full profile
+fingerprint: configuration, PR number/native id, card UUID, head/base, reviewer
+allowlist and owner/audience/policy/epoch must match. The original capture checked
+the native PR id against the raw provider response; binding that capture to the
+complete active profile preserves that exact PR evidence on recovery. A pending
+delivery must also match the exact ticket, capture id and stage. A mismatch fails
+before source reads, opening the ledger, composing a report, consuming the pending
+record or advancing floors/checkpoint state. There is no silent rebind or repair.
+Matching recovery keeps the original immutable delivery; it does not renew its
+authority. Duplicate capture IDs reuse historical evidence; a new capture ID is
+needed for new reads. Qualification rejects a changed-profile cached ID before
+recapture; other adapter callers retain their existing conflict/quarantine rules.
+An incompatible pending delivery must remain retained for explicitly reviewed
+reconciliation, rather than being discarded to make a new request fit.
 
 Reports are returned to the private caller only. No UI, queue or operator port
 exists. Native queue-entry attribution and protected-group attribution remain
@@ -110,6 +121,63 @@ those implementations is not authorized by merely constructing this hook.
 These missing trusted interfaces prevent an end-to-end authenticated operational
 positive today; synthetic positives do not discharge that blocker.
 
+Existing interfaces that can be pointed to in source review, without installing
+or invoking anything, are:
+
+- `integration_readers.HTTPSExchange` and `GitHubReads`: fixed allowlisted reads
+  with explicitly injected auth; neither discovers a credential.
+- `MillBoardReads.card` calls the existing authenticated `card_get` path. Its
+  projection port expects the P1A result from `api::pr_source_model` in
+  `crates/apps/rusty_mill_board/src/api.rs`. That model remains unregistered;
+  an existing card response alone cannot substitute for its complete projection.
+- `_CanonicalAuthority.boundary` accepts an injected current-read port. The
+  existing Rust `owner_authority::Lifecycle::snapshot` and independently retained
+  `Floor` are private source interfaces, not a remotely callable read service.
+  Standalone receipts, JSON trust flags and Python memory floors do not replace
+  authenticated canonical reads and durable prefix/time-floor retention.
+- `ConnectorArtifactArchives` wraps the existing exact artifact download and
+  bounded materializer interfaces. `ProducerBoundary` still requires a privileged
+  independent verifier for the immutable archive, job/plan/matrix and attempt;
+  run metadata and our local aggregate helper cannot issue that proof themselves.
+
+None of those pointers establishes production authentication, transport
+availability, permissions or durability. This correction installs no port,
+route, signer, key, grant, floor service or artifact producer. Missing bindings
+continue to fail closed.
+
+## Capture capacity and seven-day endurance prerequisite
+
+The existing checkpoint retains at most **128 distinct capture tickets per
+ledger**. The offline entry-point control fills all 128 using fresh synthetic
+captures, then proves that capture 129 raises `checkpoint_retention_full` before
+source reads or any retained-file change. It also proves a duplicate can be
+re-evaluated at capacity, but performs no new reads and becomes missing/stale at
+expiry. A duplicate is historical evidence, never refreshed revocation coverage.
+No cap, eviction policy, retention infrastructure or schedule is changed here.
+
+At a hypothetical 20-minute cadence, seven days of continuously tracking one PR
+requires `7 * 24 * 60 / 20 = 504` fresh captures. The current 128-ticket capacity
+is insufficient and is a **seven-day readiness blocker**. No such cadence is
+installed or modified by this work. Clearing checkpoints, rotating disposable
+ledgers or reusing IDs would not demonstrate continuous retained history.
+
+Before any separately approved seven-day qualification, an independently reviewed
+retention/recovery design must pass an endurance acceptance test of at least 504
+distinct fresh captures for one continuously tracked PR, with restarts before
+commit and after lost acknowledgement. It must retain deduplication/conflict
+identity, monotonic Board and owner floors, exact active-profile binding and
+revocation freshness throughout, reject old-floor restores and profile changes,
+and never substitute a cached delivery for a fresh current canonical read.
+The current implementation cannot pass that criterion; its verified limit is
+128. A future retention change requires separate approval and review.
+
+Reproduce the current boundary without network or a schedule:
+
+```sh
+PYTHONPATH=.github/scripts python3 -m unittest \
+  test_integration_qualification.QualificationTests.test_checkpoint_128_capture_boundary_and_duplicate_is_not_fresh -v
+```
+
 ## Deterministic validation
 
 ```sh
@@ -132,6 +200,9 @@ incomplete projections, dependency changes and end-fence revision changes, wrong
 CI workflow/event/job/attempt/checkout/artifact, incomplete work and ancestry,
 reuse, duplicates/conflicts, both crash boundaries, old floors, default-off/no-I/O,
 private-path refusal and remote mutation refusal without any dry-run switch.
+Matching and changed-profile retries cover every profile pin at both before-commit
+and lost-ack boundaries, plus cached deliveries, with byte/inode/write-time
+inventories proving refusal preserves the pending record, ledger and floors.
 The CI tests exercise real disposable clean/dirty Git capture and aggregate ZIP
 bytes with the existing synthetic immutable-archive producer verifier. Legacy
 offline reports must reproduce unchanged. No blind live cohort was collected.
@@ -143,6 +214,9 @@ offline reports must reproduce unchanged. No blind live cohort was collected.
   blind labels, pause/stop controls and at least 30 materially distinct live cases.
 - Verify the missing authenticated transports and independent floor restore
   behavior; approve any newly exposed API and credential scope separately.
+- Resolve the 128-capture capacity blocker through a separately reviewed design
+  and pass the seven-day endurance criterion above; do not reuse stale captures,
+  clear retained history or change the cadence to conceal exhaustion.
 - Independently prove job/work-boundary, matrix/skip and exact artifact/attempt
   provenance. Test complete retries, inherited attempts and unsupported reuse
   without weakening UNKNOWN. Confirm full actual checkout ancestry is available.

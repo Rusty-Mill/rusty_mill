@@ -139,10 +139,10 @@ def invoke(profile: Profile, db: Path, capture_id: str, *, ports: ReadPorts | No
     fingerprint = core.digest(dict(mode='qualification-advisory-v1', config=asdict(config), profile=asdict(profile)))
     result = adapter._commit_once(config, db, at, fingerprint,
         lambda revision, state: services.ServiceObservationSource(config,
-            services.ServiceTransport(config, github, board, authority, clock), at, revision, state), False, crash)
+            services.ServiceTransport(config, github, board, authority, clock), at, revision, state),
+        False, crash, strict_delivery_binding=True)
     report = advisory.compose(result, db, core.Policy(config.repository, config.reviewers, config.authorizers, False))
-    # The shared journal may first finish an earlier interrupted delivery. Never
-    # return that receipt as this request's exact-operation qualification.
+    # Defense in depth after the locked pre-write full-profile delivery guard.
     if result['processed_capture'] != capture_id:
         raise ValueError('qualification_prior_pending_delivery_recovered_retry_required')
     for row in report['rows']:

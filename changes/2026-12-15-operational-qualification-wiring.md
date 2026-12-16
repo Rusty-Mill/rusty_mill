@@ -9,6 +9,11 @@ changelog: Add default-off private advisory qualification wiring and inert CI ch
   entry-point controls and private POSIX storage preflight.
 - **Added:** constant-off checkout/gate hooks and deterministic P2 capture and
   aggregate validation through the existing producer boundary.
+- **Fixed:** qualification now checks complete active-profile binding under the
+  existing writer lock before consuming cached or recovered deliveries. Mismatch
+  preserves the pending record, ledger and trust floors without rendering a verdict.
 - **Known limitations:** authenticated Board/owner transport, independent durable
   owner-floor transport and hosted job-to-artifact/attempt provenance are not
-  installed. Production hooks fail closed; no activation or live run is included.
+  installed. The existing 128-capture cap cannot satisfy seven days at a hypothetical
+  20-minute cadence (504 fresh captures). Production hooks fail closed; no activation
+  or live run is included.

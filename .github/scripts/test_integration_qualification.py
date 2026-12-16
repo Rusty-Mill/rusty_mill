@@ -78,6 +78,19 @@ def ports(data, owner):
     return result, exchange
 
 
+def inventory(directory):
+    """Compare bytes, identity and write times, including every existing sidecar."""
+    return {path.name: (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns)
+            for path in directory.iterdir()}
+
+
+def changed_profiles():
+    return [dict(pr=2), dict(pr_id=102), dict(card_id='33333333-3333-4333-8333-333333333333'),
+            dict(head='9' * 40), dict(base='8' * 40), dict(reviewers=('other',)), dict(owner='other'),
+            dict(audience='other'), dict(policy_revision=2),
+            dict(epoch='00000000-0000-0000-0000-000000000003')]
+
+
 class QualificationTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -95,6 +108,32 @@ class QualificationTests(unittest.TestCase):
         result = qualification.invoke(profile or self.profile, self.db, capture,
             ports=injected, clock=lambda: at, enabled=True, opt_in=True, once=True, **kw)
         return result, exchange
+
+    def crash_entry(self, crash):
+        script = '''import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from test_integration_qualification import fixture, ports
+import integration_qualification as q
+p, d, o = fixture()
+q.invoke(p, Path(sys.argv[2]), 'qualification-synthetic', ports=ports(d, o)[0],
+         clock=lambda: 200, enabled=True, opt_in=True, once=True, crash=sys.argv[3])
+'''
+        child = subprocess.run([sys.executable, '-c', script, str(ROOT / '.github/scripts'),
+            str(self.db), crash], capture_output=True)
+        self.assertEqual(child.returncode, 71 if crash == 'before_commit' else 72, child.stderr)
+
+    def assert_binding_refusal(self, profile=None, capture='qualification-synthetic'):
+        injected, exchange = ports(self.data, self.owner)
+        before = inventory(self.db.parent)
+        with mock.patch.object(qualification.advisory, 'compose', side_effect=AssertionError('rendered')):
+            with mock.patch.object(qualification.services, 'ServiceObservationSource', side_effect=AssertionError('source read')):
+                with mock.patch.object(qualification.adapter.shadow, 'ShadowLedger', side_effect=AssertionError('ledger opened')):
+                    with self.assertRaisesRegex(ValueError, '(binding|scope)_mismatch'):
+                        qualification.invoke(profile or self.profile, self.db, capture, ports=injected,
+                            clock=lambda: 200, enabled=True, opt_in=True, once=True)
+        self.assertEqual(exchange.calls, [])
+        self.assertEqual(inventory(self.db.parent), before)
 
     def test_default_off_has_no_network_clock_or_local_writes(self):
         with mock.patch.object(qualification, '_private_store', side_effect=AssertionError('write')):
@@ -197,18 +236,7 @@ class QualificationTests(unittest.TestCase):
         for crash in ['before_commit', 'after_commit']:
             with self.subTest(crash=crash), tempfile.TemporaryDirectory() as directory:
                 self.db = Path(directory) / 'shadow.db'
-                script = '''import sys
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-from test_integration_qualification import fixture, ports
-import integration_qualification as q
-p, d, o = fixture()
-q.invoke(p, Path(sys.argv[2]), 'qualification-synthetic', ports=ports(d, o)[0],
-         clock=lambda: 200, enabled=True, opt_in=True, once=True, crash=sys.argv[3])
-'''
-                child = subprocess.run([sys.executable, '-c', script, str(ROOT / '.github/scripts'),
-                    str(self.db), crash], capture_output=True)
-                self.assertIn(child.returncode, [71, 72], child.stderr)
+                self.crash_entry(crash)
                 recovered, exchange = self.run_entry()
                 self.assertEqual(recovered, expected)
                 self.assertEqual(exchange.calls, [])
@@ -228,10 +256,53 @@ q.invoke(p, Path(sys.argv[2]), 'qualification-synthetic', ports=ports(d, o)[0],
         report, _ = self.run_entry(capture='old-floor')
         self.assertEqual(report['rows'][0]['next_action'], 'evidence missing/stale')
 
-    def test_conflicting_exact_operation_delivery_is_quarantined(self):
+    def test_cached_delivery_requires_every_active_profile_pin(self):
         self.run_entry()
-        report, _ = self.run_entry(profile=replace(self.profile, head='9' * 40))
-        self.assertTrue(all(row['next_action'] != 'evidence supports human review' for row in report['rows']))
+        for changes in changed_profiles():
+            with self.subTest(changes=changes):
+                self.assert_binding_refusal(profile=replace(self.profile, **changes))
+        matched, exchange = self.run_entry()
+        self.assertEqual(matched['rows'][0]['next_action'], 'evidence supports human review')
+        self.assertEqual(exchange.calls, [])
+
+    def test_pending_profile_and_capture_mismatch_preserves_both_crash_boundaries(self):
+        expected, _ = self.run_entry()
+        for crash in ['before_commit', 'after_commit']:
+            with self.subTest(crash=crash), tempfile.TemporaryDirectory() as directory:
+                self.db = Path(directory) / 'shadow.db'
+                self.crash_entry(crash)
+                for changes in changed_profiles():
+                    with self.subTest(changes=changes):
+                        self.assert_binding_refusal(profile=replace(self.profile, **changes))
+                self.assert_binding_refusal(capture='another-capture')
+                # Refused changes must not consume the original delivery or its
+                # floors; matching recovery still returns exactly the original.
+                recovered, exchange = self.run_entry()
+                self.assertEqual(recovered, expected)
+                self.assertEqual(exchange.calls, [])
+
+    def test_checkpoint_128_capture_boundary_and_duplicate_is_not_fresh(self):
+        for number in range(128):
+            report, exchange = self.run_entry(capture='bounded-' + str(number))
+            self.assertTrue(exchange.calls)
+            self.assertEqual(report['rows'][0]['next_action'], 'evidence supports human review')
+        checkpoint = Path(str(self.db) + '.observer.json')
+        self.assertEqual(len(json.loads(checkpoint.read_text())['frames']), 128)
+        before = inventory(self.db.parent)
+        injected, exchange = ports(self.data, self.owner)
+        with mock.patch.object(qualification.services, 'ServiceObservationSource', side_effect=AssertionError('source read')):
+            with self.assertRaisesRegex(ValueError, 'checkpoint_retention_full'):
+                qualification.invoke(self.profile, self.db, 'bounded-128', ports=injected,
+                    clock=lambda: 200, enabled=True, opt_in=True, once=True)
+        self.assertEqual(exchange.calls, [])
+        self.assertEqual(inventory(self.db.parent), before)
+        # A retained duplicate still works at capacity, but revocation/freshness
+        # is not re-read and stale captured evidence cannot become a fresh pass.
+        stale, exchange = self.run_entry(capture='bounded-127', at=300,
+            owner=dict(self.owner, authorization=dict(self.owner['authorization'], revoked=True)))
+        self.assertEqual(exchange.calls, [])
+        self.assertEqual(stale['rows'][0]['next_action'], 'evidence missing/stale')
+        self.assertEqual(len(json.loads(checkpoint.read_text())['frames']), 128)
 
     def test_trusted_profile_absent_identity_and_invalid_pins(self):
         for changes in [dict(pr_id=0), dict(card_id='1824'), dict(head='short'), dict(reviewers=()),
