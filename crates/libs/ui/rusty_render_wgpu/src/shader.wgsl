@@ -2,6 +2,7 @@
 //   quad / border: a = (radius, width, is_border, 0)   b = (r, g, b, alpha)
 //   glyph:         a = (atlas x, atlas y, 0, 0)        b = (r, g, b, 1)
 //   image:         unused                              unused
+//   glass:         a = (radius, refraction px, blur px, opacity)   b = (tint, rim, 0, 0), 0xRRGGBB as exact floats
 // Every fragment is found by its pixel centre, as the CPU painter does, and
 // the output alpha is the coverage, so the target's alpha says what was drawn.
 
@@ -9,6 +10,10 @@ struct View { size: vec4<f32> };
 @group(0) @binding(0) var<uniform> view: View;
 @group(1) @binding(0) var atlas: texture_2d<f32>;
 @group(1) @binding(1) var picture: texture_2d<u32>;
+// Glass: the backdrop at a quarter and an eighth of the size, bilinear.
+@group(1) @binding(2) var back_a: texture_2d<f32>;
+@group(1) @binding(3) var back_b: texture_2d<f32>;
+@group(1) @binding(4) var back_s: sampler;
 
 struct In {
   @location(0) rect: vec4<f32>,
@@ -64,4 +69,37 @@ fn box_distance(r: vec4<f32>, radius: f32, p: vec2<f32>) -> f32 {
   let px = textureLoad(picture, vec2<i32>(floor(i.pos.xy - i.rect.xy)), 0).r;
   let c = vec3(f32((px >> 16u) & 255u), f32((px >> 8u) & 255u), f32(px & 255u)) / 255.0;
   return vec4(c, 1.0);
+}
+
+fn unpack(c: f32) -> vec3<f32> {
+  let v = u32(c);
+  return vec3(f32((v >> 16u) & 255u), f32((v >> 8u) & 255u), f32(v & 255u)) / 255.0;
+}
+
+// Glass: the backdrop blurred, bent towards the inside near the edge (red a
+// little more than blue), tinted by `opacity`, with a rim light from the top left.
+@fragment fn fs_glass(i: V) -> @location(0) vec4<f32> {
+  let r = i.a.x;
+  let d = box_distance(i.rect, r, i.pos.xy);
+  let cover = clamp(0.5 - d, 0.0, 1.0);
+  let e = vec2(1.0, 0.0);
+  let g = normalize(vec2(
+    box_distance(i.rect, r, i.pos.xy + e.xy) - box_distance(i.rect, r, i.pos.xy - e.xy),
+    box_distance(i.rect, r, i.pos.xy + e.yx) - box_distance(i.rect, r, i.pos.xy - e.yx)) + vec2(1e-5));
+  let band = 16.0;
+  let t = clamp(1.0 + d / band, 0.0, 1.0);
+  let off = -g * (t * t) * i.a.y;
+  let mixv = clamp(i.a.z / 24.0, 0.0, 1.0);
+  var col = vec3<f32>(0.0);
+  for (var k = 0; k < 3; k = k + 1) {
+    let uv = (i.pos.xy + off * (1.0 + 0.12 * f32(1 - k))) / view.size.xy;
+    let a = textureSampleLevel(back_a, back_s, uv, 0.0).rgb;
+    let b = textureSampleLevel(back_b, back_s, uv, 0.0).rgb;
+    col[k] = mix(a, b, mixv)[k];
+  }
+  col = mix(col, unpack(i.b.x), i.a.w);
+  let light = 0.5 + 0.5 * dot(g, normalize(vec2<f32>(-0.6, -0.8)));
+  let rim = pow(t, 3.0) * (0.15 + 0.55 * light);
+  col = mix(col, unpack(i.b.y), clamp(rim, 0.0, 1.0));
+  return vec4(col, cover);
 }

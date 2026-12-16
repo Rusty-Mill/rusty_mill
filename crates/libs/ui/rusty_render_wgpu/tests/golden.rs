@@ -231,37 +231,100 @@ fn no_adapter_is_an_error_to_fall_back_on() {
     assert!(matches!(r, Err(Error::NoAdapter)), "{:?}", r.err());
 }
 
-#[test]
-fn glass_on_the_gpu_matches_the_cpu_fallback() {
+/// Vertical 4-px stripes with a glass panel over them.
+fn striped(opacity: f32, blur: f32) -> Scene {
     use rusty_render::Material;
-    let Some(mut g) = gpu() else { return };
-    let mut ui = UiText::embedded().expect("fonts");
-    let mut scene = board(320.0, 150.0, &ui);
-    for (x, opacity) in [(20.0, 0.35), (170.0, 0.8)] {
-        scene.items.push(Item::Glass {
+    let mut scene = Scene::default();
+    for i in 0..40 {
+        scene.items.push(Item::Quad {
             rect: Rect {
-                x,
-                y: 40.0,
-                w: 130.0,
-                h: 60.0,
+                x: i as f32 * 4.0,
+                y: 0.0,
+                w: 4.0,
+                h: 100.0,
             },
-            radius: 10.0,
-            material: Material {
-                tint: 0x4F8CFF,
-                opacity,
-                rim: 0xFFFFFF,
-                blur: 12.0,
-                refraction: 8.0,
-            },
+            radius: 0.0,
+            color: if i % 2 == 0 { 0x000000 } else { 0xFFFFFF },
         });
     }
-    let mut cpu = Pixmap::new(320, 150, BG);
+    scene.items.push(Item::Glass {
+        rect: Rect {
+            x: 40.0,
+            y: 20.0,
+            w: 80.0,
+            h: 60.0,
+        },
+        radius: 10.0,
+        material: Material {
+            tint: 0x4F8CFF,
+            opacity,
+            rim: 0xFFFFFF,
+            blur,
+            refraction: 0.0,
+        },
+    });
+    scene
+}
+
+/// Spread of the red channel across the panel's middle row.
+fn contrast(p: &Pixmap) -> u32 {
+    let row = &p.pixels()[50 * p.width..51 * p.width];
+    let reds = row[56..104].iter().map(|c| (c >> 16) & 255);
+    reds.clone().max().unwrap_or(0) - reds.min().unwrap_or(0)
+}
+
+#[test]
+fn glass_blurs_what_is_behind_it_and_leaves_the_rest_alone() {
+    let Some(mut g) = gpu() else { return };
+    let mut ui = UiText::embedded().expect("fonts");
+    let scene = striped(0.0, 24.0);
+    let mut cpu = Pixmap::new(160, 100, BG);
     scene.paint(&mut cpu, &mut ui);
     let gpu = g
-        .paint(&scene, &mut ui, (320, 150), Some(BG))
+        .paint(&scene, &mut ui, (160, 100), Some(BG))
+        .expect("paint");
+    // Outside the panel (and its 2-px rim) the two renderers agree.
+    for y in 0..100 {
+        for x in (0..160).filter(|x| !(37..123).contains(x) || !(17..83).contains(&y)) {
+            let (a, b) = (cpu.pixels()[y * 160 + x], gpu.pixels()[y * 160 + x]);
+            assert_eq!(a, b, "({x},{y})");
+        }
+    }
+    // The CPU fallback shows the stripes sharp; the GPU glass softens them.
+    assert!(contrast(&cpu) > 200, "cpu {}", contrast(&cpu));
+    assert!(
+        contrast(&gpu) < contrast(&cpu) / 2,
+        "gpu {}",
+        contrast(&gpu)
+    );
+}
+
+#[test]
+fn opaque_glass_shows_its_tint() {
+    let Some(mut g) = gpu() else { return };
+    let mut ui = UiText::embedded().expect("fonts");
+    let gpu = g
+        .paint(&striped(1.0, 24.0), &mut ui, (160, 100), Some(BG))
+        .expect("paint");
+    let c = gpu.pixels()[50 * 160 + 80];
+    for (s, want) in [(16, 0x4F), (8, 0x8C), (0, 0xFF)] {
+        assert!(((c >> s) & 255).abs_diff(want) <= 2, "{c:06X}");
+    }
+}
+
+#[test]
+fn a_slow_governor_step_down_draws_the_cpu_fallback() {
+    use rusty_render_wgpu::Quality;
+    let Some(mut g) = gpu() else { return };
+    let mut ui = UiText::embedded().expect("fonts");
+    let scene = striped(0.35, 24.0);
+    g.set_quality(Quality::Fallback);
+    let mut cpu = Pixmap::new(160, 100, BG);
+    scene.paint(&mut cpu, &mut ui);
+    let gpu = g
+        .paint(&scene, &mut ui, (160, 100), Some(BG))
         .expect("paint");
     let (worst, over) = compare(&cpu, &gpu);
-    eprintln!("glass: worst {worst}, over 1: {over}");
     assert!(worst <= 2, "off by {worst}");
-    assert!(over * 200 < 320 * 150, "{over} pixels off by more than 1");
+    assert!(over * 200 < 160 * 100, "{over} pixels off by more than 1");
 }

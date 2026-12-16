@@ -1,8 +1,8 @@
 //! The wgpu backend for [`rusty_render`] scenes.
 //!
 //! A [`Scene`](rusty_render::Scene) is a flat list of quads, borders, text
-//! runs and images. [`Gpu`] draws one with three WGSL pipelines (quad, glyph,
-//! image) in paint order, with glyph bitmaps in a shelf-packed atlas. Shapes
+//! runs, images and glass. [`Gpu`] draws one with WGSL pipelines (quad, glyph,
+//! image, glass) in paint order, with glyph bitmaps in a shelf-packed atlas. Shapes
 //! are covered by the same distance maths as the CPU backend, and glyphs and
 //! images are read texel for texel, so a frame matches
 //! [`Scene::paint`](rusty_render::Scene::paint) to within a level of rounding.
@@ -15,9 +15,11 @@ mod atlas;
 mod batch;
 mod gpu;
 mod present;
+mod quality;
 
 pub use gpu::Gpu;
 pub use present::{Presented, Presenter};
+pub use quality::{Governor, Quality};
 /// Which backends [`Gpu::headless`] may use.
 pub use wgpu::Backends;
 

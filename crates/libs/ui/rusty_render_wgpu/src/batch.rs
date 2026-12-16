@@ -18,10 +18,12 @@ pub(crate) enum Kind {
     Glyph,
     /// An index into [`Batch::images`].
     Image(usize),
+    /// A glass surface: needs the backdrop pass.
+    Glass,
 }
 
 /// Instances `start..end` are drawn by the pipeline for `kind`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Run {
     pub kind: Kind,
     pub start: u32,
@@ -38,6 +40,8 @@ pub(crate) struct Batch {
     pub bytes: Vec<u8>,
     pub runs: Vec<Run>,
     pub images: Vec<Image>,
+    /// Whether any run is [`Kind::Glass`].
+    pub has_glass: bool,
     /// Glyph bitmaps the atlas has not got yet.
     pub uploads: Vec<(Slot, Rc<Glyph>)>,
 }
@@ -85,7 +89,20 @@ const RIM_OPACITY: f32 = 0.6;
 
 /// `scene`'s instances in paint order, or `None` when the atlas ran out of
 /// room (the caller resets it and tries once more).
+#[cfg(test)]
 pub(crate) fn build(scene: &Scene, text: &mut UiText, atlas: &mut Atlas) -> Option<Batch> {
+    build_with(scene, text, atlas, false)
+}
+
+/// As [`build`]; with `glass`, [`Item::Glass`] becomes a [`Kind::Glass`]
+/// instance for the backdrop pass, otherwise the CPU painter's translucent
+/// fallback (two quads).
+pub(crate) fn build_with(
+    scene: &Scene,
+    text: &mut UiText,
+    atlas: &mut Atlas,
+    glass: bool,
+) -> Option<Batch> {
     let mut out = Batch::default();
     for item in &scene.items {
         match item {
@@ -110,14 +127,29 @@ pub(crate) fn build(scene: &Scene, text: &mut UiText, atlas: &mut Atlas) -> Opti
                 [*radius, *width, 1.0, 0.0],
                 rgb(*color),
             ),
-            // L1: the translucent fallback, as the CPU draws it. The backdrop
-            // pass (card #1842) replaces this.
             Item::Glass {
                 rect,
                 radius,
                 material,
             } => {
                 let r = [rect.x, rect.y, rect.w, rect.h];
+                if glass {
+                    // a = (radius, refraction px, blur px, opacity); b = tint
+                    // and rim as exact integers (0xRRGGBB fits an f32).
+                    out.has_glass = true;
+                    out.push(
+                        Kind::Glass,
+                        r,
+                        [
+                            *radius,
+                            material.refraction,
+                            material.blur,
+                            material.opacity.clamp(0.0, 1.0),
+                        ],
+                        [material.tint as f32, material.rim as f32, 0.0, 0.0],
+                    );
+                    continue;
+                }
                 out.push(
                     Kind::Quad,
                     r,
