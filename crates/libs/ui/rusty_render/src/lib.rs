@@ -5,6 +5,7 @@
 
 pub mod chrome;
 mod cpu;
+pub mod damage;
 pub mod focus;
 pub mod glyph;
 pub mod motion;
@@ -15,6 +16,7 @@ pub mod tree;
 pub mod widgets;
 
 pub use chrome::Chrome;
+pub use damage::{GLASS_REACH, MAX_REFRACTION, damage};
 pub use focus::Focus;
 pub use motion::{Flags, Spring};
 pub use paint::{Pixmap, Rect, icons};

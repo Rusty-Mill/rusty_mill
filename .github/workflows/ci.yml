@@ -399,6 +399,7 @@ jobs:
       mux_web: ${{ steps.plan.outputs.mux_web }}
       board_web: ${{ steps.plan.outputs.board_web }}
       render_wasm: ${{ steps.plan.outputs.render_wasm }}
+      render_budget: ${{ steps.plan.outputs.render_budget }}
       msrv_manifests: ${{ steps.plan.outputs.msrv_manifests }}
       shards: ${{ steps.plan.outputs.shards }}
       components: ${{ steps.plan.outputs.components }}
@@ -1518,8 +1519,9 @@ jobs:
     # Also builds rusty_board_web (card #1834): one wasm32 job for the browser modules, each
     # part selected by its own plan flag.
     name: web wasm32 builds (rusty_mux_web, rusty_board_web, rusty_render)
+    # Also runs the glass frame budget (card #1844) on software Vulkan: Nano approves it in the PR.
     needs: plan
-    if: (needs.plan.outputs.mux_web == 'true' || needs.plan.outputs.board_web == 'true' || needs.plan.outputs.render_wasm == 'true') && needs.plan.outputs.linux == 'true'
+    if: (needs.plan.outputs.mux_web == 'true' || needs.plan.outputs.board_web == 'true' || needs.plan.outputs.render_wasm == 'true' || needs.plan.outputs.render_budget == 'true') && needs.plan.outputs.linux == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1536,6 +1538,44 @@ jobs:
         env:
           CARGO_TARGET_WASM32_WASIP1_RUNNER: node ${{ github.workspace }}/crates/libs/ui/rusty_render/tests/wasi_run.mjs
         run: cargo test -p rusty_render --target wasm32-wasip1 --locked
+      # Glass frame budget (card #1844): what drawing fixed scenes costs the wgpu backend,
+      # counted exactly, compared with the PR's base; a count more than 15% worse fails.
+      # Software Vulkan, so wall time is reported but never gated.
+      - name: Install a software Vulkan driver (frame budget)
+        if: needs.plan.outputs.render_budget == 'true'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          # Retry transient downloads, but bound stalled acquisition and setup.
+          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          sudo apt-get "${apt_options[@]}" --error-on=any update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends mesa-vulkan-drivers
+          echo "VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)" >> "$GITHUB_ENV"
+      - name: Measure the frame budget of the head
+        if: needs.plan.outputs.render_budget == 'true'
+        env:
+          RUSTY_RENDER_WGPU_REQUIRE: '1'
+        run: RENDER_BUDGET_OUT="$RUNNER_TEMP/budget-head.json" cargo test -p rusty_render_wgpu --test budget --locked
+      - name: Compare the frame budget with the base
+        if: needs.plan.outputs.render_budget == 'true'
+        env:
+          RUSTY_RENDER_WGPU_REQUIRE: '1'
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat "$RUNNER_TEMP/budget-head.json" >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "${BASE_SHA:-}" ]; then
+            echo "No base for this event; the budget is reported, not compared."; exit 0
+          fi
+          git fetch --depth=1 origin "$BASE_SHA"
+          git worktree add "$RUNNER_TEMP/base" "$BASE_SHA"
+          if [ ! -f "$RUNNER_TEMP/base/crates/libs/ui/rusty_render_wgpu/tests/budget.rs" ]; then
+            echo "The base has no budget test yet; nothing to compare."; exit 0
+          fi
+          (cd "$RUNNER_TEMP/base" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" RENDER_BUDGET_OUT="$RUNNER_TEMP/budget-base.json" \
+            cargo test -p rusty_render_wgpu --test budget --locked)
+          python3 .github/scripts/render_budget.py "$RUNNER_TEMP/budget-base.json" "$RUNNER_TEMP/budget-head.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: cargo build -p rusty_board_web --target wasm32-unknown-unknown
         if: needs.plan.outputs.board_web == 'true'
         run: cargo build -p rusty_board_web --target wasm32-unknown-unknown --profile web --locked
