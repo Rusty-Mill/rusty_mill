@@ -1,6 +1,6 @@
-# #1320 follow-up: critics judge built code, and a run always produces something (draft for Nano's approval)
+# #1320 follow-up: critics judge built code, and a run always produces something (approved by Nano 2026-12-16, D1147)
 
-Author: Claude, 2026-12-16. Status: **draft, no code until approved** (D25).
+Author: Claude, 2026-12-16. Status: **approved by Nano on 2026-12-16** (D25; D1147, with his §7 answers D1148 to D1151).
 Cards: #1320 (first dedup run, Done), #1761 (repeat votes, = Q56), #1806 (run scripts),
 #1807 (holdout safety crash), #600 (dedup experiment). Related, not overlapping: #1322
 (Judge v0), #1238 (golden set), #1397 (calibration), #596 (value scheduling).
@@ -203,7 +203,9 @@ wording in section 2 is shown to Nano with the Factory prompt PR, as D151 did.
 
 No card is added until Nano approves. The backlog has no card for build-first judging,
 revisions or the idea pool (checked 2026-12-16; #1760, #1761, #1806, #1807 are the
-backlog). On approval: one card per section 1, 3 and 4, each linked to #600 and #1320.
+backlog). Added on approval, each linked to #600 and #1320: #1848 (section 1, build
+first), #1849 (section 3, no run ends with nothing, with the section 2 prompts) and
+#1850 (section 4, four slots and the retry); #1761 carries Q56 b (section 5).
 
 ## 9. Tests (to write with the code)
 

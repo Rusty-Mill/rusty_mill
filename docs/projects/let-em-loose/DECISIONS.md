@@ -364,6 +364,11 @@ Precise contracts used by this guide:
 | D393 | #723: digests at Factory `knowledge/digests/<expert-stem>.md`, frontmatter kept, listed after their full file, 4 KiB cap checked by `tools.check` | [default] 2026-12-07 (723) |
 | D394 | #1412 D362 item 6(iii) passed: `toy-1412f` from `main` 689818f0cc1e completed builder turns through the gateway with no auth failure; D166's root stays removed, D101 back in force for builders | [default] 2026-12-07 (1412) |
 | D397 | #723: `lel.manifest.json` v1 answers (PR #2210): bindings stay in `lens.json`, no `tools` field, no context-window check, `ai_env_manifest` crate under Ai Env Manager with orch depending on it, unlisted lens gets no knowledge, repo root only | [stated] 2026-12-07 (723) |
+| D1147 | #1320 follow-up design approved as written (D25): sections 1 to 4; §2 wording still shown with the prompt PR, §3 orch-store change ask-first | [stated] 2026-12-16 (1320, 1848, 1849, 1850) |
+| D1148 | Lenses judge a design only after it is built; reviewers see the diff, suite results and holdout counts (Q1024 a) | [stated] 2026-12-16 (1848) |
+| D1149 | No run ends with nothing: up to 2 revision rounds, one fresh round, then the best built candidate to Nano with its faults (Q1025 a) | [stated] 2026-12-16 (1849) |
+| D1150 | Four idea slots (3 proposers and the rebel), one same-provider retry on an empty or failed reply, never on a refused one (Q1026 a) | [stated] 2026-12-16 (1850) |
+| D1151 | Repeat votes: the latest vote per lens per claim epoch counts (Q56 b); BBP scoring rule, implementation needs Nano's go on #1761 | [stated] 2026-12-16 (1761) |
 
 ## D1. Lenses, not stages
 
@@ -4124,3 +4129,33 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 **Key.** lel:1635:builder-launch-keyed-flag
 
 **Source.** Nano, tap on option A of the decision card "Add a keyed flag to the builder launch store (new v2 tag) so the reconciler can tell old launches?", message `cmsg_014f6o52E2iAAAgMm9v8hh1wQwbah8w79mFrd9eZfg2Mjf` in the project thread, 2026-12-08T19:44:36Z (card text checked with `read_messages_by_id`; the tap record id was not passed, the caller reports Nano tapped it). Relayed approval: reported, not independently verified by this record. Builds on D396, D398 and D403; `1635-agent-block-rerun-design.md` § 6 step 0 and 0b.
+
+## D1147. #1320 follow-up design approved as written (D25): sections 1 to 4; §2 wording still shown with the prompt PR, §3 orch-store change ask-first
+
+**Tag.** [stated] · remind-me: mem_2e57486ea43d4b9abed4796e2c66276b
+
+**Key.** lel:1320:followup-design-approved
+
+## D1148. Lenses judge a design only after it is built; reviewers see the diff, suite results and holdout counts (Q1024 a)
+
+**Tag.** [stated] · remind-me: mem_fd525a46e5454ee89f30f41538aff850
+
+**Key.** lel:1320:judge-after-build
+
+## D1149. No run ends with nothing: up to 2 revision rounds, one fresh round, then the best built candidate to Nano with its faults (Q1025 a)
+
+**Tag.** [stated] · remind-me: mem_e9bf8deb9d3b44e38424b10d72a3476a
+
+**Key.** lel:1320:no-empty-run
+
+## D1150. Four idea slots (3 proposers and the rebel), one same-provider retry on an empty or failed reply, never on a refused one (Q1026 a)
+
+**Tag.** [stated] · remind-me: mem_a6ed5fed78d94b9faa462a37f6624d16
+
+**Key.** lel:1320:four-slots-one-retry
+
+## D1151. Repeat votes: the latest vote per lens per claim epoch counts (Q56 b); BBP scoring rule, implementation needs Nano's go on #1761
+
+**Tag.** [stated] · remind-me: mem_b6cfd312e84549a48cba96ac40592c2c
+
+**Key.** lel:1761:latest-vote-per-lens-epoch
