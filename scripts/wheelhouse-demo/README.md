@@ -6,13 +6,15 @@ column, a question and a decision comment) for screenshots and demos. Nothing pe
 ```
 cargo build -p rusty_mill_board
 scripts/wheelhouse-demo/demo.sh      # prints the URL and token; Ctrl-C discards the board
-scripts/wheelhouse-demo/test.sh      # checks seeding and that a second seed is refused
+scripts/wheelhouse-demo/test.sh      # checks seeding and the refusal of an existing board
 ```
 
-`demo.sh` owns the board process: it starts it on a free loopback port with an empty
-environment (so no inherited `MILL_BOARD_DB`, tick or GitHub setting applies), waits for
-`/health`, then seeds. `seed.sh` itself refuses non-loopback URLs and any board whose
-`harbor` project already has cards, before writing anything.
+`demo.sh` is the only way to seed: there is no standalone seed command. It starts the board
+itself on a free loopback port with an empty environment (so no inherited `MILL_BOARD_DB`,
+tick or GitHub setting applies, and no `--db`) and a random token only it knows, refuses if
+anything already listens on that port, waits for `/health`, and seeds only after its own child
+is alive and the board accepts that token and is empty. `test.sh` includes a negative fixture:
+an existing empty local board is refused with zero mutations.
 
 Point Wheelhouse's Mill Board tab at it with the printed `MILL_BOARD_URL` and
 `MILL_BOARD_CLIENT_TOKEN`, then pick the `harbor` project. The decision inbox needs BBP and is not seeded here.

@@ -1,15 +1,34 @@
 #!/usr/bin/env bash
-# Offline check: demo.sh seeds a fresh board; a second seed against it is refused with no writes.
+# Offline checks, all on loopback with disposable boards:
+#  1. demo.sh seeds 14 cards.
+#  2. Negative fixture: a pre-existing EMPTY board with project harbor sits on a port; demo.sh
+#     pointed at that port refuses and the board sees zero mutations (no events, no cards).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-log=$(mktemp); "$here/demo.sh" >"$log" 2>&1 &
-pid=$!; trap 'kill $pid 2>/dev/null; rm -f "$log"' EXIT
+bin=${BOARD_BIN:-$here/../../target/debug/rusty_mill_board}
+pids=(); log=$(mktemp)
+trap 'kill "${pids[@]}" 2>/dev/null || true; rm -f "$log"' EXIT
+port() { python3 -c 'import socket as s;k=s.socket();k.bind(("127.0.0.1",0));print(k.getsockname()[1])'; }
+api() { curl -fsS -H "Authorization: Bearer $2" -H 'content-type: application/json' \
+  -d "{\"actor\":\"t\",\"role\":\"human\",$4}" "http://127.0.0.1:$1/api/$3"; }
+
+# 1. happy path
+"$here/demo.sh" >"$log" 2>&1 & pids+=($!)
 for _ in $(seq 100); do grep -q 'Point Wheelhouse' "$log" && break; sleep 0.2; done
-url=$(sed -n 's/.*MILL_BOARD_URL=\([^ ]*\).*/\1/p' "$log"); tok=$(sed -n 's/.*CLIENT_TOKEN=\([^ ]*\).*/\1/p' "$log")
-count() { curl -fsS -H "Authorization: Bearer $tok" -H 'content-type: application/json' \
-  -d '{"actor":"t","role":"human","project":"harbor"}' "$url/api/board_list" | grep -o '"number"' | wc -l; }
-before=$(count); [ "$before" -eq 14 ] || { echo "expected 14 cards, got $before" >&2; exit 1; }
-if "$here/seed.sh" "$url" "$tok" 2>/dev/null; then echo "second seed was not refused" >&2; exit 1; fi
-[ "$(count)" -eq "$before" ] || { echo "refused seed still wrote" >&2; exit 1; }
-if "$here/seed.sh" http://example.com:8787 x 2>/dev/null; then echo "non-loopback not refused" >&2; exit 1; fi
-echo "ok"
+url=$(sed -n 's/.*MILL_BOARD_URL=\([^ ]*\).*/\1/p' "$log"); tok=$(sed -n 's/.*CLIENT_TOKEN=\([^ ]*\) .*/\1/p' "$log")
+p=${url##*:}
+n=$(api "$p" "$tok" board_list '"project":"harbor"' | grep -o '"number"' | wc -l)
+[ "$n" -eq 14 ] || { echo "expected 14 cards, got $n" >&2; exit 1; }
+
+# 2. existing empty local board: refused, zero mutations
+ep=$(port)
+env -i PATH="$PATH" "$bin" --http "127.0.0.1:$ep" --auth-token other \
+  --projects "$here/projects.json" >/dev/null 2>&1 & pids+=($!)
+for _ in $(seq 50); do curl -fsS "http://127.0.0.1:$ep/health" >/dev/null 2>&1 && break; sleep 0.2; done
+events() { api "$ep" other board_events '"limit":100'; }
+before=$(events)
+if DEMO_PORT=$ep "$here/demo.sh" >/dev/null 2>&1; then echo "existing board was not refused" >&2; exit 1; fi
+[ "$(events)" = "$before" ] || { echo "refused run still wrote events" >&2; exit 1; }
+[ "$(api "$ep" other board_list '"project":"harbor"' | grep -c '"number"')" -eq 0 ] \
+  || { echo "refused run created cards" >&2; exit 1; }
+echo ok
