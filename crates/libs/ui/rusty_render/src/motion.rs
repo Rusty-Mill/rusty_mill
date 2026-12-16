@@ -42,10 +42,15 @@ impl Material {
     }
 }
 
-/// A critically damped spring on one value. It follows its target without
-/// overshoot, keeps its velocity when the target moves (so it never jumps),
-/// and gives the same result however a span of time is split into frames,
-/// because each step is the exact solution rather than an integration.
+/// A critically damped spring on one value. Each step is the exact solution,
+/// so the result is the same however a span of time is split into frames.
+///
+/// With a fixed target and a start at rest, or moving towards it, the value
+/// approaches the target and never passes it. A retarget keeps both position
+/// and velocity (no jump), so a target moved just ahead of a moving spring
+/// can be crossed once: the carried velocity takes the value past it, and the
+/// spring then returns without crossing again. Callers that need a hard
+/// bound clamp the value themselves.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spring {
     pos: f32,
@@ -121,6 +126,40 @@ mod tests {
         let mut s = run(Spring::new(0.0, 0.3), 1.0, 120, 1.0 / 60.0);
         assert!(s.at_rest(1.0), "{s:?}");
         assert_eq!(s.step(0.016, 1.0, FREE), 1.0);
+    }
+
+    #[test]
+    fn a_retarget_just_ahead_of_a_moving_spring_crosses_once_and_returns() {
+        let mut s = run(Spring::new(0.0, 0.4), 1.0, 10, 1.0 / 60.0);
+        let target = s.value() + 0.01;
+        let mut crossed = false;
+        let mut back = false;
+        for _ in 0..240 {
+            let v = s.step(1.0 / 60.0, target, FREE);
+            crossed |= v > target;
+            // Once back at or under the target it stays there.
+            back |= crossed && v <= target;
+            assert!(!back || v <= target, "crossed twice");
+        }
+        assert!(crossed && s.at_rest(target));
+    }
+
+    #[test]
+    fn many_moving_retargets_stay_finite_and_settle() {
+        let mut s = Spring::new(0.0, 0.3);
+        for i in 0..600 {
+            let target = ((i / 7) % 5) as f32;
+            assert!(s.step(1.0 / 60.0, target, FREE).is_finite());
+        }
+        for _ in 0..240 {
+            s.step(1.0 / 60.0, 2.0, FREE);
+        }
+        assert!(s.at_rest(2.0));
+        let f = Flags {
+            reduce_motion: true,
+            ..FREE
+        };
+        assert_eq!(s.step(1.0 / 60.0, 9.0, f), 9.0);
     }
 
     #[test]
