@@ -403,3 +403,33 @@ fn a_panel_over_a_panel_shows_the_one_below() {
     // Its blurred backdrop includes the panels' tint, so it is not black.
     assert_ne!(out.pixels()[50 * 160 + 122] & 0xFFFFFF, 0);
 }
+
+#[test]
+fn clear_glass_over_translucent_glass_changes_nothing() {
+    use rusty_render::Material;
+    let Some(mut g) = gpu() else { return };
+    let mut ui = UiText::embedded().expect("fonts");
+    let panel = |tint, opacity, w| Item::Glass {
+        rect: Rect {
+            x: 10.0,
+            y: 10.0,
+            w,
+            h: 60.0,
+        },
+        radius: 0.0,
+        material: Material {
+            tint,
+            opacity,
+            rim: 0x000000,
+            blur: 0.0,
+            refraction: 0.0,
+        },
+    };
+    let mut one = Scene::default();
+    one.items.push(panel(0xFF0000, 0.5, 100.0));
+    let mut two = one.clone();
+    two.items.push(panel(0x000000, 0.0, 60.0));
+    let a = g.paint(&one, &mut ui, (160, 100), None).expect("paint");
+    let b = g.paint(&two, &mut ui, (160, 100), None).expect("paint");
+    assert_eq!(a.pixels()[40 * 160 + 40], b.pixels()[40 * 160 + 40]);
+}

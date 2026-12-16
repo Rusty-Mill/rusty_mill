@@ -338,7 +338,9 @@ impl Gpu {
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
         let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
-        let pipeline = |entry: &str, group1: Option<&wgpu::BindGroupLayout>| {
+        let pipeline = |entry: &str,
+                        group1: Option<&wgpu::BindGroupLayout>,
+                        blend: Option<wgpu::BlendState>| {
             let layouts = [Some(&view_layout), group1];
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
@@ -368,7 +370,7 @@ impl Gpu {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -379,11 +381,13 @@ impl Gpu {
                 cache: None,
             })
         };
+        let over = Some(wgpu::BlendState::ALPHA_BLENDING);
         let (quad, glyph, image, glass) = (
-            pipeline("fs_quad", None),
-            pipeline("fs_glyph", Some(&atlas_layout)),
-            pipeline("fs_image", Some(&image_layout)),
-            pipeline("fs_glass", Some(&glass_layout)),
+            pipeline("fs_quad", None, over),
+            pipeline("fs_glyph", Some(&atlas_layout), over),
+            pipeline("fs_image", Some(&image_layout), over),
+            // Glass writes the finished pixel, backdrop included: no blending.
+            pipeline("fs_glass", Some(&glass_layout), None),
         );
         let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,

@@ -103,8 +103,9 @@ fn unpack(c: f32) -> vec3<f32> {
     col[k] = s[k];
     if (k == 1) { alpha = s.a; }
   }
-  // The backdrop is premultiplied; tint and rim are laid over it as opaque
-  // colour at their opacity, and the result is un-premultiplied for the blend.
+  // The backdrop is premultiplied. Tint and rim are laid over it as opaque
+  // colour at their opacity; the result replaces the pixel by shape coverage
+  // (the pipeline does not blend, so the backdrop is not counted twice).
   let op = i.a.w;
   col = mix(col, unpack(i.b.x), op);
   alpha = mix(alpha, 1.0, op);
@@ -112,6 +113,7 @@ fn unpack(c: f32) -> vec3<f32> {
   let rim = clamp(pow(t, 3.0) * (0.15 + 0.55 * light), 0.0, 1.0);
   col = mix(col, unpack(i.b.y), rim);
   alpha = mix(alpha, 1.0, rim);
-  return vec4(col / max(alpha, 1e-4), cover * alpha);
+  let here = textureLoad(back_0, vec2<i32>(i.pos.xy), 0);
+  return mix(here, vec4(col, alpha), cover);
 
 }
