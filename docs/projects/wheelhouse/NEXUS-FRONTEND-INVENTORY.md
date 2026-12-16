@@ -79,13 +79,13 @@ One card and one PR each; docs and code never share one. Each names its two call
 
 | Slice | Content | Call sites | Depends on |
 | --- | --- | --- | --- |
-| P | Out-of-tree consumer built by tag in CI, with a gallery app; decouple `Theme` from `rusty_term_core` or accept it; a wider token set mapped from Nexus's 168 variables; stated API stability per tag | Wheelhouse, a Nexus skeleton | none. Start first; it fails cheaply |
+| P | Out-of-tree consumer built by tag in CI, with a gallery app; decouple `Theme` from `rusty_term_core` or accept it; a wider token set mapped from Nexus's 168 variables; stated API stability per tag | Wheelhouse, a standalone native consumer | none. Start first; it fails cheaply. Proves a pinned, locked consumer against fixtures; touches no Nexus transport, thaw or live IPC |
 | C | Custom-paint node: the app paints a rect, the tree owns layout, hits and focus | terminal, editor viewport | U2 |
 | H | Native host: window, wgpu surface, `Input` translation, on-demand frames, OS flags, clipboard, dialogs, file drop, several windows, custom title bar. Absorbs the input seam of the markdown note (its S0) | Wheelhouse, a Nexus skeleton | U1, U2, U5, P. Needs `rusty-term-expert` review, because it touches `rusty_term::gui` |
-| T | **T1** buffer, selection, IME, clipboard, undo, wrap and caret as one editable node (the markdown note's S0 and S1, same code). **T2** decorations, inline widgets, gutters, block handles, multi-cursor. **T3** fonts, fallback, shaping and bidi, on measured need | markdown editor tab (#1799), Nexus editor, every `<input>` | T1: H. T2: V, R. T3: last |
+| T | **T1** buffer, selection, IME, clipboard, undo, wrap and caret as one editable node (the markdown note's S0 and S1, same code). **T2** decorations, inline widgets, gutters, block handles, multi-cursor. **T3** fonts, fallback, shaping and bidi, on measured need | markdown editor tab (#1799), Nexus editor, every `<input>` | T1: H. T2: V, R. T3: after R (shaping and fallback need R's span model first) |
 | K | Widget kit as node builders: checkbox, tabs, tree, menu, popover, dialog and overlay layer with focus trap, tooltip, splitter, select, form rows, windowed lists | Mill Board confirmations, settings and file-tree screens | U2, U5, U6, T1 for text fields |
 | V | Vector items: line, polyline, bezier path, stroke and fill, transform, clip, shape hit-test; the stroke icon set | graph and canvas panes, icons, minimap | U2. CPU and wgpu both |
-| R | Rich text blocks: spans with weight, colour and links, wrapping, code, tables, inline images; a model that comes from `nexus-editor`'s `BlockTree`, not HTML | markdown preview (#1799), AI chat and diff views | V for rules and borders, T3 for non-Latin |
+| R | Rich text blocks: spans with weight, colour and links, wrapping, code, tables, inline images; a model that comes from `nexus-editor`'s `BlockTree`, not HTML | markdown preview (#1799), AI chat and diff views | V for rules and borders. R covers Latin spans, wrap, tables, code and images with the two embedded fonts; non-Latin shaping and fallback arrive later in T3 |
 | X | Generic web host: canvas, input, DOM mirror, fetch shim. **Blocked on transport**: the Nexus core is in-process on native, and `nexus-remote` and `nexus-bootstrap` are frozen | `rusty_board_web`, a Nexus skeleton | H, U7, D1146 approval for glue crates. Last |
 
 Slice **B, workbench** (D1160): commands, keybindings, layout, tabs and settings live in a
@@ -96,17 +96,18 @@ seam after K, so its API comes from use. Nexus's plugin host and slots stay Nexu
 ## Order
 
 ```
-P ---------------------------------------------+
-U1, U2 (exists in plan) --> C --> H --> T1 --> K --+--> first vertical (below)
-U5 ----------------------------^                   |
-                         V --> T2 --> R --> T3 ----+--> breadth
-                                      H, U7 --> X (last)
+P (standalone native consumer, fixtures; no Nexus transport)
+U1, U2 --> C --> H --> T1 --> K --> B (workbench, Wheelhouse first)
+U5, U6 ---------^                    |
+                                     +--> Tier A parity: Wheelhouse, then Nexus as B's second caller
+V --> R --> T2 --> T3                    (Tier B)
+H, U7 --> X (last, blocked on transport)
 ```
 
-1. **P first**, in parallel with U1 and U2. Cheap, and it settles theme coupling before any API grows.
-2. **C, H, T1, K** next. Together with U5 and U6 they make a walking skeleton.
-3. **First Nexus vertical** (proposal, Nano to choose): file tree, tabs, command palette, status bar, a plain editor and the terminal. These are Tier A below and prove every seam.
-4. **V, T2, R** for the visual and rich-text panes. **T3** and **X** last.
+1. **P first**, in parallel with U1 and U2. It proves a pinned, locked standalone native consumer against fixtures, with no Nexus transport, thaw or live IPC, and settles theme coupling before any API grows.
+2. **C, H, T1, K** next. With U5 and U6 they make a **pre-B demo: non-parity.** It proves only these seams: out-of-tree consumption (P), embedded paint (C), host and input (H), editable text (T1) and the widget kit (K). It has no commands, keybindings, layout or settings, so it is not Tier A.
+3. **B (workbench)** after K, built in Wheelhouse first (D1160). **Tier A parity** (file tree, tabs, command palette, status bar, plain editor, terminal, settings) needs K, then B in Wheelhouse, then Nexus adopting B as its second caller.
+4. **Tier B**: V, then R (before T2, which depends on it), then T2, then T3. **X** last.
 
 ## What parity means (a scope question for Nano)
 
@@ -114,8 +115,8 @@ The 65 plugins sort by the SDK piece they need, which gives a cut line for "rebu
 
 | Tier | Plugins | Needs |
 | --- | --- | --- |
-| A, workbench | files, editor (plain), terminal, commandPalette, quickSwitcher, activityBar, rightPanel, statusBar, search, settings | P, C, H, T1, K |
-| B, rich editor and views | editor live preview, outline, noteContext, comments, canvas, graph, bases, activityTimeline | V, R, T2 |
+| A, workbench | files, editor (plain), terminal, commandPalette, quickSwitcher, activityBar, rightPanel, statusBar, search, settings | P, C, H, T1, K, B |
+| B, rich editor and views | editor live preview, outline, noteContext, comments, canvas, graph, bases, activityTimeline | V, R, T2 (then T3) |
 | C, panels | git, ai, agent, sessions, memory, skills, mcp, workflow, debugger, processes, notifications, pluginsMgmt, themePicker and the rest | K only, over existing IPC |
 | D, not rebuilt first | community iframe sandbox, Mermaid, PDF export, Notion, collab | libraries or later |
 
