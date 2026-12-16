@@ -15,3 +15,6 @@ pub use claude_cli::ClaudeCliBackend;
 pub use factory::build_backend;
 pub use mock::MockBackend;
 pub use openai_compat::OpenAiCompatBackend;
+
+#[cfg(test)]
+mod test_http;

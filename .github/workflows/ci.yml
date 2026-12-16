@@ -63,6 +63,8 @@ permissions:
   contents: read
 
 env:
+  # Source-only qualification switch; never sourced from vars, inputs or events.
+  RUSTY_MILL_QUALIFICATION: 'false'
   CARGO_TERM_COLOR: always
   # The Rust toolchain every job builds with (except the MSRV check, which
   # pins its own). Pinned rather than `stable`: Rust 1.99 deprecated
@@ -102,6 +104,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key fmt
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -119,6 +125,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rl-live-test-safety
       - name: Synthetic orchestration tests (no game or desktop)
         shell: pwsh
         run: ./crates/apps/rocket_league/rusty_bullet/tools/rl_live_test/test-safe.ps1
@@ -134,6 +144,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rb-tape-verifier
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -174,6 +188,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key plan-tests
       - run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
       # The erosion calibration summary (#704 slice 5): row format, percentiles, and the
       # committed run reproducing the published tables.
@@ -207,6 +225,7 @@ jobs:
       - run: bash docs/projects/let-em-loose/1318-toy-verdict.test.sh
       # The #1320 stage-1 stop rules, call watcher and claim picking against stand-in binaries (no model call).
       - run: bash docs/projects/let-em-loose/1320-stage1-lib.test.sh
+      - run: bash docs/projects/let-em-loose/1318-call-log-check.test.sh
       # The #1319 drive-stats script on temporary synthetic fixtures only: no real drive or NAS
       # (pwsh is preinstalled on GitHub-hosted Ubuntu; Windows path forms are tested as strings).
       - run: pwsh -NoProfile -File docs/projects/let-em-loose/1319-drive-stats.test.ps1
@@ -221,6 +240,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key claude-hooks
       - run: python3 -I -m unittest discover -s .claude/tests -p 'test_remind_me_*.py' -v
 
   library-tests:
@@ -231,6 +254,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key library-tests
       - name: Unit tests
         working-directory: library
         run: python3 -m unittest -v
@@ -244,6 +271,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key workflow-lint
       - name: Download verified actionlint
         shell: bash
         run: |
@@ -273,6 +304,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key dependency-policy
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -299,6 +334,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key cargo-deny
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -322,6 +361,10 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key cargo-shear
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -342,7 +385,6 @@ jobs:
       term_bench: ${{ steps.plan.outputs.term_bench }}
       key_desktop: ${{ steps.plan.outputs.key_desktop }}
       ai_env_gui: ${{ steps.plan.outputs.ai_env_gui }}
-      tick: ${{ steps.plan.outputs.tick }}
       fair_play: ${{ steps.plan.outputs.fair_play }}
       agui: ${{ steps.plan.outputs.agui }}
       win32: ${{ steps.plan.outputs.win32 }}
@@ -357,6 +399,7 @@ jobs:
       rand_platforms: ${{ steps.plan.outputs.rand_platforms }}
       mesh_nat: ${{ steps.plan.outputs.mesh_nat }}
       mux_web: ${{ steps.plan.outputs.mux_web }}
+      board_web: ${{ steps.plan.outputs.board_web }}
       msrv_manifests: ${{ steps.plan.outputs.msrv_manifests }}
       shards: ${{ steps.plan.outputs.shards }}
       components: ${{ steps.plan.outputs.components }}
@@ -376,6 +419,10 @@ jobs:
           # selects a narrow range. A shallow checkout cannot prove that for
           # a multi-commit push, so fetch complete history here.
           fetch-depth: 0
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key plan
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -563,6 +610,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key clippy
       - uses: ./.github/actions/setup-build-env
         timeout-minutes: 15
         with:
@@ -607,6 +658,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key ci-smoke
       - uses: ./.github/actions/setup-build-env
         timeout-minutes: 15
         with:
@@ -630,6 +685,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key test
       - uses: ./.github/actions/setup-build-env
         timeout-minutes: 15
         with:
@@ -831,6 +890,10 @@ jobs:
         working-directory: crates/apps/rusty_meshed/data-mesh-monitor
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key data-mesh-monitor
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -859,6 +922,10 @@ jobs:
         working-directory: crates/libs/ui/rusty_term/web
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-term-web
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -889,6 +956,10 @@ jobs:
         working-directory: crates/libs/ui/rusty_term
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-term-bench
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -921,79 +992,6 @@ jobs:
             python3 bench/ir_gate.py --bin ../../../../target/release/bench_vt_throughput
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # rusty_tick's web UI (Vite/React). Typecheck, unit tests (jsdom over the
-  # in-memory adapter) and the production build; the Playwright run against
-  # the real binary is the rusty-tick-e2e job below.
-  rusty-tick-web:
-    concurrency:
-      group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-rusty-tick-web
-      queue: max
-      cancel-in-progress: false
-    name: rusty_tick web (typecheck, test, build)
-    needs: plan
-    if: needs.plan.outputs.tick == 'true' && needs.plan.outputs.linux == 'true'
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: crates/apps/rusty_tick/web
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: crates/apps/rusty_tick/web/package-lock.json
-      # The agui packages the UI links as `file:` dependencies: built first.
-      - run: npm ci --no-audit --no-fund && npm run build
-        working-directory: crates/libs/protocol/rusty_agui/packages/agui-core
-      - run: npm ci --no-audit --no-fund && npm run build
-        working-directory: crates/libs/protocol/rusty_agui/packages/agui-react
-      - run: npm ci --no-audit --no-fund
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
-
-  # rusty_tick end to end: Playwright drives the built UI in Chromium against
-  # the real rusty_tick binary (single-user and per-user-token servers).
-  rusty-tick-e2e:
-    concurrency:
-      group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-rusty-tick-e2e
-      queue: max
-      cancel-in-progress: false
-    name: rusty_tick e2e (Playwright)
-    needs: plan
-    if: needs.plan.outputs.tick == 'true' && needs.plan.outputs.linux == 'true'
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: crates/apps/rusty_tick/web
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: crates/apps/rusty_tick/web/package-lock.json
-      - run: cargo build -p rusty_tick
-        working-directory: .
-      # The agui packages the UI links as `file:` dependencies: built first.
-      - run: npm ci --no-audit --no-fund && npm run build
-        working-directory: crates/libs/protocol/rusty_agui/packages/agui-core
-      - run: npm ci --no-audit --no-fund && npm run build
-        working-directory: crates/libs/protocol/rusty_agui/packages/agui-react
-      - run: npm ci --no-audit --no-fund
-      - run: npm run build
-      - run: npx playwright install --with-deps chromium
-      - run: npm run e2e
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure()
-        with:
-          name: rusty-tick-e2e-results
-          path: crates/apps/rusty_tick/web/test-results
-
   # rusty_agui conformance: the headless TypeScript core (packages/agui-core)
   # and the React, Vue and Angular bindings (packages/agui-*) are unit-tested
   # and built,
@@ -1015,6 +1013,10 @@ jobs:
         working-directory: crates/libs/protocol/rusty_agui/conformance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-agui-conformance
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -1075,7 +1077,7 @@ jobs:
           AGUI_ECHO_BIN: ${{ github.workspace }}/target/debug/examples/echo_agent
 
   # rusty_fair_play's web UI (Vite/React), the Fair Play front end: typecheck, unit tests (jsdom over the
-  # in-memory adapter) and the production build. Mirrors rusty-tick-web.
+  # in-memory adapter) and the production build.
   rusty-fair-play-web:
     concurrency:
       group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-rusty-fair-play-web
@@ -1090,6 +1092,10 @@ jobs:
         working-directory: crates/apps/rusty_fair_play/web
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-fair-play-web
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -1116,6 +1122,10 @@ jobs:
         working-directory: crates/apps/rusty_fair_play/web
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-fair-play-e2e
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -1156,6 +1166,10 @@ jobs:
         working-directory: crates/apps/rusty_key/desktop
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-key-desktop
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -1190,6 +1204,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key ai-env-gui
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -1258,6 +1276,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key win32-cross-compile-check
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -1293,6 +1315,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-rand-platforms
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -1341,6 +1367,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key multimodal-db-feature-sets
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -1394,6 +1424,10 @@ jobs:
       RUSTUP_TOOLCHAIN: "1.89.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key multimodal-db-msrv
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # 1.89.0
         with:
           toolchain: "1.89.0"
@@ -1447,6 +1481,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key msrv-compile
       - uses: ./.github/actions/setup-build-env
         timeout-minutes: 15
       - name: cargo check each crate at its declared rust-version
@@ -1478,39 +1516,70 @@ jobs:
       group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-rusty-mux-web-wasm
       queue: max
       cancel-in-progress: false
-    name: rusty_mux_web wasm32 build
+    # Also builds rusty_board_web (card #1834): one wasm32 job for the browser modules, each
+    # part selected by its own plan flag.
+    name: web wasm32 builds (rusty_mux_web, rusty_board_web)
     needs: plan
-    if: needs.plan.outputs.mux_web == 'true' && needs.plan.outputs.linux == 'true'
+    if: (needs.plan.outputs.mux_web == 'true' || needs.plan.outputs.board_web == 'true') && needs.plan.outputs.linux == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-mux-web-wasm
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: wasm32-unknown-unknown
+      - name: cargo build -p rusty_board_web --target wasm32-unknown-unknown
+        if: needs.plan.outputs.board_web == 'true'
+        run: cargo build -p rusty_board_web --target wasm32-unknown-unknown --profile web --locked
+      - name: run the board wasm module against a canned board
+        if: needs.plan.outputs.board_web == 'true'
+        run: node crates/apps/rusty_board_web/tests/wasm_smoke.mjs target/wasm32-unknown-unknown/web/rusty_board_web.wasm
+      - name: the board module's size
+        if: needs.plan.outputs.board_web == 'true'
+        run: |
+          wasm=target/wasm32-unknown-unknown/web/rusty_board_web.wasm
+          echo "rusty_board_web: raw $(stat -c %s "$wasm") bytes, gzip -9 $(gzip -9 -c "$wasm" | wc -c) bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.plan.outputs.board_web == 'true'
+        with:
+          name: rusty-board-web
+          path: |
+            target/wasm32-unknown-unknown/web/rusty_board_web.wasm
+            crates/apps/rusty_board_web/www/
+          if-no-files-found: error
       - name: cargo build -p rusty_mux_web --target wasm32-unknown-unknown
+        if: needs.plan.outputs.mux_web == 'true'
         run: cargo build -p rusty_mux_web --target wasm32-unknown-unknown --release --locked
       - name: run the wasm module on a recorded stream
+        if: needs.plan.outputs.mux_web == 'true'
         run: node crates/apps/rusty_mux/crates/web/tests/wasm_smoke.mjs target/wasm32-unknown-unknown/release/rusty_mux_web.wasm
       # Owner approved Playwright as a dev dependency for these (2026-12-09);
       # pinned by tests/package-lock.json, installed with `npm ci`.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: needs.plan.outputs.mux_web == 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: crates/apps/rusty_mux/crates/web/tests/package-lock.json
       - name: Install Playwright and Chromium
+        if: needs.plan.outputs.mux_web == 'true'
         working-directory: crates/apps/rusty_mux/crates/web/tests
         run: |
           npm ci --no-audit --no-fund
           npx playwright install --with-deps chromium
       - name: Browser checks (keyboard focus, reconnect, input)
+        if: needs.plan.outputs.mux_web == 'true'
         run: |
           node crates/apps/rusty_mux/crates/web/tests/keys_focus.mjs
           node crates/apps/rusty_mux/crates/web/tests/reconnect.mjs
           node crates/apps/rusty_mux/crates/web/tests/input.mjs
       # C15 W5: the page in Chromium against a real `--wss` server beside a native client.
       - name: Browser against a real server (convergence)
+        if: needs.plan.outputs.mux_web == 'true'
         run: cargo test -p rusty_mux_server --test web_browser --locked -- --ignored
 
   rusty-config-no-std-check:
@@ -1524,6 +1593,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-config-no-std-check
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -1551,6 +1624,10 @@ jobs:
       RUSTDOCFLAGS: --cfg rusty_tls_handrolled --cfg rusty_tls_native_crypto
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-tls-engine-native
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -1701,6 +1778,10 @@ jobs:
       RUSTDOCFLAGS: --cfg rusty_tls_handrolled
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-tls-engine
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -1861,6 +1942,10 @@ jobs:
       FUZZ_TOOLCHAIN: nightly-2026-10-07
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-tls-fuzz
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.FUZZ_TOOLCHAIN }}
@@ -1900,6 +1985,10 @@ jobs:
       FUZZ_TOOLCHAIN: nightly-2026-10-07
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rusty-conhost-fuzz
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.FUZZ_TOOLCHAIN }}
@@ -1936,6 +2025,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rleval-viewer-gl-smoke
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -1978,6 +2071,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rleval-app-feature-sets
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -2007,6 +2104,10 @@ jobs:
         working-directory: crates/apps/rocket_league/rleval/service
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rleval-service
       - name: Install into a venv
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
@@ -2026,6 +2127,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rleval-image
       - name: docker build
         run: docker build -f crates/apps/rocket_league/rleval/Dockerfile -t rleval-ci .
       - name: The image bundles the scorer and imports the API
@@ -2056,6 +2161,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key crypto-constant-time
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -2109,6 +2218,10 @@ jobs:
       CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key orch-bbp-acceptance
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -2193,6 +2306,10 @@ jobs:
       CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key two-nat-direct-path
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -2224,6 +2341,10 @@ jobs:
       actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key prune-caches
       - name: Delete superseded rust-cache entries
         env:
           GH_TOKEN: ${{ github.token }}
@@ -2265,8 +2386,6 @@ jobs:
       - data-mesh-monitor
       - rusty-term-web
       - rusty-term-bench
-      - rusty-tick-web
-      - rusty-tick-e2e
       - rusty-agui-conformance
       - rusty-fair-play-web
       - rusty-fair-play-e2e
@@ -2291,6 +2410,12 @@ jobs:
       - prune-caches
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+      - name: Qualification tested-tree aggregation (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py aggregate --job-key required-gate
       - name: Fail if any job failed or was cancelled
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}

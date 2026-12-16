@@ -9,7 +9,9 @@ use std::thread::JoinHandle;
 
 use rusty_json::{json, Value};
 
-use crate::acp::{self, Client, Incoming, Render, StopReason, Turn, TurnError, Usage};
+use crate::acp::{
+    self, tools_capture_count, Client, Incoming, Render, StopReason, Turn, TurnError, Usage,
+};
 
 #[test]
 fn messages_round_trip_through_the_codec() {
@@ -627,10 +629,39 @@ fn tool_calls_are_captured_as_ordinal_and_kind_only() {
     tool_turn(Box::new(sink.clone())).expect("turn");
     let got = String::from_utf8(sink.0.lock().expect("lock").clone()).expect("utf8");
     let lines: Vec<&str> = got.lines().collect();
-    assert_eq!(lines.len(), 1, "only tool_call, not its update: {got}");
+    assert_eq!(lines.len(), 2, "one tool_call and the seal: {got}");
     assert_eq!(
         Value::parse(lines[0]).expect("json"),
         json!({"n": 0, "kind": "other"})
+    );
+    assert_eq!(
+        Value::parse(lines[1]).expect("json"),
+        json!({"end": true, "records": 1})
+    );
+    assert_eq!(tools_capture_count(&got), Some(1));
+}
+
+#[test]
+fn only_a_sealed_matching_capture_counts() {
+    let rec = |n: u32| format!("{{\"n\":{n},\"kind\":\"read\"}}\n");
+    let seal = |n: u32| format!("{{\"end\":true,\"records\":{n}}}\n");
+    assert_eq!(tools_capture_count(&seal(0)), Some(0));
+    assert_eq!(tools_capture_count(&(rec(0) + &rec(1) + &seal(2))), Some(2));
+    // Unsealed prefix, truncated seal, count mismatch, seal not last, junk.
+    assert_eq!(tools_capture_count(&(rec(0) + &rec(1))), None);
+    assert_eq!(tools_capture_count(&(rec(0) + "{\"end\":tr")), None);
+    assert_eq!(tools_capture_count(&(rec(0) + &seal(2))), None);
+    assert_eq!(tools_capture_count(&(rec(0) + &seal(0) + &rec(1))), None);
+    assert_eq!(tools_capture_count(&(rec(1) + &seal(1))), None);
+    assert_eq!(tools_capture_count(&(rec(0) + "junk\n" + &seal(2))), None);
+    assert_eq!(tools_capture_count(""), None);
+    // A line that is both a record and a seal, or a seal with extra fields.
+    let both = "{\"end\":true,\"records\":0,\"n\":0,\"kind\":\"read\"}\n";
+    assert_eq!(tools_capture_count(both), None);
+    assert_eq!(tools_capture_count(&(both.to_owned() + &seal(1))), None);
+    assert_eq!(
+        tools_capture_count("{\"n\":0,\"kind\":\"read\",\"x\":1}\n{\"end\":true,\"records\":1}\n"),
+        None
     );
 }
 
@@ -671,6 +702,7 @@ fn no_agent_text_is_persisted() {
             json!({"n": 0, "kind": "read"}),
             json!({"n": 1, "kind": "unrecognized"}),
             json!({"n": 2, "kind": "execute"}),
+            json!({"end": true, "records": 3}),
         ]
     );
     assert!(!got.contains("ssh") && !got.contains("sk-") && !got.contains("mcp__"));
@@ -705,7 +737,8 @@ fn the_sink_stops_at_the_record_cap() {
             .iter()
             .filter(|b| **b == b'\n')
             .count(),
-        4096
+        4096,
+        "past the cap the sink is dropped and never sealed"
     );
 }
 

@@ -1,0 +1,14 @@
+[package]
+name = "rusty_render"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "Retained-mode UI rendering primitives: a CPU pixmap, interface text, widgets and chrome colours. No I/O, no windowing."
+
+[package.metadata.rusty_mill]
+layer = "libs"
+
+[dependencies]
+rusty_font = { workspace = true }
+rusty_term_core = { workspace = true, features = ["gui"] }

@@ -152,7 +152,7 @@ fn a_newer_version_or_the_other_kind_of_store_is_refused_and_unchanged() {
     assert!(SqliteStore::open_read_only(&reps).is_err());
     assert!(SqliteReports::open_read_only(&docs).is_err());
     assert_eq!(files(dir.path()), before);
-    sql(&docs, "PRAGMA user_version = 2;");
+    sql(&docs, "PRAGMA user_version = 3;");
     refused_untouched(dir.path(), &docs, "newer version");
 }
 
@@ -184,7 +184,8 @@ fn a_hot_journal_is_refused_and_left_for_a_writer_to_recover() {
         .execute_batch(
             "PRAGMA cache_size = 1; BEGIN IMMEDIATE;
              WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
-             INSERT INTO doc_rev SELECT 'p' || i, 1, NULL, 'h', 0, hex(zeroblob(2000)) FROM n;",
+             INSERT INTO doc_rev (path, rev, parent, hash, at, body)
+             SELECT 'p' || i, 1, NULL, 'h', 0, hex(zeroblob(2000)) FROM n;",
         )
         .expect("uncommitted writes");
     for name in ["docs.db", "docs.db-journal"] {
@@ -236,7 +237,8 @@ fn a_store_being_written_is_read_at_its_last_commit() {
     let writer = Raw::open(&db).expect("open");
     writer
         .execute_batch(
-            "BEGIN IMMEDIATE; INSERT INTO doc_rev VALUES ('b.md', 1, NULL, 'h', 0, 'b');",
+            "BEGIN IMMEDIATE; INSERT INTO doc_rev (path, rev, parent, hash, at, body)
+             VALUES ('b.md', 1, NULL, 'h', 0, 'b');",
         )
         .expect("uncommitted write");
     let reader = SqliteStore::open_read_only(&db).expect("open during a write");

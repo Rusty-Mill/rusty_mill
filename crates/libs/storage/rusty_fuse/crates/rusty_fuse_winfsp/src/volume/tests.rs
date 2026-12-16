@@ -43,10 +43,10 @@ fn list(volume: &Volume, context: u64, page: usize) -> Vec<String> {
 #[test]
 fn stat_reports_kind_size_and_id() {
     let (_, volume) = fixture();
-    let root = volume.stat(&wide("\\")).expect("root");
+    let root = volume.stat(&wide("\\")).expect("root").0;
     assert_eq!(root.file_attributes, ATTRIBUTE_DIRECTORY);
     assert_eq!(root.index_number, 1);
-    let big = volume.stat(&wide("\\dir\\big.bin")).expect("big.bin");
+    let big = volume.stat(&wide("\\dir\\big.bin")).expect("big.bin").0;
     assert_eq!(big.file_attributes, ATTRIBUTE_ARCHIVE);
     assert_eq!(big.file_size, big_contents().len() as u64);
     assert_eq!(big.allocation_size % ALLOCATION_UNIT, 0);

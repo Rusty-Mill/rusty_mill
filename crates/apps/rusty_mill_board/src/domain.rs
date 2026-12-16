@@ -873,6 +873,9 @@ pub struct Card {
     /// Who authored, reviewed and approved it (#447, [`crate::duties`]). Set only by the board.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub duties: Vec<crate::duties::Duty>,
+    /// Fixture-only P1A declaration and immutable history; absent on legacy cards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_source: Option<crate::pr_source::Source>,
 }
 
 /// How much of each card a listing returns.
@@ -1289,6 +1292,7 @@ impl Card {
             restored_ms: None,
             target_ms: None,
             duties: Vec::new(),
+            pr_source: None,
         })
     }
 

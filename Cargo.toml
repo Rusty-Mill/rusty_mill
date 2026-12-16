@@ -41,6 +41,9 @@ members = [
     "crates/libs/ui/rusty_gpu",
     "crates/libs/ui/rusty_gui",
     "crates/libs/ui/rusty_font",
+    "crates/libs/ui/rusty_render",
+    "crates/libs/ui/rusty_render_wgpu",
+    "crates/libs/ui/rusty_board_ui",
     "crates/libs/ui/rusty_ttf_parser",
     "crates/foundation/rusty_regx",
     "crates/foundation/rusty_win32",
@@ -108,6 +111,7 @@ members = [
     "crates/apps/rusty_mux/crates/block",
     "crates/apps/rusty_mux/crates/client",
     "crates/apps/rusty_mux/crates/core",
+    "crates/apps/rusty_board_web",
     "crates/apps/wheelhouse",
     "crates/apps/rusty_mux/crates/ctl",
     "crates/apps/rusty_mux/crates/mcp",
@@ -351,56 +355,6 @@ exclude = [
     "crates/apps/rusty_doc_view/spike",
     # rusty_doc_view desktop shell (Tauri): standalone workspace, like ai-env-gui.
     "crates/apps/rusty_doc_view/gui",
-    # nexus's Tauri desktop shell (`shell/src-tauri`, crate `nexus-shell`)
-    # was excluded from nexus's own workspace too: it is built by `tauri
-    # build` from the pnpm side, carries its own dependency graph (tauri
-    # plugins, WebKitGTK), and is not a `cargo test` target.
-    "crates/apps/nexus/shell",
-    # Nexus is FROZEN (2026-10-07): not in use, kept as a source to extract
-    # from or retire, not a target. Its 42 crates are excluded rather than
-    # deleted so nothing is lost and `git revert` of the freeze commit
-    # restores them as members. See crates/apps/nexus/FROZEN.md.
-    "crates/apps/nexus/crates/nexus-types",
-    "crates/apps/nexus/crates/nexus-plugin-api",
-    "crates/apps/nexus/crates/nexus-hashline",
-    "crates/apps/nexus/crates/nexus-kernel",
-    "crates/apps/nexus/crates/nexus-kv",
-    "crates/apps/nexus/crates/nexus-security",
-    "crates/apps/nexus/crates/nexus-storage",
-    "crates/apps/nexus/crates/nexus-plugins",
-    "crates/apps/nexus/crates/nexus-ai",
-    "crates/apps/nexus/crates/nexus-ai-runtime",
-    "crates/apps/nexus/crates/nexus-mcp",
-    "crates/apps/nexus/crates/nexus-lsp",
-    "crates/apps/nexus/crates/nexus-dap",
-    "crates/apps/nexus/crates/nexus-acp",
-    "crates/apps/nexus/crates/nexus-remote",
-    "crates/apps/nexus/crates/nexus-cli",
-    "crates/apps/nexus/crates/nexus-tui",
-    "crates/apps/nexus/crates/nexus-git",
-    "crates/apps/nexus/crates/nexus-formats",
-    "crates/apps/nexus/crates/nexus-database",
-    "crates/apps/nexus/crates/nexus-theme",
-    "crates/apps/nexus/crates/nexus-bootstrap",
-    "crates/apps/nexus/crates/nexus-editor",
-    "crates/apps/nexus/crates/nexus-vt",
-    "crates/apps/nexus/crates/nexus-terminal",
-    "crates/apps/nexus/crates/nexus-agent",
-    "crates/apps/nexus/crates/nexus-skills",
-    "crates/apps/nexus/crates/nexus-templates",
-    "crates/apps/nexus/crates/nexus-workflow",
-    "crates/apps/nexus/crates/nexus-linkpreview",
-    "crates/apps/nexus/crates/nexus-notifications",
-    "crates/apps/nexus/crates/nexus-comments",
-    "crates/apps/nexus/crates/nexus-panic-log",
-    "crates/apps/nexus/crates/nexus-crdt",
-    "crates/apps/nexus/crates/nexus-fuzz",
-    "crates/apps/nexus/crates/nexus-audio",
-    "crates/apps/nexus/crates/nexus-collab",
-    "crates/apps/nexus/crates/nexus-memory",
-    "crates/apps/nexus/crates/nexus-memory-hub",
-    "crates/apps/nexus/crates/nexus-context",
-    "crates/apps/nexus/crates/nexus-protocol",
 ]
 
 # Hoisted from rusty_search's own former `[workspace.package]`/
@@ -420,8 +374,7 @@ exclude = [
 # `tokio`'s feature set to the union both crates need.
 [workspace.metadata.cargo-shear]
 # Workspace dependencies no root member uses today, on purpose (ADR-0009):
-# the frozen nexus crates (crates/apps/nexus/FROZEN.md) inherit them when
-# they are moved back into `members`, and the crypto, RLBot and ADR-0007
+# the crypto, RLBot and ADR-0007
 # plans pre-register their crates. `rush` is inherited only by rusty_boot,
 # which does not call it (see rusty_boot's own cargo-shear ignore). Remove a
 # name from this list when its reason is gone.
@@ -440,8 +393,6 @@ ignored = [
     "jsonschema",
     "landlock",
     "lettre",
-    "nexus-hashline",
-    "nexus-plugin-api",
     "notify",
     "notify-debouncer-mini",
     "petgraph",
@@ -510,6 +461,9 @@ rusty_crdt = { path = "crates/foundation/rusty_crdt" }
 rusty_err = { path = "crates/foundation/rusty_err" }
 rusty_fedora = { path = "crates/libs/homelab/rusty_fedora" }
 rusty_font = { path = "crates/libs/ui/rusty_font" }
+rusty_render = { path = "crates/libs/ui/rusty_render" }
+rusty_render_wgpu = { path = "crates/libs/ui/rusty_render_wgpu" }
+rusty_board_ui = { path = "crates/libs/ui/rusty_board_ui" }
 rusty-ttf-parser = { path = "crates/libs/ui/rusty_ttf_parser", version = "0.1.0" }
 rusty_git = { path = "crates/libs/rusty_git" }
 rusty_gpu = { path = "crates/libs/ui/rusty_gpu" }
@@ -954,8 +908,6 @@ windows-sys = { version = "0.59", features = [
 # crates/apps/rush) retire to this root's existing
 # path entries -- the ADR-0002 rule, and the same swap rusty_yirp's
 # sessionmgr-pty made.
-nexus-plugin-api = { path = "crates/apps/nexus/crates/nexus-plugin-api" }
-nexus-hashline = { path = "crates/apps/nexus/crates/nexus-hashline" }
 
 # rusty_mux family (docs/projects/mux/).
 rusty_mux_block = { path = "crates/apps/rusty_mux/crates/block" }
@@ -1047,7 +999,7 @@ lettre = { version = "0.11", default-features = false, features = ["smtp-transpo
 ts-rs = { version = "11", features = ["serde-compat"] }
 # WebSocket relay transport (nexus-collab): plain ws:// only, TLS deferred.
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
-# Tauri desktop shell (`crates/apps/nexus/shell/src-tauri`, excluded above).
+# Tauri desktop shell (formerly nexus's, now in Rusty-Mill/rusty_nexus).
 tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
@@ -1064,3 +1016,13 @@ undocumented_unsafe_blocks = "deny"
 [patch.crates-io]
 # Temporary manifest-only compatibility patch for RUSTSEC-2026-0459.
 sqlx-sqlite = { path = "vendor/sqlx-sqlite" }
+
+# The browser modules (`rusty_board_web`, card #1834): built with
+# `--profile web`, small first. Nothing else uses it.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

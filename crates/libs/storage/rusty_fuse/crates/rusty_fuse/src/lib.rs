@@ -1,13 +1,14 @@
-//! The rusty_fuse port: one inode-based, read-only `Filesystem` trait and the
-//! types it speaks.
+//! The rusty_fuse port: one inode-based `Filesystem` trait (the read core), a
+//! `Writable` trait for backends that take writes, and the types they speak.
 //!
 //! A backend implements [`Filesystem`] once; an OS adapter (FUSE on Linux,
 //! ProjFS on Windows, FSKit on macOS) translates kernel requests into calls on
 //! it. This crate holds no adapter, makes no OS call and contains no `unsafe`
 //! (design.md § Port, DECISIONS D6, D9).
 //!
-//! Only the read core exists so far. `Writable`, `Projected` and the `mount_*`
-//! functions arrive with the adapters that need them.
+//! `Writable` covers changing existing files only; creating, removing and
+//! renaming arrive with the slices that need them, as do `Projected` and the
+//! `mount_*` functions.
 
 #![forbid(unsafe_code)]
 
@@ -59,7 +60,7 @@ pub trait Filesystem: Send + Sync {
         sink: &mut dyn DirSink,
     ) -> Result<Verifier, Errno>;
 
-    /// Opens `id` for reading. The default needs no per-open state.
+    /// Opens `id`. The default needs no per-open state.
     ///
     /// # Errors
     /// Backend-specific; a read-only backend refuses write access with `ReadOnly`.
@@ -92,5 +93,115 @@ pub trait Filesystem: Send + Sync {
     /// Drops `nlookup` references taken by [`Filesystem::lookup`].
     fn forget(&self, id: NodeId, nlookup: u64) {
         let _ = (id, nlookup);
+    }
+}
+
+/// A backend that takes changes (design.md § Port).
+///
+/// The calls on a file name a handle from [`Filesystem::open`] with
+/// [`OpenFlags::WRITE`], or from [`Writable::create`]. A method added here later has a default body, so
+/// adding it breaks no backend.
+pub trait Writable: Filesystem {
+    /// Writes all of `data` at `offset`, extending the file with zeros if
+    /// `offset` is past its end, and returns `data.len()`.
+    ///
+    /// # Errors
+    /// `IsDir`, `BadHandle`, `Stale`, `ReadOnly`, `FileTooLarge`, `Io`.
+    fn write(&self, id: NodeId, fh: Handle, offset: u64, data: &[u8]) -> Result<usize, Errno>;
+
+    /// Truncates or zero-extends the file to `len` bytes.
+    ///
+    /// # Errors
+    /// As [`Writable::write`].
+    fn set_len(&self, id: NodeId, fh: Handle, len: u64) -> Result<(), Errno>;
+
+    /// Makes the handle's changes permanent; may be called any number of
+    /// times. This is the call that can report a refused save:
+    /// [`Filesystem::release`] cannot, so an adapter flushes first wherever
+    /// its OS lets it return the error.
+    ///
+    /// # Errors
+    /// `Conflict` when the file changed elsewhere since it was opened, `Inval`
+    /// when the backend cannot hold the content, `BadHandle`, `Io`.
+    fn flush(&self, id: NodeId, fh: Handle) -> Result<(), Errno>;
+
+    /// The program closed the file: commit, though the handle stays open and may
+    /// still write until [`Filesystem::release`]. An adapter calls this where the
+    /// platform separates the two (WinFsp's `Cleanup`), so that a refused change
+    /// is dealt with at once. The default is [`Writable::flush`].
+    ///
+    /// # Errors
+    /// As [`Writable::flush`].
+    fn finish(&self, id: NodeId, fh: Handle) -> Result<(), Errno> {
+        self.flush(id, fh)
+    }
+
+    /// The file's size as this handle sees it, which can differ from
+    /// [`Filesystem::getattr`] while the file changes elsewhere.
+    ///
+    /// # Errors
+    /// `BadHandle`, `Stale`.
+    fn len(&self, id: NodeId, fh: Handle) -> Result<u64, Errno> {
+        let _ = fh;
+        Ok(self.getattr(id)?.size)
+    }
+
+    /// Creates the empty file `name` in `parent` and opens it for writing,
+    /// taking one lookup reference as [`Filesystem::lookup`] does.
+    ///
+    /// # Errors
+    /// `Exists`, `NotDir`, `ReadOnly`, `Inval`, `NotSupported` (the default),
+    /// `Io`.
+    fn create(&self, parent: NodeId, name: Name<'_>) -> Result<(Entry, Handle), Errno> {
+        let _ = (parent, name);
+        Err(Errno::NotSupported)
+    }
+
+    /// Makes the directory `name` in `parent`, taking one lookup reference.
+    ///
+    /// # Errors
+    /// As [`Writable::create`].
+    fn mkdir(&self, parent: NodeId, name: Name<'_>) -> Result<Entry, Errno> {
+        let _ = (parent, name);
+        Err(Errno::NotSupported)
+    }
+
+    /// Removes the file `name` from `parent`.
+    ///
+    /// # Errors
+    /// `NoEnt`, `IsDir`, `ReadOnly`, `Conflict` (it changed meanwhile),
+    /// `NotSupported` (the default), `Io`.
+    fn unlink(&self, parent: NodeId, name: Name<'_>) -> Result<(), Errno> {
+        let _ = (parent, name);
+        Err(Errno::NotSupported)
+    }
+
+    /// Removes the empty directory `name` from `parent`.
+    ///
+    /// # Errors
+    /// `NoEnt`, `NotDir`, `NotEmpty`, `ReadOnly`, `NotSupported` (the default),
+    /// `Io`.
+    fn rmdir(&self, parent: NodeId, name: Name<'_>) -> Result<(), Errno> {
+        let _ = (parent, name);
+        Err(Errno::NotSupported)
+    }
+
+    /// Renames or moves `name` in `parent` to `new_name` in `new_parent`. With
+    /// `replace`, a file already there is replaced; a directory never is. The
+    /// node keeps its id and its open handles.
+    ///
+    /// # Errors
+    /// `NoEnt`, `Exists`, `IsDir`, `NotDir`, `Inval` (a directory into itself),
+    /// `ReadOnly`, `Conflict`, `NotSupported` (the default), `Io`.
+    fn rename(
+        &self,
+        parent: NodeId,
+        name: Name<'_>,
+        new_parent: NodeId,
+        new_name: Name<'_>,
+        replace: bool,
+    ) -> Result<(), Errno> {
+        let _ = (parent, name, new_parent, new_name, replace);
+        Err(Errno::NotSupported)
     }
 }

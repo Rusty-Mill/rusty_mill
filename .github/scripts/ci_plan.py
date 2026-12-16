@@ -24,7 +24,6 @@ PATH_JOB_PREFIXES = {
     # Standalone Tauri workspace, outside the root package graph: path-triggered here, and by the
     # ai_env_* packages below, which it path-depends on.
     "ai_env_gui": "crates/apps/ai_env_manager/gui/",
-    "tick": "crates/apps/rusty_tick/",
     "fair_play": "crates/apps/rusty_fair_play/",
     "agui": "crates/libs/protocol/rusty_agui/",
     # The viewer's smoke test renders this fixture; Cargo impact alone would miss a change to it.
@@ -60,7 +59,6 @@ PACKAGE_JOB_NAMES = {
     # The throughput floor (bench_vt_throughput) guards the engine in
     # rusty_term_core and the binary that drives it in rusty_term.
     "term_bench": frozenset({"rusty_term_core", "rusty_term"}),
-    "tick": frozenset({"rusty_tick"}),
     "fair_play": frozenset({"rusty_fair_play"}),
     "agui": frozenset({"rusty_agui"}),
     "win32": frozenset({"rusty_win32"}),
@@ -85,6 +83,8 @@ PACKAGE_JOB_NAMES = {
     # The job also runs the browser-against-server test (C15 W5), so a change to
     # the server it runs against selects it too.
     "mux_web": frozenset({"rusty_mux_web", "rusty_mux_server"}),
+    # The Mill Board browser host builds for wasm32 (card #1834); no other job targets it.
+    "board_web": frozenset({"rusty_board_web"}),
 }
 
 SPECIALIZED_JOB_NAMES = tuple(
@@ -209,6 +209,61 @@ def tested_record(head: str = "HEAD", cwd: str | None = None) -> str:
         cwd=cwd,
     )
     return " ".join(result.stdout.split())
+
+
+def tested_checkout(cwd: str | None = None) -> dict[str, object]:
+    """Capture a clean actual checkout for an inert per-job provenance receipt.
+
+    Call at the work boundary, before writing receipt files outside the checkout.
+    This is separate from the legacy two-field Linux reuse record. No workflow
+    invokes this helper. Authentication of the job/work boundary is external.
+    """
+    dirty = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+        check=True, capture_output=True, text=True, cwd=cwd,
+    ).stdout
+    if dirty:
+        raise ValueError("tested_checkout_dirty")
+    result = subprocess.run(
+        ["git", "show", "-s", "--format=%H %T %P", "HEAD"],
+        check=True, capture_output=True, text=True, cwd=cwd,
+    ).stdout.split()
+    if len(result) != 4 or not all(re.fullmatch(r"[0-9a-f]{40}", v) for v in result):
+        raise ValueError("tested_checkout_two_ordered_parents_required")
+    return dict(commit=result[0], tree=result[1], parents=result[2:])
+
+
+def required_job_keys(workflow: str) -> list[str]:
+    """Read ci.yml's existing gate dependency keys without evaluating its jobs.
+
+    Evidence producers/verifiers must read the workflow from the tested tree.
+    Only a complete literal multiline list is supported. Validate every item
+    through the next sibling property or job end, including any unsupported
+    suffix. Unknown syntax fails closed; this does not change workflow planning.
+    """
+    gates = re.findall(r"(?ms)^  required-gate:\n(.*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", workflow)
+    if len(gates) != 1:
+        raise ValueError("required_job_keys_unavailable")
+    # Capture the complete value through the next sibling property or job end.
+    # Matching a run of valid items alone could silently certify just a prefix.
+    declarations = re.findall(
+        r"(?ms)^    needs:([^\n]*)(?:\n|\Z)(.*?)(?=^    [a-zA-Z0-9_-]+:|\Z)", gates[0]
+    )
+    if len(declarations) != 1 or declarations[0][0]:
+        raise ValueError("required_job_keys_unavailable")
+    keys: list[str] = []
+    for line in declarations[0][1].splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = re.fullmatch(r"      - ([a-zA-Z0-9_-]+)", line)
+        if match is None:
+            raise ValueError("required_job_keys_unavailable")
+        keys.append(match[1])
+    if not keys:
+        raise ValueError("required_job_keys_unavailable")
+    if len(keys) != len(set(keys)):
+        raise ValueError("required_job_keys_duplicate")
+    return keys
 
 
 def queued_pr_head(cwd: str | None = None) -> str:
@@ -393,11 +448,6 @@ def specialized_job_flags(
         flags[job] = flags.get(job, False) or any(
             package.startswith(prefix) for package in package_set for prefix in prefixes
         )
-    # rusty_tick's web UI links the agui TypeScript packages, which no Cargo
-    # edge represents.
-    flags["tick"] = flags.get("tick", False) or any(
-        path.startswith("crates/libs/protocol/rusty_agui/packages/") for path in paths
-    )
     return flags
 
 

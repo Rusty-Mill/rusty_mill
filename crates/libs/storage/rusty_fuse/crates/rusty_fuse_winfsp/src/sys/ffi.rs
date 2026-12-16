@@ -43,6 +43,35 @@ pub(super) type Create = unsafe extern "C" fn(
 ) -> Status;
 pub(super) type Overwrite =
     unsafe extern "C" fn(*mut FileSystem, *mut c_void, u32, u8, u64, *mut FileInfo) -> Status;
+pub(super) type Write = unsafe extern "C" fn(
+    *mut FileSystem,
+    *mut c_void,
+    *mut c_void,
+    u64,
+    u32,
+    u8,
+    u8,
+    *mut u32,
+    *mut FileInfo,
+) -> Status;
+pub(super) type Flush = unsafe extern "C" fn(*mut FileSystem, *mut c_void, *mut FileInfo) -> Status;
+pub(super) type SetBasicInfo = unsafe extern "C" fn(
+    *mut FileSystem,
+    *mut c_void,
+    u32,
+    u64,
+    u64,
+    u64,
+    u64,
+    *mut FileInfo,
+) -> Status;
+pub(super) type SetFileSize =
+    unsafe extern "C" fn(*mut FileSystem, *mut c_void, u64, u8, *mut FileInfo) -> Status;
+pub(super) type SetSecurity =
+    unsafe extern "C" fn(*mut FileSystem, *mut c_void, u32, *mut c_void) -> Status;
+pub(super) type Rename =
+    unsafe extern "C" fn(*mut FileSystem, *mut c_void, *mut u16, *mut u16, u8) -> Status;
+pub(super) type Cleanup = unsafe extern "C" fn(*mut FileSystem, *mut c_void, *mut u16, u32);
 pub(super) type CanDelete = unsafe extern "C" fn(*mut FileSystem, *mut c_void, *mut u16) -> Status;
 pub(super) type Close = unsafe extern "C" fn(*mut FileSystem, *mut c_void);
 pub(super) type Read =
@@ -62,8 +91,7 @@ pub(super) type ReadDirectory = unsafe extern "C" fn(
 ) -> Status;
 
 /// A slot this adapter leaves null. WinFsp answers `STATUS_INVALID_DEVICE_REQUEST` for
-/// it, which also refuses. The slots that change something and are filled (`create`,
-/// `overwrite`, `can_delete`) only refuse.
+/// it, which also refuses.
 pub(super) type Unused = Option<unsafe extern "C" fn()>;
 
 /// `FSP_FILE_SYSTEM_INTERFACE`: 64 function pointers in header order.
@@ -75,18 +103,18 @@ pub(super) struct Interface {
     pub create: Option<Create>,
     pub open: Option<Open>,
     pub overwrite: Option<Overwrite>,
-    pub cleanup: Unused,
+    pub cleanup: Option<Cleanup>,
     pub close: Option<Close>,
     pub read: Option<Read>,
-    pub write: Unused,
-    pub flush: Unused,
+    pub write: Option<Write>,
+    pub flush: Option<Flush>,
     pub get_file_info: Option<GetFileInfo>,
-    pub set_basic_info: Unused,
-    pub set_file_size: Unused,
+    pub set_basic_info: Option<SetBasicInfo>,
+    pub set_file_size: Option<SetFileSize>,
     pub can_delete: Option<CanDelete>,
-    pub rename: Unused,
+    pub rename: Option<Rename>,
     pub get_security: Option<GetSecurity>,
-    pub set_security: Unused,
+    pub set_security: Option<SetSecurity>,
     pub read_directory: Option<ReadDirectory>,
     /// `ResolveReparsePoints` through `DispatcherStopped`.
     pub unused: [Unused; 14],
@@ -147,7 +175,14 @@ mod tests {
         assert_eq!(offset_of!(Interface, create), 3 * slot);
         assert_eq!(offset_of!(Interface, open), 4 * slot);
         assert_eq!(offset_of!(Interface, overwrite), 5 * slot);
+        assert_eq!(offset_of!(Interface, cleanup), 6 * slot);
         assert_eq!(offset_of!(Interface, close), 7 * slot);
+        assert_eq!(offset_of!(Interface, write), 9 * slot);
+        assert_eq!(offset_of!(Interface, flush), 10 * slot);
+        assert_eq!(offset_of!(Interface, set_basic_info), 12 * slot);
+        assert_eq!(offset_of!(Interface, set_file_size), 13 * slot);
+        assert_eq!(offset_of!(Interface, rename), 15 * slot);
+        assert_eq!(offset_of!(Interface, set_security), 17 * slot);
         assert_eq!(offset_of!(Interface, read), 8 * slot);
         assert_eq!(offset_of!(Interface, get_file_info), 11 * slot);
         assert_eq!(offset_of!(Interface, can_delete), 14 * slot);

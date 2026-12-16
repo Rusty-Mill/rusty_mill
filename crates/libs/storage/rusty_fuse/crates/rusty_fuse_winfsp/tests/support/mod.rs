@@ -11,10 +11,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use rusty_fuse::{
-    Attr, Cookie, DirSink, Entry, Errno, Filesystem, Handle, Name, NodeId, OpenFlags, Ttl, Verifier,
+    Attr, Cookie, DirSink, Entry, Errno, Filesystem, Handle, Name, NodeId, OpenFlags, Ttl,
+    Verifier, Writable,
 };
 use rusty_fuse_conformance::{fixture, FixtureItem, MemFs};
-use rusty_fuse_winfsp::{mount_ro, probe, Mount, MountError, Skipped};
+use rusty_fuse_winfsp::{mount_ro, mount_rw, probe, Mount, MountError, Skipped};
 
 pub const FILE_CASE_SENSITIVE_SEARCH: u32 = 0x0000_0001;
 pub const FILE_READ_ONLY_VOLUME: u32 = 0x0008_0000;
@@ -408,12 +409,22 @@ pub struct Mounted {
 impl Mounted {
     /// `None` when WinFsp is absent.
     pub fn new(tag: &str, fs: Arc<dyn Filesystem>) -> Option<Self> {
+        Self::with(tag, |point| mount_ro(fs, point))
+    }
+
+    /// As [`Mounted::new`], taking changes.
+    #[allow(dead_code)]
+    pub fn writable(tag: &str, fs: Arc<dyn Writable>) -> Option<Self> {
+        Self::with(tag, |point| mount_rw(fs, point))
+    }
+
+    fn with(tag: &str, mount: impl FnOnce(&str) -> Result<Mount, MountError>) -> Option<Self> {
         if skip() {
             return None;
         }
         let dir = scratch(tag);
         let point = dir.join("mnt");
-        let mount = mount_ro(fs, point.to_str().expect("utf-8 temp dir"))
+        let mount = mount(point.to_str().expect("utf-8 temp dir"))
             .unwrap_or_else(|e| panic!("mount {}: {e}", point.display()));
         println!("mounted at {}", point.display());
         Some(Self {

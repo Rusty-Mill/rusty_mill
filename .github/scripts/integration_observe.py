@@ -376,6 +376,8 @@ class ObservationAdapter:
             if (merged['pr'] != dep['pr'] or merged['repository_id'] != c.repository_id
                     or merged['merged'] is not True or merged['parents'][1:] != [merged['head']]):
                 raise Gap('dependency_merge_provenance')
+            if 'pr_id' in dep and (merged.get('pr_id') != dep['pr_id'] or merged['head'] != dep['head']):
+                raise Gap('dependency_declared_identity_or_head_changed')
             commit = g.one('commit',merged['merge_commit'])
             if (commit['sha'] != merged['merge_commit'] or commit['parents'] != merged['parents']
                     or not core.SHA.fullmatch(commit['parents'][0])):
@@ -514,8 +516,14 @@ def once(path: Path, db: Path, at: int, crash: str | None = None) -> dict:
 
 def _commit_once(config: Config, db: Path, at: int, document_hash: str,
                  source_factory: Callable[[int,dict],ObservationAdapter],fixture_only: bool,
-                 crash: str | None = None) -> dict:
-    """One journal/commit/checkpoint path for fixture and injected service sources."""
+                 crash: str | None = None, *, strict_delivery_binding: bool = False) -> dict:
+    """One journal/commit/checkpoint path for fixture and injected service sources.
+
+    Qualification requires exact active-profile binding before consuming any
+    retained delivery. Legacy callers retain their existing conflict behavior.
+    This guard runs under the writer lock, before source reads or journal/ledger
+    writes; a mismatch must leave the pending delivery and all floors intact.
+    """
     state_path = Path(str(db)+'.observer.json')
     scope = core.digest(dict(config={k:v for k,v in asdict(config).items() if k not in {'capture_id','stage'}},
                              core_version=core.VERSION,shadow_version=shadow.VERSION,adapter_version=VERSION,fixture_only=fixture_only))
@@ -528,6 +536,14 @@ def _commit_once(config: Config, db: Path, at: int, document_hash: str,
             raise Gap('committed_shadow_ledger_missing')
         if state['scope'] != scope:
             raise Gap('checkpoint_scope_mismatch')
+        if strict_delivery_binding:
+            pending = state['pending']
+            cached = state['frames'].get(ticket)
+            if (pending is not None and (
+                    pending['document_hash'] != document_hash or pending['ticket'] != ticket
+                    or pending['capture_id'] != config.capture_id or pending['stage'] != config.stage)
+                    or cached is not None and cached['document_hash'] != document_hash):
+                raise Gap('qualification_delivery_binding_mismatch')
         if at < state.get('last_at',0):
             raise Gap('observer_clock_rollback')
         if at < state.get('not_before',0):

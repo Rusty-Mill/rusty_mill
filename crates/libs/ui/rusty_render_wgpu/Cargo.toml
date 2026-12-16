@@ -1,0 +1,29 @@
+[package]
+name = "rusty_render_wgpu"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+description = "The wgpu backend for rusty_render scenes: WGSL pipelines for quads, glyphs and images, a glyph atlas, surface and device-loss handling."
+
+[package.metadata.rusty_mill]
+layer = "libs"
+
+[dependencies]
+rusty_render = { workspace = true }
+# D1143: the pilot's one new third-party dependency. Backends are chosen per
+# target below; the web ones (`webgpu`, `webgl`) are left to the later web slice.
+wgpu = { version = "31", default-features = false, features = ["wgsl"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Blocks on the adapter and device requests of `Gpu::headless`.
+pollster = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["wgsl", "dx12", "vulkan"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["wgsl", "metal"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["wgsl", "vulkan"] }

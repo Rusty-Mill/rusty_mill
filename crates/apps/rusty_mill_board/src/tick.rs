@@ -601,6 +601,7 @@ fn card_of(parts: Parts) -> Result<Card, BoardError> {
         unclosed_prs: Vec::new(),
         evidence: doc.evidence,
         duties: doc.duties,
+        pr_source: None,
         archived_ms,
         restored_ms,
         target_ms: doc.target_ms,
