@@ -41,6 +41,8 @@ function reply(seq, ok, text) {
   x.brd_free(ptr, bytes.length || 1);
 }
 
+const DEADLINE_MS = 15000;
+
 function askForToken(why) {
   return new Promise((resolve) => {
     document.getElementById("why").textContent = why;
@@ -51,6 +53,7 @@ function askForToken(why) {
     document.getElementById("signform").onsubmit = (e) => {
       e.preventDefault();
       sign.classList.remove("open");
+      canvas.focus();
       resolve(input.value.trim());
     };
   });
@@ -61,8 +64,11 @@ async function call(op, args) {
     const sent = token;
     const headers = { "content-type": "application/json" };
     if (sent) headers.authorization = "Bearer " + sent;
-    const r = await fetch("/api/" + op, { method: "POST", headers, body: args ?? "{}" });
-    if (r.status !== 401) return r;
+    // One deadline covers the request and its body, so a stalled server fails the read.
+    const stop = AbortSignal.timeout(DEADLINE_MS);
+    const r = await fetch("/api/" + op, { method: "POST", headers, body: args ?? "{}", signal: stop });
+    const text = await r.text();
+    if (r.status !== 401) return { ok: r.ok, statusText: r.statusText, text };
     // A 401 for a token since replaced is retried with the current one.
     if (sent === token) {
       token = await askForToken(sent ? "That token was refused. Enter a current one." : "This board needs a token.");
@@ -83,8 +89,7 @@ async function pump() {
       x.brd_free(len, 8);
       try {
         const r = await call(op, args || undefined);
-        const text = await r.text();
-        reply(seq, r.ok, r.ok ? text : errorText(text, r.statusText));
+        reply(seq, r.ok, r.ok ? r.text : errorText(r.text, r.statusText));
       } catch (e) {
         reply(seq, false, String(e.message || e));
       }
