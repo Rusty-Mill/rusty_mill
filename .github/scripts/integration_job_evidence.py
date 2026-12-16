@@ -69,7 +69,11 @@ class JobEvidenceVerifier:
                 raise ValueError('job_actual_work_boundary_matrix_binding')
         actual = next((r['checkout'] for r in manifest['jobs'] if r['mode'] == 'executed'), None)
         if (actual is None or actual['commit'] != proof.workflow_commit
-                or actual['tree'] != proof.workflow_tree):
+                or actual['tree'] != proof.workflow_tree or not checkout.SHA.fullmatch(actual['tree'])
+                or not isinstance(actual['parents'], list) or len(actual['parents']) != 2
+                or any(not isinstance(p, str) or not checkout.SHA.fullmatch(p) for p in actual['parents'])
+                or request.event not in {'pull_request', 'merge_group'}
+                or request.event == 'pull_request' and actual['parents'][1] != request.provider_head):
             raise ValueError('job_workflow_checkout_binding')
         gates = [j for j in proof.jobs if j['id'] == request.producer_job_id]
         if (len(gates) != 1 or gates[0]['name'] != 'required-gate'

@@ -142,6 +142,24 @@ jobs:
                 with self.assertRaises(ValueError):
                     self.verify(proof=proof)
 
+    def test_authentic_capture_of_old_checkout_cannot_satisfy_new_provider_head(self):
+        context = dict(self.context, provider_head='9' * 40)
+        record = copy.deepcopy(self.record)
+        record['provider_head'] = context['provider_head']
+        actual = record['jobs'][0]['checkout']
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, 'w') as archive:
+            archive.writestr('tested-tree.txt', actual['tree'] + ' ' + actual['parents'][0] + '\n')
+            archive.writestr(checkout.CHECKOUT_FILE, checkout.canonical(record))
+        request = checkout.producer_request(context, 14, output.getvalue(), record)
+        proof = replace(copy.deepcopy(self.proof), request=request)
+        for job in proof.jobs:
+            job['head_sha'] = context['provider_head']
+        for item in proof.work:
+            item['context'] = context
+        with self.assertRaises(ValueError):
+            self.verify(proof, request, record)
+
 
 if __name__ == '__main__':
     unittest.main()
