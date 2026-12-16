@@ -328,3 +328,59 @@ fn a_slow_governor_step_down_draws_the_cpu_fallback() {
     assert!(worst <= 2, "off by {worst}");
     assert!(over * 200 < 160 * 100, "{over} pixels off by more than 1");
 }
+
+#[test]
+fn glass_without_blur_shows_the_backdrop_sharp() {
+    let Some(mut g) = gpu() else { return };
+    let mut ui = UiText::embedded().expect("fonts");
+    let scene = striped(0.0, 0.0);
+    let mut cpu = Pixmap::new(160, 100, BG);
+    scene.paint(&mut cpu, &mut ui);
+    let gpu = g
+        .paint(&scene, &mut ui, (160, 100), Some(BG))
+        .expect("paint");
+    assert!(contrast(&gpu) > 200, "gpu {}", contrast(&gpu));
+}
+
+#[test]
+fn clear_glass_over_nothing_stays_transparent() {
+    let Some(mut g) = gpu() else { return };
+    let mut ui = UiText::embedded().expect("fonts");
+    let mut scene = striped(0.0, 12.0);
+    scene.items.drain(..40); // only the panel is left
+    let gpu = g.paint(&scene, &mut ui, (160, 100), None).expect("paint");
+    assert_eq!(gpu.pixels()[50 * 160 + 80], CLEAR);
+}
+
+#[test]
+fn a_panel_over_a_panel_shows_the_one_below() {
+    use rusty_render::Material;
+    let Some(mut g) = gpu() else { return };
+    let mut ui = UiText::embedded().expect("fonts");
+    let panel = |tint, w| Item::Glass {
+        rect: Rect {
+            x: 20.0,
+            y: 20.0,
+            w,
+            h: 60.0,
+        },
+        radius: 0.0,
+        material: Material {
+            tint,
+            opacity: 0.5,
+            rim: 0xFFFFFF,
+            blur: 0.0,
+            refraction: 0.0,
+        },
+    };
+    let mut scene = Scene::default();
+    scene.items.push(panel(0xFF0000, 100.0));
+    scene.items.push(panel(0x0000FF, 100.0));
+    let out = g
+        .paint(&scene, &mut ui, (160, 100), Some(0x000000))
+        .expect("paint");
+    // Black, then half red, then half blue over that: red 0x40, blue 0x80.
+    let c = out.pixels()[50 * 160 + 70];
+    assert!(((c >> 16) & 255).abs_diff(0x40) <= 3, "{c:06X}");
+    assert!((c & 255).abs_diff(0x80) <= 3, "{c:06X}");
+}

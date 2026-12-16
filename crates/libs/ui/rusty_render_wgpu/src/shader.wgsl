@@ -14,6 +14,7 @@ struct View { size: vec4<f32> };
 @group(1) @binding(2) var back_a: texture_2d<f32>;
 @group(1) @binding(3) var back_b: texture_2d<f32>;
 @group(1) @binding(4) var back_s: sampler;
+@group(1) @binding(5) var back_0: texture_2d<f32>;
 
 struct In {
   @location(0) rect: vec4<f32>,
@@ -89,17 +90,28 @@ fn unpack(c: f32) -> vec3<f32> {
   let band = 16.0;
   let t = clamp(1.0 + d / band, 0.0, 1.0);
   let off = -g * (t * t) * i.a.y;
-  let mixv = clamp(i.a.z / 24.0, 0.0, 1.0);
+  // Blur 0 is the scene as drawn, 12 the quarter-size copy, 24 the eighth.
+  let bt = clamp(i.a.z / 24.0, 0.0, 1.0) * 2.0;
   var col = vec3<f32>(0.0);
+  var alpha = 0.0;
   for (var k = 0; k < 3; k = k + 1) {
     let uv = (i.pos.xy + off * (1.0 + 0.12 * f32(1 - k))) / view.size.xy;
-    let a = textureSampleLevel(back_a, back_s, uv, 0.0).rgb;
-    let b = textureSampleLevel(back_b, back_s, uv, 0.0).rgb;
-    col[k] = mix(a, b, mixv)[k];
+    let s0 = textureSampleLevel(back_0, back_s, uv, 0.0);
+    let s1 = textureSampleLevel(back_a, back_s, uv, 0.0);
+    let s2 = textureSampleLevel(back_b, back_s, uv, 0.0);
+    let s = select(mix(s1, s2, bt - 1.0), mix(s0, s1, bt), bt < 1.0);
+    col[k] = s[k];
+    if (k == 1) { alpha = s.a; }
   }
-  col = mix(col, unpack(i.b.x), i.a.w);
+  // The backdrop is premultiplied; tint and rim are laid over it as opaque
+  // colour at their opacity, and the result is un-premultiplied for the blend.
+  let op = i.a.w;
+  col = mix(col, unpack(i.b.x), op);
+  alpha = mix(alpha, 1.0, op);
   let light = 0.5 + 0.5 * dot(g, normalize(vec2<f32>(-0.6, -0.8)));
-  let rim = pow(t, 3.0) * (0.15 + 0.55 * light);
-  col = mix(col, unpack(i.b.y), clamp(rim, 0.0, 1.0));
-  return vec4(col, cover);
+  let rim = clamp(pow(t, 3.0) * (0.15 + 0.55 * light), 0.0, 1.0);
+  col = mix(col, unpack(i.b.y), rim);
+  alpha = mix(alpha, 1.0, rim);
+  return vec4(col / max(alpha, 1e-4), cover * alpha);
+
 }

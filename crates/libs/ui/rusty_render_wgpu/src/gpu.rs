@@ -22,7 +22,9 @@ const READBACK_BUDGET: Duration = Duration::from_secs(2);
 const SHADER: &str = include_str!("shader.wgsl");
 const POST: &str = include_str!("post.wgsl");
 /// How far past a glass shape the backdrop is read (blur and bend), in px.
-const REACH: f32 = 24.0;
+/// How far past a panel the backdrop is captured: the bend
+/// (`MAX_REFRACTION` plus 12% dispersion) and an eighth-size texel's filter.
+const REACH: f32 = 48.0;
 /// Blur levels below the scene: a half, a quarter and an eighth of its size.
 const LEVELS: usize = 3;
 
@@ -47,6 +49,8 @@ struct Picture {
 struct Targets {
     size: (u32, u32),
     scene: wgpu::Texture,
+    /// A full-size copy of the scene around the glass, for blur 0.
+    back: wgpu::Texture,
     levels: Vec<wgpu::Texture>,
     /// Step `n` reads level `n - 1` (the scene for 1) and writes level `n`.
     steps: Vec<wgpu::BindGroup>,
@@ -288,7 +292,12 @@ impl Gpu {
         };
         let glass_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[filterable(2), filterable(3), sampler_entry(4)],
+            entries: &[
+                filterable(2),
+                filterable(3),
+                sampler_entry(4),
+                filterable(5),
+            ],
         });
         // Group 0 of the full-window passes: the step's texel size, the source, a sampler.
         let post_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -607,7 +616,18 @@ impl Gpu {
 
     fn make_targets(&self, size: (u32, u32)) -> Targets {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        let scene = texture(&self.device, size, self.format, usage);
+        let scene = texture(
+            &self.device,
+            size,
+            self.format,
+            usage | wgpu::TextureUsages::COPY_SRC,
+        );
+        let back = texture(
+            &self.device,
+            size,
+            self.format,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
         let levels: Vec<wgpu::Texture> = (1..=LEVELS as u32)
             .map(|n| {
                 let s = (
@@ -677,12 +697,17 @@ impl Gpu {
                     binding: 4,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&view(&back)),
+                },
             ],
         });
         let blit_bind = post([0.0, 0.0], &scene);
         Targets {
             size,
             scene,
+            back,
             levels,
             steps,
             glass_bind,
@@ -725,7 +750,9 @@ impl Gpu {
             if i >= runs.len() {
                 break;
             }
-            self.blur_chain(enc, t, glass_bounds(&batch.bytes, runs[i]));
+            let bounds = glass_bounds(&batch.bytes, runs[i]);
+            self.copy_back(enc, t, bounds);
+            self.blur_chain(enc, t, bounds);
             // The glass run, then what follows it up to the next glass run.
             let next = at(i + 1);
             load = wgpu::LoadOp::Load;
@@ -736,6 +763,33 @@ impl Gpu {
         pass.set_pipeline(&self.blit);
         pass.set_bind_group(0, &t.blit_bind, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    /// The scene around a glass shape with bounds `[x0, y0, x1, y1]`, into `back`.
+    fn copy_back(&self, enc: &mut wgpu::CommandEncoder, t: &Targets, bounds: [f32; 4]) {
+        let lo = |v: f32, max: u32| (v - REACH).floor().clamp(0.0, max as f32) as u32;
+        let hi = |v: f32, max: u32| (v + REACH).ceil().clamp(0.0, max as f32) as u32;
+        let (x0, y0) = (lo(bounds[0], t.size.0), lo(bounds[1], t.size.1));
+        let (x1, y1) = (hi(bounds[2], t.size.0), hi(bounds[3], t.size.1));
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let at = wgpu::Origin3d { x: x0, y: y0, z: 0 };
+        let copy = |texture| wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: at,
+            aspect: wgpu::TextureAspect::All,
+        };
+        enc.copy_texture_to_texture(
+            copy(&t.scene),
+            copy(&t.back),
+            wgpu::Extent3d {
+                width: x1 - x0,
+                height: y1 - y0,
+                depth_or_array_layers: 1,
+            },
+        );
     }
 
     /// Half-size copies of the scene (down to an eighth), only where a glass

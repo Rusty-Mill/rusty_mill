@@ -46,14 +46,36 @@ pub(crate) struct Batch {
     pub uploads: Vec<(Slot, Rc<Glyph>)>,
 }
 
+/// The most a glass edge may bend its backdrop, px: what the blur chain
+/// captures around a panel is sized for it.
+pub(crate) const MAX_REFRACTION: f32 = 24.0;
+
 impl Batch {
+    /// Whether `rect` overlaps an instance already in the run `run`.
+    fn overlaps(&self, run: &Run, rect: [f32; 4]) -> bool {
+        (run.start..run.end).any(|n| {
+            let at = n as usize * STRIDE;
+            let f = |k: usize| {
+                let b = &self.bytes[at + 4 * k..at + 4 * k + 4];
+                f32::from_ne_bytes([b[0], b[1], b[2], b[3]])
+            };
+            f(0) < rect[0] + rect[2]
+                && rect[0] < f(0) + f(2)
+                && f(1) < rect[1] + rect[3]
+                && rect[1] < f(1) + f(3)
+        })
+    }
+
     fn push(&mut self, kind: Kind, rect: [f32; 4], a: [f32; 4], b: [f32; 4]) {
+        // Glass reads what is behind it, so a panel over another starts a new
+        // run: its backdrop is captured after the first is drawn.
+        let split = kind == Kind::Glass && self.runs.last().is_some_and(|r| self.overlaps(r, rect));
         for v in rect.into_iter().chain(a).chain(b) {
             self.bytes.extend_from_slice(&v.to_ne_bytes());
         }
         let n = (self.bytes.len() / STRIDE) as u32;
         match self.runs.last_mut() {
-            Some(run) if run.kind == kind => run.end = n,
+            Some(run) if run.kind == kind && !split => run.end = n,
             _ => self.runs.push(Run {
                 kind,
                 start: n - 1,
@@ -142,7 +164,7 @@ pub(crate) fn build_with(
                         r,
                         [
                             *radius,
-                            material.refraction,
+                            material.refraction.clamp(0.0, MAX_REFRACTION),
                             material.blur,
                             material.opacity.clamp(0.0, 1.0),
                         ],
