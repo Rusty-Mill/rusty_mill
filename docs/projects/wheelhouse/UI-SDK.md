@@ -1,11 +1,11 @@
 # Wheelhouse: a UI SDK over the render layer (design note)
 
-Design only. No code, no new crate, no dependency. This note is a **proposal**; it authorizes
-no implementation, and no slice is carded until Nano approves. Facts were read from `main` at
+Design only. No code, no new crate, no dependency. Choices approved in D1156; implementation
+starts per card, each gated as stated below. Facts were read from `main` at
 `22053d16` on 2026-12-16. Decisions are cited, not restated: D1125 (render layer, wgpu target),
 D1131 and D1132 (glass is a core look; chrome only), D1140 and D1141 (WebGL2 lazy; about 150 KB
 gz first load), D1142 (opt-in panel opacity, proposal), D1143 (wgpu 31), D1146 (web glue crates,
-WebGPU rung only). Open choices are Q1028 to Q1031.
+WebGPU rung only). Choices: Q1028 to Q1031, answered by D1156.
 
 ## Finding: most of the SDK already exists
 
@@ -161,11 +161,12 @@ One card and one PR each; docs and code never share one. Existing cards are name
 | Public API set too early | Only U1 is asked now; U3 and U5 change or add signatures and are asked later with evidence |
 | Backends drift | One scene, `with_flags` applied once, shared goldens (glass note) |
 
-## Open choices for Nano
+## Choices and cards
 
-Logged in remind-me; cite them, do not restate. None blocks the first slice except C2.
+Nano chose the recommended option on all four (D1156, answers Q1028 to Q1031): grow
+`rusty_render` in place; U1 approved (additive API only); Portfolio moves after L5; the settings
+page and LEL tab stay on their pixmap widgets. Later signature or API additions (U3, U5) still
+need their own ask before code.
 
-1. **Q1028, home:** grow `rusty_render` in place (recommended) or a new `rusty_ui` crate.
-2. **Q1029, first public API:** approve U1 (`Node::glass`, `Frame::with_flags`) now so L5 can start (recommended).
-3. **Q1030, order:** Portfolio moves onto the tree after L5 proves glass on the board (recommended), or first.
-4. **Q1031, scope:** settings page and LEL tab keep their pixmap widgets (recommended), or are in scope.
+Carded 2026-12-16: U1 #1851, U2 #1852, U3 #1853, U4 #1854, U5 #1855. Not carded: U6 (by
+demand), U7 (with G6 #1835), W (after G5 PR B, #1834). Existing: L5 #1845, L4 #1844, L6 #1846.
