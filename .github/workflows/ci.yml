@@ -1399,14 +1399,16 @@ jobs:
             --target-base "$RUNNER_TEMP/msrv"
           test "$(sha256sum Cargo.lock)" = "$lock_before"
 
-  rusty-board-web-wasm:
+  rusty-mux-web-wasm:
     concurrency:
-      group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-rusty-board-web-wasm
+      group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-rusty-mux-web-wasm
       queue: max
       cancel-in-progress: false
-    name: rusty_board_web wasm32 build
+    # Also builds rusty_board_web (card #1834): one wasm32 job for the browser modules, each
+    # part selected by its own plan flag.
+    name: web wasm32 builds (rusty_mux_web, rusty_board_web)
     needs: plan
-    if: needs.plan.outputs.board_web == 'true' && needs.plan.outputs.linux == 'true'
+    if: (needs.plan.outputs.mux_web == 'true' || needs.plan.outputs.board_web == 'true') && needs.plan.outputs.linux == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1415,59 +1417,53 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: wasm32-unknown-unknown
       - name: cargo build -p rusty_board_web --target wasm32-unknown-unknown
+        if: needs.plan.outputs.board_web == 'true'
         run: cargo build -p rusty_board_web --target wasm32-unknown-unknown --profile web --locked
-      - name: run the wasm module against a canned board
+      - name: run the board wasm module against a canned board
+        if: needs.plan.outputs.board_web == 'true'
         run: node crates/apps/rusty_board_web/tests/wasm_smoke.mjs target/wasm32-unknown-unknown/web/rusty_board_web.wasm
-      - name: the module's size
+      - name: the board module's size
+        if: needs.plan.outputs.board_web == 'true'
         run: |
           wasm=target/wasm32-unknown-unknown/web/rusty_board_web.wasm
-          echo "raw $(stat -c %s "$wasm") bytes, gzip -9 $(gzip -9 -c "$wasm" | wc -c) bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "rusty_board_web: raw $(stat -c %s "$wasm") bytes, gzip -9 $(gzip -9 -c "$wasm" | wc -c) bytes" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.plan.outputs.board_web == 'true'
         with:
           name: rusty-board-web
           path: |
             target/wasm32-unknown-unknown/web/rusty_board_web.wasm
             crates/apps/rusty_board_web/www/
           if-no-files-found: error
-
-  rusty-mux-web-wasm:
-    concurrency:
-      group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-rusty-mux-web-wasm
-      queue: max
-      cancel-in-progress: false
-    name: rusty_mux_web wasm32 build
-    needs: plan
-    if: needs.plan.outputs.mux_web == 'true' && needs.plan.outputs.linux == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: wasm32-unknown-unknown
       - name: cargo build -p rusty_mux_web --target wasm32-unknown-unknown
+        if: needs.plan.outputs.mux_web == 'true'
         run: cargo build -p rusty_mux_web --target wasm32-unknown-unknown --release --locked
       - name: run the wasm module on a recorded stream
+        if: needs.plan.outputs.mux_web == 'true'
         run: node crates/apps/rusty_mux/crates/web/tests/wasm_smoke.mjs target/wasm32-unknown-unknown/release/rusty_mux_web.wasm
       # Owner approved Playwright as a dev dependency for these (2026-12-09);
       # pinned by tests/package-lock.json, installed with `npm ci`.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: needs.plan.outputs.mux_web == 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: crates/apps/rusty_mux/crates/web/tests/package-lock.json
       - name: Install Playwright and Chromium
+        if: needs.plan.outputs.mux_web == 'true'
         working-directory: crates/apps/rusty_mux/crates/web/tests
         run: |
           npm ci --no-audit --no-fund
           npx playwright install --with-deps chromium
       - name: Browser checks (keyboard focus, reconnect, input)
+        if: needs.plan.outputs.mux_web == 'true'
         run: |
           node crates/apps/rusty_mux/crates/web/tests/keys_focus.mjs
           node crates/apps/rusty_mux/crates/web/tests/reconnect.mjs
           node crates/apps/rusty_mux/crates/web/tests/input.mjs
       # C15 W5: the page in Chromium against a real `--wss` server beside a native client.
       - name: Browser against a real server (convergence)
+        if: needs.plan.outputs.mux_web == 'true'
         run: cargo test -p rusty_mux_server --test web_browser --locked -- --ignored
 
   rusty-config-no-std-check:
@@ -2233,7 +2229,6 @@ jobs:
       - msrv-compile
       - rusty-config-no-std-check
       - rusty-mux-web-wasm
-      - rusty-board-web-wasm
       - rusty-tls-engine
       - rusty-tls-engine-native
       - rusty-tls-fuzz
