@@ -1107,6 +1107,11 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
         self.assertFalse(specialized_job_flags([], ["rusty_render_wgpu"])["render_wasm"])
         self.assertFalse(specialized_job_flags([], ["rusty_config"])["render_wasm"])
 
+    def test_render_budget_job_runs_for_its_own_ci_edits(self) -> None:
+        for path in (".github/workflows/ci.yml", ".github/scripts/render_budget.py"):
+            self.assertTrue(specialized_job_flags([path], [])["render_budget"], path)
+        self.assertFalse(specialized_job_flags(["README.md"], [])["render_budget"])
+
     def test_render_budget_job_is_selected_when_the_wgpu_backend_is_affected(self) -> None:
         self.assertTrue(specialized_job_flags([], ["rusty_render_wgpu"])["render_budget"])
         self.assertFalse(specialized_job_flags([], ["rusty_render"])["render_budget"])
@@ -1168,11 +1173,12 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
                     self.assertEqual(outputs[key], "true" if own else "false", key)
                 win32 = own or path == ".github/scripts/test_ci_workflow.py"
                 self.assertEqual(outputs["win32"], "true" if win32 else "false")
+                self.assertEqual(outputs["render_budget"], "true" if own else "false")
                 self.assertTrue(
                     all(
                         outputs[key] == "false"
                         for key in SPECIALIZED_KEYS
-                        - {"rand_platforms", "tls_engine", "rleval_service", "rleval_image", "mesh_nat", "win32"}
+                        - {"rand_platforms", "tls_engine", "rleval_service", "rleval_image", "mesh_nat", "win32", "render_budget"}
                     )
                 )
         self.assertIn(

@@ -22,8 +22,13 @@ impl Material {
     }
 }
 
-/// A box that holds everything `item` can draw. Text is bounded by a generous
-/// em per character, since its true width needs the font.
+/// Widest advance per character, in ems. Wide capitals such as `W` advance about 1.09 em and
+/// a font may add side bearings, so this keeps a wide margin.
+const TEXT_ADVANCE_EM: f32 = 1.5;
+
+/// A box that holds everything `item` can draw. Text is bounded by
+/// [`TEXT_ADVANCE_EM`] per character, since its true width needs the font; over-bounding
+/// only enlarges the dirty area, so it errs wide.
 pub fn bounds(item: &Item) -> Rect {
     match item {
         Item::Quad { rect, .. }
@@ -33,7 +38,7 @@ pub fn bounds(item: &Item) -> Rect {
         Item::Text(t) => Rect {
             x: t.x - t.px * 0.2,
             y: t.baseline - t.px * 1.2,
-            w: t.text.chars().count() as f32 * t.px + t.px * 0.4,
+            w: t.text.chars().count() as f32 * t.px * TEXT_ADVANCE_EM + t.px * 0.4,
             h: t.px * 1.8,
         },
     }
@@ -262,6 +267,23 @@ mod tests {
             d,
             vec![r(0.0, 0.0, 20.0, 10.0), r(500.0, 500.0, 10.0, 10.0)]
         );
+    }
+
+    #[test]
+    fn text_bounds_hold_wide_glyphs() {
+        use crate::scene::TextRun;
+        use crate::text::Weight;
+        // `W` advances about 1.09 em, so one em per character would cut the run short.
+        let t = Item::Text(TextRun {
+            x: 0.0,
+            baseline: 20.0,
+            text: "WWWWWWWWWW".into(),
+            weight: Weight::Regular,
+            px: 10.0,
+            color: 0,
+        });
+        let b = bounds(&t);
+        assert!(b.x + b.w >= 10.0 * 10.9);
     }
 
     #[test]

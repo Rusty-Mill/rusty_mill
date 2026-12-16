@@ -412,6 +412,16 @@ def specialized_job_flags(
         }
         for path in paths
     )
+    # The frame budget runs when its own workflow steps or scripts change, even with no affected crate.
+    flags["render_budget"] |= any(
+        path in {
+            ".github/workflows/ci.yml",
+            ".github/scripts/ci_plan.py",
+            ".github/scripts/render_budget.py",
+            ".github/scripts/test_render_budget.py",
+        }
+        for path in paths
+    )
     # Exercise the platform commands when their workflow or selection logic
     # changes, even when Cargo reports no affected crates (including CI-only).
     flags["rand_platforms"] |= any(

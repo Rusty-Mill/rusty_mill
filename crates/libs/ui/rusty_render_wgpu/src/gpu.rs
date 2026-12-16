@@ -56,7 +56,8 @@ struct Targets {
 
 /// What a frame cost, counted rather than timed, so two builds can be
 /// compared exactly: render passes, draw calls, offscreen copies, bytes of
-/// instances uploaded and GPU objects created while drawing it.
+/// instances uploaded and textures and buffers created while drawing it (per-frame views and
+/// bind groups are not counted).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     pub passes: u32,
