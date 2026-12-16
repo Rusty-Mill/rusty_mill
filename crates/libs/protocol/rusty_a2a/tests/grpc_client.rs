@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures_util::StreamExt;
 use rusty_a2a::client::{ClientError, GrpcClient};
 use rusty_a2a::error::{A2aError, Result};
 use rusty_a2a::server::{
@@ -19,6 +18,7 @@ use rusty_a2a::types::{
     SecurityScheme, SendMessageConfiguration, SendMessageResult, StreamResponse, TaskPushNotificationConfig,
     TaskState,
 };
+use rusty_stream::StreamExt;
 
 const EXTENDED_CARD_TOKEN: &str = "extended-card-secret";
 

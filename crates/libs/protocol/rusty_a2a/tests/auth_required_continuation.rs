@@ -13,13 +13,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures_util::StreamExt;
 use rusty_a2a::client::A2aClient;
 use rusty_a2a::error::Result;
 use rusty_a2a::server::{AgentExecutor, AgentServer, EventSink, RequestContext};
 use rusty_a2a::types::{
     AgentCard, AgentInterface, Message, SendMessageConfiguration, StreamResponse, TaskState,
 };
+use rusty_stream::StreamExt;
 use tokio::sync::Notify;
 
 /// Goes `Working` -> `AuthRequired` -> waits for `advance` (simulating a
