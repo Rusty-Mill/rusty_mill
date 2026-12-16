@@ -13,6 +13,8 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 bin=${BOARD_BIN:-$here/../../target/debug/rusty_mill_board}
 [ -x "$bin" ] || { echo "build it first: cargo build -p rusty_mill_board" >&2; exit 1; }
+# Every request goes direct to loopback: no .curlrc, no inherited proxy settings.
+curl() { command curl -q --noproxy '*' "$@"; }
 token=demo-$RANDOM$RANDOM$RANDOM
 port=${DEMO_PORT:-$(python3 -c 'import socket as s;k=s.socket();k.bind(("127.0.0.1",0));print(k.getsockname()[1])')}
 URL=http://127.0.0.1:$port

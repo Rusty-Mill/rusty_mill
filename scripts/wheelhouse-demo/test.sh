@@ -9,10 +9,13 @@ bin=${BOARD_BIN:-$here/../../target/debug/rusty_mill_board}
 pids=(); log=$(mktemp)
 trap 'kill "${pids[@]}" 2>/dev/null || true; rm -f "$log"' EXIT
 port() { python3 -c 'import socket as s;k=s.socket();k.bind(("127.0.0.1",0));print(k.getsockname()[1])'; }
+curl() { command curl -q --noproxy '*' "$@"; }
 api() { curl -fsS -H "Authorization: Bearer $2" -H 'content-type: application/json' \
   -d "{\"actor\":\"t\",\"role\":\"human\",$4}" "http://127.0.0.1:$1/api/$3"; }
 
 # 1. happy path
+# A dead inherited proxy must not capture any request: the seed still reaches the owned board.
+export http_proxy=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9
 "$here/demo.sh" >"$log" 2>&1 & pids+=($!)
 for _ in $(seq 100); do grep -q 'Point Wheelhouse' "$log" && break; sleep 0.2; done
 url=$(sed -n 's/.*MILL_BOARD_URL=\([^ ]*\).*/\1/p' "$log"); tok=$(sed -n 's/.*CLIENT_TOKEN=\([^ ]*\) .*/\1/p' "$log")
