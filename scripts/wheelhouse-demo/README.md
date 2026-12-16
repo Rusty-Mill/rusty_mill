@@ -5,11 +5,14 @@ column, a question and a decision comment) for screenshots and demos. Nothing pe
 
 ```
 cargo build -p rusty_mill_board
-./target/debug/rusty_mill_board --http 127.0.0.1:8787 --auth-token demo \
-  --projects scripts/wheelhouse-demo/projects.json &
-scripts/wheelhouse-demo/seed.sh            # optional args: BOARD_URL TOKEN
+scripts/wheelhouse-demo/demo.sh      # prints the URL and token; Ctrl-C discards the board
+scripts/wheelhouse-demo/test.sh      # checks seeding and that a second seed is refused
 ```
 
-Point Wheelhouse's Mill Board tab at it with `MILL_BOARD_URL=http://127.0.0.1:8787` and
-`MILL_BOARD_CLIENT_TOKEN=demo`, then pick the `harbor` project. Run the seed once per board
-start; it is not idempotent. The decision inbox needs BBP and is not seeded here.
+`demo.sh` owns the board process: it starts it on a free loopback port with an empty
+environment (so no inherited `MILL_BOARD_DB`, tick or GitHub setting applies), waits for
+`/health`, then seeds. `seed.sh` itself refuses non-loopback URLs and any board whose
+`harbor` project already has cards, before writing anything.
+
+Point Wheelhouse's Mill Board tab at it with the printed `MILL_BOARD_URL` and
+`MILL_BOARD_CLIENT_TOKEN`, then pick the `harbor` project. The decision inbox needs BBP and is not seeded here.

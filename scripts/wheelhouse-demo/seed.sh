@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Seed a throwaway in-memory Mill Board with demo cards for Wheelhouse screenshots.
-# Usage: seed.sh [BOARD_URL] [TOKEN]   (defaults http://127.0.0.1:8787 and demo)
-# Start the board first, in memory so nothing persists:
-#   rusty_mill_board --http 127.0.0.1:8787 --auth-token demo --projects scripts/wheelhouse-demo/projects.json
-# Then point Wheelhouse at it: MILL_BOARD_URL=http://127.0.0.1:8787 MILL_BOARD_CLIENT_TOKEN=demo
+# Normally run by demo.sh, which owns the board process. Usage: seed.sh BOARD_URL TOKEN
+# Refuses anything but a loopback URL, and any board where project harbor already has cards,
+# before it writes a thing.
 set -euo pipefail
-URL=${1:-http://127.0.0.1:8787}
-TOKEN=${2:-demo}
+URL=${1:?usage: seed.sh BOARD_URL TOKEN}
+TOKEN=${2:?usage: seed.sh BOARD_URL TOKEN}
+case $URL in
+  http://127.0.0.1:*|http://localhost:*|http://\[::1\]:*) ;;
+  *) echo "refusing non-loopback board $URL" >&2; exit 2 ;;
+esac
 WHO='"actor":"demo-seed","role":"human"'
 P=harbor
 
@@ -17,14 +20,23 @@ call() { # op json-body-without-braces
   case $out in *'"error"'*) echo "$1 failed: $out" >&2; exit 1 ;; esac
   printf '%s' "$out"
 }
+existing=$(call board_list "\"project\":\"harbor\",\"limit\":1")
+case $existing in
+  *'"cards":[]'*) ;;
+  *) echo "refusing: project harbor on $URL already has cards (not a fresh demo board)" >&2; exit 3 ;;
+esac
 q() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 
 n=0
+declare -a nums
 # add TITLE COLUMN TAGS-JSON [STATE]: creates a card and walks it to COLUMN.
 add() {
   local title=$1 col=$2 tags=$3 state=${4:-} id
-  n=$((n + 1)); id=$n
-  call card_add "\"project\":\"$P\",\"title\":\"$(q "$title")\",\"tags\":$tags" >/dev/null
+  n=$((n + 1))
+  id=$(call card_add "\"project\":\"$P\",\"title\":\"$(q "$title")\",\"tags\":$tags" \
+    | sed -n 's/.*"number":\([0-9]*\).*/\1/p' | head -1)
+  [ -n "$id" ] || { echo "card_add returned no number" >&2; exit 1; }
+  nums[$n]=$id
   case $col in
     backlog) ;;
     blocked|parked) call card_move "\"id\":\"$id\",\"to\":\"$col\"" >/dev/null ;;
@@ -57,6 +69,6 @@ add "Port authority SSO" blocked '["feature"]' "Waiting on the authority's metad
 add "Legacy radio bridge" parked '["feature"]'
 
 # Comments with variety, so card detail has a thread.
-call card_comment '"id":"6","text":"Which tier boundary do we want: 100 m or 120 m?","kind":"question"' >/dev/null
-call card_comment '"id":"12","text":"Option A keeps today'"'"'s fees; option B moves to the per-metre tiers.","kind":"decision"' >/dev/null
+call card_comment "\"id\":\"${nums[6]}\",\"text\":\"Which tier boundary do we want: 100 m or 120 m?\",\"kind\":\"question\"" >/dev/null
+call card_comment "\"id\":\"${nums[12]}\",\"text\":\"Option A keeps the current fees; option B moves to per-metre tiers.\",\"kind\":\"decision\"" >/dev/null
 echo "Seeded $n cards in project $P at $URL"
