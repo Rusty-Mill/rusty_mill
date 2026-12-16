@@ -17,9 +17,9 @@ this note repeats neither.
    client child inherits it).
 3. Open the Mill Board tab and pick `harbor`.
 
-Never point a demo at a live board: the write steps below change cards.
+The demo board is the only board to use here: the write steps below change cards.
 
-## Walkthrough (about five minutes)
+## Walkthrough (about four minutes)
 
 | Step | Show | What it proves |
 | --- | --- | --- |
@@ -29,16 +29,19 @@ Never point a demo at a live board: the write steps below change cards.
 | 4 | Comment on a card | Additive write from the detail pane |
 | 5 | Approve #12, the gated card | Readback, digest and `if_rev` fence, the board's words on the result |
 | 6 | Terminal tab beside the board | The same window hosts the terminal |
-| 7 | Portfolio Intelligence tab | A second read-only system in the same shell |
 
-## Not covered by the demo board
+## Outside the disposable dataset
 
-- **Let Em Loose inbox:** needs BBP; show it against the real inbox, read-only.
-- **Portfolio Intelligence:** uses its own data, not the demo board.
+This walkthrough is demo-only: it uses the synthetic `harbor` board and nothing else.
+
+- **Let Em Loose inbox** and **Portfolio Intelligence** are outside the demo dataset. The demo
+  does not seed them, and this note does not direct anyone to open an inbox or a configured
+  Portfolio data source.
 - **Glass look, browser build:** not built yet; they wait for the render pilot slices and
   Nano's gate.
 
 ## Status
 
-Docs only. Step 5 and 3 depend on write actions being enabled in the build you run; check
-before a demo. The demo scripts arrive with the PR that adds `scripts/wheelhouse-demo/`.
+Docs only. Move and Approve depend on write actions being enabled in the build you run; check
+before a demo. The demo setup landed in [PR 2423](https://github.com/Rusty-Mill/rusty_mill/pull/2423):
+`scripts/wheelhouse-demo/README.md`.
