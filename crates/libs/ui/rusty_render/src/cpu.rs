@@ -4,6 +4,9 @@ use crate::paint::{Pixmap, Rect};
 use crate::scene::{Item, Scene};
 use crate::text::UiText;
 
+/// How much of the rim colour shows on the translucent fallback.
+const RIM_OPACITY: f32 = 0.6;
+
 impl Scene {
     /// Draw every item over what `pixmap` already holds, in order.
     pub fn paint(&self, pixmap: &mut Pixmap, text: &mut UiText) {
@@ -20,6 +23,14 @@ impl Scene {
                     width,
                     color,
                 } => pixmap.border(*rect, *radius, *width, *color),
+                Item::Glass {
+                    rect,
+                    radius,
+                    material,
+                } => {
+                    pixmap.fill_over(*rect, *radius, material.tint, material.opacity);
+                    pixmap.border_over(*rect, *radius, 1.0, material.rim, RIM_OPACITY);
+                }
                 Item::Text(t) => {
                     pixmap.text(text, &t.text, t.weight, t.px, t.x, t.baseline, t.color);
                 }
@@ -128,5 +139,69 @@ mod tests {
         let mut p = Pixmap::new(160, 40, BG);
         board().paint(&mut p, &mut ui);
         assert_eq!(p.fingerprint(), (160, 40, 1630996657032951558));
+    }
+
+    fn glass(opacity: f32) -> Scene {
+        use crate::scene::Material;
+        Scene {
+            items: vec![
+                Item::Quad {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 80.0,
+                        h: 40.0,
+                    },
+                    radius: 0.0,
+                    color: 0xFF0000,
+                },
+                Item::Glass {
+                    rect: Rect {
+                        x: 10.0,
+                        y: 10.0,
+                        w: 40.0,
+                        h: 20.0,
+                    },
+                    radius: 6.0,
+                    material: Material {
+                        tint: 0x0000FF,
+                        opacity,
+                        rim: 0xFFFFFF,
+                        blur: 12.0,
+                        refraction: 8.0,
+                    },
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn glass_tints_what_is_behind_it_and_leaves_the_rest_alone() {
+        let mut ui = UiText::embedded().expect("fonts");
+        let mut p = Pixmap::new(80, 40, BG);
+        glass(0.5).paint(&mut p, &mut ui);
+        assert_eq!(at(&p, 70, 20), 0xFF0000, "outside the glass");
+        // Half blue over red, away from the rim.
+        assert_eq!(at(&p, 30, 20), 0x800080, "tint over the backdrop");
+        assert_ne!(at(&p, 30, 10), at(&p, 30, 20), "the rim line differs");
+    }
+
+    #[test]
+    fn glass_opacity_is_clamped_and_zero_draws_only_the_rim() {
+        let mut ui = UiText::embedded().expect("fonts");
+        let (mut zero, mut over) = (Pixmap::new(80, 40, BG), Pixmap::new(80, 40, BG));
+        glass(0.0).paint(&mut zero, &mut ui);
+        glass(9.0).paint(&mut over, &mut ui);
+        assert_eq!(at(&zero, 30, 20), 0xFF0000, "no tint at zero");
+        assert_eq!(at(&over, 30, 20), 0x0000FF, "opacity above 1 is 1");
+    }
+
+    /// Golden: the translucent fallback must always draw the same pixels.
+    #[test]
+    fn the_glass_fallback_has_a_stable_fingerprint() {
+        let mut ui = UiText::embedded().expect("fonts");
+        let mut p = Pixmap::new(80, 40, BG);
+        glass(0.5).paint(&mut p, &mut ui);
+        assert_eq!(p.fingerprint(), (80, 40, 16240080630409257381));
     }
 }

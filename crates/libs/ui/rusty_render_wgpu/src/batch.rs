@@ -71,9 +71,17 @@ impl Batch {
 }
 
 fn rgb(c: u32) -> [f32; 4] {
-    let ch = |s: u32| ((c >> s) & 0xff) as f32 / 255.0;
-    [ch(16), ch(8), ch(0), 0.0]
+    rgba(c, 1.0)
 }
+
+/// `c` with `alpha`, the share of what is under it that `c` covers.
+fn rgba(c: u32, alpha: f32) -> [f32; 4] {
+    let ch = |s: u32| ((c >> s) & 0xff) as f32 / 255.0;
+    [ch(16), ch(8), ch(0), alpha]
+}
+
+/// The CPU painter's rim strength on the translucent fallback.
+const RIM_OPACITY: f32 = 0.6;
 
 /// `scene`'s instances in paint order, or `None` when the atlas ran out of
 /// room (the caller resets it and tries once more).
@@ -102,6 +110,27 @@ pub(crate) fn build(scene: &Scene, text: &mut UiText, atlas: &mut Atlas) -> Opti
                 [*radius, *width, 1.0, 0.0],
                 rgb(*color),
             ),
+            // L1: the translucent fallback, as the CPU draws it. The backdrop
+            // pass (card #1842) replaces this.
+            Item::Glass {
+                rect,
+                radius,
+                material,
+            } => {
+                let r = [rect.x, rect.y, rect.w, rect.h];
+                out.push(
+                    Kind::Quad,
+                    r,
+                    [*radius, 0.0, 0.0, 0.0],
+                    rgba(material.tint, material.opacity.clamp(0.0, 1.0)),
+                );
+                out.push(
+                    Kind::Quad,
+                    r,
+                    [*radius, 1.0, 1.0, 0.0],
+                    rgba(material.rim, RIM_OPACITY),
+                );
+            }
             Item::Text(t) => {
                 // The CPU painter's placement: whole-pixel pen and baseline.
                 let (ox, oy) = (t.x.round() as i32, t.baseline.round() as i32);

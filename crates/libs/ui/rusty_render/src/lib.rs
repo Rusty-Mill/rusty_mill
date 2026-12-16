@@ -17,6 +17,6 @@ pub use chrome::Chrome;
 pub use focus::Focus;
 pub use paint::{Pixmap, Rect, icons};
 pub use rusty_term_core::Theme;
-pub use scene::{Item, Scene, TextRun};
+pub use scene::{Item, Material, Scene, TextRun};
 pub use text::{UiText, Weight};
 pub use tree::{Dir, Frame, Hit, Id, Node, compose};

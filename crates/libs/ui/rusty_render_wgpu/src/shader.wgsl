@@ -1,6 +1,6 @@
 // One instance is three vec4s: `rect` (x, y, w, h in px), `a` and `b`.
-//   quad / border: a = (radius, width, is_border, 0)   b = (r, g, b, 0)
-//   glyph:         a = (atlas x, atlas y, 0, 0)        b = (r, g, b, 0)
+//   quad / border: a = (radius, width, is_border, 0)   b = (r, g, b, alpha)
+//   glyph:         a = (atlas x, atlas y, 0, 0)        b = (r, g, b, 1)
 //   image:         unused                              unused
 // Every fragment is found by its pixel centre, as the CPU painter does, and
 // the output alpha is the coverage, so the target's alpha says what was drawn.
@@ -52,7 +52,7 @@ fn box_distance(r: vec4<f32>, radius: f32, p: vec2<f32>) -> f32 {
   if (i.a.z > 0.5) {
     cover = max(cover - clamp(0.5 - d - i.a.y, 0.0, 1.0), 0.0);
   }
-  return vec4(i.b.rgb, cover);
+  return vec4(i.b.rgb, cover * i.b.w);
 }
 
 @fragment fn fs_glyph(i: V) -> @location(0) vec4<f32> {

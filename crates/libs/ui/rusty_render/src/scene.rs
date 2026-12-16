@@ -21,6 +21,23 @@ pub struct TextRun {
     pub color: Color,
 }
 
+/// How a glass surface looks. The CPU backend draws only `tint`, `opacity`
+/// and `rim`: a translucent fill with a rim line and no blur (D1132). A GPU
+/// backend with a backdrop pass also reads `blur` and `refraction`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Material {
+    /// Colour laid over what is behind.
+    pub tint: Color,
+    /// How much of the tint covers the backdrop, `0.0..=1.0`.
+    pub opacity: f32,
+    /// Colour of the 1-px edge line.
+    pub rim: Color,
+    /// Backdrop blur radius in px (GPU backends only).
+    pub blur: f32,
+    /// How far the backdrop bends at the edge, in px (GPU backends only).
+    pub refraction: f32,
+}
+
 /// A drawable primitive.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
@@ -36,6 +53,12 @@ pub enum Item {
         radius: f32,
         width: f32,
         color: Color,
+    },
+    /// A glass surface: a rounded box that shows what is behind it, tinted.
+    Glass {
+        rect: Rect,
+        radius: f32,
+        material: Material,
     },
     Text(TextRun),
     /// Opaque `0xRRGGBB` pixels, `width` per row: drawn unscaled at `rect`'s

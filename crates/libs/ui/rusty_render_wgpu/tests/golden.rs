@@ -230,3 +230,38 @@ fn no_adapter_is_an_error_to_fall_back_on() {
     let r = Gpu::headless(wgpu::Backends::empty());
     assert!(matches!(r, Err(Error::NoAdapter)), "{:?}", r.err());
 }
+
+#[test]
+fn glass_on_the_gpu_matches_the_cpu_fallback() {
+    use rusty_render::Material;
+    let Some(mut g) = gpu() else { return };
+    let mut ui = UiText::embedded().expect("fonts");
+    let mut scene = board(320.0, 150.0, &ui);
+    for (x, opacity) in [(20.0, 0.35), (170.0, 0.8)] {
+        scene.items.push(Item::Glass {
+            rect: Rect {
+                x,
+                y: 40.0,
+                w: 130.0,
+                h: 60.0,
+            },
+            radius: 10.0,
+            material: Material {
+                tint: 0x4F8CFF,
+                opacity,
+                rim: 0xFFFFFF,
+                blur: 12.0,
+                refraction: 8.0,
+            },
+        });
+    }
+    let mut cpu = Pixmap::new(320, 150, BG);
+    scene.paint(&mut cpu, &mut ui);
+    let gpu = g
+        .paint(&scene, &mut ui, (320, 150), Some(BG))
+        .expect("paint");
+    let (worst, over) = compare(&cpu, &gpu);
+    eprintln!("glass: worst {worst}, over 1: {over}");
+    assert!(worst <= 2, "off by {worst}");
+    assert!(over * 200 < 320 * 150, "{over} pixels off by more than 1");
+}
