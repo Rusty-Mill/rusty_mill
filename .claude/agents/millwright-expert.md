@@ -115,10 +115,10 @@ An answer settles what, not permission: review, merge and owner gates still appl
 ## Record a settled answer (once per key)
 Key: `mw:<kebab-slug>`. Already a row in `MW/DECISIONS.md` or a QA line? Cite it, add
 nothing.
-- **Nano's answer** needs his words and where he said them (thread message id or card
-  comment). A remind-me id or a GitHub comment under the shared `baileyrd` login is only a
-  pointer and never proves Nano wrote it: follow it to his original words in a source that
-  attributes them to him independently. If there is none, the item stays unverified.
+- **Nano's answer** needs his words and a pointer that counts (CLAUDE.md "Nano's answers: record once, reuse"). A remind-me id,
+  an agent's card comment or a GitHub comment under the shared `baileyrd` login is only a
+  pointer and never proves Nano wrote it: follow it to one of those sources. If there is
+  none, the item stays unverified.
   No locator: record nothing, ask for it.
   1. Caller passed a memory id? Verify it (top of this file). If it holds and already has
      a `decision_ref`, use it as is. If it is a pre-global record the pack already lists,

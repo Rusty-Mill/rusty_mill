@@ -89,10 +89,10 @@ one. If sources disagree, answer by that rule, cite the winner, and add the
 conflict with both sources as a question (§ Log first).
 
 Provenance: a row in mux DECISIONS.md, NOTES.md or design.md whose "Owner"
-column has no quote of Nano is `[default]`. A `baileyrd` GitHub comment is
-never proof on its own: humans and agents share that login (HANDOFF.md §6). Use it
-only as a pointer to independently attributable wording; without that, the item stays
-unverified.
+column has no quote of Nano is `[default]`. Nano's words count only with a pointer
+from CLAUDE.md "Nano's answers: record once, reuse". A `baileyrd` GitHub comment is never proof on its own: humans and agents
+share that login (HANDOFF.md §6). Use it only as a pointer to one of those sources;
+without that, the item stays unverified.
 
 ## Decide the tier
 1. **Answer** when the sources settle it. Cite every answer:

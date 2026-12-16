@@ -105,14 +105,14 @@ escalate. An answer settles what to build, not permission: ADR-0002 tier rules, 
 merge gates still apply.
 
 ## Verify owner authorship before recording
-For an owner decision, verify Nano's actual words in their original context through a
-source that distinguishes his authorship from an agent's. An account name, display
-name, permalink, quoted relay, or agent-written memory is not proof by itself. A source
-can point to original owner-authored evidence, but it cannot substitute for that
-evidence. In particular, `baileyrd` GitHub attribution alone does not distinguish Nano
-from agents posting under that login. If authorship remains ambiguous, record no
-decision, make no RemindMe write, and leave Q1 (or the affected question) open. Surface
-the uncertainty and ask through an attributable owner channel; continue unrelated work.
+For an owner decision, verify Nano's actual words through a pointer that counts
+(CLAUDE.md "Nano's answers: record once, reuse"). An account name, display name, permalink, quoted relay, or agent-written memory
+is only a pointer to one of those, and `baileyrd` GitHub attribution alone does not
+distinguish Nano from agents posting under that login. A logged decision that already
+carries such a pointer is reused, not asked again. If authorship remains ambiguous, record
+no decision, make no RemindMe write, and leave Q1 (or the affected question) open. Surface
+the uncertainty and ask through a decision card or the escalation block; continue
+unrelated work.
 
 ## Record, once per settled answer
 1. **Check the log, then the pack.** Search the log (`memory_type: decision`, project

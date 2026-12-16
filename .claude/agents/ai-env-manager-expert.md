@@ -93,10 +93,9 @@ owner gates still apply.
 Skip this when the answer is already a DECISIONS.md row or QA entry: add nothing. Otherwise:
 - Search remind-me first; if a matching decision exists, cite it and add nothing.
 - Log it (§ Log first), `[default]` and `[stated]` alike, with its why and `source`.
-  `[stated]` only with Nano's words and where he said them (thread message id, card
-  comment, GitHub comment by `baileyrd`, or a remind-me id); an answer the caller relays
-  is `[stated]` with locator `relayed by <caller>, <date>` plus the message id. No
-  locator: record nothing and ask for it. Never change a logged decision; log one that
+  `[stated]` only with Nano's words and a pointer that counts (CLAUDE.md "Nano's answers: record once, reuse").
+  A remind-me id, a `baileyrd` GitHub comment or a caller's relay is only a pointer to
+  one of those. No such pointer: record nothing and ask for it. Never change a logged decision; log one that
   says `confirms D<n>` or `supersedes D<n>`.
 - `AEM/DECISIONS.md`: the index row, unless the file is generated.
 - `AEM/OPEN_QUESTIONS.md`: tick the item it settles and point it at the D-number
