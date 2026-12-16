@@ -42,15 +42,17 @@ impl Material {
     }
 }
 
-/// A critically damped spring on one value. Each step is the exact solution,
-/// so the result is the same however a span of time is split into frames.
+/// A critically damped spring on one value. Each step is the exact solution
+/// of the spring's motion, so splitting a span of time into different frames
+/// gives the same value up to floating-point rounding and the snap to rest
+/// (`REST`), which is applied per step.
 ///
-/// With a fixed target and a start at rest, or moving towards it, the value
-/// approaches the target and never passes it. A retarget keeps both position
-/// and velocity (no jump), so a target moved just ahead of a moving spring
-/// can be crossed once: the carried velocity takes the value past it, and the
-/// spring then returns without crossing again. Callers that need a hard
-/// bound clamp the value themselves.
+/// The only no-overshoot guarantee is for a fixed target approached from
+/// rest: the value then approaches the target and never passes it. A retarget
+/// keeps both position and velocity (no jump), so with a spring already
+/// moving, a target just ahead can be crossed once, after which the spring
+/// returns without crossing again. This holds even when the target stays
+/// fixed after the retarget. Callers that need a hard bound clamp the value.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spring {
     pos: f32,
