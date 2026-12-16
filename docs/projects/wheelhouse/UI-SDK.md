@@ -159,24 +159,27 @@ floor; it needs Nano's answer before it is carded and is not part of the SDK's f
 | Markdown editor tab (#1799) | Built on the tree when its slices start | Third caller; decides wrap and text input |
 | Settings page, LEL tab, terminal cells | **Stay as they are** (D1156) | Owned by `rusty-term-expert`; no new call site |
 
-## Slice plan (not carded)
+## Slice plan
 
-One card and one PR each; docs and code never share one. Existing cards are named, not changed.
+One card and one PR each; docs and code never share one. The Card column points to the card;
+its column, claim and any PR are on the board and in GitHub, not here.
 
-| Slice | Content | Depends on | Notes |
+| Slice | Content | Depends on | Card |
 | --- | --- | --- | --- |
-| U1 | `Node::glass`, `Frame::with_flags`, goldens on native and wasm | L1 #1841, L3 #1843 (both merged) | Additive public API; D1156. Unblocks L5 |
-| L5 (#1845, exists) | Glass on the Mill Board chrome, flags filled by the host | U1; U2 if the header floats over cards | Waits on nothing else now |
-| U2 | Scroll and clip node; board drops its `skip` arithmetic | none | Needed by L5's header; Portfolio is the second caller |
-| U3 | `Look` and shared metrics; glass preset on `Chrome` | U1, U2 | Changes `rusty_board_ui` signatures: ask first |
-| U4 | Portfolio tab onto the tree | U1 to U3, D1156 | Under #1707; own card |
-| U5 | Input routing helper | U4 (two callers on the tree) | Replaces hand-written key maps |
-| U6 | Button and list-row nodes | first need: write confirmations | By demand only |
-| U7 | Roles and labels on `Node`; DOM mirror and `accesskit` | G6 #1835 | One tree feeds both |
-| W | Glass on the WebGPU rung; check against D1141 | G5 PR B (#1834), L2 | WebGL2 and canvas keep the tint fill |
-| S | Inventory of the Nexus frontend | none | Done: [NEXUS-FRONTEND-INVENTORY.md](NEXUS-FRONTEND-INVENTORY.md) |
-| P, C, H, T, K, V, R, X | The acceptance-target and gap slices | Order and dependencies in the inventory | **Not carded.** Waiting for Nano's approval of the set and the parity cut |
-| L4 (#1844), L6 (#1846, exist) | Frame budget and damage tracking; opt-in opacity | L4: any; L6: Nano's answer | `Frame` is `PartialEq`, so a scene diff gives L4 its damage region |
+| U1 | `Node::glass`, `Frame::with_flags`, goldens on native and wasm | L1 #1841, L3 #1843 (merged) | #1851. Additive API approved (D1156). Unblocks L5 |
+| L5 | Glass on the Mill Board chrome, flags filled by the host | U1; also U2 if the header floats over cards | #1845. After U1 (and U2 if floating) |
+| U2 | Scroll and clip node; board drops its `skip` arithmetic | none | #1852 |
+| U3 | `Look` and shared metrics; glass preset on `Chrome` | U1, U2 | #1853. Changes `rusty_board_ui` signatures: own ask before code |
+| U4 | Portfolio tab onto the tree | L5, U1 to U3 (D1156 order) | #1854. Under #1707 |
+| U5 | Input routing helper | U4 (two callers on the tree) | #1855. New public API: own ask before code |
+| U6 | Button and list-row nodes | first need: write confirmations | By demand |
+| U7 | Roles and labels on `Node`; DOM mirror and `accesskit` | G6 #1835 | With #1835 |
+| W | Glass on the WebGPU rung; check against D1141 | G5 PR B (#1834), L2 | Needs a card, on Nano's go |
+| S | Inventory of the Nexus frontend against the SDK | none | Done: [NEXUS-FRONTEND-INVENTORY.md](NEXUS-FRONTEND-INVENTORY.md), PR 2439 |
+| P, C, H, T, K, V, R, B, X | Acceptance-target and gap slices | Order and dependencies in the inventory (D1159, D1160) | **Not carded.** Wait for Nano's approval of the set |
+| L4, L6 | Frame budget and damage tracking; opt-in opacity | L4: any; L6: Nano's answer | #1844, #1846 |
+
+`Frame` is `PartialEq`, so a scene diff gives L4 its damage region.
 
 ## Risks
 
@@ -193,5 +196,5 @@ One card and one PR each; docs and code never share one. Existing cards are name
 The choices are D1156 (answers Q1028 to Q1031); read them there. U3 and U5 change or add public
 API and still need their own ask before code.
 
-Carded 2026-12-16: U1 #1851, U2 #1852, U3 #1853, U4 #1854, U5 #1855. Not carded: U6 (by
-demand), U7 (with G6 #1835), W (after G5 PR B, #1834). Existing: L5 #1845, L4 #1844, L6 #1846.
+Cards: U1 #1851, U2 #1852, U3 #1853, U4 #1854, U5 #1855; existing L4 #1844, L5 #1845, L6 #1846.
+U6, U7, W and the Nexus acceptance slices have no card yet.

@@ -54,8 +54,23 @@ struct Targets {
     blit_bind: wgpu::BindGroup,
 }
 
+/// What a frame cost, counted rather than timed, so two builds can be
+/// compared exactly: render passes, draw calls, offscreen copies, bytes of
+/// instances uploaded and textures and buffers created while drawing it (per-frame views and
+/// bind groups are not counted).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub passes: u32,
+    pub draws: u32,
+    pub copies: u32,
+    pub instance_bytes: u32,
+    pub allocations: u32,
+}
+
 /// A scene renderer on one device.
 pub struct Gpu {
+    stats: Stats,
+    allocs: u32,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     format: wgpu::TextureFormat,
@@ -444,6 +459,8 @@ impl Gpu {
             post_layout,
             sampler,
             targets: None,
+            stats: Stats::default(),
+            allocs: 0,
             quality: Quality::Glass,
             governor: Governor::default(),
             atlas_tex,
@@ -457,7 +474,12 @@ impl Gpu {
         })
     }
 
-    /// How glass is drawn now.
+    /// What the last frame cost.
+    pub fn stats(&self) -> Stats {
+        self.stats
+    }
+
+    /// The quality step in force.
     pub fn quality(&self) -> Quality {
         self.quality
     }
@@ -601,6 +623,7 @@ impl Gpu {
                 used: true,
             };
             self.pictures.insert(key, picture);
+            self.allocs += 1;
         }
         self.pictures.retain(|_, p| p.used);
         Ok(keys)
@@ -609,7 +632,10 @@ impl Gpu {
     /// The offscreen scene and blur chain for `size`, made again when it changes.
     fn targets(&mut self, size: (u32, u32)) -> &Targets {
         if self.targets.as_ref().is_none_or(|t| t.size != size) {
-            self.targets = Some(self.make_targets(size));
+            let t = self.make_targets(size);
+            // Its textures (scene, back, the levels) and one uniform per post step.
+            self.allocs += 2 + t.levels.len() as u32 + t.steps.len() as u32 + 1;
+            self.targets = Some(t);
         }
         self.targets.as_ref().expect("just made")
     }
@@ -725,6 +751,7 @@ impl Gpu {
         keys: &[(usize, usize, usize)],
         target: &wgpu::TextureView,
         colour: wgpu::Color,
+        stats: &mut Stats,
     ) {
         let Some(t) = self.targets.as_ref() else {
             return;
@@ -743,16 +770,17 @@ impl Gpu {
         loop {
             {
                 let mut pass = pass_over(enc, &scene, load);
+                stats.passes += 1;
                 pass.set_bind_group(0, &self.view_bind, &[]);
                 pass.set_vertex_buffer(0, self.instances.slice(..));
-                self.draw_runs(&mut pass, &runs[from..i], keys, Some(&t.glass_bind));
+                self.draw_runs(&mut pass, &runs[from..i], keys, Some(&t.glass_bind), stats);
             }
             if i >= runs.len() {
                 break;
             }
             let bounds = glass_bounds(&batch.bytes, runs[i]);
-            self.copy_back(enc, t, bounds);
-            self.blur_chain(enc, t, bounds);
+            self.copy_back(enc, t, bounds, stats);
+            self.blur_chain(enc, t, bounds, stats);
             // The glass run, then what follows it up to the next glass run.
             let next = at(i + 1);
             load = wgpu::LoadOp::Load;
@@ -763,10 +791,18 @@ impl Gpu {
         pass.set_pipeline(&self.blit);
         pass.set_bind_group(0, &t.blit_bind, &[]);
         pass.draw(0..3, 0..1);
+        stats.passes += 1;
+        stats.draws += 1;
     }
 
     /// The scene around a glass shape with bounds `[x0, y0, x1, y1]`, into `back`.
-    fn copy_back(&self, enc: &mut wgpu::CommandEncoder, t: &Targets, bounds: [f32; 4]) {
+    fn copy_back(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        t: &Targets,
+        bounds: [f32; 4],
+        stats: &mut Stats,
+    ) {
         let lo = |v: f32, max: u32| (v - REACH).floor().clamp(0.0, max as f32) as u32;
         let hi = |v: f32, max: u32| (v + REACH).ceil().clamp(0.0, max as f32) as u32;
         let (x0, y0) = (lo(bounds[0], t.size.0), lo(bounds[1], t.size.1));
@@ -774,6 +810,7 @@ impl Gpu {
         if x1 <= x0 || y1 <= y0 {
             return;
         }
+        stats.copies += 1;
         let at = wgpu::Origin3d { x: x0, y: y0, z: 0 };
         let copy = |texture| wgpu::TexelCopyTextureInfo {
             texture,
@@ -795,7 +832,13 @@ impl Gpu {
     /// Half-size copies of the scene (down to an eighth), only where a glass
     /// shape with bounds `[x0, y0, x1, y1]` can read: its box and the reach of
     /// the blur and bend around it.
-    fn blur_chain(&self, enc: &mut wgpu::CommandEncoder, t: &Targets, bounds: [f32; 4]) {
+    fn blur_chain(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        t: &Targets,
+        bounds: [f32; 4],
+        stats: &mut Stats,
+    ) {
         for (n, level) in t.levels.iter().enumerate() {
             let scale = (1u32 << (n + 1)) as f32;
             let (w, h) = (level.width(), level.height());
@@ -812,6 +855,8 @@ impl Gpu {
             pass.set_pipeline(&self.down);
             pass.set_bind_group(0, &t.steps[n], &[]);
             pass.draw(0..3, 0..1);
+            stats.passes += 1;
+            stats.draws += 1;
         }
     }
 
@@ -822,7 +867,9 @@ impl Gpu {
         runs: &[batch::Run],
         keys: &[(usize, usize, usize)],
         glass: Option<&'a wgpu::BindGroup>,
+        stats: &mut Stats,
     ) {
+        stats.draws += runs.len() as u32;
         for run in runs {
             match run.kind {
                 Kind::Quad => pass.set_pipeline(&self.quad),
@@ -856,10 +903,14 @@ impl Gpu {
         clear: Option<u32>,
     ) -> Result<(), Error> {
         self.check()?;
+        let allocs = self.allocs;
+        let mut stats = Stats::default();
         let batch = self.prepare(scene, text)?;
+        stats.instance_bytes = batch.bytes.len() as u32;
         let keys = self.pictures(&batch)?;
         if batch.bytes.len() > self.instances.size() as usize {
             self.instances = instance_buffer(&self.device, batch.bytes.len());
+            self.allocs += 1;
         }
         if !batch.bytes.is_empty() {
             self.queue.write_buffer(&self.instances, 0, &batch.bytes);
@@ -882,13 +933,16 @@ impl Gpu {
         }
         let mut enc = self.device.create_command_encoder(&Default::default());
         if batch.has_glass {
-            self.render_glass(&mut enc, &batch, &keys, target, colour);
+            self.render_glass(&mut enc, &batch, &keys, target, colour, &mut stats);
         } else {
             let mut pass = pass_over(&mut enc, target, wgpu::LoadOp::Clear(colour));
+            stats.passes += 1;
             pass.set_bind_group(0, &self.view_bind, &[]);
             pass.set_vertex_buffer(0, self.instances.slice(..));
-            self.draw_runs(&mut pass, &batch.runs, &keys, None);
+            self.draw_runs(&mut pass, &batch.runs, &keys, None, &mut stats);
         }
+        stats.allocations = self.allocs - allocs;
+        self.stats = stats;
         self.queue.submit([enc.finish()]);
         self.check()
     }

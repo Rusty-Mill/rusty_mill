@@ -17,7 +17,7 @@ mod gpu;
 mod present;
 mod quality;
 
-pub use gpu::Gpu;
+pub use gpu::{Gpu, Stats};
 pub use present::{Presented, Presenter};
 pub use quality::{Governor, Quality};
 /// Which backends [`Gpu::headless`] may use.

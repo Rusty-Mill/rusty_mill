@@ -46,13 +46,7 @@ pub(crate) struct Batch {
     pub uploads: Vec<(Slot, Rc<Glyph>)>,
 }
 
-/// The most a glass edge may bend its backdrop, px: what the blur chain
-/// captures around a panel is sized for it.
-pub(crate) const MAX_REFRACTION: f32 = 24.0;
-
-/// How far past a panel the backdrop is captured: the bend
-/// (`MAX_REFRACTION` plus 12% dispersion) and an eighth-size texel's filter.
-pub(crate) const REACH: f32 = 48.0;
+pub(crate) use rusty_render::{GLASS_REACH as REACH, MAX_REFRACTION};
 
 impl Batch {
     /// Whether what a panel at `rect` samples (its box and `REACH` around it)
