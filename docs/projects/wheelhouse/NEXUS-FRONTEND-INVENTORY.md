@@ -68,7 +68,7 @@ Status: **have** (exists on `main`), **planned** (slice in UI-SDK.md), **gap** (
 | Window, clipboard, dialogs, file drop, global shortcut, zoom, tear-off windows, custom title bar | none; Wheelhouse hosts through `rusty_term::gui` (winit) | gap: H |
 | Browser target | `rusty_board_web` (board only), CPU canvas rung | gap: X |
 | Consume from another repo | ADR-0013 git tag pins; `rusty_render` pulls `rusty_term_core` for `Theme` | gap: P |
-| Commands, keybindings with overrides, slots, settings registry, plugin host, workspace layout and persistence | not in the SDK, by design (no widget trait, no retained objects) | decision F |
+| Commands, keybindings with overrides, slots, settings registry, plugin host, workspace layout and persistence | not in the SDK, by design (no widget trait, no retained objects) | gap: B (D1160) |
 | Data, IPC, stores | `kernel_invoke` / `ipc_call` | app |
 | Mermaid, PDF and PNG export, Notion | libraries, not UI | app, later |
 | Community iframe plugins | `PanelNode` maps onto `Node` directly | app, cheap once K exists |
@@ -88,10 +88,10 @@ One card and one PR each; docs and code never share one. Each names its two call
 | R | Rich text blocks: spans with weight, colour and links, wrapping, code, tables, inline images; a model that comes from `nexus-editor`'s `BlockTree`, not HTML | markdown preview (#1799), AI chat and diff views | V for rules and borders, T3 for non-Latin |
 | X | Generic web host: canvas, input, DOM mirror, fetch shim. **Blocked on transport**: the Nexus core is in-process on native, and `nexus-remote` and `nexus-bootstrap` are frozen | `rusty_board_web`, a Nexus skeleton | H, U7, D1146 approval for glue crates. Last |
 
-Decision F, not a slice: should the SDK own a workbench (commands, keybindings, layout, settings)?
-Recommendation: **no.** The widget layer stays functions returning `Node`. A workbench crate is
-justified only when Wheelhouse and a Nexus rebuild both need the same one (two call sites), and
-today Wheelhouse has `ExternalTab`. Decide after K, with the first Nexus vertical in hand.
+Slice **B, workbench** (D1160): commands, keybindings, layout, tabs and settings live in a
+separate crate above the SDK, not in `rusty_render`. **Wheelhouse is the first user**; Nexus adopts
+it later and is the second call site. B is extracted from Wheelhouse's existing tab and `ExternalTab`
+seam after K, so its API comes from use. Nexus's plugin host and slots stay Nexus's until it adopts B.
 
 ## Order
 
@@ -128,14 +128,14 @@ the road.
 | Risk | Mitigation |
 | --- | --- |
 | The editor is under-estimated (T2 matches a mature CodeMirror stack) | T1 ships first and is shared with #1799; T2 only on a stated parity target |
-| Rebuilding the workbench inside the SDK | Decision F: no, until two call sites |
+| Workbench grows inside the SDK | D1160: separate crate B, Wheelhouse first, Nexus later |
 | Web host blocked by the frozen transport | X last; ask separately about unfreezing `nexus-remote` |
 | `rusty_render` grows heavy for wasm | Each slice reports its wasm delta (D1141); split to `rusty_ui` only if threatened |
 | Nexus is "a source, not a target for new integrations" (FROZEN.md) | The rebuild reads Nexus and consumes its Rust crates by tag; it does not change the TypeScript shell |
 
 ## Asks
 
-1. Approve this slice set (P, C, H, T, K, V, R, X) and the order, so each can be carded.
+1. Approve this slice set (P, C, H, T, K, V, R, B, X) and the order, so each can be carded.
 2. Choose the parity cut: Tier A, A to C, or all.
-3. Confirm decision F (no workbench in the SDK for now).
+3. (Decided, D1160) workbench is crate B above the SDK; Wheelhouse first, Nexus later.
 4. Confirm the first vertical (Tier A list above).
