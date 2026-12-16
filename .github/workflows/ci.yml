@@ -1534,7 +1534,7 @@ jobs:
       - name: cargo test -p rusty_render on wasm32-wasip1 (goldens must match native)
         if: needs.plan.outputs.render_wasm == 'true'
         env:
-          CARGO_TARGET_WASM32_WASIP1_RUNNER: node crates/libs/ui/rusty_render/tests/wasi_run.mjs
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: node ${{ github.workspace }}/crates/libs/ui/rusty_render/tests/wasi_run.mjs
         run: cargo test -p rusty_render --target wasm32-wasip1 --locked
       - name: cargo build -p rusty_board_web --target wasm32-unknown-unknown
         if: needs.plan.outputs.board_web == 'true'
