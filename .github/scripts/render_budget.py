@@ -7,7 +7,9 @@ Exits 1 when any counted metric of any scene is more than 15% worse in HEAD
 than in BASE. Counts (passes, draws, copies, bytes, allocations) are exact and
 gated; wall time is printed but never gated, since the CI GPU is a software
 driver whose timing is noise. A scene missing from HEAD fails; one new in HEAD
-is reported and passes.
+is reported and passes. Every gated counter must be a nonnegative integer on each
+measured side (a scene in BASE, or in HEAD); a missing or invalid one fails, so an
+incomplete report never reads as an improvement.
 """
 from __future__ import annotations
 
@@ -18,17 +20,34 @@ LIMIT = 1.15
 GATED = ("passes", "draws", "copies", "instance_bytes", "allocations")
 
 
+def invalid(side: str, scene: str, entry: object) -> list[str]:
+    """Failures for gated counters of `entry` that are absent or not nonnegative integers."""
+    if not isinstance(entry, dict):
+        return [f"{scene}: {side} entry is not an object"]
+    return [
+        f"{scene}: {side} {metric} is missing or not a nonnegative integer"
+        for metric in GATED
+        if type(entry.get(metric)) is not int or entry[metric] < 0
+    ]
+
+
 def compare(base: dict, head: dict) -> tuple[list[str], list[str]]:
     """Return (report lines, failure lines)."""
     lines: list[str] = []
     failures: list[str] = []
+    for scene, entry in head.items():
+        failures += invalid("head", scene, entry)
     for scene, was in base.items():
         now = head.get(scene)
         if now is None:
             failures.append(f"{scene}: missing from head")
             continue
+        bad = invalid("base", scene, was) + invalid("head", scene, now)
+        if bad:
+            failures += [f for f in bad if f not in failures]
+            continue
         for metric in GATED:
-            a, b = was.get(metric, 0), now.get(metric, 0)
+            a, b = was[metric], now[metric]
             worse = b > a * LIMIT
             lines.append(f"{scene:16} {metric:15} {a:>10} -> {b:>10}{'  WORSE' if worse else ''}")
             if worse:

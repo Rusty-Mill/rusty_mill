@@ -42,6 +42,25 @@ class RenderBudgetTests(unittest.TestCase):
         self.assertEqual(failures, [])
         self.assertTrue(any("new scene" in line for line in lines))
 
+    def test_a_missing_or_invalid_head_counter_fails(self) -> None:
+        for bad in ({"instance_bytes": None}, {"instance_bytes": -1}, {"instance_bytes": 1.5}, {"instance_bytes": True}):
+            head = scenes(**bad)
+            if bad["instance_bytes"] is None:
+                del head["glass_8"]["instance_bytes"]
+            with self.subTest(bad=bad):
+                self.assertTrue(render_budget.compare(scenes(), head)[1])
+
+    def test_a_missing_base_counter_fails(self) -> None:
+        base = scenes()
+        del base["glass_8"]["draws"]
+        self.assertTrue(render_budget.compare(base, scenes())[1])
+
+    def test_a_new_scene_must_be_complete_and_zero_is_valid(self) -> None:
+        incomplete = {"fresh": {"passes": 1}}
+        self.assertTrue(render_budget.compare({}, incomplete)[1])
+        self.assertEqual(render_budget.compare(scenes(allocations=0, copies=0), scenes(allocations=0, copies=0))[1], [])
+        self.assertEqual(render_budget.compare({}, {"fresh": {**SCENE, "copies": 0}})[1], [])
+
     def test_the_command_line_exit_status(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             a, b = Path(d, "a.json"), Path(d, "b.json")
