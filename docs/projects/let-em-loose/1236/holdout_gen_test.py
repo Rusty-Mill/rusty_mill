@@ -120,6 +120,54 @@ class Generate(unittest.TestCase):
             self.run_with(["x", "y", "z"])
 
 
+class Repair(unittest.TestCase):
+    OLD = suite()
+    FIXED = GOOD + "# empty groups handled\n"
+
+    def run_with(self, replies: list[str], rounds: int = 3):
+        it = iter(replies)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(g, "chat", lambda *a, **k: next(it)), mock.patch("builtins.print"):
+            return g.repair("h:1", g.Models("a", "r"), "id: x\n", self.OLD, "safety.py", "crashes on no groups", rounds, g.Log(Path(d)))
+
+    def test_only_the_target_changes_even_if_the_author_rewrites_others(self):
+        out = self.run_with([reply(suite(**{"safety.py": self.FIXED, "match.py": GOOD + "# drift\n"})), "CLEAN"])
+        self.assertEqual(out, suite(**{"safety.py": self.FIXED}))
+
+    def test_a_reply_without_the_target_is_retried(self):
+        partial = reply({"match.py": GOOD})
+        self.assertEqual(self.run_with([partial, reply(suite(**{"safety.py": self.FIXED})), "CLEAN"])["safety.py"], self.FIXED)
+
+    def test_flags_on_other_files_are_ignored(self):
+        out = self.run_with([reply(suite(**{"safety.py": self.FIXED})), "FLAG match.py one-design"], rounds=1)
+        self.assertEqual(out["safety.py"], self.FIXED)
+
+    def test_flags_on_the_target_go_another_round_then_none(self):
+        self.assertIsNone(self.run_with([reply(suite(**{"safety.py": self.FIXED})), "FLAG safety.py other-hint"], rounds=1))
+
+    def test_feedback_carries_defect_suite_and_target_flags_only(self):
+        text = g.repair_feedback("safety.py", "crashes on no groups", suite(), [("safety.py", "one-design"), ("match.py", "other-hint")])
+        self.assertIn("- safety.py: crashes on no groups", text)
+        self.assertIn("flagged safety.py for: one-design", text)
+        self.assertNotIn("other-hint", text.split("# Defect")[1])
+        self.assertEqual(g.parse_files(text), suite())
+
+    def test_cli_refuses_repair_without_from_or_with_a_multiline_defect(self):
+        with mock.patch.dict("os.environ", {"LLAMA_SWAP": "h:1"}), mock.patch("sys.stderr"):
+            base = ["--intent", "i", "--out", "o", "--log", "l", "--repair", "safety.py"]
+            self.assertEqual(g.main(base + ["--defect", "x"]), 1)
+            self.assertEqual(g.main(base + ["--from", "f", "--defect", "a\nb"]), 1)
+
+
+class ReadProfiles(unittest.TestCase):
+    def test_repair_keeps_the_existing_profile_set(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "holdout"
+            g.write_suite(root, suite(), g.profile_set(["/opt/rust"], []))
+            self.assertIn("/opt/rust", g.read_profiles(root)["read_roots"])
+            with self.assertRaises(SystemExit):
+                g.read_profiles(Path(d) / "other")
+
+
 class WriteSuite(unittest.TestCase):
     def test_writes_files_and_profiles_beside_the_root_and_refuses_a_non_empty_root(self):
         with tempfile.TemporaryDirectory() as d:
