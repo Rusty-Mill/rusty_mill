@@ -109,18 +109,18 @@ class QualificationTests(unittest.TestCase):
             ports=injected, clock=lambda: at, enabled=True, opt_in=True, once=True, **kw)
         return result, exchange
 
-    def crash_entry(self, crash):
+    def crash_entry(self, crash, at=200, capture="qualification-synthetic"):
         script = '''import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from test_integration_qualification import fixture, ports
 import integration_qualification as q
 p, d, o = fixture()
-q.invoke(p, Path(sys.argv[2]), 'qualification-synthetic', ports=ports(d, o)[0],
-         clock=lambda: 200, enabled=True, opt_in=True, once=True, crash=sys.argv[3])
+q.invoke(p, Path(sys.argv[2]), sys.argv[5], ports=ports(d, o)[0],
+         clock=lambda: int(sys.argv[4]), enabled=True, opt_in=True, once=True, crash=sys.argv[3])
 '''
         child = subprocess.run([sys.executable, '-c', script, str(ROOT / '.github/scripts'),
-            str(self.db), crash], capture_output=True)
+            str(self.db), crash, str(at), capture], capture_output=True)
         self.assertEqual(child.returncode, 71 if crash == 'before_commit' else 72, child.stderr)
 
     def assert_binding_refusal(self, profile=None, capture='qualification-synthetic'):
@@ -281,28 +281,64 @@ q.invoke(p, Path(sys.argv[2]), 'qualification-synthetic', ports=ports(d, o)[0],
                 self.assertEqual(recovered, expected)
                 self.assertEqual(exchange.calls, [])
 
-    def test_checkpoint_128_capture_boundary_and_duplicate_is_not_fresh(self):
-        for number in range(128):
+    def test_checkpoint_capture_boundary_and_duplicate_is_not_fresh(self):
+        for number in range(qualification.adapter.MAX_CAPTURES):
             report, exchange = self.run_entry(capture='bounded-' + str(number))
             self.assertTrue(exchange.calls)
             self.assertEqual(report['rows'][0]['next_action'], 'evidence supports human review')
         checkpoint = Path(str(self.db) + '.observer.json')
-        self.assertEqual(len(json.loads(checkpoint.read_text())['frames']), 128)
+        self.assertEqual(len(json.loads(checkpoint.read_text())['frames']), qualification.adapter.MAX_CAPTURES)
         before = inventory(self.db.parent)
         injected, exchange = ports(self.data, self.owner)
         with mock.patch.object(qualification.services, 'ServiceObservationSource', side_effect=AssertionError('source read')):
             with self.assertRaisesRegex(ValueError, 'checkpoint_retention_full'):
-                qualification.invoke(self.profile, self.db, 'bounded-128', ports=injected,
+                qualification.invoke(self.profile, self.db, 'bounded-' + str(qualification.adapter.MAX_CAPTURES), ports=injected,
                     clock=lambda: 200, enabled=True, opt_in=True, once=True)
         self.assertEqual(exchange.calls, [])
         self.assertEqual(inventory(self.db.parent), before)
         # A retained duplicate still works at capacity, but revocation/freshness
         # is not re-read and stale captured evidence cannot become a fresh pass.
-        stale, exchange = self.run_entry(capture='bounded-127', at=300,
+        stale, exchange = self.run_entry(capture='bounded-' + str(qualification.adapter.MAX_CAPTURES - 1), at=300,
             owner=dict(self.owner, authorization=dict(self.owner['authorization'], revoked=True)))
         self.assertEqual(exchange.calls, [])
         self.assertEqual(stale['rows'][0]['next_action'], 'evidence missing/stale')
-        self.assertEqual(len(json.loads(checkpoint.read_text())['frames']), 128)
+        self.assertEqual(len(json.loads(checkpoint.read_text())['frames']), qualification.adapter.MAX_CAPTURES)
+
+    def test_504_fresh_captures_across_seven_day_sampling_window(self):
+        checkpoint = Path(str(self.db) + '.observer.json')
+        for number in range(504):
+            at = 200 + number * 20 * 60
+            capture = 'seven-day-' + str(number)
+            # Keep immutable historical provider evidence unchanged; current
+            # owner revocation/expiry must block, not stop fresh capture storage.
+            owner = copy.deepcopy(self.owner)
+            if number > 0:
+                owner['authorization']['revoked'] = True
+            if number in {125, 375}:
+                self.crash_entry('before_commit' if number == 125 else 'after_commit', at, capture)
+                report, exchange = self.run_entry(at=at, capture=capture, owner=owner)
+                self.assertEqual(exchange.calls, [])  # exact pending recovery
+            else:
+                report, exchange = self.run_entry(at=at, capture=capture, owner=owner)
+                self.assertTrue(exchange.calls)  # a fresh read, not cached delivery
+            if number == 0:
+                self.assertEqual(report['rows'][0]['next_action'], 'evidence supports human review')
+            else:
+                self.assertNotEqual(report['rows'][0]['next_action'], 'evidence supports human review')
+            if number in {125, 255, 375, 503}:
+                duplicate, duplicate_exchange = self.run_entry(at=at, capture=capture, owner=owner)
+                self.assertEqual(duplicate_exchange.calls, [])
+                self.assertEqual(duplicate, report)
+        state = json.loads(checkpoint.read_text())
+        self.assertEqual(len(state['frames']), 504)
+        self.assertTrue(all(frame['source_receipts'] for frame in state['frames'].values()))
+        self.assertEqual(state['card_floor'], 1)
+        self.assertGreaterEqual(state['owner_floor'], 1)
+        before = inventory(self.db.parent)
+        with self.assertRaisesRegex(ValueError, 'observer_clock_rollback'):
+            self.run_entry(at=200, capture='rollback-after-seven-days')
+        self.assertEqual(inventory(self.db.parent), before)
+        self.assert_binding_refusal(profile=replace(self.profile, policy_revision=2), capture='seven-day-503')
 
     def test_trusted_profile_absent_identity_and_invalid_pins(self):
         for changes in [dict(pr_id=0), dict(card_id='1824'), dict(head='short'), dict(reviewers=()),

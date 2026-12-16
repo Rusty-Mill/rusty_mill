@@ -173,7 +173,7 @@ conflicting same-ID observations use existing quarantine. Missing committed DB o
 checkpoint is refused. Adapter version 2 rejects version-1 sidecar scope; use a
 new disposable DB, not a silent migration. Earlier fixture entry points unchanged.
 
-A checkpoint retains at most 128 frame hashes/revisions and request/provenance
+A checkpoint retains at most 512 frame hashes/revisions and request/provenance
 hashes; exhaustion stops. Pending evidence remains local until acknowledged.
 Private raw receipt envelopes and credentials are never serialized as provenance.
 Mapped private evidence may exist in the local pending/ledger files; those must

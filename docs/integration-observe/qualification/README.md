@@ -159,36 +159,18 @@ continue to fail closed.
 
 ## Capture capacity and seven-day endurance prerequisite
 
-The existing checkpoint retains at most **128 distinct capture tickets per
-ledger**. The offline entry-point control fills all 128 using fresh synthetic
-captures, then proves that capture 129 raises `checkpoint_retention_full` before
-source reads or any retained-file change. It also proves a duplicate can be
-re-evaluated at capacity, but performs no new reads and becomes missing/stale at
-expiry. A duplicate is historical evidence, never refreshed revocation coverage.
-No cap, eviction policy, retention infrastructure or schedule is changed here.
+The earlier draft verified a 128-ticket cap, which could not hold seven days of
+fresh 20-minute samples (504 captures). The offline ledger endurance follow-up
+raises the existing bounded capacity to **512**, without eviction, store resets,
+new infrastructure or a cadence change. See [the actual 504-capture and 512-limit
+controls](endurance.md), including crash recovery, duplicate replay, denied
+revocation/expiry, floors and clock rollback.
 
-At a hypothetical 20-minute cadence, seven days of continuously tracking one PR
-requires `7 * 24 * 60 / 20 = 504` fresh captures. The current 128-ticket capacity
-is insufficient and is a **seven-day readiness blocker**. No such cadence is
-installed or modified by this work. Clearing checkpoints, rotating disposable
-ledgers or reusing IDs would not demonstrate continuous retained history.
-
-Before any separately approved seven-day qualification, an independently reviewed
-retention/recovery design must pass an endurance acceptance test of at least 504
-distinct fresh captures for one continuously tracked PR, with restarts before
-commit and after lost acknowledgement. It must retain deduplication/conflict
-identity, monotonic Board and owner floors, exact active-profile binding and
-revocation freshness throughout, reject old-floor restores and profile changes,
-and never substitute a cached delivery for a fresh current canonical read.
-The current implementation cannot pass that criterion; its verified limit is
-128. A future retention change requires separate approval and review.
-
-Reproduce the current boundary without network or a schedule:
-
-```sh
-PYTHONPATH=.github/scripts python3 -m unittest \
-  test_integration_qualification.QualificationTests.test_checkpoint_128_capture_boundary_and_duplicate_is_not_fresh -v
-```
+This resolves the local ticket-count blocker only. No real seven-day operation,
+producer transport, canonical owner journal capacity, live revocation freshness or
+production retention/isolation is qualified. A separately approved live exercise
+still needs authenticated current reads, independently retained floors and all
+other preflight gates. Historical duplicates cannot stand in for fresh captures.
 
 ## Deterministic validation
 
@@ -226,9 +208,9 @@ offline reports must reproduce unchanged. No blind live cohort was collected.
   blind labels, pause/stop controls and at least 30 materially distinct live cases.
 - Verify the missing authenticated transports and independent floor restore
   behavior; approve any newly exposed API and credential scope separately.
-- Resolve the 128-capture capacity blocker through a separately reviewed design
-  and pass the seven-day endurance criterion above; do not reuse stale captures,
-  clear retained history or change the cadence to conceal exhaustion.
+- Independently review the local 504-capture endurance evidence, then qualify
+  live retention, owner journal capacity and current authenticated reads; do not
+  reuse stale captures, clear history or change cadence to conceal exhaustion.
 - Independently prove job/work-boundary, matrix/skip and exact artifact/attempt
   provenance. Test complete retries, inherited attempts and unsupported reuse
   without weakening UNKNOWN. Confirm full actual checkout ancestry is available.

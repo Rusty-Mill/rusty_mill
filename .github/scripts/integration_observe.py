@@ -22,6 +22,8 @@ import integration_shadow as shadow
 
 VERSION = 2
 MAX_READS = 80
+# Bounded retained tickets; no eviction or deduplication/floor loss.
+MAX_CAPTURES = 512
 MAX_PAGES = 10
 PAGE_SIZE = 100
 MAX_BYTES = 1024 * 1024
@@ -555,7 +557,7 @@ def _commit_once(config: Config, db: Path, at: int, document_hash: str,
             if cached and cached['document_hash']==document_hash:
                 observations,gaps,receipts,fences,retry_after = [],cached['gaps'],[],{},0
             else:
-                if len(state['frames']) >= 128 and cached is None:
+                if len(state['frames']) >= MAX_CAPTURES and cached is None:
                     raise Gap('checkpoint_retention_full')
                 revision = cached['revision'] if cached else state['revision']+1
                 source: shadow.ObservationSource = source_factory(revision,state)
