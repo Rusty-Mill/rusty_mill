@@ -376,6 +376,23 @@ fn a_panel_over_a_panel_shows_the_one_below() {
     let mut scene = Scene::default();
     scene.items.push(panel(0xFF0000, 100.0));
     scene.items.push(panel(0x0000FF, 100.0));
+    // A panel just beside the others (no overlap) is still blurred over them.
+    scene.items.push(Item::Glass {
+        rect: Rect {
+            x: 121.0,
+            y: 20.0,
+            w: 30.0,
+            h: 60.0,
+        },
+        radius: 0.0,
+        material: Material {
+            tint: 0x000000,
+            opacity: 0.0,
+            rim: 0x000000,
+            blur: 24.0,
+            refraction: 0.0,
+        },
+    });
     let out = g
         .paint(&scene, &mut ui, (160, 100), Some(0x000000))
         .expect("paint");
@@ -383,4 +400,6 @@ fn a_panel_over_a_panel_shows_the_one_below() {
     let c = out.pixels()[50 * 160 + 70];
     assert!(((c >> 16) & 255).abs_diff(0x40) <= 3, "{c:06X}");
     assert!((c & 255).abs_diff(0x80) <= 3, "{c:06X}");
+    // Its blurred backdrop includes the panels' tint, so it is not black.
+    assert_ne!(out.pixels()[50 * 160 + 122] & 0xFFFFFF, 0);
 }

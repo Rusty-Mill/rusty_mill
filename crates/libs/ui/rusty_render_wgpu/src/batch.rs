@@ -50,8 +50,13 @@ pub(crate) struct Batch {
 /// captures around a panel is sized for it.
 pub(crate) const MAX_REFRACTION: f32 = 24.0;
 
+/// How far past a panel the backdrop is captured: the bend
+/// (`MAX_REFRACTION` plus 12% dispersion) and an eighth-size texel's filter.
+pub(crate) const REACH: f32 = 48.0;
+
 impl Batch {
-    /// Whether `rect` overlaps an instance already in the run `run`.
+    /// Whether what a panel at `rect` samples (its box and `REACH` around it)
+    /// reaches an instance already in `run`.
     fn overlaps(&self, run: &Run, rect: [f32; 4]) -> bool {
         (run.start..run.end).any(|n| {
             let at = n as usize * STRIDE;
@@ -59,10 +64,10 @@ impl Batch {
                 let b = &self.bytes[at + 4 * k..at + 4 * k + 4];
                 f32::from_ne_bytes([b[0], b[1], b[2], b[3]])
             };
-            f(0) < rect[0] + rect[2]
-                && rect[0] < f(0) + f(2)
-                && f(1) < rect[1] + rect[3]
-                && rect[1] < f(1) + f(3)
+            f(0) < rect[0] + rect[2] + REACH
+                && rect[0] - REACH < f(0) + f(2)
+                && f(1) < rect[1] + rect[3] + REACH
+                && rect[1] - REACH < f(1) + f(3)
         })
     }
 

@@ -12,7 +12,7 @@ use rusty_render::{Pixmap, Scene, UiText};
 
 use crate::Error;
 use crate::atlas::Atlas;
-use crate::batch::{self, Batch, Kind, STRIDE};
+use crate::batch::{self, Batch, Kind, REACH, STRIDE};
 use crate::quality::{Governor, Quality};
 
 const ATLAS: u32 = 1024;
@@ -21,10 +21,6 @@ const ATLAS: u32 = 1024;
 const READBACK_BUDGET: Duration = Duration::from_secs(2);
 const SHADER: &str = include_str!("shader.wgsl");
 const POST: &str = include_str!("post.wgsl");
-/// How far past a glass shape the backdrop is read (blur and bend), in px.
-/// How far past a panel the backdrop is captured: the bend
-/// (`MAX_REFRACTION` plus 12% dispersion) and an eighth-size texel's filter.
-const REACH: f32 = 48.0;
 /// Blur levels below the scene: a half, a quarter and an eighth of its size.
 const LEVELS: usize = 3;
 
