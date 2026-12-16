@@ -6,6 +6,7 @@ pub use host::BoardHost;
 pub(crate) use rusty_board_ui::{Read, Write};
 
 mod host;
+mod raster;
 
 #[cfg(test)]
 mod tests {
