@@ -147,7 +147,7 @@ impl ChatBackend for AnthropicBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::Read;
     use std::net::TcpListener;
 
     /// Accepts one connection, reads the request, then stalls forever
@@ -203,30 +203,16 @@ mod tests {
 
     #[rusty_tokio::test]
     async fn chat_rejects_oversized_response_instead_of_buffering_it() {
-        let (addr_tx, addr_rx) = std::sync::mpsc::channel();
-        let server = std::thread::spawn(move || {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            addr_tx
-                .send(listener.local_addr().unwrap().to_string())
-                .unwrap();
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 8192];
-            let _ = stream.read(&mut buf);
-            let oversized_len = crate::http::MAX_RESPONSE_BODY_BYTES as u64 + 1;
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {oversized_len}\r\n\r\n"
-            );
-            let _ = stream.write_all(response.as_bytes());
-        });
-        let addr = addr_rx.recv().unwrap();
+        let server = crate::test_http::Server::oversized().await;
+        let addr = &server.addr;
 
         let backend = backend(format!("http://{addr}")).with_timeout(Duration::from_secs(5));
-        let err = backend.chat(&[Message::user("hi")]).await.unwrap_err();
+        let result = backend.chat(&[Message::user("hi")]).await;
+        server.finish().await;
+        let err = result.unwrap_err();
         assert!(
             err.to_string().contains("maximum allowed size"),
             "expected an over-cap rejection, got: {err}"
         );
-
-        let _ = server.join();
     }
 }
