@@ -1,0 +1,20 @@
+[package]
+name = "rusty_board_web"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "The Mill Board columns in a browser (card #1834): the rusty_board_ui tab on the CPU backend, built for wasm32 with a plain C ABI and a page that owns the canvas, fetch and token."
+repository = "https://github.com/Rusty-Mill/rusty_mill"
+publish = false
+
+[package.metadata.rusty_mill]
+layer = "apps"
+
+[lib]
+# `cdylib` is the wasm module; `rlib` is what the native tests link.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rusty_board_ui = { workspace = true }
+rusty_render = { workspace = true }

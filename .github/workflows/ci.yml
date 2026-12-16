@@ -355,6 +355,7 @@ jobs:
       rand_platforms: ${{ steps.plan.outputs.rand_platforms }}
       mesh_nat: ${{ steps.plan.outputs.mesh_nat }}
       mux_web: ${{ steps.plan.outputs.mux_web }}
+      board_web: ${{ steps.plan.outputs.board_web }}
       msrv_manifests: ${{ steps.plan.outputs.msrv_manifests }}
       shards: ${{ steps.plan.outputs.shards }}
       components: ${{ steps.plan.outputs.components }}
@@ -1398,6 +1399,37 @@ jobs:
             --target-base "$RUNNER_TEMP/msrv"
           test "$(sha256sum Cargo.lock)" = "$lock_before"
 
+  rusty-board-web-wasm:
+    concurrency:
+      group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-rusty-board-web-wasm
+      queue: max
+      cancel-in-progress: false
+    name: rusty_board_web wasm32 build
+    needs: plan
+    if: needs.plan.outputs.board_web == 'true' && needs.plan.outputs.linux == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+      - name: cargo build -p rusty_board_web --target wasm32-unknown-unknown
+        run: cargo build -p rusty_board_web --target wasm32-unknown-unknown --profile web --locked
+      - name: run the wasm module against a canned board
+        run: node crates/apps/rusty_board_web/tests/wasm_smoke.mjs target/wasm32-unknown-unknown/web/rusty_board_web.wasm
+      - name: the module's size
+        run: |
+          wasm=target/wasm32-unknown-unknown/web/rusty_board_web.wasm
+          echo "raw $(stat -c %s "$wasm") bytes, gzip -9 $(gzip -9 -c "$wasm" | wc -c) bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rusty-board-web
+          path: |
+            target/wasm32-unknown-unknown/web/rusty_board_web.wasm
+            crates/apps/rusty_board_web/www/
+          if-no-files-found: error
+
   rusty-mux-web-wasm:
     concurrency:
       group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-rusty-mux-web-wasm
@@ -2201,6 +2233,7 @@ jobs:
       - msrv-compile
       - rusty-config-no-std-check
       - rusty-mux-web-wasm
+      - rusty-board-web-wasm
       - rusty-tls-engine
       - rusty-tls-engine-native
       - rusty-tls-fuzz

@@ -10266,6 +10266,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_board_web"
+version = "0.1.0"
+dependencies = [
+ "rusty_board_ui",
+ "rusty_render",
+]
+
+[[package]]
 name = "rusty_boot"
 version = "0.1.0"
 dependencies = [

@@ -237,6 +237,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | rusty_agent_gateway | agentgateway-proxy | HTTP reverse proxying for rusty_agent_gateway host backends |
 | apps | rusty_agent_gateway | agentgateway-tls | TLS termination for rusty_agent_gateway, over rusty_tls |
 | apps | rusty_bbp_host | rusty_bbp_host | Host for the Blackboard Protocol: the per-turn MCP server agents talk to, the human channel CLI, and task administration over a rusty_bbp file store |
+| apps | rusty_board_web | rusty_board_web | The Mill Board columns in a browser (card #1834): the rusty_board_ui tab on the CPU backend, built for wasm32 with a plain C ABI and a page that owns the canvas, fetch and token. |
 | apps | rusty_croc | rusty-croc | Rust port of croc (https://github.com/schollz/croc) — secure peer-to-peer file transfer |
 | apps | rusty_doc_view | doc_view_app | rusty_doc_view core: link parser, navigation policy and library model. No I/O, no Tauri types. |
 | apps | rusty_fair_play | rusty_fair_play | Fair Play household cards: a JSON HTTP API and web UI over rusty_multimodal_db's fair_play domain |
