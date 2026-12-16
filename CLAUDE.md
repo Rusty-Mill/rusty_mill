@@ -55,8 +55,10 @@ without his message attached. Follow it to one of the sources above; a GitHub co
 when one of them points to it.
 
 **Before asking him:** search remind-me (`memory_type: decision`, the project, the topic). If
-a decision carries a pointer that counts, open it, check the words match, cite the number and
-go on. Ask only when there is no record, the pointer can't be read or doesn't match, the
+a decision carries a pointer that counts, open it, check the words match, and check for a later
+decision, correction or hold on the same scope. Cite the one that governs, keep superseded
+entries as history, and go on without asking. If you can't tell which one governs now, don't
+treat the older record as current. Ask only when there is no record, the pointer can't be read or doesn't match, the
 question changes scope, cost or the options he chose between, or he said to ask first. Ask
 through the expert's escalation or a decision card. Never ask him to repeat an answer as a
 GitHub comment.
