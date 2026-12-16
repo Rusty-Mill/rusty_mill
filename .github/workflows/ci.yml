@@ -398,6 +398,7 @@ jobs:
       mesh_nat: ${{ steps.plan.outputs.mesh_nat }}
       mux_web: ${{ steps.plan.outputs.mux_web }}
       board_web: ${{ steps.plan.outputs.board_web }}
+      render_wasm: ${{ steps.plan.outputs.render_wasm }}
       msrv_manifests: ${{ steps.plan.outputs.msrv_manifests }}
       shards: ${{ steps.plan.outputs.shards }}
       components: ${{ steps.plan.outputs.components }}
@@ -1516,9 +1517,9 @@ jobs:
       cancel-in-progress: false
     # Also builds rusty_board_web (card #1834): one wasm32 job for the browser modules, each
     # part selected by its own plan flag.
-    name: web wasm32 builds (rusty_mux_web, rusty_board_web)
+    name: web wasm32 builds (rusty_mux_web, rusty_board_web, rusty_render)
     needs: plan
-    if: (needs.plan.outputs.mux_web == 'true' || needs.plan.outputs.board_web == 'true') && needs.plan.outputs.linux == 'true'
+    if: (needs.plan.outputs.mux_web == 'true' || needs.plan.outputs.board_web == 'true' || needs.plan.outputs.render_wasm == 'true') && needs.plan.outputs.linux == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1529,7 +1530,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown,wasm32-wasip1
+      - name: cargo test -p rusty_render on wasm32-wasip1 (goldens must match native)
+        if: needs.plan.outputs.render_wasm == 'true'
+        env:
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: node crates/libs/ui/rusty_render/tests/wasi_run.mjs
+        run: cargo test -p rusty_render --target wasm32-wasip1 --locked
       - name: cargo build -p rusty_board_web --target wasm32-unknown-unknown
         if: needs.plan.outputs.board_web == 'true'
         run: cargo build -p rusty_board_web --target wasm32-unknown-unknown --profile web --locked
