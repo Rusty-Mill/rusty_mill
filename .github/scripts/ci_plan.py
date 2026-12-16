@@ -83,6 +83,8 @@ PACKAGE_JOB_NAMES = {
     # The job also runs the browser-against-server test (C15 W5), so a change to
     # the server it runs against selects it too.
     "mux_web": frozenset({"rusty_mux_web", "rusty_mux_server"}),
+    # The Mill Board browser host builds for wasm32 (card #1834); no other job targets it.
+    "board_web": frozenset({"rusty_board_web"}),
 }
 
 SPECIALIZED_JOB_NAMES = tuple(

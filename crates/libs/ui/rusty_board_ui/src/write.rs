@@ -15,11 +15,11 @@ use rusty_json::{Map, Value};
 
 use super::Read;
 use super::view::Error;
-use crate::lel::Reply;
+use crate::reply::Reply;
 
 /// What a comment is, as `card_comment` takes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CommentKind {
+pub enum CommentKind {
     Note,
     Question,
     Decision,
@@ -28,10 +28,9 @@ pub(crate) enum CommentKind {
 
 impl CommentKind {
     /// The kinds a person writes, in the order the compose box cycles them.
-    pub(crate) const WRITTEN: [Self; 4] =
-        [Self::Note, Self::Question, Self::Decision, Self::Blocker];
+    pub const WRITTEN: [Self; 4] = [Self::Note, Self::Question, Self::Decision, Self::Blocker];
 
-    pub(crate) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Note => "note",
             Self::Question => "question",
@@ -43,7 +42,7 @@ impl CommentKind {
 
 /// A write the tab may make. Nothing else can be sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Write {
+pub enum Write {
     /// `card_comment`.
     Comment {
         id: String,
@@ -83,7 +82,7 @@ pub(crate) enum Write {
 
 /// What a write is, for [`Access`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub enum Kind {
     Comment,
     Move,
     Approve,
@@ -92,7 +91,7 @@ pub(crate) enum Kind {
 
 impl Write {
     /// The operation name the client's `--call` takes: one per variant.
-    pub(crate) fn op(&self) -> &'static str {
+    pub fn op(&self) -> &'static str {
         match self {
             Self::Comment { .. } => "card_comment",
             Self::Move { .. } => "card_move",
@@ -101,7 +100,7 @@ impl Write {
         }
     }
 
-    pub(crate) fn kind(&self) -> Kind {
+    pub fn kind(&self) -> Kind {
         match self {
             Self::Comment { .. } => Kind::Comment,
             Self::Move { .. } => Kind::Move,
@@ -111,7 +110,7 @@ impl Write {
     }
 
     /// The card the write is about; an inbox decision is about none.
-    pub(crate) fn card(&self) -> Option<&str> {
+    pub fn card(&self) -> Option<&str> {
         match self {
             Self::Comment { id, .. } | Self::Move { id, .. } | Self::Approve { id, .. } => Some(id),
             Self::InboxAct { .. } => None,
@@ -120,7 +119,7 @@ impl Write {
 
     /// The client's `--call-args` JSON: the board's own argument names, and
     /// optional ones only when set.
-    pub(crate) fn args(&self) -> String {
+    pub fn args(&self) -> String {
         if let Self::InboxAct { args } = self {
             return args.clone();
         }
@@ -176,7 +175,7 @@ impl Write {
 
     /// The one read that follows `settled`: the card again, unless the board
     /// refused (nothing changed). A write is never sent twice.
-    pub(crate) fn after(&self, settled: &Settled) -> Option<Read> {
+    pub fn after(&self, settled: &Settled) -> Option<Read> {
         if matches!(settled, Settled::Refused(why) if !self.stale_rev(why)) {
             return None;
         }
@@ -193,7 +192,7 @@ impl Write {
     }
 
     /// Reads the board's answer to this write.
-    pub(crate) fn settle(&self, reply: &Reply) -> Settled {
+    pub fn settle(&self, reply: &Reply) -> Settled {
         if !reply.ok {
             return refusal(reply);
         }
@@ -230,7 +229,7 @@ fn refusal(reply: &Reply) -> Settled {
 
 /// How one write ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Settled {
+pub enum Settled {
     /// The board accepted a comment or a move.
     Done,
     /// The board accepted an approval: `moved`, or `recorded` (filed, confirmed
@@ -249,7 +248,7 @@ pub(crate) enum Settled {
 /// What the credential may do, from `board_whoami`. It only hides keys; the
 /// board still refuses what the credential cannot do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Access {
+pub struct Access {
     authenticated: bool,
     caps: Vec<String>,
 }
@@ -259,7 +258,7 @@ impl Access {
     ///
     /// # Errors
     /// [`Error`] on text that is not JSON or has no `authenticated` flag.
-    pub(crate) fn parse(text: &str) -> Result<Self, Error> {
+    pub fn parse(text: &str) -> Result<Self, Error> {
         let v = Value::parse(text).map_err(|e| Error::Json(e.to_string()))?;
         let authenticated = v
             .get("authenticated")
@@ -288,7 +287,7 @@ impl Access {
     /// Whether the write's key is shown. A comment needs a signed-in
     /// credential; a move some capability (the board checks which); an
     /// approval `approve` or `admin`.
-    pub(crate) fn allows(&self, kind: Kind) -> bool {
+    pub fn allows(&self, kind: Kind) -> bool {
         match kind {
             Kind::Comment => self.authenticated,
             Kind::Move => self.authenticated && !self.caps.is_empty(),
@@ -299,7 +298,7 @@ impl Access {
 
     /// The tab says "read-only" when no write key is shown. Also the state
     /// before `board_whoami` has answered.
-    pub(crate) fn read_only(&self) -> bool {
+    pub fn read_only(&self) -> bool {
         ![Kind::Comment, Kind::Move, Kind::Approve]
             .into_iter()
             .any(|k| self.allows(k))
@@ -395,27 +394,6 @@ mod tests {
                 "inbox_act"
             ]
         );
-    }
-
-    #[test]
-    fn the_client_argv_is_the_op_and_its_json_only() {
-        let board = crate::lel::Board {
-            client: "rusty_mill_board".into(),
-            url: s("https://b.example"),
-        };
-        for w in samples() {
-            assert_eq!(
-                board.write_argv(&w),
-                [
-                    "--call",
-                    w.op(),
-                    "--call-args",
-                    &w.args(),
-                    "--board-url",
-                    "https://b.example"
-                ]
-            );
-        }
     }
 
     #[test]
@@ -587,12 +565,11 @@ mod tests {
         assert_eq!(Access::parse("{}"), Err(Error::Field("authenticated")));
     }
 
-    /// G3 and G6: an op name is written in `mod.rs` (reads) and here
+    /// G3 and G6: an op name is written in `lib.rs` (reads) and here
     /// (writes), nowhere else in the tab.
     #[test]
     fn op_names_appear_only_in_the_read_and_write_tables() {
         for (file, src) in [
-            ("host.rs", include_str!("host.rs")),
             ("paint.rs", include_str!("paint.rs")),
             ("tab.rs", include_str!("tab.rs")),
             ("view.rs", include_str!("view.rs")),

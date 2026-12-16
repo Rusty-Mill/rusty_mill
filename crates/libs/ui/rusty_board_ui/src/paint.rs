@@ -1,0 +1,622 @@
+//! Paints the Mill Board tab into a pixmap under the strip: one raised panel,
+//! a title and project, the column strip, then the selected column's cards
+//! scrolled by whole rows. App tabs are drawn in pixels (Nano, 2026-12-07);
+//! colours are the chrome's, none is new. Status is words, never colour alone.
+
+use super::tab::{Line, Shown, Status};
+use rusty_render::{Chrome, Node, Pixmap, Rect, Scene, UiText, Weight, compose};
+
+/// The strip above the view and the view's inset from it and the sides.
+pub const STRIP_H: f32 = 52.0;
+pub const INSET: f32 = 8.0;
+const MARGIN: f32 = 16.0;
+const RADIUS: f32 = 9.0;
+const TITLE_PX: f32 = 16.0;
+const NAME_PX: f32 = 13.0;
+const SMALL_PX: f32 = 12.0;
+const ROW_H: f32 = 48.0;
+const HEAD_H: f32 = 40.0;
+const COLS_H: f32 = 32.0;
+const PANEL_ROW_H: f32 = 22.0;
+const BAR_W: f32 = 120.0;
+
+/// The view's size in px for a window `view` px wide and high at `s`.
+pub fn size(view: (f32, f32), s: f32) -> (usize, usize) {
+    let w = (view.0 - 2.0 * INSET * s).max(1.0);
+    let h = (view.1 - (STRIP_H + INSET) * s).max(1.0);
+    (w.round() as usize, h.round() as usize)
+}
+
+/// The height in px (at scale 1) the Needs Nano and progress panels take above
+/// the columns: a heading and rows each, none when empty.
+pub fn extra(what: &Shown) -> f32 {
+    let panel = |rows: usize| {
+        if rows == 0 {
+            0.0
+        } else {
+            (rows as f32 + 1.0) * PANEL_ROW_H + 6.0
+        }
+    };
+    panel(what.needs.len()) + panel(what.stones.len())
+}
+
+/// How many card rows fit a view of height `h` px at `s`, with `extra`
+/// px (at scale 1) of panels above.
+pub fn visible(h: usize, s: f32, extra: f32) -> usize {
+    (((h as f32) - (HEAD_H + COLS_H + 2.0 * MARGIN + extra) * s) / (ROW_H * s))
+        .floor()
+        .max(1.0) as usize
+}
+
+/// The first row to show so that row `picked` is on screen, from `skip`.
+pub fn scroll(skip: usize, picked: usize, shown: usize) -> usize {
+    skip.clamp((picked + 1).saturating_sub(shown), picked)
+}
+
+/// A fixed-width gap in a row.
+fn gap_w(w: f32) -> Node {
+    Node::row().width(w)
+}
+
+/// A fixed-height gap in a column.
+fn gap_h(h: f32) -> Node {
+    Node::row().height(h)
+}
+
+/// Free space that pushes what follows it to the far end.
+fn push() -> Node {
+    Node::row().grow(1.0)
+}
+
+/// A one-line label in a box `h` px high, its text centred on the box.
+fn label(text: &str, weight: Weight, px: f32, color: u32, h: f32) -> Node {
+    Node::text(text, weight, px, color).height(h)
+}
+
+/// `child`, `width` px wide, flush with the right edge of its `inner`-wide
+/// stack however narrow that is: placed from the left by `inner - width`, so
+/// an overflowing row spills to the left like text drawn at `x + inner - width`.
+fn flush_right(child: Node, width: f32, inner: f32) -> Node {
+    child.inset(inner - width, 0.0, 0.0, 0.0)
+}
+
+/// `child` between the view's side margins, `h` px high.
+fn padded(h: f32, margin: f32, child: Node) -> Node {
+    Node::row()
+        .height(h)
+        .child(gap_w(margin))
+        .child(child.grow(1.0))
+        .child(gap_w(margin))
+}
+
+/// The Mill Board tab as a tree for a view of `size` px: lay it out over that
+/// box and draw the scene (see [`paint`]).
+pub fn view(
+    what: &Shown,
+    skip: usize,
+    (c, s): (&Chrome, f32),
+    font: &UiText,
+    (w, h): (usize, usize),
+) -> Node {
+    let (m, inner) = (MARGIN * s, w as f32 - 2.0 * MARGIN * s);
+    let mut body = Node::column()
+        .child(gap_h(m))
+        .child(header(what, (c, s), font, inner));
+    body = match &what.detail {
+        Some(lines) => body
+            .child(gap_h(8.0 * s))
+            .children(detail(lines, (c, s), font, inner)),
+        None => body
+            .children(needs(what, (c, s), font, inner))
+            .children(stones(what, (c, s), font, inner))
+            .child(columns(what, (c, s), font, inner))
+            .child(gap_h(8.0 * s))
+            .children(cards(what, skip, (c, s), font, (w, h))),
+    };
+    Node::stack()
+        .fill(c.base, RADIUS * s)
+        .border(s, c.line)
+        .child(body)
+}
+
+/// Title at the left, the status note fitted into what is left at the right.
+fn header(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> Node {
+    let (px, spx) = (TITLE_PX * s, SMALL_PX * s);
+    let used = font.width("Mill Board", Weight::Medium, px);
+    let note = match &what.status {
+        Status::Loading => format!("{}  ·  reading…", what.project),
+        Status::Ready if what.detail.is_some() => format!(
+            "{}  ·  Left or Enter back, A approve, R refresh",
+            what.project
+        ),
+        Status::Ready => format!(
+            "{}  ·  Enter opens a card, P next project, R refresh",
+            what.project
+        ),
+        Status::Failed(why) => format!("{}  ·  read failed: {why}", what.project),
+    };
+    let tone = if matches!(what.status, Status::Failed(_)) {
+        c.accent
+    } else {
+        c.muted
+    };
+    let note = font.fit(
+        &note,
+        Weight::Regular,
+        spx,
+        (inner - used - 16.0 * s).max(1.0),
+    );
+    let note_w = font.width(&note, Weight::Regular, spx);
+    let row = Node::stack()
+        .child(label("Mill Board", Weight::Medium, px, c.text, HEAD_H * s))
+        .child(flush_right(
+            Node::text(&note, Weight::Regular, spx, tone),
+            note_w,
+            inner,
+        ));
+    padded(HEAD_H * s, MARGIN * s, row)
+}
+
+/// The open card: its first line in medium weight, then one fitted line per
+/// fact or comment.
+fn detail(lines: &[String], (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> Vec<Node> {
+    let (npx, spx) = (NAME_PX * s, SMALL_PX * s);
+    let row = |i: usize, text: &String| {
+        let (px, weight, tone) = if i == 0 {
+            (npx, Weight::Medium, c.text)
+        } else {
+            (spx, Weight::Regular, c.muted)
+        };
+        let text = font.fit(text, weight, px, inner);
+        padded(
+            PANEL_ROW_H * s,
+            MARGIN * s,
+            label(&text, weight, px, tone, PANEL_ROW_H * s),
+        )
+    };
+    lines.iter().enumerate().map(|(i, t)| row(i, t)).collect()
+}
+
+/// One entry per board column, the selected one in medium weight with a bar
+/// under it; each shows its name and card count.
+fn columns(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> Node {
+    let cell = inner / what.heads.len().max(1) as f32;
+    let px = NAME_PX * s;
+    let cells = what.heads.iter().map(|head| {
+        let weight = if head.picked {
+            Weight::Medium
+        } else {
+            Weight::Regular
+        };
+        let text = format!("{} {}", head.label, head.count);
+        let text = font.fit(&text, weight, px, cell - 8.0 * s);
+        let color = if head.picked { c.text } else { c.muted };
+        let mut stack = Node::stack()
+            .width(cell)
+            .child(Node::text(&text, weight, px, color));
+        if head.picked {
+            let bar = Node::row()
+                .inset(0.0, COLS_H * s - 3.0 * s, 8.0 * s, 1.0 * s)
+                .fill(c.accent, s);
+            stack = stack.child(bar);
+        }
+        stack
+    });
+    padded(COLS_H * s, MARGIN * s, Node::row().children(cells))
+}
+
+/// A panel heading, in the accent so it is found first; `aside` sits at the
+/// far end.
+fn panel_head(
+    text: &str,
+    aside: Option<(&str, u32)>,
+    (c, s): (&Chrome, f32),
+    font: &UiText,
+    inner: f32,
+) -> Node {
+    let (h, px) = (PANEL_ROW_H * s, SMALL_PX * s);
+    let mut row = Node::stack().child(label(text, Weight::Medium, px, c.accent, h));
+    if let Some((more, tone)) = aside {
+        let width = font.width(more, Weight::Regular, px);
+        let text = Node::text(more, Weight::Regular, px, tone);
+        row = row.child(flush_right(text, width, inner));
+    }
+    padded(h, MARGIN * s, row)
+}
+
+/// Cards waiting on Nano, as the board's tags say: the heading with the
+/// count, then up to [`PANEL_ROWS`](crate::tab::PANEL_ROWS) one-line rows.
+fn needs(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> Vec<Node> {
+    if what.needs.is_empty() {
+        return vec![];
+    }
+    let px = SMALL_PX * s;
+    let head = format!("Needs Nano ({})", what.needs_total);
+    let more = (what.needs_total > what.needs.len())
+        .then(|| format!("+{} more", what.needs_total - what.needs.len()));
+    let aside = more.as_deref().map(|m| (m, c.muted));
+    let mut out = vec![panel_head(&head, aside, (c, s), font, inner)];
+    for l in &what.needs {
+        let text = font.fit(&l.title, Weight::Regular, px, inner - 12.0 * s);
+        let row = Node::row().child(gap_w(12.0 * s)).child(label(
+            &text,
+            Weight::Regular,
+            px,
+            c.text,
+            PANEL_ROW_H * s,
+        ));
+        out.push(padded(PANEL_ROW_H * s, MARGIN * s, row));
+    }
+    out.push(gap_h(6.0 * s));
+    out
+}
+
+/// Each open milestone as `done/total` words and a bar; blocked cards are
+/// said in words too.
+fn stones(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> Vec<Node> {
+    if what.stones.is_empty() {
+        return vec![];
+    }
+    let (h, px) = (PANEL_ROW_H * s, SMALL_PX * s);
+    let mut out = vec![panel_head("Progress", None, (c, s), font, inner)];
+    for m in &what.stones {
+        let mut tally = format!("{}/{} done", m.done, m.total);
+        if m.blocked > 0 {
+            tally = format!("{tally}, {} blocked", m.blocked);
+        }
+        let tw = font.width(&tally, Weight::Regular, px);
+        let room = (inner - tw - (BAR_W + 12.0) * s - 24.0 * s).max(1.0);
+        let title = font.fit(&m.title, Weight::Regular, px, room);
+        let frac = if m.total == 0 {
+            0.0
+        } else {
+            (m.done as f32 / m.total as f32).clamp(0.0, 1.0)
+        };
+        let mut track = Node::row()
+            .width(BAR_W * s)
+            .height(6.0 * s)
+            .fill(c.line, 3.0 * s);
+        if frac > 0.0 {
+            let fill = Node::row()
+                .width((BAR_W * s * frac).max(1.0))
+                .fill(c.accent, 3.0 * s);
+            track = track.child(fill);
+        }
+        let centred = Node::column()
+            .width(BAR_W * s)
+            .child(push())
+            .child(track)
+            .child(push());
+        let end = Node::row()
+            .child(centred)
+            .child(gap_w(12.0 * s))
+            .child(Node::text(&tally, Weight::Regular, px, c.muted));
+        let title = Node::text(&title, Weight::Regular, px, c.text);
+        let row = Node::stack()
+            .child(title.inset(12.0 * s, 0.0, 0.0, 0.0))
+            .child(flush_right(end, tw + (BAR_W + 12.0) * s, inner));
+        out.push(padded(h, MARGIN * s, row));
+    }
+    out.push(gap_h(6.0 * s));
+    out
+}
+
+/// The selected column's cards from row `skip`, as many as fit.
+fn cards(
+    what: &Shown,
+    skip: usize,
+    (c, s): (&Chrome, f32),
+    font: &UiText,
+    (w, h): (usize, usize),
+) -> Vec<Node> {
+    let (m, inner) = (MARGIN * s, w as f32 - 2.0 * MARGIN * s);
+    let (npx, spx) = (NAME_PX * s, SMALL_PX * s);
+    if what.lines.is_empty() {
+        let word = if what.heads.is_empty() {
+            "Nothing read yet."
+        } else {
+            "No cards in this column."
+        };
+        return vec![padded(
+            28.0 * s,
+            m,
+            label(word, Weight::Regular, spx, c.muted, 28.0 * s),
+        )];
+    }
+    let row = |line: &Line| {
+        let mut row = Node::stack().height(ROW_H * s);
+        if line.picked {
+            let bar = Node::row()
+                .inset(6.0 * s, -2.0 * s, 6.0 * s, 6.0 * s)
+                .fill(c.raised, 6.0 * s);
+            row = row.child(bar);
+        }
+        let title = font.fit(&line.title, Weight::Medium, npx, inner);
+        row = row.child(Node::text(&title, Weight::Medium, npx, c.text).inset(
+            m,
+            0.0,
+            m,
+            (ROW_H - 28.0) * s,
+        ));
+        if !line.detail.is_empty() {
+            let detail = font.fit(&line.detail, Weight::Regular, spx, inner);
+            row = row.child(Node::text(&detail, Weight::Regular, spx, c.muted).inset(
+                m,
+                28.0 * s,
+                m,
+                (ROW_H - 40.0) * s,
+            ));
+        }
+        row
+    };
+    what.lines
+        .iter()
+        .skip(skip)
+        .take(visible(h, s, extra(what)))
+        .map(row)
+        .collect()
+}
+
+/// The tab as a scene, and its size in px: lay [`view`] out over the view's
+/// box. A backend draws it.
+pub fn scene(
+    what: &Shown,
+    skip: usize,
+    look: (&Chrome, f32),
+    font: &mut UiText,
+    view_px: (f32, f32),
+) -> (Scene, (usize, usize)) {
+    let (w, h) = size(view_px, look.1);
+    let whole = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: w as f32,
+        h: h as f32,
+    };
+    let tree = view(what, skip, look, font, (w, h));
+    (compose(&tree, whole, font).scene, (w, h))
+}
+
+/// The tab drawn on a fresh pixmap with the CPU backend.
+pub fn paint(
+    what: &Shown,
+    skip: usize,
+    look: (&Chrome, f32),
+    font: &mut UiText,
+    view_px: (f32, f32),
+) -> Pixmap {
+    let (scene, (w, h)) = scene(what, skip, look, font, view_px);
+    let mut out = Pixmap::clear(w, h);
+    scene.paint(&mut out, font);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_never_collapses_and_visible_is_at_least_one() {
+        assert_eq!(size((0.0, 0.0), 1.0), (1, 1));
+        assert_eq!(visible(1, 1.0, 0.0), 1);
+        assert!(visible(600, 1.0, 0.0) > 5);
+        assert!(visible(600, 1.0, 150.0) < visible(600, 1.0, 0.0));
+    }
+
+    #[test]
+    fn scrolling_keeps_the_picked_row_on_screen() {
+        assert_eq!(scroll(0, 0, 5), 0);
+        assert_eq!(scroll(0, 9, 5), 5);
+        assert_eq!(scroll(7, 3, 5), 3);
+        assert_eq!(scroll(2, 4, 5), 2);
+    }
+
+    use crate::tab::{Head, Line, Stone};
+
+    fn line(t: &str, d: &str, picked: bool) -> Line {
+        Line {
+            title: t.into(),
+            detail: d.into(),
+            picked,
+        }
+    }
+
+    fn shown(status: Status) -> Shown {
+        Shown {
+            project: "wheelhouse".into(),
+            needs: vec![],
+            needs_total: 0,
+            stones: vec![],
+            heads: vec![],
+            lines: vec![],
+            status,
+            detail: None,
+        }
+    }
+
+    /// Every region of the painter in one board: panels, columns, cards.
+    fn busy() -> Shown {
+        let head = |l: &str, n, picked| Head {
+            label: l.into(),
+            count: n,
+            picked,
+        };
+        Shown {
+            needs: vec![
+                line("Approve the render pilot G1 crate split", "", false),
+                line(
+                    "Pick the first-load wasm size budget for the browser build",
+                    "",
+                    false,
+                ),
+            ],
+            needs_total: 5,
+            stones: vec![
+                Stone {
+                    title: "Render pilot".into(),
+                    done: 3,
+                    total: 8,
+                    blocked: 1,
+                },
+                Stone {
+                    title: "Writes".into(),
+                    done: 0,
+                    total: 4,
+                    blocked: 0,
+                },
+                Stone {
+                    title: "Empty milestone with a very long title that must be cut".into(),
+                    done: 0,
+                    total: 0,
+                    blocked: 0,
+                },
+            ],
+            heads: vec![
+                head("Backlog", 12, false),
+                head("Ready", 3, true),
+                head("Doing", 1, false),
+            ],
+            lines: (0..9)
+                .map(|i| {
+                    line(
+                        &format!(
+                            "Render pilot G{i}: a card title long enough to need fitting to the row"
+                        ),
+                        "wheelhouse  claude-cloud  wgpu",
+                        i == 2,
+                    )
+                })
+                .collect(),
+            ..shown(Status::Ready)
+        }
+    }
+
+    fn states() -> Vec<(&'static str, Shown, usize)> {
+        let mut open = busy();
+        open.detail = Some(vec![
+            "#1832 Render pilot G3".into(),
+            "column: backlog".into(),
+            "a comment that is very long and has to be fitted to the width of the pane".into(),
+        ]);
+        let mut failed = shown(Status::Failed(
+            "The board did not answer within 40 s".into(),
+        ));
+        failed.heads = vec![];
+        let mut empty = shown(Status::Ready);
+        empty.heads = vec![Head {
+            label: "Backlog".into(),
+            count: 0,
+            picked: true,
+        }];
+        vec![
+            ("loading", shown(Status::Loading), 0),
+            ("failed", failed, 0),
+            ("empty column", empty, 0),
+            ("busy", busy(), 0),
+            ("busy scrolled", busy(), 3),
+            ("detail", open, 0),
+        ]
+    }
+
+    /// The painter's pixels for each state, pinned before it moved onto the
+    /// render tree and kept to prove the move changed nothing.
+    #[test]
+    fn the_painted_board_is_pixel_stable() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let mut font = UiText::embedded().expect("fonts");
+        let mut got = Vec::new();
+        for (name, what, skip) in states() {
+            for s in [1.0, 1.5, 2.0] {
+                let p = paint(&what, skip, (&chrome, s), &mut font, (900.0, 1000.0));
+                got.push(format!("{name} @{s}: {:?}", p.fingerprint()));
+            }
+        }
+        assert_eq!(got.join("\n"), GOLDEN.trim());
+    }
+
+    const GOLDEN: &str = "
+loading @1: (884, 940, 1957207607313687111)
+loading @1.5: (876, 910, 17519250909962140418)
+loading @2: (868, 880, 14315768273787162972)
+failed @1: (884, 940, 14994247802302338822)
+failed @1.5: (876, 910, 693256276176066633)
+failed @2: (868, 880, 7026610843502799077)
+empty column @1: (884, 940, 1855234707966334355)
+empty column @1.5: (876, 910, 12042957209790934431)
+empty column @2: (868, 880, 5208895817570563317)
+busy @1: (884, 940, 2479499355552113111)
+busy @1.5: (876, 910, 2578092780786090535)
+busy @2: (868, 880, 14893251771692638796)
+busy scrolled @1: (884, 940, 13978215842320711638)
+busy scrolled @1.5: (876, 910, 10805207779398679293)
+busy scrolled @2: (868, 880, 7777640564150992706)
+detail @1: (884, 940, 2228887520955128039)
+detail @1.5: (876, 910, 2624594824107350228)
+detail @2: (868, 880, 13801596949170823794)
+";
+
+    /// The tree, not just its pixels: laid out, the title sits on the left
+    /// margin and the selected column carries the accent bar.
+    #[test]
+    fn the_view_is_a_tree_that_composes_into_a_scene() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let font = UiText::embedded().expect("fonts");
+        let (w, h) = size((900.0, 1000.0), 1.0);
+        let tree = view(&busy(), 0, (&chrome, 1.0), &font, (w, h));
+        let whole = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: w as f32,
+            h: h as f32,
+        };
+        let scene = compose(&tree, whole, &font).scene;
+        let title = scene.items.iter().find_map(|i| match i {
+            rusty_render::Item::Text(t) if t.text == "Mill Board" => Some(t),
+            _ => None,
+        });
+        assert_eq!(title.map(|t| t.x), Some(MARGIN));
+        let bars = scene.items.iter().filter(
+            |i| matches!(i, rusty_render::Item::Quad { color, .. } if *color == chrome.accent),
+        );
+        // The selected column's bar and the one milestone with progress.
+        assert_eq!(bars.count(), 1 + 1);
+    }
+
+    /// The same, in windows narrower than the content: the old painter anchored
+    /// right-aligned text at the right edge however far rows overflowed, and
+    /// the tree must too (pinned from the old painter).
+    #[test]
+    fn the_narrow_board_is_pixel_stable() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let mut font = UiText::embedded().expect("fonts");
+        let mut got = Vec::new();
+        for (name, what, skip) in states() {
+            for (vw, s) in [(250.0, 1.0), (160.0, 1.0), (330.0, 2.0)] {
+                let p = paint(&what, skip, (&chrome, s), &mut font, (vw, 1000.0));
+                got.push(format!("{name} {vw}@{s}: {:?}", p.fingerprint()));
+            }
+        }
+        assert_eq!(got.join("\n"), NARROW.trim());
+    }
+
+    const NARROW: &str = "
+loading 250@1: (234, 940, 15364553821466863792)
+loading 160@1: (144, 940, 10020978956433798707)
+loading 330@2: (298, 880, 13759010325955404162)
+failed 250@1: (234, 940, 731007861904610946)
+failed 160@1: (144, 940, 1335683318302014605)
+failed 330@2: (298, 880, 11484493897102688640)
+empty column 250@1: (234, 940, 5288928510163897367)
+empty column 160@1: (144, 940, 5912889873272153228)
+empty column 330@2: (298, 880, 11192447217872600980)
+busy 250@1: (234, 940, 105864265069176637)
+busy 160@1: (144, 940, 13004607839412278768)
+busy 330@2: (298, 880, 6894821817846208813)
+busy scrolled 250@1: (234, 940, 16610746451972320415)
+busy scrolled 160@1: (144, 940, 9050618300454753106)
+busy scrolled 330@2: (298, 880, 193496624961962424)
+detail 250@1: (234, 940, 13427878264941597504)
+detail 160@1: (144, 940, 10316700654747025372)
+detail 330@2: (298, 880, 2818108641570986715)
+";
+}

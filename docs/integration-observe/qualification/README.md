@@ -13,6 +13,18 @@ The implementation base is `b345bc8ac` on `Rusty-Mill/rusty_mill` main.
 No live observation, canonical owner read, producer activation, canary, queue
 operation, deployment or operator publication was performed.
 
+The workflow integration base is now pristine main commit
+`3e8cff462dc439a1acb8df9f45d003a483c7c137` (#2428). Its untouched `ci.yml` was
+read before the branch merge and has SHA-256
+`9c4672544f461b44225c819054d0f1a7dadbddf62a7054797fbd0af06348319f`.
+Removing exactly the disabled qualification hooks and source switch from this
+branch reproduces those pristine bytes. Board WASM build/smoke steps, jobs,
+matrices, skips, permissions, artifacts and the required gate are preserved.
+The accepted offline source review baseline remains
+`99c4541a18688930dfd303d750b1925f1b0fd3a3`; this integration update needs fresh
+targeted review and ordinary CI. The source checksum for `ci_plan.py` follows
+the already-merged #2428 planner change; fixture/report hashes are unchanged.
+
 ## Invocation and trust
 
 `.github/scripts/integration_qualification.py::invoke` is a private one-shot

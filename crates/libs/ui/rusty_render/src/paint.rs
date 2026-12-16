@@ -262,6 +262,24 @@ impl Pixmap {
         });
     }
 
+    /// Like [`Pixmap::fill`], but `color` covers only `opacity` (`0.0..=1.0`) of
+    /// what is under it.
+    pub fn fill_over(&mut self, r: Rect, radius: f32, color: u32, opacity: f32) {
+        let opacity = opacity.clamp(0.0, 1.0);
+        self.shade(&r, &r, color, Inner::None, |x, y| {
+            opacity * (0.5 - box_distance(&r, radius, x, y)).clamp(0.0, 1.0)
+        });
+    }
+
+    /// Like [`Pixmap::border`], but `color` covers only `opacity` of what is under it.
+    pub fn border_over(&mut self, r: Rect, radius: f32, width: f32, color: u32, opacity: f32) {
+        let opacity = opacity.clamp(0.0, 1.0);
+        self.shade(&r, &r, color, Inner::None, |x, y| {
+            let d = box_distance(&r, radius, x, y);
+            opacity * ((0.5 - d).clamp(0.0, 1.0) - (0.5 - d - width).clamp(0.0, 1.0)).max(0.0)
+        });
+    }
+
     /// Draw a `width`-px border just inside a box with corners of `radius`.
     pub fn border(&mut self, r: Rect, radius: f32, width: f32, color: u32) {
         let inner = Inner::Skip(r.inset(radius.max(0.0) + width + 1.0));

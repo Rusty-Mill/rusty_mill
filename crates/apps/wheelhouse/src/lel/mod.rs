@@ -22,7 +22,7 @@ mod ui;
 mod view;
 
 pub use feed::Board;
-pub(crate) use feed::{NO_BOARD, Reply};
+pub(crate) use feed::NO_BOARD;
 pub use ui::{LelHost, Waiting};
 
 /// A decision-inbox row, one open escalation.

@@ -1,0 +1,558 @@
+//! The view tree and its flex layout.
+//!
+//! A [`Node`] describes one box: a direction, gap, padding, a grow weight and
+//! optional fixed sizes. [`compose`] lays the tree out inside a bounds and
+//! returns a [`Frame`]: the [`Scene`] to draw, the hit targets and the focus
+//! order. The subset is deliberately small (row, column, gap, grow, padding):
+//! boxes never shrink below their content and nothing wraps or scrolls.
+
+use std::sync::Arc;
+
+use crate::paint::Rect;
+use crate::scene::{Color, Item, Scene, TextRun};
+use crate::text::{UiText, Weight};
+
+/// A hit and focus target chosen by the view; the controller maps it to an action.
+pub type Id = u32;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dir {
+    #[default]
+    Column,
+    Row,
+    /// Layers: every child gets the whole inner box (or its [`Node::inset`] of it).
+    Stack,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Content {
+    Empty,
+    Text {
+        text: String,
+        weight: Weight,
+        px: f32,
+        color: Color,
+    },
+    Image {
+        width: usize,
+        pixels: Arc<[u32]>,
+    },
+}
+
+/// One box of the view tree. Built with the chained methods; never mutated.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    dir: Dir,
+    gap: f32,
+    pad: f32,
+    grow: f32,
+    width: Option<f32>,
+    height: Option<f32>,
+    fill: Option<(Color, f32)>,
+    border: Option<(f32, Color)>,
+    inset: Option<[f32; 4]>,
+    content: Content,
+    id: Option<Id>,
+    focusable: bool,
+    children: Vec<Node>,
+}
+
+impl Node {
+    fn new(dir: Dir, content: Content) -> Self {
+        Self {
+            dir,
+            gap: 0.0,
+            pad: 0.0,
+            grow: 0.0,
+            width: None,
+            height: None,
+            fill: None,
+            border: None,
+            inset: None,
+            content,
+            id: None,
+            focusable: false,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn row() -> Self {
+        Self::new(Dir::Row, Content::Empty)
+    }
+
+    pub fn column() -> Self {
+        Self::new(Dir::Column, Content::Empty)
+    }
+
+    /// Children drawn over one another, in order, each filling the box.
+    pub fn stack() -> Self {
+        Self::new(Dir::Stack, Content::Empty)
+    }
+
+    pub fn text(text: impl Into<String>, weight: Weight, px: f32, color: Color) -> Self {
+        let text = text.into();
+        Self::new(
+            Dir::Row,
+            Content::Text {
+                text,
+                weight,
+                px,
+                color,
+            },
+        )
+    }
+
+    /// Opaque pixels, `width` per row; its natural size is the bitmap's.
+    pub fn image(width: usize, pixels: Arc<[u32]>) -> Self {
+        Self::new(Dir::Row, Content::Image { width, pixels })
+    }
+
+    /// Space between children, in px.
+    pub fn gap(self, gap: f32) -> Self {
+        Self { gap, ..self }
+    }
+
+    /// Space inside the box on every side, in px.
+    pub fn pad(self, pad: f32) -> Self {
+        Self { pad, ..self }
+    }
+
+    /// Share of the free main-axis space this box takes; 0 takes none.
+    pub fn grow(self, grow: f32) -> Self {
+        Self { grow, ..self }
+    }
+
+    pub fn width(self, w: f32) -> Self {
+        Self {
+            width: Some(w),
+            ..self
+        }
+    }
+
+    pub fn height(self, h: f32) -> Self {
+        Self {
+            height: Some(h),
+            ..self
+        }
+    }
+
+    /// Paint the box's own rectangle, with corners of `radius`.
+    pub fn fill(self, color: Color, radius: f32) -> Self {
+        Self {
+            fill: Some((color, radius)),
+            ..self
+        }
+    }
+
+    /// A `width`-px line just inside the box, drawn after its fill.
+    pub fn border(self, width: f32, color: Color) -> Self {
+        Self {
+            border: Some((width, color)),
+            ..self
+        }
+    }
+
+    /// Inside a [`stack`](Self::stack): the box is the stack's inner box
+    /// shrunk by `left`, `top`, `right` and `bottom` (negative grows it).
+    pub fn inset(self, left: f32, top: f32, right: f32, bottom: f32) -> Self {
+        Self {
+            inset: Some([left, top, right, bottom]),
+            ..self
+        }
+    }
+
+    /// Make the box a hit target.
+    pub fn id(self, id: Id) -> Self {
+        Self {
+            id: Some(id),
+            ..self
+        }
+    }
+
+    /// Put the box (which needs an [`id`](Self::id)) in the tab order.
+    pub fn focusable(self) -> Self {
+        Self {
+            focusable: true,
+            ..self
+        }
+    }
+
+    pub fn child(mut self, child: Node) -> Self {
+        self.children.push(child);
+        self
+    }
+
+    pub fn children(mut self, kids: impl IntoIterator<Item = Node>) -> Self {
+        self.children.extend(kids);
+        self
+    }
+}
+
+/// A rectangle that takes the hits of the box `id`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub rect: Rect,
+    pub id: Id,
+}
+
+/// The result of laying a tree out: everything a backend and the controller need.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Frame {
+    pub scene: Scene,
+    /// Paint order: a later hit covers an earlier one.
+    pub hits: Vec<Hit>,
+    /// Focusable ids in tree order.
+    pub focus: Vec<Id>,
+}
+
+impl Frame {
+    /// The topmost target at `(x, y)`.
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<Id> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|h| h.rect.contains(x, y))
+            .map(|h| h.id)
+    }
+}
+
+/// Lay `root` out filling `bounds`.
+pub fn compose(root: &Node, bounds: Rect, text: &UiText) -> Frame {
+    let mut frame = Frame::default();
+    place(root, bounds, text, &mut frame);
+    frame
+}
+
+fn line_height(px: f32) -> f32 {
+    (px * 1.3).round()
+}
+
+/// Content size plus padding, before fixed sizes.
+fn natural(n: &Node, text: &UiText) -> (f32, f32) {
+    let (w, h) = match &n.content {
+        Content::Text {
+            text: s,
+            weight,
+            px,
+            ..
+        } => (text.width(s, *weight, *px), line_height(*px)),
+        Content::Image { width, pixels } => {
+            (*width as f32, (pixels.len() / (*width).max(1)) as f32)
+        }
+        Content::Empty => stack(n, text),
+    };
+    (w + 2.0 * n.pad, h + 2.0 * n.pad)
+}
+
+/// Size of the children along and across `n`'s direction, as `(width, height)`.
+fn stack(n: &Node, text: &UiText) -> (f32, f32) {
+    let sizes = n.children.iter().map(|c| size(c, text));
+    if n.dir == Dir::Stack {
+        return sizes.fold((0.0, 0.0), |(w, h), (cw, ch)| (w.max(cw), h.max(ch)));
+    }
+    let (mut main, mut cross) = (0.0f32, 0.0f32);
+    for (w, h) in sizes {
+        let (m, c) = if n.dir == Dir::Row { (w, h) } else { (h, w) };
+        main += m;
+        cross = cross.max(c);
+    }
+    main += n.gap * n.children.len().saturating_sub(1) as f32;
+    if n.dir == Dir::Row {
+        (main, cross)
+    } else {
+        (cross, main)
+    }
+}
+
+fn size(n: &Node, text: &UiText) -> (f32, f32) {
+    let (w, h) = natural(n, text);
+    (n.width.unwrap_or(w), n.height.unwrap_or(h))
+}
+
+fn place(n: &Node, r: Rect, text: &UiText, out: &mut Frame) {
+    if let Some((color, radius)) = n.fill {
+        out.scene.items.push(Item::Quad {
+            rect: r,
+            radius,
+            color,
+        });
+    }
+    if let Some((width, color)) = n.border {
+        let radius = n.fill.map_or(0.0, |(_, radius)| radius);
+        out.scene.items.push(Item::Border {
+            rect: r,
+            radius,
+            width,
+            color,
+        });
+    }
+    if let Some(id) = n.id {
+        out.hits.push(Hit { rect: r, id });
+        if n.focusable {
+            out.focus.push(id);
+        }
+    }
+    let inner = r.inset(n.pad);
+    match &n.content {
+        Content::Text {
+            text: s,
+            weight,
+            px,
+            color,
+        } => out.scene.items.push(Item::Text(TextRun {
+            x: inner.x,
+            baseline: inner.y + inner.h / 2.0 + text.centre_drop(*px),
+            text: s.clone(),
+            weight: *weight,
+            px: *px,
+            color: *color,
+        })),
+        Content::Image { width, pixels } => out.scene.items.push(Item::Image {
+            rect: inner,
+            width: *width,
+            pixels: pixels.clone(),
+        }),
+        Content::Empty => place_children(n, inner, text, out),
+    }
+}
+
+fn place_children(n: &Node, inner: Rect, text: &UiText, out: &mut Frame) {
+    if n.dir == Dir::Stack {
+        for c in &n.children {
+            let rect = match c.inset {
+                Some([l, t, r, b]) => Rect {
+                    x: inner.x + l,
+                    y: inner.y + t,
+                    w: (inner.w - l - r).max(0.0),
+                    h: (inner.h - t - b).max(0.0),
+                },
+                None => Rect {
+                    x: inner.x,
+                    y: inner.y,
+                    w: c.width.unwrap_or(inner.w),
+                    h: c.height.unwrap_or(inner.h),
+                },
+            };
+            place(c, rect, text, out);
+        }
+        return;
+    }
+    let row = n.dir == Dir::Row;
+    let main_of = |(w, h): (f32, f32)| if row { w } else { h };
+    let natural_main: Vec<f32> = n.children.iter().map(|c| main_of(size(c, text))).collect();
+    let gaps = n.gap * n.children.len().saturating_sub(1) as f32;
+    let free = (if row { inner.w } else { inner.h }) - natural_main.iter().sum::<f32>() - gaps;
+    let weight: f32 = n.children.iter().map(|c| c.grow).sum();
+    let mut at = if row { inner.x } else { inner.y };
+    for (c, base) in n.children.iter().zip(natural_main) {
+        let share = if weight > 0.0 && free > 0.0 {
+            free * c.grow / weight
+        } else {
+            0.0
+        };
+        let main = base + share;
+        // Across the axis a fixed size wins; otherwise a box stretches to the
+        // container but never below its own content.
+        let (w, h) = natural(c, text);
+        let rect = if row {
+            let h = c.height.unwrap_or(h.max(inner.h));
+            Rect {
+                x: at,
+                y: inner.y,
+                w: main,
+                h,
+            }
+        } else {
+            let w = c.width.unwrap_or(w.max(inner.w));
+            Rect {
+                x: inner.x,
+                y: at,
+                w,
+                h: main,
+            }
+        };
+        place(c, rect, text, out);
+        at += main + n.gap;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RED: Color = 0xFF0000;
+
+    fn text() -> UiText {
+        UiText::embedded().expect("embedded fonts")
+    }
+
+    fn at(frame: &Frame, i: usize) -> Rect {
+        match &frame.scene.items[i] {
+            Item::Quad { rect, .. } => *rect,
+            other => panic!("not a quad: {other:?}"),
+        }
+    }
+
+    fn quad(w: f32, h: f32) -> Node {
+        Node::row().width(w).height(h).fill(RED, 0.0)
+    }
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    const B: Rect = Rect {
+        x: 10.0,
+        y: 20.0,
+        w: 200.0,
+        h: 100.0,
+    };
+
+    #[test]
+    fn a_row_places_children_left_to_right_with_gap_and_padding() {
+        let tree = Node::row()
+            .pad(5.0)
+            .gap(4.0)
+            .child(quad(30.0, 10.0))
+            .child(quad(20.0, 10.0));
+        let f = compose(&tree, B, &text());
+        // Cross axis stretches to the inner height unless the child fixes it.
+        assert_eq!(at(&f, 0), rect(15.0, 25.0, 30.0, 10.0));
+        assert_eq!(at(&f, 1), rect(49.0, 25.0, 20.0, 10.0));
+    }
+
+    #[test]
+    fn a_column_stacks_children_top_to_bottom() {
+        let tree = Node::column()
+            .gap(2.0)
+            .child(quad(50.0, 10.0))
+            .child(quad(50.0, 30.0));
+        let f = compose(&tree, B, &text());
+        assert_eq!(at(&f, 0), rect(10.0, 20.0, 50.0, 10.0));
+        assert_eq!(at(&f, 1), rect(10.0, 32.0, 50.0, 30.0));
+    }
+
+    #[test]
+    fn free_space_goes_to_growers_by_weight() {
+        let grow = |g| Node::row().grow(g).height(10.0).fill(RED, 0.0);
+        // 200 wide: 20 fixed, 2 gaps of 10 leave 160 to share 1:3.
+        let tree = Node::row()
+            .gap(10.0)
+            .child(quad(20.0, 10.0))
+            .child(grow(1.0))
+            .child(grow(3.0));
+        let f = compose(&tree, B, &text());
+        assert_eq!(at(&f, 1), rect(40.0, 20.0, 40.0, 10.0));
+        assert_eq!(at(&f, 2), rect(90.0, 20.0, 120.0, 10.0));
+    }
+
+    #[test]
+    fn boxes_do_not_shrink_below_their_content() {
+        let tree = Node::row()
+            .child(quad(150.0, 10.0))
+            .child(quad(150.0, 10.0));
+        let f = compose(&tree, B, &text());
+        assert_eq!(at(&f, 1), rect(160.0, 20.0, 150.0, 10.0));
+    }
+
+    #[test]
+    fn boxes_do_not_shrink_across_the_axis_either() {
+        let img: Arc<[u32]> = vec![0; 100].into();
+        let tall = Node::column().child(
+            Node::column()
+                .width(30.0)
+                .child(Node::image(100, img.clone())),
+        );
+        let f = compose(&tall, B, &text());
+        assert!(matches!(&f.scene.items[0], Item::Image { rect, .. } if rect.w == 100.0));
+        let short = Node::column().child(Node::row().height(1.0).child(Node::image(10, img).id(5)));
+        let f = compose(&short, B, &text());
+        assert_eq!(
+            f.hits[0].rect.h, 10.0,
+            "a 1 px row cannot squash a 10 px image"
+        );
+    }
+
+    #[test]
+    fn a_stack_layers_children_and_insets_move_them() {
+        let tree = Node::stack().child(quad(10.0, 10.0)).child(
+            Node::row()
+                .inset(5.0, -2.0, 7.0, 40.0)
+                .fill(RED, 0.0)
+                .border(1.0, 0),
+        );
+        let f = compose(&tree, B, &text());
+        assert_eq!(at(&f, 0), rect(10.0, 20.0, 10.0, 10.0));
+        // 200x100 inner box: 5 in from the left, 2 above the top, 7 and 40 in from right and bottom.
+        assert_eq!(at(&f, 1), rect(15.0, 18.0, 188.0, 62.0));
+        assert!(
+            matches!(&f.scene.items[2], Item::Border { rect, width: 1.0, .. } if *rect == at(&f, 1))
+        );
+    }
+
+    #[test]
+    fn nested_boxes_size_from_their_content() {
+        let inner = Node::column()
+            .pad(3.0)
+            .child(quad(20.0, 8.0))
+            .fill(RED, 2.0);
+        let tree = Node::row().child(inner).child(quad(5.0, 5.0));
+        let f = compose(&tree, B, &text());
+        // 20 + 2 * 3 wide; the next sibling starts right after.
+        assert_eq!(at(&f, 0), rect(10.0, 20.0, 26.0, 100.0));
+        assert_eq!(at(&f, 2), rect(36.0, 20.0, 5.0, 5.0));
+    }
+
+    #[test]
+    fn text_is_a_run_on_a_baseline_inside_its_box() {
+        let ui = text();
+        let tree = Node::row().child(Node::text("Backlog", Weight::Medium, 13.0, 0xE6E8EC));
+        let f = compose(&tree, B, &ui);
+        let [Item::Text(t)] = &f.scene.items[..] else {
+            panic!("one run")
+        };
+        assert_eq!((t.x, t.text.as_str(), t.px), (10.0, "Backlog", 13.0));
+        assert_eq!(t.baseline, 20.0 + 100.0 / 2.0 + ui.centre_drop(13.0));
+        // A text box is as wide as its text, so a grower after it starts there.
+        let tree = Node::row()
+            .child(Node::text("Backlog", Weight::Medium, 13.0, 0))
+            .child(Node::row().id(1));
+        let f = compose(&tree, B, &ui);
+        assert_eq!(
+            f.hits[0].rect.x,
+            10.0 + ui.width("Backlog", Weight::Medium, 13.0)
+        );
+    }
+
+    #[test]
+    fn the_topmost_target_takes_the_hit() {
+        let tree = Node::column()
+            .id(1)
+            .child(Node::row().id(2).height(30.0))
+            .child(Node::row().id(3).height(30.0));
+        let f = compose(&tree, B, &text());
+        assert_eq!(f.hit_test(50.0, 25.0), Some(2));
+        assert_eq!(f.hit_test(50.0, 55.0), Some(3));
+        assert_eq!(f.hit_test(50.0, 100.0), Some(1));
+        assert_eq!(f.hit_test(5.0, 25.0), None, "left of the bounds");
+        assert_eq!(f.hit_test(210.0, 25.0), None, "the right edge is outside");
+    }
+
+    #[test]
+    fn images_are_unscaled_and_report_their_size() {
+        let px: Arc<[u32]> = vec![1, 2, 3, 4, 5, 6].into();
+        let tree = Node::row()
+            .child(Node::image(3, px.clone()))
+            .child(Node::row().id(9));
+        let f = compose(&tree, B, &text());
+        assert_eq!(
+            f.scene.items,
+            vec![Item::Image {
+                rect: rect(10.0, 20.0, 3.0, 100.0),
+                width: 3,
+                pixels: px
+            }]
+        );
+        assert_eq!(f.hits[0].rect.x, 13.0);
+    }
+}

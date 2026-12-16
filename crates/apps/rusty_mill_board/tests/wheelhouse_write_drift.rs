@@ -8,7 +8,7 @@
 use rusty_mill_board::api::ops;
 use serde_json::Value;
 
-const CALLS: &str = include_str!("../../wheelhouse/src/board/testdata/write_calls.json");
+const CALLS: &str = include_str!("../../../libs/ui/rusty_board_ui/src/testdata/write_calls.json");
 
 /// Whether `v` has the JSON type `ty` names (`integer`, `string`, ...).
 fn is(ty: &str, v: &Value) -> bool {
