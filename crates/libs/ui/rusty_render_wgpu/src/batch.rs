@@ -26,6 +26,8 @@ pub(crate) enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Run {
     pub kind: Kind,
+    /// Scissor box `[x, y, w, h]` in px, or `None` for the whole target.
+    pub clip: Option<[u32; 4]>,
     pub start: u32,
     pub end: u32,
 }
@@ -42,6 +44,8 @@ pub(crate) struct Batch {
     pub images: Vec<Image>,
     /// Whether any run is [`Kind::Glass`].
     pub has_glass: bool,
+    /// The clip in force for the instances pushed next.
+    clip: Option<[u32; 4]>,
     /// Glyph bitmaps the atlas has not got yet.
     pub uploads: Vec<(Slot, Rc<Glyph>)>,
 }
@@ -74,9 +78,10 @@ impl Batch {
         }
         let n = (self.bytes.len() / STRIDE) as u32;
         match self.runs.last_mut() {
-            Some(run) if run.kind == kind && !split => run.end = n,
+            Some(run) if run.kind == kind && run.clip == self.clip && !split => run.end = n,
             _ => self.runs.push(Run {
                 kind,
+                clip: self.clip,
                 start: n - 1,
                 end: n,
             }),
@@ -127,6 +132,13 @@ pub(crate) fn build_with(
     let mut out = Batch::default();
     for item in &scene.items {
         match item {
+            Item::Clip(rect) => {
+                out.clip = rect.map(|r| {
+                    let (x0, y0) = (r.x.floor().max(0.0), r.y.floor().max(0.0));
+                    let (x1, y1) = ((r.x + r.w).ceil().max(0.0), (r.y + r.h).ceil().max(0.0));
+                    [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32]
+                });
+            }
             Item::Quad {
                 rect,
                 radius,
@@ -295,11 +307,33 @@ mod tests {
             b.runs[0],
             Run {
                 kind: Kind::Quad,
+                clip: None,
                 start: 0,
                 end: 2
             }
         );
         assert_eq!(b.bytes.len() / STRIDE, b.runs.last().unwrap().end as usize);
+    }
+
+    #[test]
+    fn a_clip_splits_runs_and_tags_those_inside_it() {
+        let clip = Item::Clip(Some(Rect {
+            x: 1.5,
+            y: 2.0,
+            w: 8.0,
+            h: 3.2,
+        }));
+        let b = run(vec![
+            quad(0.0),
+            clip,
+            quad(1.0),
+            quad(2.0),
+            Item::Clip(None),
+            quad(3.0),
+        ]);
+        let seen: Vec<_> = b.runs.iter().map(|r| (r.clip, r.end - r.start)).collect();
+        // The box grows to whole pixels: floor the origin, ceil the far edge.
+        assert_eq!(seen, [(None, 1), (Some([1, 2, 9, 4]), 2), (None, 1)]);
     }
 
     #[test]

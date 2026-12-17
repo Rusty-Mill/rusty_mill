@@ -31,6 +31,12 @@ const TEXT_ADVANCE_EM: f32 = 1.5;
 /// only enlarges the dirty area, so it errs wide.
 pub fn bounds(item: &Item) -> Rect {
     match item {
+        Item::Clip(r) => r.unwrap_or(Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+        }),
         Item::Quad { rect, .. }
         | Item::Border { rect, .. }
         | Item::Glass { rect, .. }
@@ -94,8 +100,12 @@ pub fn damage(old: &Scene, new: &Scene) -> Vec<Rect> {
         if a == b {
             continue;
         }
-        dirty.extend(a.map(|it| (i, bounds(it))));
-        dirty.extend(b.map(|it| (i, bounds(it))));
+        // A clip box marks what it clips; lifting a clip changes no pixel itself.
+        for it in [a, b].into_iter().flatten() {
+            if !matches!(it, Item::Clip(None)) {
+                dirty.push((i, bounds(it)));
+            }
+        }
     }
     // A glass item shows what is below it, so a change at a lower index
     // within its reach damages it too, and its own box then counts in turn.

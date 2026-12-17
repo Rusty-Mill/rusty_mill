@@ -10,8 +10,13 @@ const RIM_OPACITY: f32 = 0.6;
 impl Scene {
     /// Draw every item over what `pixmap` already holds, in order.
     pub fn paint(&self, pixmap: &mut Pixmap, text: &mut UiText) {
+        let mut clip: Option<(Rect, Vec<u32>)> = None;
         for item in &self.items {
             match item {
+                Item::Clip(rect) => {
+                    unclip(pixmap, clip.take());
+                    clip = rect.map(|r| (r, pixmap.pixels().to_vec()));
+                }
                 Item::Quad {
                     rect,
                     radius,
@@ -40,6 +45,28 @@ impl Scene {
                     pixels,
                 } => blit(pixmap, *rect, *width, pixels),
             }
+        }
+        unclip(pixmap, clip);
+    }
+}
+
+/// Put back every pixel outside `clip`'s box as it was when the clip began:
+/// the primitives draw unclipped, so this is what clips them.
+fn unclip(pixmap: &mut Pixmap, clip: Option<(Rect, Vec<u32>)>) {
+    let Some((r, before)) = clip else { return };
+    let w = pixmap.width;
+    let (x0, x1) = (
+        r.x.round().max(0.0) as usize,
+        (r.x + r.w).round().max(0.0) as usize,
+    );
+    let (y0, y1) = (
+        r.y.round().max(0.0) as usize,
+        (r.y + r.h).round().max(0.0) as usize,
+    );
+    for (i, px) in pixmap.pixels_mut().iter_mut().enumerate() {
+        let (x, y) = (i % w, i / w);
+        if x < x0 || x >= x1 || y < y0 || y >= y1 {
+            *px = before[i];
         }
     }
 }
@@ -103,6 +130,49 @@ mod tests {
             &ui,
         )
         .scene
+    }
+
+    #[test]
+    fn a_clip_stops_every_primitive_at_its_box_and_lifting_it_restores_drawing() {
+        let mut ui = UiText::embedded().expect("fonts");
+        let r = |x, y, w, h| Rect { x, y, w, h };
+        let scene = Scene {
+            items: vec![
+                Item::Clip(Some(r(10.0, 10.0, 20.0, 20.0))),
+                Item::Quad {
+                    rect: r(0.0, 0.0, 60.0, 40.0),
+                    radius: 0.0,
+                    color: 0xFF0000,
+                },
+                Item::Text(crate::scene::TextRun {
+                    x: 0.0,
+                    baseline: 30.0,
+                    text: "Wide".into(),
+                    weight: Weight::Medium,
+                    px: 20.0,
+                    color: 0x00FF00,
+                }),
+                Item::Clip(None),
+                Item::Quad {
+                    rect: r(50.0, 30.0, 5.0, 5.0),
+                    radius: 0.0,
+                    color: 0x0000FF,
+                },
+            ],
+        };
+        let mut p = Pixmap::new(60, 40, BG);
+        scene.paint(&mut p, &mut ui);
+        assert_eq!(at(&p, 15, 15), 0xFF0000, "inside");
+        assert_eq!(at(&p, 5, 15), BG, "left of the box");
+        assert_eq!(at(&p, 15, 5), BG, "above the box");
+        assert_eq!(at(&p, 45, 15), BG, "right of the box");
+        assert_eq!(at(&p, 52, 32), 0x0000FF, "after the clip is lifted");
+        // The text starts left of the box: none of its ink shows outside it.
+        let outside_ink = (0..60)
+            .flat_map(|x| (0..40).map(move |y| (x, y)))
+            .filter(|&(x, y)| !(10..30).contains(&x) || !(10..30).contains(&y))
+            .any(|(x, y)| at(&p, x, y) == 0x00FF00);
+        assert!(!outside_ink);
     }
 
     #[test]

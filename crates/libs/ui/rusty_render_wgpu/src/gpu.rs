@@ -773,7 +773,14 @@ impl Gpu {
                 stats.passes += 1;
                 pass.set_bind_group(0, &self.view_bind, &[]);
                 pass.set_vertex_buffer(0, self.instances.slice(..));
-                self.draw_runs(&mut pass, &runs[from..i], keys, Some(&t.glass_bind), stats);
+                self.draw_runs(
+                    &mut pass,
+                    &runs[from..i],
+                    keys,
+                    Some(&t.glass_bind),
+                    t.size,
+                    stats,
+                );
             }
             if i >= runs.len() {
                 break;
@@ -867,10 +874,19 @@ impl Gpu {
         runs: &[batch::Run],
         keys: &[(usize, usize, usize)],
         glass: Option<&'a wgpu::BindGroup>,
+        size: (u32, u32),
         stats: &mut Stats,
     ) {
         stats.draws += runs.len() as u32;
+        let mut scissor = None;
         for run in runs {
+            if run.clip != scissor {
+                let [x, y, w, h] = run.clip.unwrap_or([0, 0, size.0, size.1]);
+                // A clip past the target is cut to it; wgpu refuses a larger one.
+                let (x, y) = (x.min(size.0), y.min(size.1));
+                pass.set_scissor_rect(x, y, w.min(size.0 - x), h.min(size.1 - y));
+                scissor = run.clip;
+            }
             match run.kind {
                 Kind::Quad => pass.set_pipeline(&self.quad),
                 Kind::Glyph => {
@@ -939,7 +955,7 @@ impl Gpu {
             stats.passes += 1;
             pass.set_bind_group(0, &self.view_bind, &[]);
             pass.set_vertex_buffer(0, self.instances.slice(..));
-            self.draw_runs(&mut pass, &batch.runs, &keys, None, &mut stats);
+            self.draw_runs(&mut pass, &batch.runs, &keys, None, size, &mut stats);
         }
         stats.allocations = self.allocs - allocs;
         self.stats = stats;
