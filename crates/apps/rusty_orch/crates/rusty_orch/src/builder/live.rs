@@ -1519,7 +1519,9 @@ mod tests {
             let mut lens = Meter::new(ceilings, 0);
             let completed = lens.reserve(task, 0).expect("first lens call");
             lens.settle(completed, 0);
-            let _held = lens.reserve(task, 0).expect("a call with an uncertain outcome");
+            let _held = lens
+                .reserve(task, 0)
+                .expect("a call with an uncertain outcome");
             store
                 .save_meter(experiment, &lens.snapshot())
                 .expect("persist the lens reservations");
