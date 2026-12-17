@@ -79,13 +79,14 @@ pub struct BoardHost {
 
 impl BoardHost {
     /// A closed tab for `board` (`None`: every read fails with the note that
-    /// none is set); `None` if the interface font is broken.
-    pub fn new(board: Option<Board>) -> Option<Self> {
+    /// none is set), its glass chrome shaped by `flags`; `None` if the interface
+    /// font is broken.
+    pub fn new(board: Option<Board>, flags: rusty_board_ui::Flags) -> Option<Self> {
         Some(Self {
             tab: Tab::default(),
             board,
             text: UiText::embedded()?,
-            raster: Raster::new(),
+            raster: Raster::new(flags),
             open: false,
             out: None,
             seq: 0,
@@ -353,7 +354,7 @@ mod tests {
 
     #[test]
     fn closed_paints_nothing_and_open_paints_under_the_strip() {
-        let mut tab = BoardHost::new(None).expect("font");
+        let mut tab = BoardHost::new(None, rusty_board_ui::Flags::default()).expect("font");
         let chrome = Chrome::from_theme(&rusty_term::core::Theme::default());
         tab.repaint(chrome, 1.0, (1200.0, 800.0));
         assert!(tab.painted().is_none());
