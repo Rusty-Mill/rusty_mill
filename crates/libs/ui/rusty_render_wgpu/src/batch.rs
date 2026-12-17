@@ -133,11 +133,7 @@ pub(crate) fn build_with(
     for item in &scene.items {
         match item {
             Item::Clip(rect) => {
-                out.clip = rect.map(|r| {
-                    let (x0, y0) = (r.x.floor().max(0.0), r.y.floor().max(0.0));
-                    let (x1, y1) = ((r.x + r.w).ceil().max(0.0), (r.y + r.h).ceil().max(0.0));
-                    [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32]
-                });
+                out.clip = rect.map(|r| r.pixel_box());
             }
             Item::Quad {
                 rect,
@@ -334,6 +330,51 @@ mod tests {
         let seen: Vec<_> = b.runs.iter().map(|r| (r.clip, r.end - r.start)).collect();
         // The box grows to whole pixels: floor the origin, ceil the far edge.
         assert_eq!(seen, [(None, 1), (Some([1, 2, 9, 4]), 2), (None, 1)]);
+    }
+
+    /// The GPU scissor and the CPU clip cover the same solid pixels, for
+    /// fractional and nested clip boxes.
+    #[test]
+    fn the_scissor_matches_the_cpu_clip_pixel_for_pixel() {
+        use rusty_render::Pixmap;
+        let r = |x, y, w, h| Rect { x, y, w, h };
+        let cases = [
+            r(1.5, 2.25, 8.0, 3.2),
+            r(0.4, 0.6, 5.5, 5.5),
+            r(3.0, 3.0, 4.0, 4.0),
+            // A nested clip arrives as the intersection of its parents.
+            r(1.5, 2.25, 8.0, 3.2)
+                .intersect(&r(4.7, 0.0, 9.0, 9.0))
+                .unwrap(),
+        ];
+        for clip in cases {
+            let scene = Scene {
+                items: vec![
+                    Item::Clip(Some(clip)),
+                    quad_over(r(0.0, 0.0, 16.0, 12.0)),
+                    Item::Clip(None),
+                ],
+            };
+            let mut cpu = Pixmap::new(16, 12, 0);
+            scene.paint(&mut cpu, &mut UiText::embedded().expect("fonts"));
+            let b = run(scene.items);
+            let [sx, sy, sw, sh] = b.runs[0].clip.expect("clipped");
+            for y in 0..12u32 {
+                for x in 0..16u32 {
+                    let inside = x >= sx && x < sx + sw && y >= sy && y < sy + sh;
+                    let drawn = cpu.pixels()[(y * 16 + x) as usize] == 0xFF8000;
+                    assert_eq!(inside, drawn, "{clip:?} at ({x},{y})");
+                }
+            }
+        }
+    }
+
+    fn quad_over(rect: Rect) -> Item {
+        Item::Quad {
+            rect,
+            radius: 0.0,
+            color: 0xFF8000,
+        }
     }
 
     #[test]
