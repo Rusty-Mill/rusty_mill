@@ -8,8 +8,8 @@ changelog: Serialize shared Git worktree administration so concurrent turn clean
   pruning, removal and library access to admin records across host processes.
   Task execution stays parallel and unrelated repositories stay independent.
 - **Recovery** uses Rust 1.89 file locking and the existing rusty_libc and
-  rusty_win32 crates. Windows applications need the matching
-  rusty-worktree-supervisor.exe beside the executable.
+  rusty_win32 crates. On Windows, mill-runner, rusty_orch and bbp
+  supervise Git by re-executing themselves without a companion executable.
 - **Tests** cover idle death, an active Git index transaction, a surviving
   filter descendant, unknown settlement and incomplete sibling metadata.
 - **Limits** include external Git and repository replacement. Unconfirmed

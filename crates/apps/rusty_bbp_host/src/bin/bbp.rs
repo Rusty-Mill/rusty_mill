@@ -750,6 +750,9 @@ fn receipt(a: &Args) -> Result<Option<rusty_bbp_host::approval::Verified>, Strin
 }
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    rusty_worktree::dispatch_windows_supervisor();
+
     match run() {
         Ok(out) => {
             if !out.is_empty() {

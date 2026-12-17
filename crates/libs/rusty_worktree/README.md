@@ -34,12 +34,13 @@ metadata blocks mutation. No elapsed time, PID or pipe closure proves completion
 * Linux uses the workspace's rusty_libc on x86-64 and AArch64. A pre-exec
   child becomes a subreaper and retains the lock through the final wait.
   This requires prctl and close_range (Linux 5.9 or newer).
-* Windows uses rusty_win32. Build with
-  `cargo build --locked -p rusty_worktree --bin rusty-worktree-supervisor`
-  and install the matching helper beside the trusted application executable.
-  The helper joins a private Job Object before launching Git. It waits until
-  it is the only active member. No helper lookup uses PATH or the worktree.
-  Missing helpers and denied job assignment fail closed.
+* Windows uses rusty_win32. The `mill-runner`, `rusty_orch` and `bbp` binaries
+  call `rusty_worktree::dispatch_windows_supervisor()` first in `main` under
+  `#[cfg(windows)]`. Each runs a fresh copy of itself as the supervisor.
+  No companion executable is needed for installation. The child joins a
+  private Job Object before launching Git and waits until it is the only
+  active member. Cargo test harnesses supply their own main and use a
+  separate test host.
 
 External Git, repository replacement, power-loss durability and arbitrary
 corruption are outside this protocol. Other operating systems lack descendant

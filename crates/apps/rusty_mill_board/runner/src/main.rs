@@ -109,6 +109,9 @@ fn run(cli: Cli) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    rusty_worktree::dispatch_windows_supervisor();
+
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if args.first().and_then(|a| a.to_str()) == Some("__sandbox") {
         let error = rusty_sandbox::run_helper(&args[1..]);

@@ -22,6 +22,7 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+#[cfg(any(test, not(windows)))]
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -452,21 +453,10 @@ fn plain_name(name: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn windows_supervisor(guard: &AdminLock) -> Result<Command, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut dir = exe.parent().ok_or("no executable directory")?;
-    // Cargo puts test executables under deps/ and binary targets beside it.
-    if dir.file_name() == Some(os("deps")) {
-        dir = dir.parent().ok_or("no target directory")?;
-    }
-    let helper = dir.join("rusty-worktree-supervisor.exe");
-    if !helper.is_file() {
-        return Err(format!("missing Git supervisor {}", helper.display()));
-    }
-    let mut command = Command::new(helper);
-    command.stdin(guard.0.try_clone().map_err(|e| e.to_string())?);
-    Ok(command)
-}
+mod windows;
+#[cfg(windows)]
+#[doc(hidden)]
+pub use windows::dispatch_windows_supervisor;
 
 /// Run git; stdout on success, stderr on failure. No inherited `GIT_*`
 /// variable can redirect it, and no hook runs.
@@ -479,7 +469,7 @@ fn run(guard: &AdminLock, args: &[&OsStr]) -> Result<String, String> {
     #[cfg(not(windows))]
     let mut command = Command::new("git");
     #[cfg(windows)]
-    let mut command = windows_supervisor(guard)?;
+    let mut command = windows::command(guard)?;
     #[cfg(target_os = "linux")]
     linux::supervise(&mut command, &guard.0)?;
     #[cfg(not(any(windows, target_os = "linux")))]
