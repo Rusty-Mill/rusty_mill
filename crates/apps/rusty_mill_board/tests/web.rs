@@ -230,6 +230,7 @@ fn mcp_requires_token_and_lists_tools() {
     assert_eq!(hints("card_get"), (Some(true), Some(false)));
     assert_eq!(hints("card_add"), (Some(false), Some(false)));
     assert_eq!(hints("card_update"), (Some(false), Some(true)));
+    assert_eq!(hints("card_claim"), (Some(false), Some(true)));
     assert_eq!(hints("card_approve"), (Some(false), Some(true)));
 }
 

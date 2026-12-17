@@ -39,12 +39,13 @@ const READ_ONLY: &[&str] = &[
 /// Tools that only add something, marked `destructiveHint: false`. A tool that can replace,
 /// remove or end anything, or that grants an approval, belongs in neither list: MCP then
 /// treats it as destructive, which is also what a new tool gets until it is listed here.
+/// `card_claim` is not here: claiming again moves the author's entry on the duty ledger, which
+/// can undo an earlier review.
 const ADDITIVE: &[&str] = &[
     "agent_register",
     "board_number_cards",
     "board_stale",
     "card_add",
-    "card_claim",
     "card_evidence",
     "milestone_add",
     "project_add",
@@ -201,6 +202,22 @@ mod tests {
         for (i, name) in listed.iter().enumerate() {
             assert!(names.contains(name), "{name} is not a tool");
             assert!(!listed[i + 1..].contains(name), "{name} is listed twice");
+        }
+    }
+
+    #[test]
+    fn a_tool_that_rewrites_a_ledger_or_a_value_is_never_additive() {
+        for name in [
+            "card_claim",
+            "card_comment",
+            "card_move",
+            "card_take",
+            "card_review",
+            "card_approve",
+            "approval_issue",
+        ] {
+            assert!(!ADDITIVE.contains(&name), "{name} must stay destructive");
+            assert!(!READ_ONLY.contains(&name), "{name} writes");
         }
     }
 }
