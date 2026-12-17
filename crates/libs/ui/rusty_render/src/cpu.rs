@@ -56,7 +56,8 @@ fn unclip(pixmap: &mut Pixmap, clip: Option<(Rect, Vec<u32>)>) {
     let Some((r, before)) = clip else { return };
     let w = pixmap.width;
     let [x, y, bw, bh] = r.pixel_box().map(|v| v as usize);
-    let (x0, x1, y0, y1) = (x, x + bw, y, y + bh);
+    // Saturating: a huge box must not wrap its far edge back to zero.
+    let (x0, x1, y0, y1) = (x, x.saturating_add(bw), y, y.saturating_add(bh));
     for (i, px) in pixmap.pixels_mut().iter_mut().enumerate() {
         let (x, y) = (i % w, i / w);
         if x < x0 || x >= x1 || y < y0 || y >= y1 {
@@ -124,6 +125,38 @@ mod tests {
             &ui,
         )
         .scene
+    }
+
+    #[test]
+    fn empty_and_huge_clips_keep_their_meaning() {
+        let mut ui = UiText::embedded().expect("fonts");
+        let r = |x, y, w, h| Rect { x, y, w, h };
+        let q = Item::Quad {
+            rect: r(0.0, 0.0, 20.0, 20.0),
+            radius: 0.0,
+            color: 0xFF0000,
+        };
+        let mut paint = |clip| {
+            let scene = Scene {
+                items: vec![Item::Clip(Some(clip)), q.clone(), Item::Clip(None)],
+            };
+            let mut p = Pixmap::new(20, 20, BG);
+            scene.paint(&mut p, &mut ui);
+            p
+        };
+        let none = paint(r(1.5, 2.5, 0.0, 0.0));
+        assert!(
+            none.pixels().iter().all(|&c| c == BG),
+            "an empty clip draws nothing"
+        );
+        let flat = paint(r(1.5, 2.5, 8.0, 0.0));
+        assert!(
+            flat.pixels().iter().all(|&c| c == BG),
+            "so does a zero-height one"
+        );
+        let huge = paint(r(1.0, 1.0, f32::MAX, f32::MAX));
+        assert_eq!(at(&huge, 5, 5), 0xFF0000);
+        assert_eq!(at(&huge, 0, 0), BG, "outside the origin stays clipped");
     }
 
     #[test]
