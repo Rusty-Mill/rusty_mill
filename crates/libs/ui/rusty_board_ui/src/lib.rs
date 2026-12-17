@@ -10,6 +10,7 @@
 use rusty_json::{Map, Value};
 
 pub use reply::{NOT_STARTED, Reply};
+pub use rusty_render::Flags;
 pub use write::Write;
 
 pub mod paint;

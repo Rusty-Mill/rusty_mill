@@ -127,7 +127,7 @@ pub fn view_with(
         None => body
             .children(needs(what, (c, s), font, inner))
             .children(stones(what, (c, s), font, inner))
-            .child(columns(what, (c, s), glass, font, inner))
+            .child(columns(what, (c, s), glass, font, inner, skip))
             .child(gap_h(8.0 * s))
             .children(cards(what, skip, (c, s), font, (w, h))),
     };
@@ -159,8 +159,8 @@ fn wash((c, _): (&Chrome, f32), w: f32, h: f32) -> Node {
     row
 }
 
-/// `bar`, `h` px high and `w` px wide, as chrome glass over its wash when
-/// there is a material, else as it was. An opaque material (reduced
+/// `bar`, `h` px high and `w` px wide, as chrome glass over its wash (and
+/// `under`, drawn between them) when there is a material, else as it was. An opaque material (reduced
 /// transparency, increased contrast) hides the backdrop, so it gets no wash.
 fn on_glass(
     bar: Node,
@@ -168,11 +168,13 @@ fn on_glass(
     radius: f32,
     look: (&Chrome, f32),
     (w, h): (f32, f32),
+    under: Option<Node>,
 ) -> Node {
     match glass {
         Some(m) if m.opacity < 1.0 => Node::stack()
             .height(h)
             .child(wash(look, w, h))
+            .children(under)
             .child(bar.glass(m, radius)),
         Some(m) => bar.glass(m, radius),
         None => bar,
@@ -223,7 +225,7 @@ fn header(
     padded(
         HEAD_H * s,
         MARGIN * s,
-        on_glass(row, glass, 8.0 * s, (c, s), (inner, HEAD_H * s)),
+        on_glass(row, glass, 8.0 * s, (c, s), (inner, HEAD_H * s), None),
     )
 }
 
@@ -247,6 +249,31 @@ fn detail(lines: &[String], (c, s): (&Chrome, f32), font: &UiText, inner: f32) -
     lines.iter().enumerate().map(|(i, t)| row(i, t)).collect()
 }
 
+/// The card scrolled just off the top, as two lines that sit inside the column
+/// strip: under the glass bar they blur, so the cards are seen to pass beneath
+/// it (card #1845). Whole rows scroll, so this is the row above the first one
+/// shown, laid out to fit the strip rather than cropped to it.
+fn peek((c, s): (&Chrome, f32), font: &UiText, inner: f32, line: &Line) -> Node {
+    let (npx, spx) = (NAME_PX * s, SMALL_PX * s);
+    let title = font.fit(&line.title, Weight::Medium, npx, inner - 2.0 * MARGIN * s);
+    let mut out = Node::stack().child(Node::text(&title, Weight::Medium, npx, c.text).inset(
+        MARGIN * s,
+        2.0 * s,
+        0.0,
+        0.0,
+    ));
+    if !line.detail.is_empty() {
+        let detail = font.fit(&line.detail, Weight::Regular, spx, inner - 2.0 * MARGIN * s);
+        out = out.child(Node::text(&detail, Weight::Regular, spx, c.muted).inset(
+            MARGIN * s,
+            17.0 * s,
+            0.0,
+            0.0,
+        ));
+    }
+    out
+}
+
 /// One entry per board column, the selected one in medium weight with a bar
 /// under it; each shows its name and card count.
 fn columns(
@@ -255,7 +282,12 @@ fn columns(
     glass: Option<Material>,
     font: &UiText,
     inner: f32,
+    skip: usize,
 ) -> Node {
+    let peek = (skip > 0)
+        .then(|| what.lines.get(skip - 1))
+        .flatten()
+        .map(|line| peek((c, s), font, inner, line));
     let cell = inner / what.heads.len().max(1) as f32;
     let px = NAME_PX * s;
     let cells = what.heads.iter().map(|head| {
@@ -286,7 +318,7 @@ fn columns(
     padded(
         COLS_H * s,
         MARGIN * s,
-        on_glass(row, glass, 8.0 * s, (c, s), (inner, COLS_H * s)),
+        on_glass(row, glass, 8.0 * s, (c, s), (inner, COLS_H * s), peek),
     )
 }
 
@@ -819,6 +851,53 @@ detail @2: (868, 880, 13801596949170823794)
             (900.0, 1000.0),
         );
         assert_eq!(p.fingerprint(), (884, 940, 5088900147310796406));
+    }
+
+    /// Text drawn before the last glass bar (so under it) whose words start with
+    /// a card title: the card peeking out beneath the column strip.
+    fn under_the_strip(what: &Shown, skip: usize, glass: Option<Flags>) -> Vec<String> {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let mut font = UiText::embedded().expect("fonts");
+        let (scene, _) = scene_with(
+            what,
+            skip,
+            (&chrome, 1.0),
+            glass,
+            &mut font,
+            (900.0, 1000.0),
+        );
+        let last = scene
+            .items
+            .iter()
+            .rposition(|i| matches!(i, rusty_render::Item::Glass { .. }))
+            .unwrap_or(0);
+        scene.items[..last]
+            .iter()
+            .filter_map(|i| match i {
+                rusty_render::Item::Text(t) if t.text.starts_with("Render pilot G") => {
+                    Some(t.text.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Scrolled cards pass under the glass strip: the row just above the first
+    /// shown one is blurred beneath it. Nothing peeks at the top of the list,
+    /// on the plain tab, or under opaque chrome, where it would not show.
+    #[test]
+    fn the_row_scrolled_off_the_top_is_seen_under_the_strip() {
+        let what = busy();
+        let peeked = under_the_strip(&what, 3, Some(Flags::default()));
+        assert_eq!(peeked.len(), 1);
+        assert!(peeked[0].starts_with("Render pilot G2"));
+        assert!(under_the_strip(&what, 0, Some(Flags::default())).is_empty());
+        assert!(under_the_strip(&what, 3, None).is_empty());
+        let opaque = Flags {
+            reduce_transparency: true,
+            ..Flags::default()
+        };
+        assert!(under_the_strip(&what, 3, Some(opaque)).is_empty());
     }
 
     /// On the CPU the glass is the translucent fill: the board still paints
