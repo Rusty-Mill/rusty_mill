@@ -466,12 +466,24 @@ fn cards(
         }
         row
     };
-    what.lines
+    // A window of rows in a scroll box exactly `shown` rows high: one row
+    // above `skip` (when there is one) and one below, which the box clips.
+    // The offset is the row above, so whole-row scrolling looks as it always
+    // has; a fractional offset would scroll by pixels.
+    let shown = visible(h, s, extra(what));
+    let above = skip.min(1);
+    let window = what
+        .lines
         .iter()
-        .skip(skip)
-        .take(visible(h, s, extra(what)))
-        .map(row)
-        .collect()
+        .skip(skip - above)
+        .take(shown + above + 1)
+        .map(row);
+    vec![
+        Node::column()
+            .height(shown as f32 * ROW_H * s)
+            .scroll(above as f32 * ROW_H * s)
+            .children(window),
+    ]
 }
 
 /// The tab as a scene, and its size in px: lay [`view`] out over the view's
