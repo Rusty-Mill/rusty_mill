@@ -281,6 +281,40 @@ mod tests {
         }
     }
 
+    /// Measured, not assumed (card #1874), for the default palette, the
+    /// current chrome glass opacity and two sampled backdrops (black and white
+    /// behind the glass): accent holds its own 3:1 floor in dark and light, but
+    /// muted does not hold 4.5:1 in dark, because the white backdrop lifts the
+    /// tinted surface. So glass bars carry `text`, and `accent` only where its
+    /// 3:1 floor applies; `muted` stays on opaque surfaces. This pins today's
+    /// numbers only: if the assertion ever flips, re-evaluate which text glass
+    /// may carry; the flip is a signal to look again, not approval by itself.
+    #[test]
+    fn accent_holds_its_floor_on_glass_and_muted_does_not() {
+        let worst = |c: &Chrome, fg: u32| {
+            let m = c.glass(Flags::default());
+            [0x000000, 0xFFFFFF]
+                .into_iter()
+                .map(|behind| contrast_ratio(fg, mix(behind, m.tint, m.opacity)))
+                .fold(f32::MAX, f32::min)
+        };
+        for bg in [0x000000, 0xFFFFFF] {
+            let c = Chrome::from_theme(&Theme {
+                bg,
+                ..Theme::default()
+            });
+            assert!(worst(&c, c.accent) >= ACCENT_MIN, "accent, bg {bg:06X}");
+        }
+        let dark = Chrome::from_theme(&Theme {
+            bg: 0x000000,
+            ..Theme::default()
+        });
+        assert!(
+            worst(&dark, dark.muted) < TEXT_MIN,
+            "muted now holds on dark glass for these samples: re-evaluate before using it on bars"
+        );
+    }
+
     #[test]
     fn chrome_glass_uses_no_colour_of_its_own_and_goes_opaque_on_request() {
         let c = Chrome::from_theme(&Theme::default());
