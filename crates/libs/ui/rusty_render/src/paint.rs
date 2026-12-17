@@ -65,6 +65,16 @@ impl Rect {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
 
+    /// The whole pixels this box touches, as `[x, y, w, h]`: the origin floored
+    /// and the far edge ceiled, never below zero. The one edge rule for clips,
+    /// shared by every raster path so they cover the same pixels.
+    pub fn pixel_box(&self) -> [u32; 4] {
+        let (x0, y0) = (self.x.floor().max(0.0), self.y.floor().max(0.0));
+        let x1 = (self.x + self.w).ceil().max(x0);
+        let y1 = (self.y + self.h).ceil().max(y0);
+        [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32]
+    }
+
     /// The area both boxes cover, or `None` when they do not overlap.
     pub fn intersect(&self, o: &Rect) -> Option<Rect> {
         let (x0, y0) = (self.x.max(o.x), self.y.max(o.y));

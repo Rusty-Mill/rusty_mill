@@ -55,14 +55,8 @@ impl Scene {
 fn unclip(pixmap: &mut Pixmap, clip: Option<(Rect, Vec<u32>)>) {
     let Some((r, before)) = clip else { return };
     let w = pixmap.width;
-    let (x0, x1) = (
-        r.x.round().max(0.0) as usize,
-        (r.x + r.w).round().max(0.0) as usize,
-    );
-    let (y0, y1) = (
-        r.y.round().max(0.0) as usize,
-        (r.y + r.h).round().max(0.0) as usize,
-    );
+    let [x, y, bw, bh] = r.pixel_box().map(|v| v as usize);
+    let (x0, x1, y0, y1) = (x, x + bw, y, y + bh);
     for (i, px) in pixmap.pixels_mut().iter_mut().enumerate() {
         let (x, y) = (i % w, i / w);
         if x < x0 || x >= x1 || y < y0 || y >= y1 {
