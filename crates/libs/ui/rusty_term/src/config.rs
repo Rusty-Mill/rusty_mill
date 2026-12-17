@@ -45,6 +45,17 @@ pub enum ReduceMotion {
     Off,
 }
 
+/// An accessibility override that is not "system" (`[window] reduce_transparency`
+/// and `high_contrast`, Wheelhouse D1164). Absent means "system": follow the OS
+/// setting where it can be read, else off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pref {
+    /// Always on, whatever the OS says.
+    On,
+    /// Always off, whatever the OS says.
+    Off,
+}
+
 /// `[window] line_height` bounds (a multiple of the font's natural height).
 pub const LINE_HEIGHT: (f32, f32) = (0.8, 2.0);
 /// `[window] font_size` bounds, in px.
@@ -169,6 +180,12 @@ pub struct Config {
     /// Reduced motion override (`[window] reduce_motion`); `None` follows the
     /// OS setting.
     pub reduce_motion: Option<ReduceMotion>,
+    /// Reduced transparency override (`[window] reduce_transparency`): glass
+    /// chrome draws opaque. `None` follows the OS setting where it can be read.
+    pub reduce_transparency: Option<Pref>,
+    /// Increased contrast override (`[window] high_contrast`): glass chrome
+    /// draws opaque. `None` follows the OS setting where it can be read.
+    pub high_contrast: Option<Pref>,
     /// Command gutter marks (windowed front-end): a thin colored stripe
     /// beside each OSC 133 command block — green success, red failure, the
     /// accent while running (`[window] command_marks`; default on).
@@ -371,6 +388,8 @@ impl Config {
 # padding = 8               # pixels of inner margin around the terminal (0 = flush)
 # status_bar = false        # hide the bottom status ribbon (default on)
 # reduce_motion = "on"      # "system" (default, follow the OS), "on" or "off"
+# reduce_transparency = "on" # "system" (default; macOS and Linux), "on" or "off": glass chrome draws opaque
+# high_contrast = "on"      # "system" (default; macOS and Linux), "on" or "off": glass chrome draws opaque
 # command_marks = false     # hide the per-command gutter marks (default on)
 # focus_follows_mouse = true  # pointing at a pane focuses it (default off)
 # dim_inactive_panes = false  # don't dim unfocused panes (default on)
@@ -1036,6 +1055,8 @@ fn apply(cfg: &mut Config, section: &str, key: &str, value: Value) -> Result<(),
                 _ => return Err(format!("unknown {key} `{name}` (system, on or off)")),
             };
         }
+        ("window", "reduce_transparency") => cfg.reduce_transparency = pref(key, value)?,
+        ("window", "high_contrast") => cfg.high_contrast = pref(key, value)?,
         ("window", "font_size") => {
             let px = match value {
                 Value::Float(f) => f,
@@ -1166,6 +1187,17 @@ fn expect_str(key: &str, v: Value) -> Result<String, String> {
     match v {
         Value::Str(s) => Ok(s),
         _ => Err(format!("{key}: expected a quoted string")),
+    }
+}
+
+/// `"system"` (`None`), `"on"` or `"off"`.
+fn pref(key: &str, v: Value) -> Result<Option<Pref>, String> {
+    let name = expect_str(key, v)?;
+    match name.to_ascii_lowercase().as_str() {
+        "system" => Ok(None),
+        "on" => Ok(Some(Pref::On)),
+        "off" => Ok(Some(Pref::Off)),
+        _ => Err(format!("unknown {key} `{name}` (system, on or off)")),
     }
 }
 
@@ -1788,6 +1820,21 @@ color15 = "ffffff"
         let (cfg3, warns3) = parse("[window]\nlaunch_mode = \"bogus\"\n");
         assert_eq!(cfg3.launch_mode, None);
         assert_eq!(warns3.len(), 1);
+    }
+
+    #[test]
+    fn reduce_transparency_and_high_contrast_parse_system_on_off() {
+        let (cfg, warns) =
+            parse("[window]\nreduce_transparency = \"on\"\nhigh_contrast = \"Off\"\n");
+        assert!(warns.is_empty(), "{warns:?}");
+        assert_eq!(cfg.reduce_transparency, Some(Pref::On));
+        assert_eq!(cfg.high_contrast, Some(Pref::Off));
+        let (cfg, warns) = parse("[window]\nreduce_transparency = \"system\"\n");
+        assert!(warns.is_empty(), "{warns:?}");
+        assert_eq!(cfg.reduce_transparency, None);
+        let (cfg, warns) = parse("[window]\nhigh_contrast = \"maybe\"\n");
+        assert_eq!(cfg.high_contrast, None);
+        assert_eq!(warns.len(), 1, "{warns:?}");
     }
 
     #[test]
