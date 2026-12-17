@@ -28,7 +28,7 @@
 //! alias is resolved first); otherwise both commands refuse before touching anything.
 //! Close the mount first: both commands expect to be the only writer.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -263,21 +263,37 @@ fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> Option<bool> {
     }
 }
 
-/// The path with every link, `..` and case difference resolved. A database that does
-/// not exist yet is resolved through its folder.
+/// The path with every link, `..` and case difference resolved. The part that does not
+/// exist yet (a new database, or folders it would be made in) is resolved by name alone,
+/// so `missing/../x.db` is `x.db` on every platform, not an error on some.
 fn resolve(path: &Path) -> Result<PathBuf, String> {
     let shown = |e: std::io::Error| format!("{}: {e}", path.display());
-    if path.exists() {
-        return path.canonicalize().map_err(shown);
+    let mut whole = std::env::current_dir().map_err(shown)?;
+    whole.push(path);
+    // The longest leading part that exists is resolved on disk, the rest lexically.
+    let parts: Vec<_> = whole.components().collect();
+    let mut known = parts.len();
+    while known > 0 && !parts[..known].iter().collect::<PathBuf>().exists() {
+        known -= 1;
     }
-    let name = path
-        .file_name()
-        .ok_or_else(|| format!("{}: not a file name", path.display()))?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    Ok(parent.canonicalize().map_err(shown)?.join(name))
+    let mut done = parts[..known]
+        .iter()
+        .collect::<PathBuf>()
+        .canonicalize()
+        .map_err(shown)?;
+    for part in &parts[known..] {
+        match part {
+            std::path::Component::ParentDir => {
+                done.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => done.push(other),
+        }
+    }
+    if done.file_name().is_none() {
+        return Err(format!("{}: not a file name", path.display()));
+    }
+    Ok(done)
 }
 
 /// Refuses a database that is, or lies inside, `folder`, or is one of `files` by another
@@ -357,38 +373,84 @@ fn export_refusal(e: Error) -> String {
     }
 }
 
-/// Copies `docs` through the library's no-overwrite transfer. Tried as one batch,
-/// which lists the destination once; if the library refuses the batch, each document
-/// is tried alone so every refusal is reported against its own file.
-fn export_batch(
-    files: &mut FileStore,
-    docs: &[(DocPath, String)],
-    out: &mut impl Write,
-    sum: &mut Summary,
-) -> Result<(), String> {
-    let mut all = MemStore::new();
-    for (path, body) in docs {
-        all.write(path, body, None, 0).map_err(|e| e.to_string())?;
-    }
-    if copy_documents(&all, files, now()).is_ok() {
-        sum.added += docs.len();
-        return Ok(());
-    }
-    for (path, body) in docs {
-        let mut one = MemStore::new();
-        one.write(path, body, None, 0).map_err(|e| e.to_string())?;
-        match copy_documents(&one, files, now()) {
-            Ok(_) => sum.added += 1,
-            Err(e) => {
-                sum.refused += 1;
-                writeln!(out, "NOT exported {path}: {}", export_refusal(e)).map_err(io)?;
-            }
+/// Most note bytes export holds at once (one larger note is held alone).
+const BATCH_BYTES: usize = 16 * 1024 * 1024;
+
+/// Notes waiting to be written, held in memory up to a byte budget.
+struct Batch {
+    docs: MemStore,
+    paths: Vec<DocPath>,
+    bytes: usize,
+}
+
+impl Batch {
+    fn new() -> Self {
+        Self {
+            docs: MemStore::new(),
+            paths: Vec::new(),
+            bytes: 0,
         }
     }
-    Ok(())
+
+    fn add(&mut self, path: DocPath, body: &str) -> Result<(), String> {
+        self.docs
+            .write(&path, body, None, 0)
+            .map_err(|e| e.to_string())?;
+        self.bytes += body.len();
+        self.paths.push(path);
+        Ok(())
+    }
+
+    /// Copies the held notes through the library's no-overwrite transfer, as one batch
+    /// (the destination is listed once). If the library refuses the batch, each note is
+    /// tried alone so every refusal is reported against its own file. Empties the batch.
+    fn flush(
+        &mut self,
+        files: &mut FileStore,
+        out: &mut impl Write,
+        sum: &mut Summary,
+    ) -> Result<(), String> {
+        let (docs, paths) = (std::mem::replace(&mut self.docs, MemStore::new()), {
+            self.bytes = 0;
+            std::mem::take(&mut self.paths)
+        });
+        if paths.is_empty() {
+            return Ok(());
+        }
+        if copy_documents(&docs, files, now()).is_ok() {
+            sum.added += paths.len();
+            return Ok(());
+        }
+        for path in paths {
+            let body = docs.read(&path, None).map_err(|e| e.to_string())?.body;
+            let mut one = MemStore::new();
+            one.write(&path, &body, None, 0)
+                .map_err(|e| e.to_string())?;
+            match copy_documents(&one, files, now()) {
+                Ok(_) => sum.added += 1,
+                Err(e) => {
+                    sum.refused += 1;
+                    writeln!(out, "NOT exported {path}: {}", export_refusal(e)).map_err(io)?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn export(db: &Path, folder: &Path, out: &mut impl Write) -> Result<Summary, String> {
+    export_with(db, folder, out, BATCH_BYTES, &mut 0)
+}
+
+/// Export holding at most `budget` bytes of notes at once (`peak` reports the most it
+/// held), and one name inventory of the destination.
+fn export_with(
+    db: &Path,
+    folder: &Path,
+    out: &mut impl Write,
+    budget: usize,
+    peak: &mut usize,
+) -> Result<Summary, String> {
     // Refuses anything that is not already a store, and changes nothing.
     let store = SqliteStore::open_read_only(db).map_err(|e| format!("{}: {e}", db.display()))?;
     if folder.exists() {
@@ -401,12 +463,10 @@ fn export(db: &Path, folder: &Path, out: &mut impl Write) -> Result<Summary, Str
     let mut sum = Summary::default();
     // What the folder holds now, by the name the platform reads it under; listed once.
     let mut taken: BTreeMap<String, DocPath> = BTreeMap::new();
-    let mut there: BTreeSet<DocPath> = BTreeSet::new();
     for path in files.list("").map_err(|e| e.to_string())? {
-        taken.insert(files.alias_key(path.as_str()), path.clone());
-        there.insert(path);
+        taken.insert(files.alias_key(path.as_str()), path);
     }
-    let mut pending = Vec::new();
+    let mut batch = Batch::new();
     for path in store.list("").map_err(|e| e.to_string())? {
         let body = store.read(&path, None).map_err(|e| e.to_string())?.body;
         let alias = files.alias_key(path.as_str());
@@ -414,16 +474,17 @@ fn export(db: &Path, folder: &Path, out: &mut impl Write) -> Result<Summary, Str
             Some(first) if *first != path => {
                 Some(format!("its name is read as the same file as {first}"))
             }
-            Some(_) if there.contains(&path) => {
-                match files.read(&path, None).map_err(|e| e.to_string())? {
-                    doc if doc.body == body => {
-                        sum.unchanged += 1;
-                        continue;
-                    }
-                    _ => Some("a file with other content is already there".to_owned()),
+            // Already there: the same note is left alone, anything else is a clash, and
+            // a file that cannot be read is refused without stopping the rest.
+            Some(_) => match files.read(&path, None) {
+                Ok(doc) if doc.body == body => {
+                    sum.unchanged += 1;
+                    continue;
                 }
-            }
-            _ => None,
+                Ok(_) => Some("a file with other content is already there".to_owned()),
+                Err(e) => Some(format!("a file is already there and {}", read_failure(&e))),
+            },
+            None => None,
         };
         if let Some(why) = refusal {
             sum.refused += 1;
@@ -431,9 +492,13 @@ fn export(db: &Path, folder: &Path, out: &mut impl Write) -> Result<Summary, Str
             continue;
         }
         taken.insert(alias, path.clone());
-        pending.push((path, body));
+        if batch.bytes > 0 && batch.bytes + body.len() > budget {
+            batch.flush(&mut files, out, &mut sum)?;
+        }
+        batch.add(path, &body)?;
+        *peak = (*peak).max(batch.bytes);
     }
-    export_batch(&mut files, &pending, out, &mut sum)?;
+    batch.flush(&mut files, out, &mut sum)?;
     writeln!(out, "{}", sum.line("exported")).map_err(io)?;
     Ok(sum)
 }
@@ -928,5 +993,80 @@ mod tests {
         assert_eq!((sum.added, sum.refused), (2, 1));
         assert!(text.contains("NOT exported n.md:"), "{text}");
         assert_eq!(fs::read(out_dir.join("z.md")).expect("r"), b"z.md");
+    }
+
+    #[test]
+    fn an_unreadable_destination_note_is_refused_alone() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (db, out_dir) = (tmp.path().join("d.db"), tmp.path().join("out"));
+        let mut store = SqliteStore::open(&db).expect("create");
+        for name in ["a.md", "bad.md", "z.md"] {
+            store.write(&dp(name), name, None, 1).expect("w");
+        }
+        drop(store);
+        let bad = put(&out_dir, "bad.md", &[0xff, 0xfe, 0x00, 0x80]);
+        let (sum, text) = go(&Command::Export {
+            db: &db,
+            folder: &out_dir,
+        });
+        assert_eq!((sum.added, sum.refused), (2, 1), "{text}");
+        assert!(text.contains("NOT exported bad.md:"), "{text}");
+        assert_eq!(fs::read(bad).expect("r"), [0xff, 0xfe, 0x00, 0x80]);
+        assert_eq!(fs::read(out_dir.join("a.md")).expect("r"), b"a.md");
+        assert_eq!(fs::read(out_dir.join("z.md")).expect("r"), b"z.md");
+    }
+
+    #[test]
+    fn export_holds_no_more_than_the_budget_in_memory() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (db, out_dir) = (tmp.path().join("d.db"), tmp.path().join("out"));
+        let mut store = SqliteStore::open(&db).expect("create");
+        for n in 0..7 {
+            store
+                .write(&dp(&format!("n{n}.md")), &"x".repeat(40), None, 1)
+                .expect("w");
+        }
+        store
+            .write(&dp("big.md"), &"y".repeat(300), None, 1)
+            .expect("w");
+        drop(store);
+        let (mut out, mut peak) = (Vec::new(), 0);
+        let sum = export_with(&db, &out_dir, &mut out, 100, &mut peak).expect("run");
+        assert_eq!((sum.added, sum.refused), (8, 0));
+        assert!(peak >= 300, "a note is read whole: {peak}");
+        assert!(
+            peak <= 300,
+            "nothing else is held beside the largest: {peak}"
+        );
+        for n in 0..7 {
+            assert_eq!(
+                fs::read(out_dir.join(format!("n{n}.md"))).expect("r"),
+                "x".repeat(40).as_bytes()
+            );
+        }
+        let (mut out, mut peak) = (Vec::new(), 0);
+        export_with(&db, &tmp.path().join("out2"), &mut out, 100, &mut peak).expect("run");
+        assert!(peak <= 300);
+    }
+
+    #[test]
+    fn a_missing_part_of_the_database_path_is_resolved_without_the_disk() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let src = tmp.path().join("notes");
+        fs::create_dir_all(&src).expect("dir");
+        let spelled = src.join("not-yet").join("..").join("new.db");
+        let resolved = resolve(&spelled).expect("resolved");
+        assert_eq!(resolved, resolve(&src).expect("src").join("new.db"));
+        let up = src
+            .join("a")
+            .join("b")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("x.db");
+        assert_eq!(
+            resolve(&up).expect("up"),
+            resolve(tmp.path()).expect("tmp").join("x.db")
+        );
     }
 }
