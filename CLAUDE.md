@@ -38,10 +38,7 @@ the paths. Until `rusty-term-design-expert.md` lands, GUI visual-design question
   by a pointer that counts (below), leave the question open and continue only unrelated work.
 
 ### Nano's answers: record once, reuse
-Source: Nano in the Claude app, 2026-12-16, messages `cmsg_01P5B1QvxEr6zLcGBuwxxdMy8YA9Y1DCAJ1dyTgor8DA6W`
-and `cmsg_01P5B1QvxEr6zLcGBuwxxdMyK8EPrDpqioks8nHXzNfyYN`. Not yet in remind-me: the next session
-with it logs the decision (AGENTS.md "Decisions and questions") and replaces this line with its
-number. An answer he has given is recorded once and reused.
+D1161 (mem_ab9bc02fb66f4bf7bca1788771fbcc59). An answer he has given is recorded once and reused.
 
 **Counts as his words** (keep the pointer with the record):
 - a tap on a decision card in the Claude app: the tap record and his user id;
