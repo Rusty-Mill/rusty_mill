@@ -402,6 +402,7 @@ jobs:
       board_web: ${{ steps.plan.outputs.board_web }}
       render_wasm: ${{ steps.plan.outputs.render_wasm }}
       render_budget: ${{ steps.plan.outputs.render_budget }}
+      ui_consumer: ${{ steps.plan.outputs.ui_consumer }}
       msrv_manifests: ${{ steps.plan.outputs.msrv_manifests }}
       shards: ${{ steps.plan.outputs.shards }}
       components: ${{ steps.plan.outputs.components }}
@@ -1523,7 +1524,7 @@ jobs:
     name: web wasm32 builds (rusty_mux_web, rusty_board_web, rusty_render)
     # Also runs the glass frame budget (card #1844) on software Vulkan: Nano approves it in the PR.
     needs: plan
-    if: (needs.plan.outputs.mux_web == 'true' || needs.plan.outputs.board_web == 'true' || needs.plan.outputs.render_wasm == 'true' || needs.plan.outputs.render_budget == 'true') && needs.plan.outputs.linux == 'true'
+    if: (needs.plan.outputs.mux_web == 'true' || needs.plan.outputs.board_web == 'true' || needs.plan.outputs.render_wasm == 'true' || needs.plan.outputs.render_budget == 'true' || needs.plan.outputs.ui_consumer == 'true') && needs.plan.outputs.linux == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1579,6 +1580,22 @@ jobs:
           (cd "$RUNNER_TEMP/base" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" RENDER_BUDGET_OUT="$RUNNER_TEMP/budget-base.json" \
             cargo test -p rusty_render_wgpu --test budget --locked)
           python3 .github/scripts/render_budget.py "$RUNNER_TEMP/budget-base.json" "$RUNNER_TEMP/budget-head.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      # UI SDK consumer (card #1861, ADR-0013): a standalone app that builds `rusty_render` the way an
+      # outside repository such as Nexus does, from a git dependency pinned to a `libs-*` tag with a
+      # committed lockfile. Fetches the tag over the network.
+      - name: UI SDK consumer from its pinned tag (the lockfile must not change)
+        if: needs.plan.outputs.ui_consumer == 'true'
+        working-directory: crates/libs/ui/rusty_render/consumer
+        run: |
+          cargo test --locked
+          cargo run --locked --quiet -- "$RUNNER_TEMP/gallery.ppm"
+          cargo build --locked --lib --target wasm32-unknown-unknown --release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.plan.outputs.ui_consumer == 'true'
+        with:
+          name: ui-sdk-gallery
+          path: ${{ runner.temp }}/gallery.ppm
+          if-no-files-found: error
       - name: cargo build -p rusty_board_web --target wasm32-unknown-unknown
         if: needs.plan.outputs.board_web == 'true'
         run: cargo build -p rusty_board_web --target wasm32-unknown-unknown --profile web --locked

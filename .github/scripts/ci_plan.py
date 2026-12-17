@@ -34,6 +34,9 @@ PATH_JOB_PREFIXES = {
     "rleval_image": "crates/apps/rocket_league/rleval/Dockerfile",
     # The two-NAT harness itself: no Cargo edge reaches a shell script.
     "mesh_nat": "crates/apps/rusty_tailscale/interop/two_nat_test.sh",
+    # The UI SDK out-of-tree consumer (card #1861) is its own workspace pinned to a libs tag:
+    # no Cargo edge reaches it, so only a change under it selects its job.
+    "ui_consumer": "crates/libs/ui/rusty_render/consumer/",
 }
 
 # What the rleval image copies in besides the Dockerfile (PATH_JOB_PREFIXES["rleval_image"]).
@@ -432,6 +435,11 @@ def specialized_job_flags(
             ".github/scripts/test_ci_workflow.py",
         }
         for path in paths
+    )
+    # The UI SDK consumer steps live in ci.yml and are selected here, so an edit to either file runs
+    # them too (a skipped step reports success).
+    flags["ui_consumer"] |= any(
+        path in {".github/workflows/ci.yml", ".github/scripts/ci_plan.py"} for path in paths
     )
     # The two-NAT job runs a shell script and namespaces no other job touches,
     # so an edit to the workflow or the planner runs it too (a skipped job

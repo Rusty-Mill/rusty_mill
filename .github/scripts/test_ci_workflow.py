@@ -47,6 +47,7 @@ PLAN_KEYS = {
     "board_web",
     "render_wasm",
     "render_budget",
+    "ui_consumer",
     "msrv_manifests",
     "shards",
     "components",
@@ -510,7 +511,7 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
     def test_fair_play_only_change_does_not_select_an_unrelated_app(self) -> None:
         self.assertEqual(
             specialized_job_flags(["crates/apps/rusty_fair_play/web/src/App.tsx"], []),
-            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": True, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False, "board_web": False, "render_wasm": False, "render_budget": False},
+            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": True, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False, "board_web": False, "render_wasm": False, "render_budget": False, "ui_consumer": False},
         )
 
     def test_rleval_jobs_follow_cargo_impact_and_the_viewer_fixture(self) -> None:
@@ -644,11 +645,11 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
                 ],
                 [],
             ),
-            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": True, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False, "board_web": False, "render_wasm": False, "render_budget": False},
+            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": True, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False, "board_web": False, "render_wasm": False, "render_budget": False, "ui_consumer": False},
         )
         self.assertEqual(
             specialized_job_flags(["crates/apps/rusty_tick/src/lib.rs"], ["rusty_tick"]),
-            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": False, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False, "board_web": False, "render_wasm": False, "render_budget": False},
+            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": False, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False, "board_web": False, "render_wasm": False, "render_budget": False, "ui_consumer": False},
         )
 
     def test_agui_package_change_selects_agui(self) -> None:
@@ -1107,6 +1108,15 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
         self.assertFalse(specialized_job_flags([], ["rusty_render_wgpu"])["render_wasm"])
         self.assertFalse(specialized_job_flags([], ["rusty_config"])["render_wasm"])
 
+    def test_ui_consumer_steps_run_for_ci_edits_and_their_own_directory(self) -> None:
+        for path in (".github/workflows/ci.yml", ".github/scripts/ci_plan.py", "crates/libs/ui/rusty_render/consumer/Cargo.lock"):
+            self.assertTrue(specialized_job_flags([path], [])["ui_consumer"], path)
+        self.assertFalse(specialized_job_flags(["README.md"], [])["ui_consumer"])
+        steps = self.workflow.split("UI SDK consumer from its pinned tag", 1)[1].split("      - name: cargo build -p rusty_board_web", 1)[0]
+        self.assertIn("if: needs.plan.outputs.ui_consumer == 'true'", steps)
+        self.assertIn("cargo test --locked", steps)
+        self.assertIn("ui_consumer == 'true'", self.workflow.split("  rusty-mux-web-wasm:\n", 1)[1].split("    runs-on:", 1)[0])
+
     def test_render_budget_job_runs_for_its_own_ci_edits(self) -> None:
         for path in (".github/workflows/ci.yml", ".github/scripts/render_budget.py"):
             self.assertTrue(specialized_job_flags([path], [])["render_budget"], path)
@@ -1169,7 +1179,7 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
                 self.assertEqual(outputs["rand_platforms"], "false" if "unrelated" in path else "true")
                 # ci.yml and ci_plan.py also select the native TLS engine and rleval service jobs.
                 own = path in {".github/workflows/ci.yml", ".github/scripts/ci_plan.py"}
-                for key in ("tls_engine", "rleval_service", "rleval_image", "mesh_nat"):
+                for key in ("tls_engine", "rleval_service", "rleval_image", "mesh_nat", "ui_consumer"):
                     self.assertEqual(outputs[key], "true" if own else "false", key)
                 win32 = own or path == ".github/scripts/test_ci_workflow.py"
                 self.assertEqual(outputs["win32"], "true" if win32 else "false")
@@ -1178,7 +1188,7 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
                     all(
                         outputs[key] == "false"
                         for key in SPECIALIZED_KEYS
-                        - {"rand_platforms", "tls_engine", "rleval_service", "rleval_image", "mesh_nat", "win32", "render_budget"}
+                        - {"rand_platforms", "tls_engine", "rleval_service", "rleval_image", "mesh_nat", "ui_consumer", "win32", "render_budget"}
                     )
                 )
         self.assertIn(

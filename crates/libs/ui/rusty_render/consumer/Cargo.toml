@@ -1,0 +1,16 @@
+# Out-of-tree consumer proof for the Wheelhouse UI SDK (card #1861, ADR-0013).
+# Standalone on purpose: its own `[workspace]`, excluded from the monorepo's, and it
+# reaches `rusty_render` the way Nexus will, by git dependency on a `libs-*` tag.
+[package]
+name = "rusty_render_consumer"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+license = "MIT"
+description = "Gallery app that builds rusty_render from a pinned libs tag and renders fixtures."
+
+[dependencies]
+rusty_render = { git = "https://github.com/Rusty-Mill/rusty_mill", tag = "libs-2026.12.1" }
+
+[workspace]
