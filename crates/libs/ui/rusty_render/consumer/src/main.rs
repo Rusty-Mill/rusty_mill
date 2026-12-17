@@ -9,7 +9,10 @@ fn main() -> ExitCode {
     };
     let (w, h, hash) = pixmap.fingerprint();
     println!("gallery {w}x{h} fingerprint {hash:016x}");
-    match env::args().nth(1).map(|p| fs::write(p, rusty_render_consumer::ppm(&pixmap))) {
+    match env::args()
+        .nth(1)
+        .map(|p| fs::write(p, rusty_render_consumer::ppm(&pixmap)))
+    {
         Some(Err(e)) => fail(&e.to_string()),
         _ => ExitCode::SUCCESS,
     }
