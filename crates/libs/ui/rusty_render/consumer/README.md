@@ -10,7 +10,7 @@ cargo run --locked -- gallery.ppm   # prints the fingerprint, writes a PPM to lo
 cargo test --locked                 # fixtures render; fingerprint equals the golden
 ```
 
-CI is the `ui-sdk-consumer` job in `.github/workflows/ci.yml`, selected by the planner when
+CI is a step of the web wasm32 job in `.github/workflows/ci.yml`, selected by the planner when
 anything under this directory changes. It is in `required-gate` and fetches the tag over the network.
 
 ## What the proof shows

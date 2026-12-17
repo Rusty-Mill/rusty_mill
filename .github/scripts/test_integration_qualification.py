@@ -409,11 +409,11 @@ class CiQualificationTests(unittest.TestCase):
         self.assertGreater(count, len(ci_plan.required_job_keys(workflow)))
         stripped = stripped.replace("  # Source-only qualification switch; never sourced from vars, inputs or events.\n  RUSTY_MILL_QUALIFICATION: 'false'\n", '')
         stripped = stripped.replace('      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        if: env.RUSTY_MILL_QUALIFICATION == \'true\'\n', '')
-        # SHA256 of ci.yml with the qualification hooks stripped; re-pinned when ci.yml changes (last: the render budget job, card #1844; before that the
+        # SHA256 of ci.yml with the qualification hooks stripped; re-pinned when ci.yml changes (last: the UI SDK consumer job, card #1861; before that the render budget job, card #1844; before that the
         # rusty_render wasm test step, card #1841; before that pristine base 3e8cff462dc439a1acb8df9f45d003a483c7c137). Works in the
         # ordinary shallow plan-tests checkout without a fetch or remote read.
         self.assertEqual(hashlib.sha256(stripped.encode()).hexdigest(),
-                         'fa9517617336d029f60033140bad301c5c4d4275289ff268648b5270eb34fc80')
+                         '0801237faf081605746b55a32b10e4742f155fdb142657ccd62b2e7f1fa2ca7a')
         self.assertFalse(ci.ENABLED)
         with tempfile.TemporaryDirectory() as directory:
             for phase in ['capture', 'aggregate']:
