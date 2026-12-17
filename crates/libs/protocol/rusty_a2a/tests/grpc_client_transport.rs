@@ -10,13 +10,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures_util::StreamExt;
 use rcgen::{BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair};
 use rustls::pki_types::CertificateDer;
 use rusty_a2a::client::{ClientError, GrpcClient};
 use rusty_a2a::error::A2aError;
 use rusty_a2a::pb;
 use rusty_hyper::{serve, ConnectOptions, HeaderField, ServeOptions};
+use rusty_stream::StreamExt;
 use rusty_tls::{TlsAcceptor, TrustPolicy};
 use rusty_tonic::client::{ChannelOptions, Request, Response};
 use rusty_tonic::server::{Router, Sink};

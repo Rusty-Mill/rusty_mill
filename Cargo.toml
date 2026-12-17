@@ -103,7 +103,6 @@ members = [
     "crates/apps/rusty_mill_board/runner",
     "crates/apps/rusty_fedora_agent",
     "crates/apps/rusty_multimodal_db",
-    "crates/apps/rusty_tick",
     "crates/apps/rusty_token_broker",
     "crates/apps/rusty_fair_play",
     "crates/libs/storage/rusty_fair_play_domain",
@@ -813,7 +812,6 @@ rustls-native-certs = "0.8"
 ring = "0.17"
 regex = "1"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
-eventsource-stream = "0.2"
 
 # Hoisted from rusty_yirp's own former `[workspace.dependencies]`. Its
 # `[workspace.package]` collided on `rust-version` (1.88) and `license`

@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use common::tonic_oracle as pb;
 use futures_core::Stream;
-use futures_util::StreamExt;
 use pb::a2a_service_server::{A2aService, A2aServiceServer};
 use rusty_a2a::client::{ClientError, GrpcClient};
 use rusty_a2a::error::A2aError;
 use rusty_a2a::types::{Message, StreamResponse};
+use rusty_stream::StreamExt;
 use tonic::{async_trait, Request, Response, Status};
 
 type Events = Pin<Box<dyn Stream<Item = std::result::Result<pb::StreamResponse, Status>> + Send>>;

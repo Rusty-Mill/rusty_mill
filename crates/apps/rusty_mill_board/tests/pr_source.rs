@@ -21,7 +21,11 @@ fn setup(path: &std::path::Path, cards: &[Card]) -> Shared {
             .insert(card, Event::of(card, EventKind::Created, "fixture"))
             .expect("fixture operation succeeds");
     }
-    Board::with_clock(Box::new(store) as Box<dyn Store>, Roles::default(), || 100)
+    let mut roles = Roles::default();
+    roles
+        .0
+        .insert("advisory-fixture".into(), Default::default());
+    Board::with_clock(Box::new(store) as Box<dyn Store>, roles, || 100)
         .with_projects(Projects::parse(r#"{"version":2,"repos":{"rusty_mill":{"github":"Rusty-Mill/rusty_mill"}},"projects":{}}"#).expect("fixture operation succeeds"))
 }
 fn temp() -> std::path::PathBuf {
@@ -632,4 +636,78 @@ fn competing_edit_after_commit_preserves_ack_and_operation_id_reconciliation() {
     assert_eq!(b.get(a.id).expect("reconciled card").rev, 2);
     drop(b);
     std::fs::remove_dir_all(path.parent().expect("directory")).expect("cleanup");
+}
+
+#[cfg(unix)]
+#[test]
+fn authenticated_base_scoped_read_reaches_offline_advisory_bridge() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let raw: Value = serde_json::from_str(include_str!(
+        "../../../../docs/integration-observe/p1a/source.json"
+    ))
+    .expect("fixture operation succeeds");
+    let path = temp();
+    let mut a = card();
+    a.id = serde_json::from_value(raw["card"]["id"].clone()).expect("fixture operation succeeds");
+    a.deps =
+        serde_json::from_value(raw["card"]["deps"].clone()).expect("fixture operation succeeds");
+    let mut dependency = card();
+    dependency.id = a.deps[0];
+    let board = setup(&path, &[a.clone(), dependency]);
+    let mut candidate = raw["projection"]["candidate"].clone();
+    candidate["base"] = json!("b".repeat(40));
+    let mut update = raw["projection"]["history"][0]["update"].clone();
+    update["change"]["candidate"] = candidate.clone();
+    call(&board, request(a.id, 0, candidate.clone(), Some(update)));
+    let mut reader = identity();
+    reader.actor = "advisory-fixture".into();
+    reader.role = "advisory-fixture".into();
+    reader.projects = Some(vec!["rusty_mill".into()]);
+    let projection = api::pr_source_model(
+        &board,
+        Some(&reader),
+        request(a.id, 1, candidate.clone(), None),
+    )
+    .expect("authenticated read-only projection");
+    assert!(
+        api::pr_source_model(
+            &board,
+            Some(&reader),
+            request(
+                a.id,
+                1,
+                candidate.clone(),
+                Some(declare(1, candidate, json!([])))
+            )
+        )
+        .is_err()
+    );
+    let actual = json!({"card":board.get(a.id).expect("card"),"projection":projection});
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut child = Command::new("python3")
+        .current_dir(root)
+        .args([
+            ".github/scripts/test_integration_board_bridge.py",
+            "--model-bridge",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("Python bridge");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(&serde_json::to_vec(&actual).expect("JSON"))
+        .expect("write");
+    let output = child.wait_with_output().expect("bridge completion");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    drop(board);
+    std::fs::remove_dir_all(path.parent().expect("parent")).expect("cleanup");
 }

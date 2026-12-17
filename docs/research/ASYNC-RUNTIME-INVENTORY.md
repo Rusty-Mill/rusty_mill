@@ -148,13 +148,12 @@ edge but does not by itself move either `remind_me` crate out of tier C:
 `adk-runner`, `adk-macros`, `adk-sessions` and `rusty-adk` have no `tokio`,
 `tokio-test`, `futures` or `async-stream` dependency left. G10 is closed.
 The library half of `adk-a2a` moved too. Its tests keep `tokio` as a
-dev-dependency because they serve `rusty_a2a` over axum and call it with
-reqwest. These libraries need no runtime of their own: the SQLite sessions
+dev-dependency because they serve `rusty_a2a` over axum. These libraries need no runtime of their own: the SQLite sessions
 run each query on a thread and return the result on a `rusty_tokio`
 oneshot. `adk-models` moved in card #1282: its live models use
 `rusty_request` and its streams are `rusty_stream`, so `adk-agents` no
-longer needs `rusty_stream::Compat` (only `adk-a2a` does, for the streaming
-client of `rusty_a2a`). The live models do not stream natively yet.
+longer needs `rusty_stream::Compat`, and the streaming client of `rusty_a2a`
+is a `rusty_stream` stream since #1285, so `adk-a2a` needs none either. The live models do not stream natively yet.
 Three crates still run on tokio by choice, not because of `adk-models`:
 - `adk-agui` and `agui-agent-server`: `AdkAgent::new` takes a tokio
   `Handle`, so moving them is a public API change (card #412). A loopback
@@ -189,8 +188,9 @@ dev-dependency only to host the tonic oracle server.
 `rp-core` has no async dependency and `rp-router` drops `futures`. `rusty_axum`'s
 streamed bodies and `Sse` take `rusty_stream::Stream` (#1253), so `rp-server` has no
 `Compat` edge or `futures-util` (#1257). `rp-providers` decodes SSE with `rusty_stream::sse` (#1254,
-G7) and has neither `eventsource-stream` nor `futures-util`; `adk-models`
-and `rusty_a2a` still use `eventsource-stream` until M3 (`rusty-ibm-acp` was removed on 2026-12-05).
+G7) and has neither `eventsource-stream` nor `futures-util`; `rusty_a2a`'s `client`
+feature does too (#1285: `rusty_request` and `rusty_stream::sse`, no reqwest, futures or
+tokio); `adk-models` still uses `eventsource-stream` until M3 (`rusty-ibm-acp` was removed on 2026-12-05).
 `rp-mcp` is off tokio (#910): its native tools and gateway block on a
 `rusty_tokio` handle, the caller's runtime or the fallback.
 
@@ -286,7 +286,7 @@ through `Cargo.lock`. The counts are not a vetted audit.
 | `rusty_http` | `libs/net/rusty_http` | t | 1 | t::test×24, t::io::AsyncRead×1, t::io::AsyncReadExt×1, t::io::AsyncWrite×1, t::io::AsyncWriteExt×1, t::io::ReadBuf×1, +2 | — | — | — | A |
 | `rusty_hyper` | `libs/net/rusty_hyper` | t(dev) | 1 | t::spawn×3, t::runtime::Runtime×2, t::net::TcpListener::bind×1, t::runtime::Builder::new_multi_thread×1, t::net::TcpStream::connect×1 | — | rusty_h2, rusty_http | G1 | A |
 | `rusty_request` | `libs/net/rusty_request` | t(dev) | 1 | t::test×4 | — | rusty_http | — | done (tokio is the oracle for `tests/foreign_executor.rs`) |
-| `rusty_a2a` | `libs/protocol/rusty_a2a` | as fc fu t ts tu | 44 | t::test×139, t::time::sleep×64, t::spawn×52, t::net::TcpListener::bind×41, fu::StreamExt×14, fc::Stream×9, +14 | axum, reqwest, tonic | — | G1 G7 G8 G9 | C |
+| `rusty_a2a` | `libs/protocol/rusty_a2a` | as fc fu t ts tu | 44 | t::test×139, t::time::sleep×64, t::spawn×52, t::net::TcpListener::bind×41, fu::StreamExt×14, fc::Stream×9, +14 | axum, reqwest, tonic (`client` feature: none, #1285) | — | G1 G7 G8 G9 | C |
 | `rusty-acp` | `libs/protocol/rusty_acp` | fu t tu | 49 | t::test×219, t::spawn×51, t::net::TcpListener::bind×46, t::time::sleep×40, fu::StreamExt×15, t::time::timeout×7, +30 | axum, redis, reqwest, sqlx | — | G1 G3 G4 G6 G7 G8 G9 | C |
 | `rusty_lsp` | `libs/protocol/rusty_lsp` | t | 12 | t::test×103, t::time::timeout×25, t::spawn×9, t::io::duplex×6, t::time::sleep×5, t::io::AsyncWriteExt×3, +35 | — | — | G1 G4 | B |
 | `rusty_mcp_middleware` | `libs/protocol/rusty_mcp_middleware` | — | 0 | — (moved to `rusty_tokio`, #906) | — | rusty_http, rusty_request | — | done |

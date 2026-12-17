@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use crate::paint::Rect;
-use crate::scene::{Color, Item, Scene, TextRun};
+use crate::scene::{Color, Item, Material, Scene, TextRun};
 use crate::text::{UiText, Weight};
 
 /// A hit and focus target chosen by the view; the controller maps it to an action.
@@ -49,6 +49,7 @@ pub struct Node {
     width: Option<f32>,
     height: Option<f32>,
     fill: Option<(Color, f32)>,
+    glass: Option<(Material, f32)>,
     border: Option<(f32, Color)>,
     inset: Option<[f32; 4]>,
     content: Content,
@@ -67,6 +68,7 @@ impl Node {
             width: None,
             height: None,
             fill: None,
+            glass: None,
             border: None,
             inset: None,
             content,
@@ -140,6 +142,15 @@ impl Node {
     pub fn fill(self, color: Color, radius: f32) -> Self {
         Self {
             fill: Some((color, radius)),
+            ..self
+        }
+    }
+
+    /// Paint the box's own rectangle as glass over what is behind it, with
+    /// corners of `radius`; drawn before any fill and border.
+    pub fn glass(self, material: Material, radius: f32) -> Self {
+        Self {
+            glass: Some((material, radius)),
             ..self
         }
     }
@@ -270,6 +281,13 @@ fn size(n: &Node, text: &UiText) -> (f32, f32) {
 }
 
 fn place(n: &Node, r: Rect, text: &UiText, out: &mut Frame) {
+    if let Some((material, radius)) = n.glass {
+        out.scene.items.push(Item::Glass {
+            rect: r,
+            radius,
+            material,
+        });
+    }
     if let Some((color, radius)) = n.fill {
         out.scene.items.push(Item::Quad {
             rect: r,
@@ -378,6 +396,35 @@ fn place_children(n: &Node, inner: Rect, text: &UiText, out: &mut Frame) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_glass_box_emits_glass_before_its_fill_and_border() {
+        use crate::scene::Material;
+        let m = Material {
+            tint: 0x112233,
+            opacity: 0.5,
+            rim: 0xFFFFFF,
+            blur: 4.0,
+            refraction: 2.0,
+        };
+        let root = Node::stack()
+            .glass(m, 6.0)
+            .fill(0x000000, 6.0)
+            .border(1.0, 0xFFFFFF);
+        let f = compose(
+            &root,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 40.0,
+                h: 20.0,
+            },
+            &UiText::embedded().expect("fonts"),
+        );
+        assert!(matches!(&f.scene.items[0], Item::Glass { radius, .. } if *radius == 6.0));
+        assert!(matches!(&f.scene.items[1], Item::Quad { .. }));
+        assert!(matches!(&f.scene.items[2], Item::Border { .. }));
+    }
+
     use super::*;
 
     const RED: Color = 0xFF0000;

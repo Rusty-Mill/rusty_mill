@@ -4,7 +4,7 @@
 //! colours are the chrome's, none is new. Status is words, never colour alone.
 
 use super::tab::{Line, Shown, Status};
-use rusty_render::{Chrome, Node, Pixmap, Rect, Scene, UiText, Weight, compose};
+use rusty_render::{Chrome, Flags, Material, Node, Pixmap, Rect, Scene, UiText, Weight, compose};
 
 /// The strip above the view and the view's inset from it and the sides.
 pub const STRIP_H: f32 = 52.0;
@@ -90,18 +90,35 @@ fn padded(h: f32, margin: f32, child: Node) -> Node {
 }
 
 /// The Mill Board tab as a tree for a view of `size` px: lay it out over that
-/// box and draw the scene (see [`paint`]).
+/// box and draw the scene (see [`paint`]). Opaque, as the tab has always been.
 pub fn view(
     what: &Shown,
     skip: usize,
+    look: (&Chrome, f32),
+    font: &UiText,
+    size: (usize, usize),
+) -> Node {
+    view_with(what, skip, look, None, font, size)
+}
+
+/// [`view`] with the chrome bars (the header and the column strip) as glass,
+/// shaped by `flags`: reduced transparency or increased contrast make them
+/// opaque. `None` is the plain opaque tab. Content stays opaque (D1132), and
+/// text on glass is the primary text colour, the one that holds the contrast
+/// floor over any backdrop.
+pub fn view_with(
+    what: &Shown,
+    skip: usize,
     (c, s): (&Chrome, f32),
+    glass: Option<Flags>,
     font: &UiText,
     (w, h): (usize, usize),
 ) -> Node {
+    let glass = glass.map(|f| c.glass(f));
     let (m, inner) = (MARGIN * s, w as f32 - 2.0 * MARGIN * s);
     let mut body = Node::column()
         .child(gap_h(m))
-        .child(header(what, (c, s), font, inner));
+        .child(header(what, (c, s), glass, font, inner));
     body = match &what.detail {
         Some(lines) => body
             .child(gap_h(8.0 * s))
@@ -109,7 +126,7 @@ pub fn view(
         None => body
             .children(needs(what, (c, s), font, inner))
             .children(stones(what, (c, s), font, inner))
-            .child(columns(what, (c, s), font, inner))
+            .child(columns(what, (c, s), glass, font, inner))
             .child(gap_h(8.0 * s))
             .children(cards(what, skip, (c, s), font, (w, h))),
     };
@@ -120,7 +137,21 @@ pub fn view(
 }
 
 /// Title at the left, the status note fitted into what is left at the right.
-fn header(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> Node {
+/// `bar` as chrome glass when there is a material, else as it was.
+fn on_glass(bar: Node, glass: Option<Material>, radius: f32) -> Node {
+    match glass {
+        Some(m) => bar.glass(m, radius),
+        None => bar,
+    }
+}
+
+fn header(
+    what: &Shown,
+    (c, s): (&Chrome, f32),
+    glass: Option<Material>,
+    font: &UiText,
+    inner: f32,
+) -> Node {
     let (px, spx) = (TITLE_PX * s, SMALL_PX * s);
     let used = font.width("Mill Board", Weight::Medium, px);
     let note = match &what.status {
@@ -135,10 +166,11 @@ fn header(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> No
         ),
         Status::Failed(why) => format!("{}  ·  read failed: {why}", what.project),
     };
-    let tone = if matches!(what.status, Status::Failed(_)) {
-        c.accent
-    } else {
-        c.muted
+    // On glass the note is primary text; a failure is still said in words.
+    let tone = match (&what.status, glass) {
+        (_, Some(_)) => c.text,
+        (Status::Failed(_), None) => c.accent,
+        _ => c.muted,
     };
     let note = font.fit(
         &note,
@@ -154,7 +186,7 @@ fn header(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> No
             note_w,
             inner,
         ));
-    padded(HEAD_H * s, MARGIN * s, row)
+    padded(HEAD_H * s, MARGIN * s, on_glass(row, glass, 8.0 * s))
 }
 
 /// The open card: its first line in medium weight, then one fitted line per
@@ -179,7 +211,13 @@ fn detail(lines: &[String], (c, s): (&Chrome, f32), font: &UiText, inner: f32) -
 
 /// One entry per board column, the selected one in medium weight with a bar
 /// under it; each shows its name and card count.
-fn columns(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> Node {
+fn columns(
+    what: &Shown,
+    (c, s): (&Chrome, f32),
+    glass: Option<Material>,
+    font: &UiText,
+    inner: f32,
+) -> Node {
     let cell = inner / what.heads.len().max(1) as f32;
     let px = NAME_PX * s;
     let cells = what.heads.iter().map(|head| {
@@ -190,7 +228,11 @@ fn columns(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> N
         };
         let text = format!("{} {}", head.label, head.count);
         let text = font.fit(&text, weight, px, cell - 8.0 * s);
-        let color = if head.picked { c.text } else { c.muted };
+        let color = if head.picked || glass.is_some() {
+            c.text
+        } else {
+            c.muted
+        };
         let mut stack = Node::stack()
             .width(cell)
             .child(Node::text(&text, weight, px, color));
@@ -202,7 +244,8 @@ fn columns(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> N
         }
         stack
     });
-    padded(COLS_H * s, MARGIN * s, Node::row().children(cells))
+    let row = Node::row().children(cells);
+    padded(COLS_H * s, MARGIN * s, on_glass(row, glass, 8.0 * s))
 }
 
 /// A panel heading, in the accent so it is found first; `aside` sits at the
@@ -366,6 +409,18 @@ pub fn scene(
     font: &mut UiText,
     view_px: (f32, f32),
 ) -> (Scene, (usize, usize)) {
+    scene_with(what, skip, look, None, font, view_px)
+}
+
+/// [`scene`] with glass chrome (see [`view_with`]).
+pub fn scene_with(
+    what: &Shown,
+    skip: usize,
+    look: (&Chrome, f32),
+    glass: Option<Flags>,
+    font: &mut UiText,
+    view_px: (f32, f32),
+) -> (Scene, (usize, usize)) {
     let (w, h) = size(view_px, look.1);
     let whole = Rect {
         x: 0.0,
@@ -373,7 +428,7 @@ pub fn scene(
         w: w as f32,
         h: h as f32,
     };
-    let tree = view(what, skip, look, font, (w, h));
+    let tree = view_with(what, skip, look, glass, font, (w, h));
     (compose(&tree, whole, font).scene, (w, h))
 }
 
@@ -385,7 +440,20 @@ pub fn paint(
     font: &mut UiText,
     view_px: (f32, f32),
 ) -> Pixmap {
-    let (scene, (w, h)) = scene(what, skip, look, font, view_px);
+    paint_with(what, skip, look, None, font, view_px)
+}
+
+/// [`paint`] with glass chrome (see [`view_with`]); the CPU backend draws the
+/// translucent fill with no blur (D1132).
+pub fn paint_with(
+    what: &Shown,
+    skip: usize,
+    look: (&Chrome, f32),
+    glass: Option<Flags>,
+    font: &mut UiText,
+    view_px: (f32, f32),
+) -> Pixmap {
+    let (scene, (w, h)) = scene_with(what, skip, look, glass, font, view_px);
     let mut out = Pixmap::clear(w, h);
     scene.paint(&mut out, font);
     out
@@ -580,6 +648,80 @@ detail @2: (868, 880, 13801596949170823794)
         );
         // The selected column's bar and the one milestone with progress.
         assert_eq!(bars.count(), 1 + 1);
+    }
+
+    fn glass_items(what: &Shown, glass: Option<Flags>) -> Vec<rusty_render::Item> {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let mut font = UiText::embedded().expect("fonts");
+        let (scene, _) = scene_with(what, 0, (&chrome, 1.0), glass, &mut font, (900.0, 1000.0));
+        scene
+            .items
+            .into_iter()
+            .filter(|i| matches!(i, rusty_render::Item::Glass { .. }))
+            .collect()
+    }
+
+    /// Chrome is glass, content is not: the header and the column strip, and
+    /// nothing else, however many cards there are.
+    #[test]
+    fn only_the_header_and_the_column_strip_are_glass() {
+        assert!(glass_items(&busy(), None).is_empty());
+        for (_, what, _) in states() {
+            let n = glass_items(&what, Some(Flags::default())).len();
+            let strip = what.detail.is_none();
+            assert_eq!(n, if strip { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn reduced_transparency_and_contrast_make_the_chrome_opaque() {
+        for f in [
+            Flags {
+                reduce_transparency: true,
+                ..Flags::default()
+            },
+            Flags {
+                high_contrast: true,
+                ..Flags::default()
+            },
+        ] {
+            for g in glass_items(&busy(), Some(f)) {
+                let rusty_render::Item::Glass { material, .. } = g else {
+                    unreachable!()
+                };
+                assert_eq!((material.opacity, material.blur), (1.0, 0.0));
+            }
+        }
+        for g in glass_items(&busy(), Some(Flags::default())) {
+            let rusty_render::Item::Glass { material, .. } = g else {
+                unreachable!()
+            };
+            assert!(material.opacity < 1.0);
+        }
+    }
+
+    /// On the CPU the glass is the translucent fill: the board still paints
+    /// and differs from the opaque tab only where the bars are.
+    #[test]
+    fn the_cpu_paints_glass_chrome_as_a_translucent_fill() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let mut font = UiText::embedded().expect("fonts");
+        let what = busy();
+        let plain = paint(&what, 0, (&chrome, 1.0), &mut font, (900.0, 1000.0));
+        let glass = paint_with(
+            &what,
+            0,
+            (&chrome, 1.0),
+            Some(Flags::default()),
+            &mut font,
+            (900.0, 1000.0),
+        );
+        assert_eq!((plain.width, plain.height), (glass.width, glass.height));
+        assert_ne!(plain.fingerprint(), glass.fingerprint());
+        // Below the bars (the card rows) nothing changed.
+        let w = plain.width;
+        let rows = |p: &Pixmap| p.pixels()[(400 * w)..].to_vec();
+        assert_eq!(rows(&plain), rows(&glass));
     }
 
     /// The same, in windows narrower than the content: the old painter anchored

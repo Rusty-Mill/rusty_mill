@@ -136,10 +136,10 @@ answer it, cite that and add no new entry or memory. If the entry has a key, run
 that key first: it merges any duplicate memories or entries, so repeat questions are where
 duplicates get cleaned up.
 - **[stated] needs an attributable reference.** Record Nano's answer as
-  `[stated]` only when the caller passes his words *and* where he said them:
-  a thread message id or link, or a card comment. A remind-me id or a GitHub comment under the shared `baileyrd` login is only a
-  pointer and never proves Nano wrote it: follow it to his original words in a source that
-  attributes them to him independently. If there is none, the item stays unverified.
+  `[stated]` only when the caller passes his words *and* a pointer that counts
+  (CLAUDE.md "Nano's answers: record once, reuse"). A remind-me id, an agent's card comment or a GitHub comment under the shared
+  `baileyrd` login is only a pointer and never proves Nano wrote it: follow it to one of
+  those sources. If there is none, the item stays unverified.
   A quote without a reference is not enough: record
   nothing and ask the caller for the reference. Never promote a `[default]`
   because nobody objected.

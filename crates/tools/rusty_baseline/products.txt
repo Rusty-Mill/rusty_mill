@@ -45,6 +45,5 @@ ts-cli                ts-cli               exit  @expect-exit=2 --help
 ts-daemon             ts-daemon            exit  @unsupported=windows @expect-exit=linux:2 --help
 
 # Servers and daemons
-rusty_tick                     rusty_tick           idle  RUSTY_TICK_TOKEN=baseline-dummy-token
 rusty-meshed-registry          meshed_registry      idle
 rusty_multimodal_db:server     memory_server        idle  127.0.0.1:0

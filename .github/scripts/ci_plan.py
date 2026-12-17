@@ -85,6 +85,12 @@ PACKAGE_JOB_NAMES = {
     "mux_web": frozenset({"rusty_mux_web", "rusty_mux_server"}),
     # The Mill Board browser host builds for wasm32 (card #1834); no other job targets it.
     "board_web": frozenset({"rusty_board_web"}),
+    # rusty_render's tests, goldens included, run on wasm32-wasip1 under Node: the
+    # fingerprints must match native bit for bit (card #1841). No other job does.
+    "render_wasm": frozenset({"rusty_render"}),
+    # The glass frame budget (card #1844): the wgpu backend's counted cost per fixed scene,
+    # compared with the base. Selected when the backend is affected (its own change or a dependency's).
+    "render_budget": frozenset({"rusty_render_wgpu"}),
 }
 
 SPECIALIZED_JOB_NAMES = tuple(
@@ -403,6 +409,16 @@ def specialized_job_flags(
             ".github/workflows/ci.yml",
             ".github/scripts/ci_plan.py",
             ".github/scripts/test_ci_workflow.py",
+        }
+        for path in paths
+    )
+    # The frame budget runs when its own workflow steps or scripts change, even with no affected crate.
+    flags["render_budget"] |= any(
+        path in {
+            ".github/workflows/ci.yml",
+            ".github/scripts/ci_plan.py",
+            ".github/scripts/render_budget.py",
+            ".github/scripts/test_render_budget.py",
         }
         for path in paths
     )

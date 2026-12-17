@@ -72,7 +72,7 @@ TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
     "rusty-search-meilisearch": {"tokio": "meilisearch-sdk runtime; #1309", "wiremock": "dev: mock server; #1372"},
     "rusty-search-opensearch": {"wiremock": "dev: mock server; #1372"},
     "rusty-search-solr": {"wiremock": "dev: mock server; #1372"},
-    "rusty_a2a": {"async-stream": "optional client and server features; #1285 and #1323", "eventsource-stream": "optional client and server features; #1285 and #1323", "futures-core": "optional client and server features; #1285 and #1323", "futures-util": "optional client and server features; #1285 and #1323", "reqwest": "optional client and server features; #1285 and #1323", "tokio": "optional client and server features; #1285 and #1323", "tokio-stream": "optional client and server features; #1285 and #1323", "tokio-util": "optional client and server features; #1285 and #1323"},
+    "rusty_a2a": {"async-stream": "optional server and grpc features; #1323", "futures-core": "optional server and grpc features; #1323", "futures-util": "optional server and grpc features; #1323", "reqwest": "optional server and grpc features; #1323", "tokio": "optional server and grpc features; #1323", "tokio-stream": "optional server and grpc features; #1323", "tokio-util": "optional server and grpc features; #1323"},
     "rusty_axum_tokio": {"tokio": "bridge crate; #1330"},
     "rusty_h2": {"tokio": "dev: h2 oracle; #1370"},
     "rusty_http": {"tokio": "optional foreign-executor feature and tests; #1371"},

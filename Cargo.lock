@@ -10115,7 +10115,6 @@ dependencies = [
  "async-trait",
  "chrono",
  "ed25519-dalek",
- "eventsource-stream",
  "futures-core",
  "futures-util",
  "getrandom 0.4.3",
@@ -10131,6 +10130,7 @@ dependencies = [
  "rusty_ip",
  "rusty_log",
  "rusty_prost",
+ "rusty_request",
  "rusty_retry",
  "rusty_stream",
  "rusty_tls",
@@ -11365,31 +11365,6 @@ version = "0.1.0"
 dependencies = [
  "rpath",
  "rusty_regx",
-]
-
-[[package]]
-name = "rusty_tick"
-version = "0.0.1"
-dependencies = [
- "rusty_agui",
- "rusty_atomic_file",
- "rusty_base64",
- "rusty_crypto_key",
- "rusty_http",
- "rusty_json",
- "rusty_mcp_server",
- "rusty_multimodal_db_engine",
- "rusty_oauth",
- "rusty_oauth_server",
- "rusty_rand",
- "rusty_rsa",
- "rusty_serve",
- "rusty_tls",
- "rusty_url",
- "serde",
- "tempfile",
- "thiserror 2.0.20",
- "uuid",
 ]
 
 [[package]]

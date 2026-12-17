@@ -71,7 +71,8 @@ looking at the frame, escalate.
 ## Record, once per settled answer
 Skip this when the answer is already a DECISIONS.md row or a logged decision. Otherwise:
 - Search remind-me first; if a matching decision exists, cite it and add nothing.
-- Log it (§ Log first) with `tag` `default`, or `stated` when recording the user's answer.
+- Log it (§ Log first) with `tag` `default`, or `stated` when recording the user's answer
+  with their words and a pointer that counts (CLAUDE.md "Nano's answers: record once, reuse").
 - DECISIONS.md: the index row, unless the file is generated.
 - OPEN_QUESTIONS.md: tick the item if it was listed and point it at the D-number.
 

@@ -19,6 +19,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use orch_bbp::acp::tools_capture_count;
 use orch_bbp::bounded::output_within;
 use rusty_json::Value;
 
@@ -46,6 +47,8 @@ const MAX_TOTAL_BYTES: u64 = 32 << 20;
 /// Directory entries looked at, and sessions read.
 const MAX_ENTRIES: usize = 4096;
 const MAX_SESSIONS: usize = 64;
+/// The tools capture, bytes.
+const MAX_TOOLS_BYTES: u64 = 1 << 20;
 
 /// What a session's log verified to.
 #[derive(Debug, PartialEq, Eq)]
@@ -235,7 +238,12 @@ impl Held {
 
 /// The findings for one session: its head note, then its denials. `budget`
 /// is what is left of the token's total byte budget.
-fn session_findings(jti: &str, session: &str, held: &Held, budget: &mut u64) -> Vec<Finding> {
+fn session_findings(
+    jti: &str,
+    session: &str,
+    held: &Held,
+    budget: &mut u64,
+) -> (Vec<Finding>, Option<u64>) {
     let op = |what: String| format!("witness-{jti}-{session}-{what}");
     let head = |text: String| Finding {
         op: op("head".into()),
@@ -243,19 +251,23 @@ fn session_findings(jti: &str, session: &str, held: &Held, budget: &mut u64) -> 
     };
     let bytes = match held.read(&format!("{session}.jsonl"), MAX_LOG_BYTES, budget) {
         Read1::Bytes(b) => b,
-        Read1::Missing => return vec![head("UNREADABLE: the log vanished".into())],
-        Read1::Unreadable(why) => return vec![head(format!("UNREADABLE: {why}"))],
+        Read1::Missing => return (vec![head("UNREADABLE: the log vanished".into())], None),
+        Read1::Unreadable(why) => return (vec![head(format!("UNREADABLE: {why}"))], None),
     };
     let log = match verify(jti, &bytes) {
         Ok(log) => log,
-        Err((seq, why)) => return vec![head(format!("BROKEN at seq {seq}: {why}"))],
+        Err((seq, why)) => return (vec![head(format!("BROKEN at seq {seq}: {why}"))], None),
     };
     let last = log.count.saturating_sub(1);
+    let mut is_sealed = false;
     let sealed = match held.read(&format!("{session}.head"), MAX_HEAD_BYTES, budget) {
         Read1::Missing => "unsealed".to_owned(),
         Read1::Unreadable(why) => format!("UNREADABLE head file: {why}, last verified seq {last}"),
         Read1::Bytes(b) => match read_head(&b) {
-            Some((c, h)) if c == log.count && h == log.head => "sealed".to_owned(),
+            Some((c, h)) if c == log.count && h == log.head => {
+                is_sealed = true;
+                "sealed".to_owned()
+            }
             Some(_) => {
                 format!("BROKEN: head file disagrees with the log, last verified seq {last}")
             }
@@ -285,7 +297,45 @@ fn session_findings(jti: &str, session: &str, held: &Held, budget: &mut u64) -> 
             ),
         });
     }
-    out
+    // Forwarded calls are the `allow` lines; only a sealed, verified log
+    // counts them.
+    (out, is_sealed.then(|| log.count - log.denied))
+}
+
+/// Records in `acp-tools.jsonl` when the capture is provably complete: a
+/// regular file opened without following a symlink, within
+/// [`MAX_TOOLS_BYTES`], newline-ended, and sealed by the builder's end line
+/// whose count matches its records (D1133, [`tools_capture_count`]). Anything
+/// else, an unsealed prefix included, is `None`, never a count.
+fn count_tools(path: &Path) -> Option<u64> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(
+            rusty_libc::fd::O_NOFOLLOW | rusty_libc::fd::O_NONBLOCK | rusty_libc::fd::O_CLOEXEC,
+        )
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_TOOLS_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_TOOLS_BYTES || !bytes.ends_with(b"\n") {
+        return None;
+    }
+    let n = tools_capture_count(std::str::from_utf8(&bytes).ok()?)?;
+    u64::try_from(n).ok()
+}
+
+/// `(forwarded, reported)` when the gateway forwarded more calls than the
+/// agent's ACP session reported (D1126). One-directional: ACP also lists
+/// built-in tools, so more ACP records than forwarded calls is normal.
+/// Without both counts there is nothing to say.
+fn under_reported(forwarded: Option<u64>, reported: Option<u64>) -> Option<(u64, u64)> {
+    let (f, r) = (forwarded?, reported?);
+    (f > r).then_some((f, r))
 }
 
 fn note(jti: &str, what: &str, text: String) -> Vec<Finding> {
@@ -300,11 +350,12 @@ fn note(jti: &str, what: &str, text: String) -> Vec<Finding> {
 /// unreadable or invalid is its own finding. `route.jsonl` is shared by
 /// every claim and is not read.
 pub fn findings(call_log: &Path, jti: &str) -> Vec<Finding> {
-    findings_within(call_log, jti, MAX_TOTAL_BYTES)
+    findings_within(call_log, jti, MAX_TOTAL_BYTES, None)
 }
 
 /// [`findings`] with an explicit total byte budget.
-fn findings_within(call_log: &Path, jti: &str, total: u64) -> Vec<Finding> {
+/// `reported` is the ACP tool-call count, when the capture is complete.
+fn findings_within(call_log: &Path, jti: &str, total: u64, reported: Option<u64>) -> Vec<Finding> {
     if !session_name_ok(jti) {
         return note(
             jti.get(..16).unwrap_or(""),
@@ -341,18 +392,30 @@ fn findings_within(call_log: &Path, jti: &str, total: u64) -> Vec<Finding> {
         );
     }
     let mut budget = total;
-    let mut out: Vec<Finding> = sessions
-        .iter()
-        .take(MAX_SESSIONS)
-        .flat_map(|s| session_findings(jti, s, &held, &mut budget))
-        .collect();
+    let mut out = Vec::new();
+    let mut forwarded = Some(0u64);
+    for s in sessions.iter().take(MAX_SESSIONS) {
+        let (found, allowed) = session_findings(jti, s, &held, &mut budget);
+        out.extend(found);
+        forwarded = forwarded.zip(allowed).map(|(a, b)| a + b);
+    }
     if sessions.len() > MAX_SESSIONS {
+        forwarded = None;
         out.extend(note(
             jti,
             "sessions-more",
             format!(
                 "call log UNREAD: {} sessions past the first {MAX_SESSIONS}",
                 sessions.len() - MAX_SESSIONS
+            ),
+        ));
+    }
+    if let Some((f, r)) = under_reported(forwarded, reported) {
+        out.extend(note(
+            jti,
+            "count",
+            format!(
+                "ACP under-reported: the gateway forwarded {f} calls, the agent's ACP session reported {r} tool calls (counts only, unvalidated)"
             ),
         ));
     }
@@ -413,19 +476,26 @@ pub struct Target<'a> {
     pub dir: &'a Path,
     pub task: &'a str,
     pub claim: u64,
+    /// The session's `acp-tools.jsonl`, when the capture was on.
+    pub tools: Option<&'a Path>,
 }
 
 /// Read the call log and post its findings. Returns the notes for stderr:
 /// one per read or post that failed; empty means every finding posted.
 pub fn run(call_log: &Path, jti: &str, to: &Target<'_>) -> Vec<String> {
-    findings(call_log, jti)
-        .iter()
-        .filter_map(|f| {
-            post_one(to.bbp, to.dir, to.task, to.claim, f)
-                .err()
-                .map(|e| format!("witness: post {}: {e}", f.op))
-        })
-        .collect()
+    findings_within(
+        call_log,
+        jti,
+        MAX_TOTAL_BYTES,
+        to.tools.and_then(count_tools),
+    )
+    .iter()
+    .filter_map(|f| {
+        post_one(to.bbp, to.dir, to.task, to.claim, f)
+            .err()
+            .map(|e| format!("witness: post {}: {e}", f.op))
+    })
+    .collect()
 }
 
 #[cfg(test)]

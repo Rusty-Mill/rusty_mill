@@ -177,7 +177,8 @@ struct State {
 
 /// Retain outside the journal for restart/restore detection. Losing the journal
 /// and every independent floor cannot be detected by a new process.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Floor {
     epoch: Uuid,
     sequence: u64,
@@ -200,6 +201,83 @@ struct Lifecycle<'a> {
     policy: Policy,
     floor: Floor,
     poisoned: bool,
+}
+
+/// A separately retained rollback anchor, never another authorization journal.
+/// Unregistered source-only read: no key discovery, initialization or route.
+fn read_with_durable_floor(
+    journal: &Path,
+    key: &SigningKey,
+    policy: Policy,
+    floor_path: &Path,
+    operation: &Operation,
+    coverage: &Coverage,
+    now: u64,
+) -> Result<Value> {
+    read_with_floor_commit(
+        journal,
+        key,
+        policy,
+        floor_path,
+        operation,
+        coverage,
+        now,
+        rusty_atomic_file::write_private,
+    )
+}
+
+struct FloorReadLock(PathBuf);
+impl Drop for FloorReadLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_with_floor_commit(
+    journal: &Path,
+    key: &SigningKey,
+    policy: Policy,
+    floor_path: &Path,
+    operation: &Operation,
+    coverage: &Coverage,
+    now: u64,
+    commit: impl FnOnce(&Path, &[u8]) -> std::io::Result<()>,
+) -> Result<Value> {
+    let journal_name = fs::canonicalize(journal).map_err(|_| "journal_missing")?;
+    let floor_name = fs::canonicalize(floor_path).map_err(|_| "durable_floor_missing")?;
+    let metadata = fs::symlink_metadata(floor_path).map_err(|_| "durable_floor_missing")?;
+    if journal_name == floor_name || !metadata.is_file() || metadata.len() > 4096 {
+        return Err("durable_floor_invalid_path_or_size");
+    }
+    // Serialize floor read/verification/publication across processes. A crash
+    // lock is never removed automatically. Acquire this before the journal lock.
+    let lock_path = floor_name.with_extension("floor-lock");
+    if lock_path == journal_name || lock_path == journal_name.with_extension("owner-lock") {
+        return Err("durable_floor_invalid_path_or_size");
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(&lock_path)
+        .map_err(|_| "durable_floor_locked")?;
+    let _lock = FloorReadLock(lock_path);
+    let text = crate::identities::read_private(floor_path)
+        .map_err(|_| "durable_floor_not_private_or_unreadable")?;
+    let floor: Floor = serde_json::from_str(&text).map_err(|_| "durable_floor_invalid")?;
+    let mut lifecycle = Lifecycle::open(journal, key, policy, floor.clone(), false)?;
+    let result = lifecycle.snapshot(operation, coverage, now);
+    // Retain revocation/high-sequence observations even when no grant is effective.
+    // A visible equal floor may follow a rename whose parent sync failed. Every
+    // successful read must confirm durability, even on a same-clock retry.
+    // Failure returns no projection; reopening must re-verify both retained stores.
+    if result.is_ok() || lifecycle.floor != floor {
+        let updated = serde_json::to_vec(&lifecycle.floor).map_err(|_| "durable_floor_invalid")?;
+        commit(floor_path, &updated).map_err(|_| "durable_floor_commit_uncertain")?;
+    }
+    result
 }
 
 impl Drop for Lifecycle<'_> {
@@ -976,8 +1054,25 @@ mod tests {
         let f = Fixture::new();
         let mut m = f.open(f.floor(), true).unwrap();
         f.apply(&mut m, f.gesture()).unwrap();
-        let projection = m.snapshot(&f.operation(), &f.coverage(), 200).unwrap();
+        drop(m);
+        let floor_path = f.dir.join("retained-floor.json");
+        rusty_atomic_file::write_private(&floor_path, &serde_json::to_vec(&f.floor()).unwrap())
+            .unwrap();
+        let projection = read_with_durable_floor(
+            &f.path(),
+            &f.key,
+            f.policy(),
+            &floor_path,
+            &f.operation(),
+            &f.coverage(),
+            200,
+        )
+        .unwrap();
         assert_eq!(projection, f.snapshot);
+        let retained: Floor =
+            serde_json::from_str(&crate::identities::read_private(&floor_path).unwrap()).unwrap();
+        assert_eq!(retained.sequence, 1);
+        assert_eq!(retained.observed_at, 200);
         #[cfg(unix)]
         {
             use std::io::Write;
@@ -1007,5 +1102,248 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
+    }
+
+    #[test]
+    fn durable_read_retains_revocation_and_refuses_replica_or_backup_rollback() {
+        let f = Fixture::new();
+        let mut model = f.open(f.floor(), true).unwrap();
+        f.apply(&mut model, f.gesture()).unwrap();
+        let old_journal = fs::read(f.path()).unwrap();
+        drop(model);
+        let floor_path = f.dir.join("retained-floor.json");
+        rusty_atomic_file::write_private(&floor_path, &serde_json::to_vec(&f.floor()).unwrap())
+            .unwrap();
+        let read = |path: &Path, at| {
+            read_with_durable_floor(
+                path,
+                &f.key,
+                f.policy(),
+                &floor_path,
+                &f.operation(),
+                &f.coverage(),
+                at,
+            )
+        };
+        assert_eq!(read(&f.path(), 200).unwrap(), f.snapshot);
+        assert_eq!(
+            fs::read(f.path()).unwrap(),
+            old_journal,
+            "read never rewrites authority"
+        );
+        assert_eq!(read(&f.path(), 199), Err("clock_rollback"));
+        let retained: Floor =
+            serde_json::from_str(&crate::identities::read_private(&floor_path).unwrap()).unwrap();
+        let mut model = f.open(retained, false).unwrap();
+        let mut revoke = f.gesture();
+        revoke.id = Uuid::new_v4();
+        revoke.if_sequence = 1;
+        revoke.change = Change::Revoke;
+        revoke.replaces = Some(1);
+        f.apply(&mut model, revoke).unwrap();
+        drop(model);
+        assert_eq!(read(&f.path(), 210), Err("authority_revoked"));
+        let floor_bytes = fs::read(&floor_path).unwrap();
+        let retained: Floor = serde_json::from_slice(&floor_bytes).unwrap();
+        assert_eq!(retained.sequence, 2);
+        assert_eq!(retained.observed_at, 210);
+        let replica = f.dir.join("stale-replica.json");
+        rusty_atomic_file::write_private(&replica, &old_journal).unwrap();
+        assert!(
+            read(&replica, 220).is_err(),
+            "old replica cannot revive a grant"
+        );
+        rusty_atomic_file::write_private(&f.path(), &old_journal).unwrap();
+        assert!(
+            read(&f.path(), 220).is_err(),
+            "old backup cannot revive a grant"
+        );
+        assert_eq!(fs::read(&floor_path).unwrap(), floor_bytes);
+    }
+
+    #[test]
+    fn durable_read_never_initializes_floor_or_returns_before_floor_commit() {
+        let f = Fixture::new();
+        let mut model = f.open(f.floor(), true).unwrap();
+        f.apply(&mut model, f.gesture()).unwrap();
+        drop(model);
+        let floor_path = f.dir.join("retained-floor.json");
+        assert_eq!(
+            read_with_durable_floor(
+                &f.path(),
+                &f.key,
+                f.policy(),
+                &floor_path,
+                &f.operation(),
+                &f.coverage(),
+                200
+            ),
+            Err("durable_floor_missing")
+        );
+        assert!(!floor_path.exists());
+        rusty_atomic_file::write_private(&floor_path, &serde_json::to_vec(&f.floor()).unwrap())
+            .unwrap();
+        let before = fs::read(&floor_path).unwrap();
+        assert_eq!(
+            read_with_floor_commit(
+                &f.path(),
+                &f.key,
+                f.policy(),
+                &floor_path,
+                &f.operation(),
+                &f.coverage(),
+                200,
+                |_, _| Err(std::io::Error::other("disposable failed fsync"))
+            ),
+            Err("durable_floor_commit_uncertain")
+        );
+        assert_eq!(fs::read(&floor_path).unwrap(), before);
+        assert!(
+            read_with_durable_floor(
+                &f.path(),
+                &f.key,
+                f.policy(),
+                &floor_path,
+                &f.operation(),
+                &f.coverage(),
+                200
+            )
+            .is_ok()
+        );
+        fs::write(
+            floor_path.with_extension("floor-lock"),
+            b"retained crash lock",
+        )
+        .unwrap();
+        assert_eq!(
+            read_with_durable_floor(
+                &f.path(),
+                &f.key,
+                f.policy(),
+                &floor_path,
+                &f.operation(),
+                &f.coverage(),
+                201
+            ),
+            Err("durable_floor_locked")
+        );
+    }
+
+    #[test]
+    fn durable_floor_same_clock_retry_must_reconfirm_visible_replacement() {
+        let f = Fixture::new();
+        let mut model = f.open(f.floor(), true).unwrap();
+        f.apply(&mut model, f.gesture()).unwrap();
+        let journal = fs::read(f.path()).unwrap();
+        drop(model);
+        let floor_path = f.dir.join("retained-floor.json");
+        rusty_atomic_file::write_private(&floor_path, &serde_json::to_vec(&f.floor()).unwrap())
+            .unwrap();
+        let read = |commit| {
+            read_with_floor_commit(
+                &f.path(),
+                &f.key,
+                f.policy(),
+                &floor_path,
+                &f.operation(),
+                &f.coverage(),
+                200,
+                commit,
+            )
+        };
+        // Model the atomic writer's documented uncertain outcome: the private
+        // file is synced and renamed, but parent-directory sync never succeeds.
+        let uncertain: fn(&Path, &[u8]) -> std::io::Result<()> = |path, bytes| {
+            let temporary = path.with_extension("unsynced-replacement");
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut file = options.open(&temporary)?;
+            std::io::Write::write_all(&mut file, bytes)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(temporary, path)?;
+            Err(std::io::Error::other("injected parent sync failure"))
+        };
+        for _ in 0..3 {
+            assert_eq!(read(uncertain), Err("durable_floor_commit_uncertain"));
+            let visible: Floor = serde_json::from_slice(&fs::read(&floor_path).unwrap()).unwrap();
+            assert_eq!(visible.sequence, 1);
+            assert_eq!(visible.observed_at, 200);
+            assert_eq!(fs::read(f.path()).unwrap(), journal);
+        }
+        // Only a confirmed replacement permits evidence at the same clock and
+        // equal floor. Even a subsequent equal-floor read must call the writer.
+        assert_eq!(
+            read(rusty_atomic_file::write_private),
+            Ok(f.snapshot.clone())
+        );
+        assert_eq!(read(uncertain), Err("durable_floor_commit_uncertain"));
+        assert_eq!(
+            read(rusty_atomic_file::write_private),
+            Ok(f.snapshot.clone())
+        );
+    }
+
+    #[test]
+    fn durable_floor_lost_ack_preserves_prefix_and_epoch_across_restart() {
+        let f = Fixture::new();
+        let mut model = f.open(f.floor(), true).unwrap();
+        let empty_backup = fs::read(f.path()).unwrap();
+        f.apply(&mut model, f.gesture()).unwrap();
+        let current = fs::read(f.path()).unwrap();
+        drop(model);
+        let floor_path = f.dir.join("retained-floor.json");
+        rusty_atomic_file::write_private(&floor_path, &serde_json::to_vec(&f.floor()).unwrap())
+            .unwrap();
+        assert_eq!(
+            read_with_floor_commit(
+                &f.path(),
+                &f.key,
+                f.policy(),
+                &floor_path,
+                &f.operation(),
+                &f.coverage(),
+                200,
+                |path, bytes| {
+                    rusty_atomic_file::write_private(path, bytes)?;
+                    Err(std::io::Error::other("disposable lost acknowledgement"))
+                }
+            ),
+            Err("durable_floor_commit_uncertain")
+        );
+        let committed = fs::read(&floor_path).unwrap();
+        let floor: Floor = serde_json::from_slice(&committed).unwrap();
+        assert_eq!(floor.sequence, 1);
+        assert_eq!(floor.epoch, f.floor().epoch);
+        let read = || {
+            read_with_durable_floor(
+                &f.path(),
+                &f.key,
+                f.policy(),
+                &floor_path,
+                &f.operation(),
+                &f.coverage(),
+                201,
+            )
+        };
+        rusty_atomic_file::write_private(&f.path(), &empty_backup).unwrap();
+        assert!(
+            read().is_err(),
+            "older backup remains below the acknowledged-or-not floor"
+        );
+        assert_eq!(fs::read(&floor_path).unwrap(), committed);
+        let mut old_epoch: Signed<State> = serde_json::from_slice(&current).unwrap();
+        old_epoch.body.epoch = Uuid::from_u128(1);
+        rusty_atomic_file::write_private(
+            &f.path(),
+            &serde_json::to_vec(&sign(&f.key, old_epoch.body).unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(read(), Err("journal_policy_or_epoch_changed"));
+        assert_eq!(fs::read(&floor_path).unwrap(), committed);
+        rusty_atomic_file::write_private(&f.path(), &current).unwrap();
+        assert_eq!(read().unwrap(), f.snapshot);
     }
 }
