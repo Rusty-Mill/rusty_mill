@@ -1,13 +1,31 @@
 //! How the board tab becomes pixels: the CPU backend, or, with the `gpu`
 //! feature, the wgpu one with the CPU backend as the fallback (card #1833).
 
-use rusty_board_ui::paint::paint;
+use rusty_board_ui::Flags;
+use rusty_board_ui::paint::paint_with;
 use rusty_board_ui::tab::Shown;
 use rusty_term::gui::{Chrome, Pixmap, UiText};
 
 /// Set to `0` to keep the CPU backend even where a GPU is found.
 #[cfg(feature = "gpu")]
 const SWITCH: &str = "WHEELHOUSE_GPU";
+
+/// Set to `0` for the plain opaque board (no glass chrome).
+const GLASS: &str = "WHEELHOUSE_GLASS";
+
+/// Set to `1` to make the glass chrome opaque (reduced transparency). The OS
+/// settings are not read yet (card #1843); until then this is the way to ask.
+const REDUCE_TRANSPARENCY: &str = "WHEELHOUSE_REDUCE_TRANSPARENCY";
+
+/// The glass chrome flags the environment asks for, or `None` for the plain
+/// opaque board. Glass is the board's look (D1131) unless switched off.
+fn glass_flags(get: impl Fn(&str) -> Option<String>) -> Option<Flags> {
+    let is = |name: &str, want: &str| get(name).is_some_and(|v| v == want);
+    (!is(GLASS, "0")).then(|| Flags {
+        reduce_transparency: is(REDUCE_TRANSPARENCY, "1"),
+        ..Flags::default()
+    })
+}
 
 /// A GPU painter of the board. Its draw is bounded (the real one gives up
 /// after a time limit), so a stalled driver costs one frame, not the window.
@@ -18,6 +36,7 @@ trait Draw {
         what: &Shown,
         skip: usize,
         look: (&Chrome, f32),
+        glass: Option<Flags>,
         font: &mut UiText,
         view: (f32, f32),
     ) -> Result<Pixmap, String>;
@@ -30,10 +49,11 @@ impl Draw for rusty_render_wgpu::Gpu {
         what: &Shown,
         skip: usize,
         look: (&Chrome, f32),
+        glass: Option<Flags>,
         font: &mut UiText,
         view: (f32, f32),
     ) -> Result<Pixmap, String> {
-        let (scene, size) = rusty_board_ui::paint::scene(what, skip, look, font, view);
+        let (scene, size) = rusty_board_ui::paint::scene_with(what, skip, look, glass, font, view);
         self.paint(&scene, font, size, None)
             .map_err(|e| e.to_string())
     }
@@ -49,6 +69,8 @@ enum Gpu {
 }
 
 pub(super) struct Raster {
+    /// Glass chrome and how it is shaped; `None` is the plain opaque board.
+    glass: Option<Flags>,
     #[cfg(feature = "gpu")]
     gpu: Gpu,
 }
@@ -56,6 +78,7 @@ pub(super) struct Raster {
 impl Raster {
     pub fn new() -> Self {
         Self {
+            glass: glass_flags(|k| std::env::var(k).ok()),
             #[cfg(feature = "gpu")]
             gpu: if std::env::var(SWITCH).is_ok_and(|v| v == "0") {
                 Gpu::Off
@@ -78,7 +101,7 @@ impl Raster {
         if let Some(pixmap) = self.on_gpu(what, skip, look, font, view) {
             return pixmap;
         }
-        paint(what, skip, look, font, view)
+        paint_with(what, skip, look, self.glass, font, view)
     }
 
     /// The GPU's painting, or `None` to use the CPU's (and say why, once).
@@ -103,7 +126,7 @@ impl Raster {
         let Gpu::Ready(gpu) = &mut self.gpu else {
             return None;
         };
-        match gpu.draw(what, skip, look, font, view) {
+        match gpu.draw(what, skip, look, self.glass, font, view) {
             Ok(pixmap) => Some(pixmap),
             Err(e) => {
                 eprintln!("wheelhouse: board back on the CPU: {e}");
@@ -134,13 +157,51 @@ mod tests {
         let (mut ui, tab) = (UiText::embedded().expect("fonts"), Tab::default());
         let (c, view) = (chrome(), (400.0, 300.0));
         let mut raster = Raster::new();
+        raster.glass = None;
         #[cfg(feature = "gpu")]
         {
             raster.gpu = Gpu::Off;
         }
         let got = raster.paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
-        let want = paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
+        let want = rusty_board_ui::paint::paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
         assert_eq!(got, want);
+    }
+
+    /// Glass is the board's look unless the environment says otherwise.
+    #[test]
+    fn glass_is_on_unless_switched_off_and_opaque_when_reduced() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        assert_eq!(glass_flags(env(&[])), Some(Flags::default()));
+        assert_eq!(glass_flags(env(&[(GLASS, "0")])), None);
+        assert_eq!(glass_flags(env(&[(GLASS, "1")])), Some(Flags::default()));
+        let reduced = glass_flags(env(&[(REDUCE_TRANSPARENCY, "1")]));
+        assert!(reduced.is_some_and(|f| f.reduce_transparency));
+        assert!(
+            glass_flags(env(&[(REDUCE_TRANSPARENCY, "0")])).is_some_and(|f| !f.reduce_transparency)
+        );
+    }
+
+    /// The glass board is the glass painter, not the plain one.
+    #[test]
+    fn the_cpu_raster_paints_glass_chrome_when_on() {
+        let (mut ui, tab) = (UiText::embedded().expect("fonts"), Tab::default());
+        let (c, view) = (chrome(), (400.0, 300.0));
+        let mut raster = Raster::new();
+        raster.glass = Some(Flags::default());
+        #[cfg(feature = "gpu")]
+        {
+            raster.gpu = Gpu::Off;
+        }
+        let got = raster.paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
+        let plain = rusty_board_ui::paint::paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
+        assert_ne!(got.fingerprint(), plain.fingerprint());
     }
 
     /// With the feature on, a failed or absent GPU falls back to the same
@@ -150,9 +211,13 @@ mod tests {
     fn the_gpu_raster_matches_the_cpu_painter_or_falls_back() {
         let (mut ui, tab) = (UiText::embedded().expect("fonts"), Tab::default());
         let (c, view) = (chrome(), (400.0, 300.0));
+        // The plain board: glass differs between the backends by design (the
+        // GPU blurs and bends, the CPU draws the translucent fill), and the
+        // glass pass has its own goldens in rusty_render_wgpu.
         let mut raster = Raster::new();
+        raster.glass = None;
         let got = raster.paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
-        let want = paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
+        let want = rusty_board_ui::paint::paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
         assert_eq!((got.width, got.height), (want.width, want.height));
         let worst = got
             .pixels()
@@ -193,6 +258,7 @@ mod tests {
                 _: &Shown,
                 _: usize,
                 _: (&Chrome, f32),
+                _: Option<Flags>,
                 _: &mut UiText,
                 _: (f32, f32),
             ) -> Result<Pixmap, String> {
@@ -206,7 +272,7 @@ mod tests {
         let (calls, dropped) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
         let mut raster = Raster::new();
         raster.gpu = Gpu::Ready(Box::new(Stalled(Rc::clone(&calls), Rc::clone(&dropped))));
-        let want = paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
+        let want = paint_with(&tab.shown(), 0, (&c, 1.0), raster.glass, &mut ui, view);
         for _ in 0..3 {
             let got = raster.paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
             assert_eq!(got, want, "a CPU frame");

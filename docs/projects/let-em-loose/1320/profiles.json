@@ -1,0 +1,52 @@
+{
+  "profiles": [
+    {
+      "name": "test",
+      "program": "/bin/sh",
+      "args": [
+        "-c",
+        "cargo test --offline"
+      ]
+    }
+  ],
+  "read_roots": [
+    "/bin",
+    "/usr",
+    "/lib",
+    "/lib64",
+    "/opt/lel/rust-1.98.1"
+  ],
+  "env": [
+    [
+      "PATH",
+      "/opt/lel/rust-1.98.1/bin:/usr/bin:/bin"
+    ],
+    [
+      "CARGO_HOME",
+      ".cargo-home"
+    ],
+    [
+      "CARGO_NET_OFFLINE",
+      "true"
+    ]
+  ],
+  "limits": {
+    "cpu_secs": 900,
+    "wall_secs": 900,
+    "memory_bytes": 4294967296,
+    "file_bytes": 1073741824,
+    "open_files": 1024,
+    "processes": 4096
+  },
+  "tree": "sha256(git write-tree id)",
+  "test_paths": [
+    "tests/**",
+    "golden/**"
+  ],
+  "protected": [
+    "tests/frozen/**",
+    "golden/**"
+  ],
+  "baseline": "8dcac919ee2a97f04f60355561da1d395bcb7cf5",
+  "erosion": "off"
+}

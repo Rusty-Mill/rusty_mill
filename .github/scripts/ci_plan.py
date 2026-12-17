@@ -436,6 +436,11 @@ def specialized_job_flags(
         }
         for path in paths
     )
+    # The UI SDK consumer steps live in ci.yml and are selected here, so an edit to either file runs
+    # them too (a skipped step reports success).
+    flags["ui_consumer"] |= any(
+        path in {".github/workflows/ci.yml", ".github/scripts/ci_plan.py"} for path in paths
+    )
     # The two-NAT job runs a shell script and namespaces no other job touches,
     # so an edit to the workflow or the planner runs it too (a skipped job
     # reports success).

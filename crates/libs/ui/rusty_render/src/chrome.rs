@@ -9,6 +9,9 @@
 
 use rusty_term_core::{Theme, contrast_ratio, ensure_contrast};
 
+use crate::motion::Flags;
+use crate::scene::Material;
+
 /// Contrast the accent must keep against the surface it marks (D27 floor).
 const ACCENT_MIN: f32 = 3.0;
 /// Contrast text needs against its surface, including text on an accent fill.
@@ -109,7 +112,27 @@ pub struct Chrome {
     pub press: u32,
 }
 
+/// How much of the tint covers the backdrop on chrome glass. Text on it
+/// holds [`TEXT_MIN`] against the worst backdrop (black or white) in both
+/// modes only for `text`, never `muted` or `accent`: see the tests.
+const GLASS_OPACITY: f32 = 0.85;
+
 impl Chrome {
+    /// The glass material for chrome bars (tab chrome, sheets, popovers,
+    /// toasts) under `flags`: the `raised` surface as tint, the `line` as rim,
+    /// no colour of its own (D1132). Reduced transparency or increased
+    /// contrast make it opaque. Text on it must be `text`.
+    pub fn glass(&self, flags: Flags) -> Material {
+        Material {
+            tint: self.raised,
+            opacity: GLASS_OPACITY,
+            rim: self.line,
+            blur: 12.0,
+            refraction: 6.0,
+        }
+        .resolved(flags)
+    }
+
     /// Resolve the chrome colours for `theme`: the light pack for a light
     /// background, the dark pack otherwise.
     pub fn from_theme(theme: &Theme) -> Self {
@@ -237,6 +260,46 @@ pub fn legibility_problems(theme: &Theme) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paint::mix;
+
+    #[test]
+    fn text_on_chrome_glass_holds_the_floor_over_the_worst_backdrop() {
+        let flags = Flags::default();
+        for bg in [0x000000, 0xFFFFFF] {
+            let c = Chrome::from_theme(&Theme {
+                bg,
+                ..Theme::default()
+            });
+            let m = c.glass(flags);
+            assert_eq!(m.tint, c.raised);
+            // The darkest and lightest things the glass can sit over.
+            for behind in [0x000000, 0xFFFFFF] {
+                let surface = mix(behind, m.tint, m.opacity);
+                let got = contrast_ratio(c.text, surface);
+                assert!(got >= TEXT_MIN, "bg {bg:06X} over {behind:06X}: {got}");
+            }
+        }
+    }
+
+    #[test]
+    fn chrome_glass_uses_no_colour_of_its_own_and_goes_opaque_on_request() {
+        let c = Chrome::from_theme(&Theme::default());
+        let m = c.glass(Flags::default());
+        assert_eq!((m.tint, m.rim), (c.raised, c.line));
+        for f in [
+            Flags {
+                reduce_transparency: true,
+                ..Flags::default()
+            },
+            Flags {
+                high_contrast: true,
+                ..Flags::default()
+            },
+        ] {
+            let m = c.glass(f);
+            assert_eq!((m.opacity, m.blur, m.refraction), (1.0, 0.0, 0.0));
+        }
+    }
 
     #[test]
     fn chrome_is_legible_for_a_sweep_of_custom_themes() {

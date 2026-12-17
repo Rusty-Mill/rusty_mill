@@ -61,6 +61,10 @@ pub enum Item {
         material: Material,
     },
     Text(TextRun),
+    /// Everything after this item draws only inside the box (`None`: anywhere).
+    /// It sets the clip rather than nesting it: the tree emits the enclosing
+    /// clip again when a scroll box ends.
+    Clip(Option<Rect>),
     /// Opaque `0xRRGGBB` pixels, `width` per row: drawn unscaled at `rect`'s
     /// origin and clipped to `rect`.
     Image {

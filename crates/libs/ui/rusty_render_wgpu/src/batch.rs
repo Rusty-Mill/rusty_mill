@@ -26,6 +26,8 @@ pub(crate) enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Run {
     pub kind: Kind,
+    /// Scissor box `[x, y, w, h]` in px, or `None` for the whole target.
+    pub clip: Option<[u32; 4]>,
     pub start: u32,
     pub end: u32,
 }
@@ -42,6 +44,8 @@ pub(crate) struct Batch {
     pub images: Vec<Image>,
     /// Whether any run is [`Kind::Glass`].
     pub has_glass: bool,
+    /// The clip in force for the instances pushed next.
+    clip: Option<[u32; 4]>,
     /// Glyph bitmaps the atlas has not got yet.
     pub uploads: Vec<(Slot, Rc<Glyph>)>,
 }
@@ -74,9 +78,10 @@ impl Batch {
         }
         let n = (self.bytes.len() / STRIDE) as u32;
         match self.runs.last_mut() {
-            Some(run) if run.kind == kind && !split => run.end = n,
+            Some(run) if run.kind == kind && run.clip == self.clip && !split => run.end = n,
             _ => self.runs.push(Run {
                 kind,
+                clip: self.clip,
                 start: n - 1,
                 end: n,
             }),
@@ -127,6 +132,9 @@ pub(crate) fn build_with(
     let mut out = Batch::default();
     for item in &scene.items {
         match item {
+            Item::Clip(rect) => {
+                out.clip = rect.map(|r| r.pixel_box());
+            }
             Item::Quad {
                 rect,
                 radius,
@@ -295,11 +303,80 @@ mod tests {
             b.runs[0],
             Run {
                 kind: Kind::Quad,
+                clip: None,
                 start: 0,
                 end: 2
             }
         );
         assert_eq!(b.bytes.len() / STRIDE, b.runs.last().unwrap().end as usize);
+    }
+
+    #[test]
+    fn a_clip_splits_runs_and_tags_those_inside_it() {
+        let clip = Item::Clip(Some(Rect {
+            x: 1.5,
+            y: 2.0,
+            w: 8.0,
+            h: 3.2,
+        }));
+        let b = run(vec![
+            quad(0.0),
+            clip,
+            quad(1.0),
+            quad(2.0),
+            Item::Clip(None),
+            quad(3.0),
+        ]);
+        let seen: Vec<_> = b.runs.iter().map(|r| (r.clip, r.end - r.start)).collect();
+        // The box grows to whole pixels: floor the origin, ceil the far edge.
+        assert_eq!(seen, [(None, 1), (Some([1, 2, 9, 4]), 2), (None, 1)]);
+    }
+
+    /// The GPU scissor and the CPU clip cover the same solid pixels, for
+    /// fractional and nested clip boxes.
+    #[test]
+    fn the_scissor_matches_the_cpu_clip_pixel_for_pixel() {
+        use rusty_render::Pixmap;
+        let r = |x, y, w, h| Rect { x, y, w, h };
+        let cases = [
+            r(1.5, 2.25, 8.0, 3.2),
+            r(0.4, 0.6, 5.5, 5.5),
+            r(3.0, 3.0, 4.0, 4.0),
+            r(1.5, 2.5, 0.0, 0.0),
+            r(1.5, 2.5, 6.0, 0.0),
+            // A nested clip arrives as the intersection of its parents.
+            r(1.5, 2.25, 8.0, 3.2)
+                .intersect(&r(4.7, 0.0, 9.0, 9.0))
+                .unwrap(),
+        ];
+        for clip in cases {
+            let scene = Scene {
+                items: vec![
+                    Item::Clip(Some(clip)),
+                    quad_over(r(0.0, 0.0, 16.0, 12.0)),
+                    Item::Clip(None),
+                ],
+            };
+            let mut cpu = Pixmap::new(16, 12, 0);
+            scene.paint(&mut cpu, &mut UiText::embedded().expect("fonts"));
+            let b = run(scene.items);
+            let [sx, sy, sw, sh] = b.runs[0].clip.expect("clipped");
+            for y in 0..12u32 {
+                for x in 0..16u32 {
+                    let inside = x >= sx && x < sx + sw && y >= sy && y < sy + sh;
+                    let drawn = cpu.pixels()[(y * 16 + x) as usize] == 0xFF8000;
+                    assert_eq!(inside, drawn, "{clip:?} at ({x},{y})");
+                }
+            }
+        }
+    }
+
+    fn quad_over(rect: Rect) -> Item {
+        Item::Quad {
+            rect,
+            radius: 0.0,
+            color: 0xFF8000,
+        }
     }
 
     #[test]

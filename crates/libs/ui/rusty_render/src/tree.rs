@@ -8,8 +8,10 @@
 
 use std::sync::Arc;
 
+use crate::damage::bounds;
+use crate::motion::Flags;
 use crate::paint::Rect;
-use crate::scene::{Color, Item, Scene, TextRun};
+use crate::scene::{Color, Item, Material, Scene, TextRun};
 use crate::text::{UiText, Weight};
 
 /// A hit and focus target chosen by the view; the controller maps it to an action.
@@ -49,6 +51,8 @@ pub struct Node {
     width: Option<f32>,
     height: Option<f32>,
     fill: Option<(Color, f32)>,
+    glass: Option<(Material, f32)>,
+    scroll: Option<f32>,
     border: Option<(f32, Color)>,
     inset: Option<[f32; 4]>,
     content: Content,
@@ -67,6 +71,8 @@ impl Node {
             width: None,
             height: None,
             fill: None,
+            glass: None,
+            scroll: None,
             border: None,
             inset: None,
             content,
@@ -144,6 +150,27 @@ impl Node {
         }
     }
 
+    /// Paint the box's own rectangle as glass over what is behind it, with
+    /// corners of `radius`; drawn before any fill and border.
+    pub fn glass(self, material: Material, radius: f32) -> Self {
+        Self {
+            glass: Some((material, radius)),
+            ..self
+        }
+    }
+
+    /// Clip the children to the box's inner area and shift them back by
+    /// `offset` px along the box's own direction (a column scrolls down, a
+    /// row sideways). Children keep their natural size and never shrink, so
+    /// the content may be longer than the box; what lies outside is not drawn
+    /// and not hit. Size the box with `height`/`width` or `grow`.
+    pub fn scroll(self, offset: f32) -> Self {
+        Self {
+            scroll: Some(offset),
+            ..self
+        }
+    }
+
     /// A `width`-px line just inside the box, drawn after its fill.
     pub fn border(self, width: f32, color: Color) -> Self {
         Self {
@@ -214,12 +241,24 @@ impl Frame {
             .find(|h| h.rect.contains(x, y))
             .map(|h| h.id)
     }
+
+    /// This frame with every glass item resolved against `flags`: opaque
+    /// under reduced transparency or high contrast. The one place the flags
+    /// reach a scene, so every backend honours them.
+    pub fn with_flags(mut self, flags: Flags) -> Self {
+        for item in &mut self.scene.items {
+            if let Item::Glass { material, .. } = item {
+                *material = material.resolved(flags);
+            }
+        }
+        self
+    }
 }
 
 /// Lay `root` out filling `bounds`.
 pub fn compose(root: &Node, bounds: Rect, text: &UiText) -> Frame {
     let mut frame = Frame::default();
-    place(root, bounds, text, &mut frame);
+    place(root, bounds, text, None, &mut frame);
     frame
 }
 
@@ -269,25 +308,54 @@ fn size(n: &Node, text: &UiText) -> (f32, f32) {
     (n.width.unwrap_or(w), n.height.unwrap_or(h))
 }
 
-fn place(n: &Node, r: Rect, text: &UiText, out: &mut Frame) {
+/// Draw `item` unless the clip hides it whole.
+fn emit(out: &mut Frame, clip: Option<Rect>, item: Item) {
+    let hidden = clip.is_some_and(|c| bounds(&item).intersect(&c).is_none());
+    if !hidden {
+        out.scene.items.push(item);
+    }
+}
+
+fn place(n: &Node, r: Rect, text: &UiText, clip: Option<Rect>, out: &mut Frame) {
+    if let Some((material, radius)) = n.glass {
+        emit(
+            out,
+            clip,
+            Item::Glass {
+                rect: r,
+                radius,
+                material,
+            },
+        );
+    }
     if let Some((color, radius)) = n.fill {
-        out.scene.items.push(Item::Quad {
-            rect: r,
-            radius,
-            color,
-        });
+        emit(
+            out,
+            clip,
+            Item::Quad {
+                rect: r,
+                radius,
+                color,
+            },
+        );
     }
     if let Some((width, color)) = n.border {
         let radius = n.fill.map_or(0.0, |(_, radius)| radius);
-        out.scene.items.push(Item::Border {
-            rect: r,
-            radius,
-            width,
-            color,
-        });
+        emit(
+            out,
+            clip,
+            Item::Border {
+                rect: r,
+                radius,
+                width,
+                color,
+            },
+        );
     }
     if let Some(id) = n.id {
-        out.hits.push(Hit { rect: r, id });
+        if let Some(rect) = clip.map_or(Some(r), |c| r.intersect(&c)) {
+            out.hits.push(Hit { rect, id });
+        }
         if n.focusable {
             out.focus.push(id);
         }
@@ -299,24 +367,49 @@ fn place(n: &Node, r: Rect, text: &UiText, out: &mut Frame) {
             weight,
             px,
             color,
-        } => out.scene.items.push(Item::Text(TextRun {
-            x: inner.x,
-            baseline: inner.y + inner.h / 2.0 + text.centre_drop(*px),
-            text: s.clone(),
-            weight: *weight,
-            px: *px,
-            color: *color,
-        })),
-        Content::Image { width, pixels } => out.scene.items.push(Item::Image {
-            rect: inner,
-            width: *width,
-            pixels: pixels.clone(),
-        }),
-        Content::Empty => place_children(n, inner, text, out),
+        } => emit(
+            out,
+            clip,
+            Item::Text(TextRun {
+                x: inner.x,
+                baseline: inner.y + inner.h / 2.0 + text.centre_drop(*px),
+                text: s.clone(),
+                weight: *weight,
+                px: *px,
+                color: *color,
+            }),
+        ),
+        Content::Image { width, pixels } => emit(
+            out,
+            clip,
+            Item::Image {
+                rect: inner,
+                width: *width,
+                pixels: pixels.clone(),
+            },
+        ),
+        Content::Empty => match n.scroll.filter(|_| n.dir != Dir::Stack) {
+            Some(offset) => {
+                let view = clip.map_or(Some(inner), |c| inner.intersect(&c));
+                if let Some(view) = view {
+                    out.scene.items.push(Item::Clip(Some(view)));
+                    place_children(n, inner, offset, text, Some(view), out);
+                    out.scene.items.push(Item::Clip(clip));
+                }
+            }
+            None => place_children(n, inner, 0.0, text, clip, out),
+        },
     }
 }
 
-fn place_children(n: &Node, inner: Rect, text: &UiText, out: &mut Frame) {
+fn place_children(
+    n: &Node,
+    inner: Rect,
+    offset: f32,
+    text: &UiText,
+    clip: Option<Rect>,
+    out: &mut Frame,
+) {
     if n.dir == Dir::Stack {
         for c in &n.children {
             let rect = match c.inset {
@@ -333,7 +426,7 @@ fn place_children(n: &Node, inner: Rect, text: &UiText, out: &mut Frame) {
                     h: c.height.unwrap_or(inner.h),
                 },
             };
-            place(c, rect, text, out);
+            place(c, rect, text, clip, out);
         }
         return;
     }
@@ -341,9 +434,14 @@ fn place_children(n: &Node, inner: Rect, text: &UiText, out: &mut Frame) {
     let main_of = |(w, h): (f32, f32)| if row { w } else { h };
     let natural_main: Vec<f32> = n.children.iter().map(|c| main_of(size(c, text))).collect();
     let gaps = n.gap * n.children.len().saturating_sub(1) as f32;
-    let free = (if row { inner.w } else { inner.h }) - natural_main.iter().sum::<f32>() - gaps;
+    // A scrolling box never squeezes or stretches its children.
+    let free = if n.scroll.is_some() {
+        0.0
+    } else {
+        (if row { inner.w } else { inner.h }) - natural_main.iter().sum::<f32>() - gaps
+    };
     let weight: f32 = n.children.iter().map(|c| c.grow).sum();
-    let mut at = if row { inner.x } else { inner.y };
+    let mut at = (if row { inner.x } else { inner.y }) - offset;
     for (c, base) in n.children.iter().zip(natural_main) {
         let share = if weight > 0.0 && free > 0.0 {
             free * c.grow / weight
@@ -371,14 +469,191 @@ fn place_children(n: &Node, inner: Rect, text: &UiText, out: &mut Frame) {
                 h: main,
             }
         };
-        place(c, rect, text, out);
+        place(c, rect, text, clip, out);
         at += main + n.gap;
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_glass_box_emits_glass_before_its_fill_and_border() {
+        use crate::scene::Material;
+        let m = Material {
+            tint: 0x112233,
+            opacity: 0.5,
+            rim: 0xFFFFFF,
+            blur: 4.0,
+            refraction: 2.0,
+        };
+        let root = Node::stack()
+            .glass(m, 6.0)
+            .fill(0x000000, 6.0)
+            .border(1.0, 0xFFFFFF);
+        let f = compose(
+            &root,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 40.0,
+                h: 20.0,
+            },
+            &UiText::embedded().expect("fonts"),
+        );
+        assert!(matches!(&f.scene.items[0], Item::Glass { radius, .. } if *radius == 6.0));
+        assert!(matches!(&f.scene.items[1], Item::Quad { .. }));
+        assert!(matches!(&f.scene.items[2], Item::Border { .. }));
+    }
+
     use super::*;
+
+    fn list(offset: f32) -> Node {
+        let row = |i: u32| {
+            Node::row()
+                .height(10.0)
+                .fill(0x100000 + i, 0.0)
+                .id(i)
+                .focusable()
+        };
+        Node::column()
+            .height(25.0)
+            .width(30.0)
+            .scroll(offset)
+            .children((0..10).map(row))
+    }
+
+    fn laid(n: &Node) -> Frame {
+        let b = Rect {
+            x: 0.0,
+            y: 100.0,
+            w: 30.0,
+            h: 25.0,
+        };
+        compose(n, b, &UiText::embedded().expect("fonts"))
+    }
+
+    #[test]
+    fn a_scroll_box_clips_shifts_and_culls_its_children() {
+        let f = laid(&list(15.0));
+        let view = Rect {
+            x: 0.0,
+            y: 100.0,
+            w: 30.0,
+            h: 25.0,
+        };
+        assert_eq!(f.scene.items[0], Item::Clip(Some(view)));
+        assert_eq!(f.scene.items.last(), Some(&Item::Clip(None)));
+        // Rows 1..=3 reach into y 100..125; rows 0 and 4.. are culled.
+        let quads: Vec<_> = f
+            .scene
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Quad { rect, .. } => Some(rect.y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(quads, [95.0, 105.0, 115.0]);
+        // Hits are cut to the view; a click above or below it finds nothing.
+        assert_eq!(f.hit_test(5.0, 101.0), Some(1));
+        assert_eq!(f.hit_test(5.0, 124.0), Some(3));
+        assert_eq!(f.hit_test(5.0, 99.0), None);
+        assert_eq!(f.hits.iter().map(|h| h.id).collect::<Vec<_>>(), [1, 2, 3]);
+        assert!(
+            f.hits
+                .iter()
+                .all(|h| h.rect.y >= 100.0 && h.rect.y + h.rect.h <= 125.0)
+        );
+    }
+
+    #[test]
+    fn scroll_offset_zero_matches_an_unscrolled_prefix_and_nests() {
+        let f = laid(&list(0.0));
+        assert_eq!(f.hit_test(5.0, 101.0), Some(0));
+        let inner = list(10.0).height(10.0);
+        let outer = Node::column()
+            .height(25.0)
+            .width(30.0)
+            .scroll(5.0)
+            .child(inner);
+        let f = laid(&outer);
+        // The inner clip is the outer one cut by the inner box; ends restore the outer.
+        let clips: Vec<_> = f
+            .scene
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Clip(c) => Some(*c),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(clips.len(), 4);
+        assert_eq!(
+            clips[0],
+            Some(Rect {
+                x: 0.0,
+                y: 100.0,
+                w: 30.0,
+                h: 25.0
+            })
+        );
+        assert_eq!(
+            clips[1],
+            Some(Rect {
+                x: 0.0,
+                y: 100.0,
+                w: 30.0,
+                h: 5.0
+            })
+        );
+        assert_eq!(clips[2], clips[0]);
+        assert_eq!(clips[3], None);
+    }
+
+    #[test]
+    fn with_flags_makes_glass_opaque_only_when_asked() {
+        let m = Material {
+            tint: 0x112233,
+            opacity: 0.4,
+            rim: 0xFFFFFF,
+            blur: 8.0,
+            refraction: 3.0,
+        };
+        let b = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 40.0,
+            h: 20.0,
+        };
+        let text = UiText::embedded().expect("fonts");
+        let f = compose(&Node::stack().glass(m, 4.0).fill(0x000000, 4.0), b, &text);
+        let glass = |f: &Frame| match f.scene.items[0] {
+            Item::Glass { material, .. } => material,
+            _ => panic!("glass first"),
+        };
+        assert_eq!(glass(&f.clone().with_flags(Flags::default())), m);
+        for flags in [
+            Flags {
+                reduce_transparency: true,
+                ..Flags::default()
+            },
+            Flags {
+                high_contrast: true,
+                ..Flags::default()
+            },
+        ] {
+            let g = glass(&f.clone().with_flags(flags));
+            assert_eq!((g.opacity, g.blur, g.refraction), (1.0, 0.0, 0.0));
+            assert_eq!((g.tint, g.rim), (m.tint, m.rim));
+        }
+        // Non-glass items and the hit/focus lists are untouched.
+        let o = f.clone().with_flags(Flags {
+            high_contrast: true,
+            ..Flags::default()
+        });
+        assert_eq!(o.scene.items[1], f.scene.items[1]);
+        assert_eq!((&o.hits, &o.focus), (&f.hits, &f.focus));
+    }
 
     const RED: Color = 0xFF0000;
 

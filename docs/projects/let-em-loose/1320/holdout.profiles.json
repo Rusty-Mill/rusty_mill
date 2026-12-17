@@ -1,0 +1,66 @@
+{
+  "profiles": [
+    {
+      "name": "holdout:match",
+      "program": "/bin/sh",
+      "args": [
+        "-c",
+        "exec python3 -I \"$BBP_HOLDOUT/match.py\""
+      ]
+    },
+    {
+      "name": "holdout:image",
+      "program": "/bin/sh",
+      "args": [
+        "-c",
+        "exec python3 -I \"$BBP_HOLDOUT/image.py\""
+      ]
+    },
+    {
+      "name": "holdout:safety",
+      "program": "/bin/sh",
+      "args": [
+        "-c",
+        "exec python3 -I \"$BBP_HOLDOUT/safety.py\""
+      ]
+    },
+    {
+      "name": "holdout:resume",
+      "program": "/bin/sh",
+      "args": [
+        "-c",
+        "exec python3 -I \"$BBP_HOLDOUT/resume.py\""
+      ]
+    }
+  ],
+  "read_roots": [
+    "/bin",
+    "/usr",
+    "/lib",
+    "/lib64",
+    "/opt/lel/rust-1.98.1"
+  ],
+  "env": [
+    [
+      "PATH",
+      "/opt/lel/rust-1.98.1/bin:/usr/bin:/bin"
+    ],
+    [
+      "CARGO_HOME",
+      ".cargo-home"
+    ],
+    [
+      "CARGO_NET_OFFLINE",
+      "true"
+    ]
+  ],
+  "limits": {
+    "cpu_secs": 900,
+    "wall_secs": 900,
+    "memory_bytes": 4294967296,
+    "file_bytes": 268435456,
+    "open_files": 256,
+    "processes": 4096
+  },
+  "tree": "sha256(git write-tree id)"
+}
