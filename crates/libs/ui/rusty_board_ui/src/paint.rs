@@ -16,6 +16,8 @@ const TITLE_PX: f32 = 16.0;
 const NAME_PX: f32 = 13.0;
 const SMALL_PX: f32 = 12.0;
 const ROW_H: f32 = 48.0;
+/// How far a picked row's highlight reaches above its row, at scale 1.
+const OVERSCAN: f32 = 2.0;
 const HEAD_H: f32 = 40.0;
 const COLS_H: f32 = 32.0;
 const PANEL_ROW_H: f32 = 22.0;
@@ -444,7 +446,7 @@ fn cards(
         let mut row = Node::stack().height(ROW_H * s);
         if line.picked {
             let bar = Node::row()
-                .inset(6.0 * s, -2.0 * s, 6.0 * s, 6.0 * s)
+                .inset(6.0 * s, -OVERSCAN * s, 6.0 * s, 6.0 * s)
                 .fill(c.raised, 6.0 * s);
             row = row.child(bar);
         }
@@ -466,12 +468,29 @@ fn cards(
         }
         row
     };
-    what.lines
+    // A window of rows in a scroll box exactly `shown` rows high: one row
+    // above `skip` (when there is one) and one below, which the box clips.
+    // The offset is the row above, so whole-row scrolling looks as it always
+    // has; a fractional offset would scroll by pixels. The box reaches
+    // `OVERSCAN` above its first row so a picked row's highlight, which
+    // overshoots its row, is not cut (what sits there is blank either way).
+    let shown = visible(h, s, extra(what));
+    let above = skip.min(1);
+    let over = OVERSCAN * s;
+    let window = what
+        .lines
         .iter()
-        .skip(skip)
-        .take(visible(h, s, extra(what)))
-        .map(row)
-        .collect()
+        .skip(skip - above)
+        .take(shown + above + 1)
+        .map(row);
+    vec![
+        Node::stack().height(shown as f32 * ROW_H * s).child(
+            Node::column()
+                .inset(0.0, -over, 0.0, 0.0)
+                .scroll(above as f32 * ROW_H * s - over)
+                .children(window),
+        ),
+    ]
 }
 
 /// The tab as a scene, and its size in px: lay [`view`] out over the view's
@@ -851,6 +870,49 @@ detail @2: (868, 880, 13801596949170823794)
             (900.0, 1000.0),
         );
         assert_eq!(p.fingerprint(), (884, 940, 5088900147310796406));
+    }
+
+    /// A picked row's highlight reaches above its row; the scroll box must not
+    /// cut that overscan, whether the row is the first of the list or the first
+    /// shown after a scroll.
+    #[test]
+    fn the_first_visible_rows_highlight_keeps_its_top_overscan() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let mut font = UiText::embedded().expect("fonts");
+        for (picked, skip) in [(0, 0), (3, 3), (4, 3)] {
+            let mut what = busy();
+            for (i, l) in what.lines.iter_mut().enumerate() {
+                l.picked = i == picked;
+            }
+            let (scene, (w, h)) = scene_with(
+                &what,
+                skip,
+                (&chrome, 1.0),
+                None,
+                &mut font,
+                (900.0, 1000.0),
+            );
+            let bar = scene
+                .items
+                .iter()
+                .find_map(|i| match i {
+                    rusty_render::Item::Quad {
+                        rect,
+                        radius,
+                        color,
+                    } if *radius == 6.0 && *color == chrome.raised => Some(*rect),
+                    _ => None,
+                })
+                .expect("a highlight");
+            let mut p = Pixmap::clear(w, h);
+            scene.paint(&mut p, &mut font);
+            let (x, y) = ((bar.x + bar.w / 2.0) as usize, (bar.y + 1.0) as usize);
+            assert_eq!(
+                p.pixels()[y * w + x],
+                chrome.raised,
+                "picked {picked} skip {skip}: top edge of {bar:?}"
+            );
+        }
     }
 
     /// Text drawn before the last glass bar (so under it) whose words start with
