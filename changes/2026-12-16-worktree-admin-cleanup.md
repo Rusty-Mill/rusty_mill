@@ -7,7 +7,11 @@ changelog: Serialize shared Git worktree administration so concurrent turn clean
 - **Fixed:** use one private repository-scoped guard around worktree creation,
   pruning, removal and library access to admin records across host processes.
   Task execution stays parallel and unrelated repositories stay independent.
-- **Tests:** force the incomplete sibling-admin boundary in disposable real Git
-  repositories; keep the existing confined isolation and cleanup assertions.
-- **Known limitations:** external Git does not participate; an abandoned lock
-  fails closed after a bounded wait and requires verified manual recovery.
+- **Recovery** uses Rust 1.89 file locking and the existing rusty_libc and
+  rusty_win32 crates. Windows applications need the matching
+  rusty-worktree-supervisor.exe beside the executable.
+- **Tests** cover idle death, an active Git index transaction, a surviving
+  filter descendant, unknown settlement and incomplete sibling metadata.
+- **Limits** include external Git and repository replacement. Unconfirmed
+  completion blocks further mutation. Descendant supervision covers Linux
+  and Windows.

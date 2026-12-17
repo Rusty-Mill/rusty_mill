@@ -2,7 +2,7 @@
 name = "rusty_worktree"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.89"
 description = "Git worktrees that share one repository's object store, driven through the git CLI with hooks off and the git directory always named explicitly"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Rusty-Mill/rusty_mill"
@@ -12,12 +12,15 @@ publish = false
 [package.metadata.rusty_mill]
 layer = "libs"
 
-[dependencies]
-# None: std and the git CLI.
+[target.'cfg(target_os = "linux")'.dependencies]
+rusty_libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+rusty_win32.workspace = true
 
 [lints.rust]
 missing_docs = "warn"
-unsafe_code = "forbid"
+unsafe_code = "deny"
 
 [lints.clippy]
 unwrap_used = "deny"

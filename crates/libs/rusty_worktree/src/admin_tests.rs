@@ -60,9 +60,20 @@ fn metadata_worker() {
     let mode = std::env::var("WORKTREE_ADMIN_MODE").unwrap();
     // Resolve an alias independently, not by cloning the parent's Repo.
     let repo = Repo::open(&root.join(".")).unwrap();
+    let _held = match mode.as_str() {
+        "idle" | "unknown" => {
+            let guard = AdminLock::acquire(&repo.git_dir()).unwrap();
+            if mode == "unknown" {
+                guard.0.set_len(1).unwrap();
+            }
+            Some(guard)
+        }
+        _ => None,
+    };
     std::fs::write(root.join(format!("{mode}.ready")), b"").unwrap();
     let target = root.join("worker");
     match mode.as_str() {
+        "idle" | "unknown" => std::thread::sleep(Duration::from_secs(20)),
         "remove" => repo.remove(&target).unwrap(),
         "detached" => {
             repo.add_detached(&target, "HEAD").unwrap();
@@ -191,7 +202,118 @@ fn retained_lock_is_not_stolen_and_errors_release_only_our_guard() {
     assert!(path.is_dir(), "never remove an existing lock");
     std::fs::remove_dir(&path).unwrap();
     assert!(repo.remove(&f.0.join("missing")).is_err());
-    assert!(!path.exists(), "git failure releases the guard");
+    assert!(path.is_file(), "never unlink the shared lock");
+    drop(AdminLock::until(&repo.git_dir(), Instant::now()).unwrap());
     let target = repo.add_detached(&f.0.join("worker"), "HEAD").unwrap();
     repo.remove(&target).unwrap();
+}
+
+fn kill(child: &mut Child) {
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+}
+
+#[test]
+fn idle_death_recovers_but_interrupted_settlement_stays_closed() {
+    let f = Fixture::new("restart");
+    let repo = f.repo();
+    let mut holder = worker(&f.0, "idle");
+    ready(&f.0, "idle", &mut holder);
+    assert!(AdminLock::until(&repo.git_dir(), Instant::now()).is_err());
+    kill(&mut holder);
+    repo.add_detached(&f.0.join("worker"), "HEAD").unwrap();
+    let mut interrupted = worker(&f.0, "unknown");
+    ready(&f.0, "unknown", &mut interrupted);
+    kill(&mut interrupted);
+    for _ in 0..2 {
+        assert!(AdminLock::until(&repo.git_dir(), Instant::now()).is_err());
+    }
+    assert!(f.0.join("worker/flag").exists());
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn killed_commit_waits_for_index_and_detached_filter_descendant() {
+    let f = Fixture::new("filter");
+    let repo = f.repo();
+    let target = repo.add_detached(&f.0.join("worker"), "HEAD").unwrap();
+    std::fs::write(target.join("flag"), b"changed\n").unwrap();
+    std::fs::write(target.join(".gitattributes"), b"flag filter=gate\n").unwrap();
+    // Git for Windows also supplies sh. Use a separate session on Linux
+    // and close all stdio so neither process groups nor pipe EOF suffice.
+    std::fs::write(
+        target.join("gate.sh"),
+        r#"
+wait_for() {
+    i=0
+    until test -f "../$1"; do
+        i=$((i+1))
+        test "$i" -lt 500 || exit 1
+        sleep 0.04
+    done
+}
+if test "$1" = late; then
+    touch ../late.ready
+    wait_for finish
+    echo published > ../late-write
+    exit 0
+fi
+if test ! -f ../late.ready; then
+    if test "$(uname -s)" = Linux; then
+        setsid sh gate.sh late </dev/null >/dev/null 2>&1 &
+    else
+        sh gate.sh late </dev/null >/dev/null 2>&1 &
+    fi
+fi
+wait_for release
+cat
+"#,
+    )
+    .unwrap();
+    git(&f.0, &["config", "filter.gate.clean", "sh gate.sh"]);
+    git(&f.0, &["config", "filter.gate.required", "true"]);
+    let mut holder = worker(&f.0, "commit");
+    ready(&f.0, "late", &mut holder);
+    let index = repo.git_dir().join("worktrees/worker/index.lock");
+    assert!(index.exists());
+    kill(&mut holder);
+    assert!(AdminLock::until(&repo.git_dir(), Instant::now()).is_err());
+    let other = Fixture::new("filter-other");
+    other
+        .repo()
+        .add_detached(&other.0.join("worker"), "HEAD")
+        .unwrap();
+    std::fs::write(f.0.join("release"), b"").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while index.exists() {
+        assert!(Instant::now() < deadline, "Git never published the index");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        AdminLock::until(&repo.git_dir(), Instant::now() + Duration::from_millis(150)).is_err()
+    );
+    assert!(!f.0.join("late-write").exists());
+    std::fs::write(f.0.join("finish"), b"").unwrap();
+    repo.remove(&target).unwrap();
+    assert!(f.0.join("late-write").exists());
+    assert!(!target.exists());
+}
+
+#[test]
+fn lost_acknowledgement_cannot_bypass_incomplete_git_metadata() {
+    let f = Fixture::new("metadata");
+    let repo = f.repo();
+    let target = repo.add_detached(&f.0.join("worker"), "HEAD").unwrap();
+    let admin = repo.admin_dir(&target).unwrap();
+    let native = admin.join("index.lock");
+    std::fs::write(&native, b"pending").unwrap();
+    let guard = AdminLock::acquire(&repo.git_dir()).unwrap();
+    guard.0.set_len(3).unwrap();
+    drop(guard);
+    assert!(repo.remove(&target).is_err());
+    assert_eq!(std::fs::read(&native).unwrap(), b"pending");
+    std::fs::remove_file(native).unwrap();
+    std::fs::remove_file(admin.join("commondir")).unwrap();
+    assert!(repo.remove(&target).is_err());
+    assert!(target.exists());
 }

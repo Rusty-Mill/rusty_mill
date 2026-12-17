@@ -16,23 +16,37 @@ Used by mill-runner (a worktree per card) and by BBP's confined harnesses
 
 Worktree administration is serialized per canonical repository, across processes
 and independently opened `Repo` values. One private `.git/rusty-worktree-admin.lock`
-directory covers complete add/prune/remove operations and the library calls that
-inspect or use worktree admin records. It is released on return, including Git
-errors; task execution and unrelated repositories remain independent.
+file covers complete add/prune/remove operations and calls that inspect or use
+admin records. Task execution and unrelated repositories remain independent.
+Acquisition waits up to 30 seconds. Never unlink the file to break contention.
 
-Acquisition waits at most 30 seconds. A crashed process can leave this directory;
-it is never stolen or automatically removed. Recovery requires separately checking
-that no participating operation remains before removing the abandoned lock. This
-guard coordinates this library's callers only, not arbitrary external Git commands
-or repository replacement. It adds no dependency or public API.
+## Recovery on Linux and Windows
 
-The regression uses child processes and real Git against disposable repositories.
-It deliberately holds a sibling's incomplete `commondir` publication while a
-removal is requested, then restores it before releasing administration. Other
-controls cover every participating entry point, independent repositories, writes
-during task execution, retained locks and Git errors. The existing confined
-shared-worktrees acceptance retains both isolation and post-completion cleanup
-assertions unchanged.
+Rust 1.89 provides the exclusive file lock. Idle owner death releases it. Before
+launching Git the owner persists a pending state in the same file. Its length
+records idle (0), pending (1), settled error (2) or settled success (3).
+Only the supervisor publishes a result, after the entire Git tree settles.
+The live caller acknowledges it under the lock. If the caller dies, a successor
+can accept a settled success after checking native lock files and linked
+worktree records. A missing supervisor result, unacknowledged error or suspect
+metadata blocks mutation. No elapsed time, PID or pipe closure proves completion.
+
+* Linux uses the workspace's rusty_libc on x86-64 and AArch64. A pre-exec
+  child becomes a subreaper and retains the lock through the final wait.
+  This requires prctl and close_range (Linux 5.9 or newer).
+* Windows uses rusty_win32. Build with
+  `cargo build --locked -p rusty_worktree --bin rusty-worktree-supervisor`
+  and install the matching helper beside the trusted application executable.
+  The helper joins a private Job Object before launching Git. It waits until
+  it is the only active member. No helper lookup uses PATH or the worktree.
+  Missing helpers and denied job assignment fail closed.
+
+External Git, repository replacement, power-loss durability and arbitrary
+corruption are outside this protocol. Other operating systems lack descendant
+supervision. The tests use disposable repositories and real Git, including
+a killed owner during a clean filter, delayed descendant writes, idle restart,
+interrupted settlement, sibling publication and independent repositories.
+The confined shared-worktrees assertions are unchanged.
 
 ```sh
 cargo test --locked -p rusty_worktree
