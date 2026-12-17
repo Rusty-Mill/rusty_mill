@@ -4,6 +4,7 @@
 //! colours are the chrome's, none is new. Status is words, never colour alone.
 
 use super::tab::{Line, Shown, Status};
+use rusty_render::paint::mix;
 use rusty_render::{Chrome, Flags, Material, Node, Pixmap, Rect, Scene, UiText, Weight, compose};
 
 /// The strip above the view and the view's inset from it and the sides.
@@ -137,9 +138,42 @@ pub fn view_with(
 }
 
 /// Title at the left, the status note fitted into what is left at the right.
-/// `bar` as chrome glass when there is a material, else as it was.
-fn on_glass(bar: Node, glass: Option<Material>, radius: f32) -> Node {
+/// How many strips make the wash, and how much accent its brightest strip
+/// holds (Nano, D1163: a soft accent wash behind the glass bars).
+const WASH_STRIPS: usize = 12;
+const WASH_PEAK: f32 = 0.22;
+
+/// A soft accent glow `w` by `h` px for glass to blur: opaque strips from the
+/// panel colour toward the accent, brightest a quarter of the way across, so
+/// the hard steps between them are what the blur softens. Drawn under the
+/// bar, which is the only place it shows.
+fn wash((c, _): (&Chrome, f32), w: f32, h: f32) -> Node {
+    let strip = w / WASH_STRIPS as f32;
+    let peak = WASH_STRIPS as f32 * 0.25;
+    let mut row = Node::row().height(h);
+    for i in 0..WASH_STRIPS {
+        let near = 1.0 - ((i as f32 + 0.5 - peak).abs() / (WASH_STRIPS as f32 - peak)).min(1.0);
+        let color = mix(c.base, c.accent, WASH_PEAK * near);
+        row = row.child(Node::row().width(strip).fill(color, 0.0));
+    }
+    row
+}
+
+/// `bar`, `h` px high and `w` px wide, as chrome glass over its wash when
+/// there is a material, else as it was. An opaque material (reduced
+/// transparency, increased contrast) hides the backdrop, so it gets no wash.
+fn on_glass(
+    bar: Node,
+    glass: Option<Material>,
+    radius: f32,
+    look: (&Chrome, f32),
+    (w, h): (f32, f32),
+) -> Node {
     match glass {
+        Some(m) if m.opacity < 1.0 => Node::stack()
+            .height(h)
+            .child(wash(look, w, h))
+            .child(bar.glass(m, radius)),
         Some(m) => bar.glass(m, radius),
         None => bar,
     }
@@ -186,7 +220,11 @@ fn header(
             note_w,
             inner,
         ));
-    padded(HEAD_H * s, MARGIN * s, on_glass(row, glass, 8.0 * s))
+    padded(
+        HEAD_H * s,
+        MARGIN * s,
+        on_glass(row, glass, 8.0 * s, (c, s), (inner, HEAD_H * s)),
+    )
 }
 
 /// The open card: its first line in medium weight, then one fitted line per
@@ -245,7 +283,11 @@ fn columns(
         stack
     });
     let row = Node::row().children(cells);
-    padded(COLS_H * s, MARGIN * s, on_glass(row, glass, 8.0 * s))
+    padded(
+        COLS_H * s,
+        MARGIN * s,
+        on_glass(row, glass, 8.0 * s, (c, s), (inner, COLS_H * s)),
+    )
 }
 
 /// A panel heading, in the accent so it is found first; `aside` sits at the
@@ -698,6 +740,85 @@ detail @2: (868, 880, 13801596949170823794)
             };
             assert!(material.opacity < 1.0);
         }
+    }
+
+    /// The colours the wash can take, panel colour excluded.
+    fn wash_colors(chrome: &Chrome) -> Vec<u32> {
+        let peak = WASH_STRIPS as f32 * 0.25;
+        (0..WASH_STRIPS)
+            .map(|i| {
+                let near =
+                    1.0 - ((i as f32 + 0.5 - peak).abs() / (WASH_STRIPS as f32 - peak)).min(1.0);
+                mix(chrome.base, chrome.accent, WASH_PEAK * near)
+            })
+            .filter(|c| *c != chrome.base)
+            .collect()
+    }
+
+    /// Wash strips in the scene, found by their colour, with the paint-order
+    /// index of each.
+    fn wash_quads(what: &Shown, glass: Option<Flags>) -> Vec<(usize, u32)> {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let colors = wash_colors(&chrome);
+        let mut font = UiText::embedded().expect("fonts");
+        let (scene, _) = scene_with(what, 0, (&chrome, 1.0), glass, &mut font, (900.0, 1000.0));
+        scene
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(n, i)| match i {
+                rusty_render::Item::Quad { color, .. } if colors.contains(color) => {
+                    Some((n, *color))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The glass has something to blur: strips from the panel colour toward
+    /// the accent, and never past the peak. Opaque chrome and the plain tab
+    /// have none, since nothing would show it.
+    #[test]
+    fn glass_bars_sit_over_a_soft_accent_wash() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let strips = wash_quads(&busy(), Some(Flags::default()));
+        // One wash for each of the two bars.
+        assert_eq!(strips.len(), 2 * wash_colors(&chrome).len());
+        let top = mix(chrome.base, chrome.accent, WASH_PEAK);
+        let dist = |a: u32, b: u32| {
+            (0..3)
+                .map(|k| (((a >> (8 * k)) & 255) as i32 - ((b >> (8 * k)) & 255) as i32).abs())
+                .sum::<i32>()
+        };
+        for (_, c) in &strips {
+            assert!(
+                dist(*c, chrome.base) <= dist(top, chrome.base),
+                "{c:06x} is past the peak"
+            );
+        }
+        assert!(wash_quads(&busy(), None).is_empty());
+        let opaque = Flags {
+            reduce_transparency: true,
+            ..Flags::default()
+        };
+        assert!(wash_quads(&busy(), Some(opaque)).is_empty());
+    }
+
+    /// The washed glass chrome, drawn on the CPU, is pinned: a change to the
+    /// wash, the tint or the bars moves it on purpose or not at all.
+    #[test]
+    fn the_washed_glass_chrome_is_pixel_stable() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let mut font = UiText::embedded().expect("fonts");
+        let p = paint_with(
+            &busy(),
+            0,
+            (&chrome, 1.0),
+            Some(Flags::default()),
+            &mut font,
+            (900.0, 1000.0),
+        );
+        assert_eq!(p.fingerprint(), (884, 940, 5088900147310796406));
     }
 
     /// On the CPU the glass is the translucent fill: the board still paints
