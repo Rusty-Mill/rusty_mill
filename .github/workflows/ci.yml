@@ -400,6 +400,7 @@ jobs:
       board_web: ${{ steps.plan.outputs.board_web }}
       render_wasm: ${{ steps.plan.outputs.render_wasm }}
       render_budget: ${{ steps.plan.outputs.render_budget }}
+      ui_consumer: ${{ steps.plan.outputs.ui_consumer }}
       msrv_manifests: ${{ steps.plan.outputs.msrv_manifests }}
       shards: ${{ steps.plan.outputs.shards }}
       components: ${{ steps.plan.outputs.components }}
@@ -2367,6 +2368,45 @@ jobs:
       - name: Symmetric NAT stays on the relay
         run: sudo env "PATH=$PATH" crates/apps/rusty_tailscale/interop/two_nat_test.sh symmetric
 
+  ui-sdk-consumer:
+    concurrency:
+      group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-ui-sdk-consumer
+      queue: max
+      cancel-in-progress: false
+    # Card #1861 (Wheelhouse UI SDK, slice P): a standalone app that builds `rusty_render` the way an
+    # outside repository such as Nexus does, from a git dependency pinned to a `libs-*` tag (ADR-0013)
+    # with a committed lockfile. It fetches the tag over the network.
+    name: UI SDK consumer (pinned libs tag)
+    needs: [plan, fmt]
+    if: needs.plan.outputs.ui_consumer == 'true' && needs.plan.outputs.linux == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: crates/libs/ui/rusty_render/consumer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key ui-sdk-consumer
+        working-directory: .
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+      - name: Test against the pinned tag (the lockfile must not change)
+        run: cargo test --locked
+      - name: Render the gallery
+        run: cargo run --locked --quiet -- "$RUNNER_TEMP/gallery.ppm"
+      - name: Wasm build of the same dependency tree
+        run: cargo build --locked --lib --target wasm32-unknown-unknown --release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-sdk-gallery
+          path: ${{ runner.temp }}/gallery.ppm
+          if-no-files-found: error
+
   prune-caches:
     # `main`'s rust-cache keys end in a Cargo.lock/manifest hash, so each sweep
     # saves a new entry beside yesterday's and the 10 GB budget evicts by least
@@ -2427,6 +2467,7 @@ jobs:
       - ci-smoke
       - orch-bbp-acceptance
       - two-nat-direct-path
+      - ui-sdk-consumer
       - test
       - data-mesh-monitor
       - rusty-term-web
