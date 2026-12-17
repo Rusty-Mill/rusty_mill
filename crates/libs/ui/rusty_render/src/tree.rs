@@ -53,6 +53,7 @@ pub struct Node {
     fill: Option<(Color, f32)>,
     glass: Option<(Material, f32)>,
     scroll: Option<f32>,
+    custom: bool,
     border: Option<(f32, Color)>,
     inset: Option<[f32; 4]>,
     content: Content,
@@ -73,6 +74,7 @@ impl Node {
             fill: None,
             glass: None,
             scroll: None,
+            custom: false,
             border: None,
             inset: None,
             content,
@@ -188,6 +190,19 @@ impl Node {
         }
     }
 
+    /// A box the app paints itself (terminal cells, an editor viewport): the
+    /// tree gives it a place, hits and focus under `id`, and lists it in
+    /// [`Frame::regions`] for the host to paint. Size it with `width`,
+    /// `height` or `grow`.
+    pub fn custom(id: Id) -> Self {
+        Self {
+            custom: true,
+            id: Some(id),
+            focusable: true,
+            ..Self::new(Dir::Row, Content::Empty)
+        }
+    }
+
     /// Make the box a hit target.
     pub fn id(self, id: Id) -> Self {
         Self {
@@ -222,6 +237,18 @@ pub struct Hit {
     pub id: Id,
 }
 
+/// A [`Node::custom`] box laid out: where the app paints.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Region {
+    pub id: Id,
+    pub rect: Rect,
+    /// The scroll clip in force, if any: paint only inside it.
+    pub clip: Option<Rect>,
+    /// How many scene items come before it. Paint `scene.items[..at]`, then
+    /// the region, then the rest, so what the tree draws over it stays over it.
+    pub at: usize,
+}
+
 /// The result of laying a tree out: everything a backend and the controller need.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Frame {
@@ -230,6 +257,8 @@ pub struct Frame {
     pub hits: Vec<Hit>,
     /// Focusable ids in tree order.
     pub focus: Vec<Id>,
+    /// App-painted boxes in tree order.
+    pub regions: Vec<Region>,
 }
 
 impl Frame {
@@ -359,6 +388,17 @@ fn place(n: &Node, r: Rect, text: &UiText, clip: Option<Rect>, out: &mut Frame) 
         if n.focusable {
             out.focus.push(id);
         }
+    }
+    if n.custom
+        && let Some(id) = n.id
+        && clip.is_none_or(|c| r.intersect(&c).is_some())
+    {
+        out.regions.push(Region {
+            id,
+            rect: r,
+            clip,
+            at: out.scene.items.len(),
+        });
     }
     let inner = r.inset(n.pad);
     match &n.content {
@@ -506,6 +546,39 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_custom_box_gets_a_place_hits_focus_and_a_paint_position() {
+        let tree = Node::column().height(60.0).children([
+            Node::row().height(10.0).fill(1, 0.0),
+            Node::custom(7).grow(1.0),
+            Node::row().height(10.0).fill(2, 0.0),
+        ]);
+        let f = laid(&tree);
+        let want = Rect {
+            x: 0.0,
+            y: 110.0,
+            w: 30.0,
+            h: 5.0,
+        };
+        assert_eq!(
+            f.regions,
+            [Region {
+                id: 7,
+                rect: want,
+                clip: None,
+                at: 1
+            }]
+        );
+        assert_eq!(f.hit_test(5.0, 112.0), Some(7));
+        assert_eq!(f.focus, [7]);
+        // Scrolled out of its box, it is not listed.
+        let hidden = Node::column()
+            .height(10.0)
+            .scroll(30.0)
+            .child(Node::custom(3).height(10.0));
+        assert!(laid(&hidden).regions.is_empty());
+    }
 
     fn list(offset: f32) -> Node {
         let row = |i: u32| {
