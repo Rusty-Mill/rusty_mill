@@ -53,6 +53,7 @@ pub struct Node {
     fill: Option<(Color, f32)>,
     glass: Option<(Material, f32)>,
     scroll: Option<f32>,
+    custom: bool,
     border: Option<(f32, Color)>,
     inset: Option<[f32; 4]>,
     content: Content,
@@ -73,6 +74,7 @@ impl Node {
             fill: None,
             glass: None,
             scroll: None,
+            custom: false,
             border: None,
             inset: None,
             content,
@@ -188,6 +190,19 @@ impl Node {
         }
     }
 
+    /// A box the app paints itself (terminal cells, an editor viewport): the
+    /// tree gives it a place, hits and focus under `id`, and lists it in
+    /// [`Frame::regions`] for the host to paint. Size it with `width`,
+    /// `height` or `grow`.
+    pub fn custom(id: Id) -> Self {
+        Self {
+            custom: true,
+            id: Some(id),
+            focusable: true,
+            ..Self::new(Dir::Row, Content::Empty)
+        }
+    }
+
     /// Make the box a hit target.
     pub fn id(self, id: Id) -> Self {
         Self {
@@ -222,6 +237,33 @@ pub struct Hit {
     pub id: Id,
 }
 
+/// A [`Node::custom`] box laid out: where the app paints.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Region {
+    pub id: Id,
+    pub rect: Rect,
+    /// The scroll clip in force, if any: paint only inside it.
+    pub clip: Option<Rect>,
+    /// How many scene items come before it. Paint `scene.items[..at]`, then
+    /// the region, then the rest, so what the tree draws over it stays over it.
+    ///
+    /// Each submission to a backend starts with no clip, so a span of items
+    /// must open by re-applying the clip in force where it starts.
+    /// [`Frame::around`] does that for one region. For several, walk
+    /// [`Frame::regions`] once, in order (tree order; `at` never decreases,
+    /// and regions sharing an `at` are painted in that order with no items
+    /// between them). Keep a `cursor` at 0 and, for each region:
+    /// 1. submit `items[cursor..at]`, led by `Item::Clip(c)` where `c` is the
+    ///    clip of the last `Item::Clip` in `items[..cursor]` (`None` if there
+    ///    is none), skipping the submission when the span is empty;
+    /// 2. paint the region inside `Region::clip`;
+    /// 3. set `cursor = at`.
+    ///
+    /// Then submit `items[cursor..]` the same way. The spans do not overlap,
+    /// so no ordinary item is painted twice.
+    pub at: usize,
+}
+
 /// The result of laying a tree out: everything a backend and the controller need.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Frame {
@@ -230,9 +272,22 @@ pub struct Frame {
     pub hits: Vec<Hit>,
     /// Focusable ids in tree order.
     pub focus: Vec<Id>,
+    /// App-painted boxes in tree order.
+    pub regions: Vec<Region>,
 }
 
 impl Frame {
+    /// The scene split at `region`: the items before it, and the items after
+    /// it led by the clip that was in force there (see [`Region::at`]). Paint
+    /// the first, the region inside `region.clip`, then the second.
+    pub fn around(&self, region: &Region) -> (Scene, Scene) {
+        let at = region.at.min(self.scene.items.len());
+        let before = self.scene.items[..at].to_vec();
+        let mut after = vec![Item::Clip(region.clip)];
+        after.extend_from_slice(&self.scene.items[at..]);
+        (Scene { items: before }, Scene { items: after })
+    }
+
     /// The topmost target at `(x, y)`.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<Id> {
         self.hits
@@ -359,6 +414,17 @@ fn place(n: &Node, r: Rect, text: &UiText, clip: Option<Rect>, out: &mut Frame) 
         if n.focusable {
             out.focus.push(id);
         }
+    }
+    if n.custom
+        && let Some(id) = n.id
+        && clip.is_none_or(|c| r.intersect(&c).is_some())
+    {
+        out.regions.push(Region {
+            id,
+            rect: r,
+            clip,
+            at: out.scene.items.len(),
+        });
     }
     let inner = r.inset(n.pad);
     match &n.content {
@@ -506,6 +572,172 @@ mod tests {
     }
 
     use super::*;
+
+    /// The documented traversal: non-overlapping spans, each led by the clip
+    /// in force where it starts, with a region painted between spans.
+    use crate::paint::Pixmap;
+
+    fn in_spans(f: &Frame, paint_region: &mut dyn FnMut(&Region, &mut Pixmap), p: &mut Pixmap) {
+        let mut ui = UiText::embedded().expect("fonts");
+        let items = &f.scene.items;
+        let clip_at = |i: usize| {
+            items[..i]
+                .iter()
+                .rev()
+                .find_map(|it| match it {
+                    Item::Clip(c) => Some(*c),
+                    _ => None,
+                })
+                .flatten()
+        };
+        let mut span = |from: usize, to: usize, p: &mut Pixmap| {
+            if from < to {
+                let mut v = vec![Item::Clip(clip_at(from))];
+                v.extend_from_slice(&items[from..to]);
+                Scene { items: v }.paint(p, &mut ui);
+            }
+        };
+        let mut cursor = 0;
+        for r in &f.regions {
+            span(cursor, r.at, p);
+            paint_region(r, p);
+            cursor = r.at;
+        }
+        span(cursor, items.len(), p);
+    }
+
+    #[test]
+    fn several_regions_paint_in_order_with_no_item_painted_twice() {
+        // Two custom boxes sharing one paint index (nothing is drawn between
+        // them), then an ordinary box over the second, all under one scroll
+        // clip that cuts the last box off.
+        let tree = Node::column()
+            .height(25.0)
+            .width(30.0)
+            .scroll(5.0)
+            .children([
+                Node::row().height(10.0).fill(0x111111, 0.0),
+                Node::column()
+                    .height(10.0)
+                    .children([Node::custom(1).height(5.0), Node::custom(2).height(5.0)]),
+                Node::stack().height(8.0).children([
+                    Node::row().fill(0x00FF00, 0.0),
+                    Node::row().fill(0x0000FF, 0.0).inset(0.0, 0.0, 0.0, 4.0),
+                ]),
+                Node::row().height(40.0).fill(0xFF00FF, 0.0),
+            ]);
+        let f = laid(&tree);
+        assert_eq!(f.regions.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(f.regions[0].at, f.regions[1].at, "same paint index");
+        let colour = |r: &Region| if r.id == 1 { 0xFF0000 } else { 0xFFFF00 };
+        // What the app draws in a region, clipped to the region's clip.
+        let mut draw = |r: &Region, p: &mut Pixmap| {
+            let q = Item::Quad {
+                rect: r.rect,
+                radius: 0.0,
+                color: colour(r),
+            };
+            Scene {
+                items: vec![Item::Clip(r.clip), q, Item::Clip(None)],
+            }
+            .paint(p, &mut UiText::embedded().expect("fonts"));
+        };
+        let mut spans = Pixmap::new(30, 140, 0);
+        in_spans(&f, &mut draw, &mut spans);
+        // Reference: the same pictures painted in one submission, the region
+        // quads spliced in where the tree puts them (in reverse, so indexes hold).
+        let mut items = f.scene.items.clone();
+        for r in f.regions.iter().rev() {
+            items.insert(
+                r.at,
+                Item::Quad {
+                    rect: r.rect,
+                    radius: 0.0,
+                    color: colour(r),
+                },
+            );
+        }
+        let mut whole = Pixmap::new(30, 140, 0);
+        Scene { items }.paint(&mut whole, &mut UiText::embedded().expect("fonts"));
+        assert_eq!(spans, whole, "the span traversal equals one submission");
+        // And it really exercised the clip: nothing leaks below the view (y 125).
+        assert!(spans.pixels()[125 * 30..].iter().all(|&c| c == 0));
+        assert_eq!(spans.pixels()[107 * 30 + 5], 0xFF0000);
+    }
+
+    #[test]
+    fn the_scene_after_a_region_keeps_the_clip_the_region_sat_in() {
+        // A 30x25 view at y 100 scrolled so the custom box is half out of it,
+        // then an ordinary sibling that also runs past the view's edge.
+        let tree = Node::column()
+            .height(25.0)
+            .width(30.0)
+            .scroll(10.0)
+            .children([
+                Node::custom(4).height(20.0),
+                Node::row().height(40.0).fill(0x00FF00, 0.0),
+            ]);
+        let f = laid(&tree);
+        let region = f.regions[0];
+        assert_eq!(
+            region.clip,
+            Some(Rect {
+                x: 0.0,
+                y: 100.0,
+                w: 30.0,
+                h: 25.0
+            })
+        );
+        let (before, after) = f.around(&region);
+        assert_eq!(after.items[0], Item::Clip(region.clip));
+        // Paint the second submission alone, as a backend does: the sibling
+        // is cut at the view's bottom edge (y 125), not drawn past it.
+        let mut p = Pixmap::new(30, 140, 0);
+        after.paint(&mut p, &mut UiText::embedded().expect("fonts"));
+        let at = |y: usize| p.pixels()[y * 30 + 5];
+        assert_eq!(at(112), 0x00FF00, "inside the view");
+        assert_eq!(at(124), 0x00FF00, "last row of the view");
+        assert_eq!(at(125), 0, "outside the view");
+        assert_eq!(at(135), 0, "well outside the view");
+        assert_eq!(
+            before.items,
+            [Item::Clip(region.clip)],
+            "only the scroll box's own clip"
+        );
+    }
+
+    #[test]
+    fn a_custom_box_gets_a_place_hits_focus_and_a_paint_position() {
+        let tree = Node::column().height(60.0).children([
+            Node::row().height(10.0).fill(1, 0.0),
+            Node::custom(7).grow(1.0),
+            Node::row().height(10.0).fill(2, 0.0),
+        ]);
+        let f = laid(&tree);
+        let want = Rect {
+            x: 0.0,
+            y: 110.0,
+            w: 30.0,
+            h: 5.0,
+        };
+        assert_eq!(
+            f.regions,
+            [Region {
+                id: 7,
+                rect: want,
+                clip: None,
+                at: 1
+            }]
+        );
+        assert_eq!(f.hit_test(5.0, 112.0), Some(7));
+        assert_eq!(f.focus, [7]);
+        // Scrolled out of its box, it is not listed.
+        let hidden = Node::column()
+            .height(10.0)
+            .scroll(30.0)
+            .child(Node::custom(3).height(10.0));
+        assert!(laid(&hidden).regions.is_empty());
+    }
 
     fn list(offset: f32) -> Node {
         let row = |i: u32| {
