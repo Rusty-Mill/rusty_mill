@@ -23,6 +23,7 @@ use orch_jail::spec::{FileLimits, FileNet, FileToken, JailFile, JailSpec};
 use orch_lens::builder::{self as lens_builder, End, Session};
 use orch_lens::card::Card;
 use orch_lens::config::ProviderKind;
+use orch_lens::meter::{Ceilings, Meter};
 use orch_lens::LensConfig;
 use platform::process::{Child, Command, EnvSpec, Signal, Stdio};
 use platform_linux::{LinuxChild, LinuxFile, LinuxSpawner};
@@ -120,6 +121,9 @@ pub fn run(o: &Options) -> Result<String, String> {
         }
         let admitted =
             lens_builder::admit(&limits, &card, &sessions, now).map_err(|e| e.to_string())?;
+        if let Some(experiment) = &o.call_meter_experiment {
+            charge_builder_turn(store, config.ceilings, experiment, &o.task)?;
+        }
         // The launch record goes first: a row with none is never fenced, and
         // a record with no row is harmless (the next admission replaces it).
         fence::record(store, &board, &admitted, now, LAUNCH_WALL_MS)?;
@@ -140,6 +144,33 @@ pub fn run(o: &Options) -> Result<String, String> {
     ports.witness();
     ports.finish_workspace(removable);
     Ok(format!("{}\n", row(&session, &notes).to_json_string()))
+}
+
+/// Charge one logical builder turn while holding the same store lock that
+/// lens runs use. Persist before recording admission or launching anything.
+/// Do not refund an uncertain launch: a crash must never restore capacity.
+/// The charge covers one builder turn, not its internal provider requests.
+fn charge_builder_turn(
+    store: &mut orch_store::Store,
+    ceilings: Ceilings,
+    experiment: &str,
+    task: &str,
+) -> Result<(), String> {
+    let snapshot = store
+        .load_meter(experiment)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no shared call meter for experiment {experiment:?}"))?;
+    if !snapshot.tasks.iter().any(|(name, _, _)| name == task)
+        && !snapshot.reserved.iter().any(|(name, _)| name == task)
+    {
+        return Err(format!("no shared call meter evidence for task {task:?}"));
+    }
+    let mut meter = Meter::restore(ceilings, &snapshot);
+    let ticket = meter.reserve(task, 0).map_err(|e| e.to_string())?;
+    meter.settle(ticket, 0);
+    store
+        .save_meter(experiment, &meter.snapshot())
+        .map_err(|e| e.to_string())
 }
 
 /// The seal's view of the builder's flags: `task` is the real task.
@@ -1445,6 +1476,81 @@ fn bbp(bin: &Path, args: &[&str], dir: &Path, path: &Path) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builder_and_lens_share_a_restart_safe_call_ceiling() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let guard = session_dir(
+            std::env::temp_dir().join(format!("orch-call-meter-{}-{nanos}", std::process::id())),
+        )
+        .expect("private dir");
+        let ceilings = Ceilings {
+            experiment: 1,
+            task: 1,
+            task_calls: 3,
+        };
+        let experiment = "stage1";
+        let task = "fixture";
+        {
+            let mut store = orch_store::Store::open(guard.path()).expect("store");
+            let mut legacy = Meter::new(ceilings, 0);
+            for _ in 0..ceilings.task_calls {
+                let ticket = legacy.reserve(task, 0).expect("legacy lens call");
+                legacy.settle(ticket, 0);
+            }
+            store
+                .save_meter("legacy-stage", &legacy.snapshot())
+                .expect("save legacy usage");
+            assert!(
+                charge_builder_turn(&mut store, ceilings, experiment, task).is_err(),
+                "missing evidence must not create a new budget on resume"
+            );
+            store
+                .save_meter(experiment, &legacy.snapshot())
+                .expect("save a meter with no occurrence of another-task");
+            assert!(
+                charge_builder_turn(&mut store, ceilings, experiment, "another-task").is_err(),
+                "a meter without evidence for this task must not admit it"
+            );
+
+            let mut lens = Meter::new(ceilings, 0);
+            let completed = lens.reserve(task, 0).expect("first lens call");
+            lens.settle(completed, 0);
+            let _held = lens.reserve(task, 0).expect("a call with an uncertain outcome");
+            store
+                .save_meter(experiment, &lens.snapshot())
+                .expect("persist the lens reservations");
+        }
+        {
+            let mut store = orch_store::Store::open(guard.path()).expect("reopen for builder");
+            charge_builder_turn(&mut store, ceilings, experiment, task)
+                .expect("builder uses the last unit");
+            assert_eq!(
+                charge_builder_turn(&mut store, ceilings, experiment, task),
+                Err("task call ceiling reached".to_string())
+            );
+        }
+        let store = orch_store::Store::open(guard.path()).expect("reopen for lens");
+        let saved = store
+            .load_meter(experiment)
+            .expect("read meter")
+            .expect("meter present");
+        let mut lens = Meter::restore(ceilings, &saved);
+        assert_eq!(lens.calls(task), 3);
+        let legacy = store
+            .load_meter("legacy-stage")
+            .expect("read legacy meter")
+            .expect("legacy meter still present");
+        assert_eq!(Meter::restore(ceilings, &legacy).calls(task), 3);
+        assert_eq!(
+            lens.reserve(task, 0),
+            Err(orch_lens::meter::Stop::TaskCalls),
+            "the builder charge survives restarts and blocks the next lens call"
+        );
+    }
 
     /// The sidecar is new and 0600; an existing file or a symlink gives no
     /// capture and leaves the target alone.

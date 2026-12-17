@@ -24,7 +24,7 @@ GATEWAY=127.0.0.1:18412
 KID=${LEL_TOKEN_KID:-orch-20261206}
 KEY=$HOME/.config/lel-orch/keys/$KID.pem
 STATE=${LEL_ORCH_STATE:-$HOME/lel-1412/orch-state}   # the gateway watches this state's revoked list
-MAX_CALLS=150; MAX_SHADOW_USD=40; BUILDERS=3
+MAX_SHADOW_USD=40; BUILDERS=3
 export PATH=$NODE/bin:$TC/bin:$PATH
 
 die() { echo "STOP: $*" >&2; exit 1; }
@@ -35,6 +35,7 @@ die() { echo "STOP: $*" >&2; exit 1; }
 [ "$(hostname -s)" = "${LEL_HOST:-ai}" ] || die "not on ${LEL_HOST:-ai}"
 for c in jq python3 git curl flock systemd-run systemctl node claude claude-agent-acp; do command -v "$c" >/dev/null || die "$c is not on PATH"; done
 for b in bbp rusty_orch lel-jail rusty-mux-server rusty-mux-ctl; do [ -x "$BIN/$b" ] || die "$BIN/$b missing"; done
+require_shared_meter
 [ -x "$TC/bin/cargo" ] || die "toolchain $TC missing"
 [ -d "$D" ] && [ -d "$T/repo" ] || die "no opened task under $T"
 [ "$(ls "$D"/profiles/*.holdout/ | sed -n 's/\.json$//p')" = "$EXPECT_DIGEST" ] || die "holdout digest is not $EXPECT_DIGEST"
@@ -93,19 +94,17 @@ mcp() { # principal tool arguments-json: the tool's text reply
   | jq -r 'select(.id==2).result.content[0].text'
 }
 
-# ---- Stop rules: calls, shadow, check_stops, lens_run live in the lib (tested offline).
+# ---- Both launch paths use the same stop rules and durable Rust call meter.
 
 SCOPE=$("$BIN/bbp" cgroup-scope --dir "$D"); mkdir "$CG/$SCOPE"
 for C in "${CLAIMS[@]}"; do
   [[ $C =~ ^[0-9]+$ ]] || die "not a claim id: $C"
-  check_stops   # an earlier run may already have hit a stop: no new builder until it is cleared
   claim_buildable "$C" || die "claim $C is no longer buildable"
   echo "=== 5. builder on claim $C $(date -u +%FT%TZ)"
-  "$BIN/rusty_orch" builder run "$CFG" --bbp "$BIN/bbp" --dir "$D" --task "$TASK" --claim "$C" --state "$STATE" \
+  builder_run "$C" --bbp "$BIN/bbp" --dir "$D" --task "$TASK" --state "$STATE" \
     --repo "$T/repo" --base "$BASE" --cgroup-parent "$CG/$SCOPE" --slots "$SLOTS" \
     --mux-ctl "$BIN/rusty-mux-ctl" --mux-socket "$SOCK" --jail "$BIN/lel-jail" "${READ[@]}" \
-    --gateway "$GATEWAY" --token-key "$KEY" --token-kid "$KID" --lens-policy "$T/builder.toml" \
-    >"$OUT/row-$C.json" 2>"$OUT/builder-$C.err" || echo "builder on $C failed: $OUT/builder-$C.err"
+    --gateway "$GATEWAY" --token-key "$KEY" --token-kid "$KID" --lens-policy "$T/builder.toml"
   /usr/bin/cp -r "$STATE/builders/$C" "$OUT/builders-$C" 2>/dev/null || true
   /usr/bin/find "$OUT/builders-$C" -type d -name claude -prune -exec rm -rf {} + 2>/dev/null || true
   if grep -rhs -E 'Permission denied|Operation not permitted' "$OUT/builders-$C" | head -5 | grep .; then
