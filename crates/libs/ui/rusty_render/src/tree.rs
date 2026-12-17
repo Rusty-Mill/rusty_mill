@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use crate::motion::Flags;
 use crate::paint::Rect;
 use crate::scene::{Color, Item, Material, Scene, TextRun};
 use crate::text::{UiText, Weight};
@@ -225,6 +226,18 @@ impl Frame {
             .find(|h| h.rect.contains(x, y))
             .map(|h| h.id)
     }
+
+    /// This frame with every glass item resolved against `flags`: opaque
+    /// under reduced transparency or high contrast. The one place the flags
+    /// reach a scene, so every backend honours them.
+    pub fn with_flags(mut self, flags: Flags) -> Self {
+        for item in &mut self.scene.items {
+            if let Item::Glass { material, .. } = item {
+                *material = material.resolved(flags);
+            }
+        }
+        self
+    }
 }
 
 /// Lay `root` out filling `bounds`.
@@ -426,6 +439,51 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn with_flags_makes_glass_opaque_only_when_asked() {
+        let m = Material {
+            tint: 0x112233,
+            opacity: 0.4,
+            rim: 0xFFFFFF,
+            blur: 8.0,
+            refraction: 3.0,
+        };
+        let b = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 40.0,
+            h: 20.0,
+        };
+        let text = UiText::embedded().expect("fonts");
+        let f = compose(&Node::stack().glass(m, 4.0).fill(0x000000, 4.0), b, &text);
+        let glass = |f: &Frame| match f.scene.items[0] {
+            Item::Glass { material, .. } => material,
+            _ => panic!("glass first"),
+        };
+        assert_eq!(glass(&f.clone().with_flags(Flags::default())), m);
+        for flags in [
+            Flags {
+                reduce_transparency: true,
+                ..Flags::default()
+            },
+            Flags {
+                high_contrast: true,
+                ..Flags::default()
+            },
+        ] {
+            let g = glass(&f.clone().with_flags(flags));
+            assert_eq!((g.opacity, g.blur, g.refraction), (1.0, 0.0, 0.0));
+            assert_eq!((g.tint, g.rim), (m.tint, m.rim));
+        }
+        // Non-glass items and the hit/focus lists are untouched.
+        let o = f.clone().with_flags(Flags {
+            high_contrast: true,
+            ..Flags::default()
+        });
+        assert_eq!(o.scene.items[1], f.scene.items[1]);
+        assert_eq!((&o.hits, &o.focus), (&f.hits, &f.focus));
+    }
 
     const RED: Color = 0xFF0000;
 
