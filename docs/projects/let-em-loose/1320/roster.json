@@ -1,0 +1,129 @@
+[
+  {
+    "id": "seed",
+    "turn_order": 0,
+    "post": [
+      "Claim"
+    ],
+    "write": [],
+    "read_artifacts": [
+      "Brief",
+      "Diff",
+      "Candidate",
+      "TestReport",
+      "Log",
+      "Source"
+    ],
+    "read_messages": "All",
+    "verdict_at": [],
+    "final_decision": false,
+    "consultable": false
+  },
+  {
+    "id": "architect",
+    "turn_order": 1,
+    "post": [
+      "Claim"
+    ],
+    "write": [],
+    "read_artifacts": [
+      "Brief",
+      "Diff",
+      "Candidate",
+      "TestReport",
+      "Log",
+      "Source"
+    ],
+    "read_messages": "All",
+    "verdict_at": [],
+    "final_decision": false,
+    "consultable": false
+  },
+  {
+    "id": "adversary",
+    "turn_order": 2,
+    "post": [
+      "Evidence"
+    ],
+    "write": [],
+    "read_artifacts": [
+      "Brief",
+      "Diff",
+      "Candidate",
+      "TestReport",
+      "Log",
+      "Source"
+    ],
+    "read_messages": "All",
+    "verdict_at": [],
+    "final_decision": false,
+    "consultable": false
+  },
+  {
+    "id": "operator",
+    "turn_order": 3,
+    "post": [
+      "Evidence"
+    ],
+    "write": [],
+    "read_artifacts": [
+      "Brief",
+      "Diff",
+      "Candidate",
+      "TestReport",
+      "Log",
+      "Source"
+    ],
+    "read_messages": "All",
+    "verdict_at": [],
+    "final_decision": false,
+    "consultable": false
+  },
+  {
+    "id": "claude-builder",
+    "turn_order": 4,
+    "post": [
+      "Claim"
+    ],
+    "write": [
+      "Diff",
+      "Candidate",
+      "Source"
+    ],
+    "read_artifacts": [
+      "Brief",
+      "Diff",
+      "Candidate",
+      "TestReport",
+      "Log",
+      "Source"
+    ],
+    "read_messages": "All",
+    "verdict_at": [],
+    "final_decision": false,
+    "consultable": false
+  },
+  {
+    "id": "holdout",
+    "turn_order": 5,
+    "post": [
+      "Evidence"
+    ],
+    "write": [
+      "Candidate"
+    ],
+    "read_artifacts": [
+      "Brief",
+      "Diff",
+      "Candidate",
+      "TestReport",
+      "Log",
+      "Source"
+    ],
+    "read_messages": "All",
+    "verdict_at": [],
+    "final_decision": false,
+    "consultable": false,
+    "holdout": true
+  }
+]
