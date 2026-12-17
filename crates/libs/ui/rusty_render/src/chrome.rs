@@ -281,12 +281,14 @@ mod tests {
         }
     }
 
-    /// Measured, not assumed (card #1874): over the worst backdrop (black or
-    /// white behind the glass) accent holds its own 3:1 floor in dark and
-    /// light, but muted does not hold 4.5:1 in dark at any opacity below 1.0,
-    /// because the lightest backdrop lifts the tinted surface. So glass bars
-    /// carry `text`, and `accent` only where its 3:1 floor applies; `muted`
-    /// stays on opaque surfaces.
+    /// Measured, not assumed (card #1874), for the default palette, the
+    /// current chrome glass opacity and two sampled backdrops (black and white
+    /// behind the glass): accent holds its own 3:1 floor in dark and light, but
+    /// muted does not hold 4.5:1 in dark, because the white backdrop lifts the
+    /// tinted surface. So glass bars carry `text`, and `accent` only where its
+    /// 3:1 floor applies; `muted` stays on opaque surfaces. This pins today's
+    /// numbers only: if the assertion ever flips, re-evaluate which text glass
+    /// may carry; the flip is a signal to look again, not approval by itself.
     #[test]
     fn accent_holds_its_floor_on_glass_and_muted_does_not() {
         let worst = |c: &Chrome, fg: u32| {
@@ -309,7 +311,7 @@ mod tests {
         });
         assert!(
             worst(&dark, dark.muted) < TEXT_MIN,
-            "muted now holds on dark glass: bars may use it"
+            "muted now holds on dark glass for these samples: re-evaluate before using it on bars"
         );
     }
 
