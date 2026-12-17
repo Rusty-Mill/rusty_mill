@@ -12,6 +12,14 @@ Run on BaileyAi as the user that owns OUT:
       --intent /srv/lel/dedup-manager/INTENT.md \
       --out /srv/lel/dedup-manager-holdout --log /srv/lel/holdout-gen-log
 
+Repair one file after a run found a defect in it (#1807), keeping the other
+three byte-identical:
+  LLAMA_SWAP=<host>:<port> python3 -I holdout_gen.py \
+      --intent /srv/lel/dedup-manager/INTENT.md --from /srv/lel/dedup-manager-holdout \
+      --repair safety.py --defect "crashes when the app reports no duplicate groups" \
+      --out /srv/lel/dedup-manager-holdout.v2 --log /srv/lel/holdout-gen-log
+The defect is one plain line naming the behaviour, never test code (D261).
+
 Stdout shows only file names, sizes, hashes, round numbers and flag counts,
 never test text (D261): whoever reads it can't learn the tests. The model
 replies are kept under --log (mode 0700), on the host only.
@@ -128,6 +136,26 @@ def feedback(flags: list[tuple[str, str]], previous: dict[str, str]) -> str:
     )
 
 
+def repair_feedback(target: str, defect: str, previous: dict[str, str], flags: list[tuple[str, str]]) -> str:
+    """The author's note in repair mode: the current suite, the run defect and any review flags on the target."""
+    last = "".join(f"=== FILE: {f} ===\n{previous[f].rstrip(chr(10))}\n=== END FILE ===\n" for f in FILES)
+    cats = sorted({c for f, c in flags if f == target})
+    review = f"\nA reviewer also flagged {target} for: {', '.join(cats)}.\n" if cats else ""
+    return (
+        "# Your previous suite\n\n" + last + "\n# Defect found in a run\n\n"
+        f"- {target}: {defect}\n" + review + f"\nRewrite {target} so the defect no longer happens, "
+        "within the rules above. Return all four files; the other three are kept exactly as they are."
+    )
+
+
+def keep_others(new: dict[str, str], old: dict[str, str], target: str) -> dict[str, str]:
+    """The old suite with only `target` taken from `new`; `target` is missing if `new` lacks it."""
+    out = {f: old[f] for f in FILES if f != target}
+    if target in new:
+        out[target] = new[target]
+    return out
+
+
 def render(template: str, **fields: str) -> str:
     for k, v in fields.items():
         template = template.replace("{" + k + "}", v)
@@ -193,11 +221,11 @@ def chat(base: str, model: str, prompt: str, log: Log, role: str, tries: int = 3
     raise ModelDown(model)
 
 
-def author_round(base: str, models: Models, prompt: str, log: Log, tries: int = 3) -> dict[str, str]:
-    """A valid suite from the author, retrying with its validation problems."""
+def author_round(base: str, models: Models, prompt: str, log: Log, tries: int = 3, shape=lambda f: f) -> dict[str, str]:
+    """A valid suite from the author, retrying with its validation problems. `shape` adjusts the parsed files."""
     note = ""
     for attempt in range(1, tries + 1):
-        files = parse_files(chat(base, models.author, prompt + note, log, "author"))
+        files = shape(parse_files(chat(base, models.author, prompt + note, log, "author")))
         issues = problems(files)
         if not issues:
             return files
@@ -233,14 +261,100 @@ def generate(base: str, models: Models, intent: str, rounds: int, log: Log) -> d
     return None
 
 
-def write_suite(out: Path, files: dict[str, str], profiles: dict) -> None:
+def repair(
+    base: str, models: Models, intent: str, old: dict[str, str], target: str, defect: str, rounds: int, log: Log
+) -> dict[str, str] | None:
+    """`old` with `target` rewritten until the review flags nothing on it; None after `rounds`.
+
+    Flags on the other files are counted but not acted on: those files passed review
+    before and are not changed."""
+    template = (HERE / "holdout-author-prompt.md").read_text()
+    files, flags = old, []
+    for n in range(1, rounds + 1):
+        note = repair_feedback(target, defect, files, flags)
+        prompt = render(template, intent=intent.rstrip("\n"), feedback=note)
+        files = author_round(base, models, prompt, log, shape=lambda f: keep_others(f, old, target))
+        all_flags = review(base, models, intent, files, log)
+        flags = [x for x in all_flags if x[0] == target]
+        print(f"repair round {n}: author {models.author}, flags on {target} {len(flags)}, on others {len(all_flags) - len(flags)} (ignored)")
+        log.write(role="repair-round", n=n, target=target, models=[models.author, models.reviewer], flags=all_flags)
+        if not flags:
+            return files
+    return None
+
+
+@dataclass(frozen=True)
+class Published:
+    """A published suite as raw bytes: the four files and the profile sidecar beside its root."""
+
+    files: dict[str, bytes]
+    profiles: bytes
+
+    def text(self) -> dict[str, str]:
+        """The files decoded for the model prompts, line endings untouched."""
+        return {f: b.decode("utf-8") for f, b in self.files.items()}
+
+
+def sidecar(root: Path) -> Path:
+    return root.parent / f"{root.name}.profiles.json"
+
+
+def read_suite(root: Path) -> Published:
+    """Capture a suite's bytes once, before any model call; refuse one that is incomplete or unreadable."""
+    missing = [f for f in FILES if not (root / f).is_file()]
+    if missing:
+        raise SystemExit(f"{root} lacks {', '.join(missing)}")
+    if not sidecar(root).is_file():
+        raise SystemExit(f"{sidecar(root)} missing")
+    got = Published({f: (root / f).read_bytes() for f in FILES}, sidecar(root).read_bytes())
+    try:
+        got.text()
+        json.loads(got.profiles)
+    except (UnicodeDecodeError, ValueError) as e:
+        raise SystemExit(f"{root}: unreadable suite or profile set ({type(e).__name__})") from e
+    return got
+
+
+def claim_empty(out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     if any(out.iterdir()):
         raise SystemExit(f"{out} is not empty; refusing to overwrite a suite")
+
+
+def write_repaired(out: Path, src: Published, target: str, new: str) -> Published:
+    """Publish `src` with only `target` replaced; every other byte, the sidecar included, goes through as read.
+
+    Returns the published bytes, read back, and refuses if any kept byte changed."""
+    blobs = dict(src.files)
+    blobs[target] = new.encode("utf-8")
+    claim_empty(out)
+    for f in FILES:
+        (out / f).write_bytes(blobs[f])
+        os.chmod(out / f, 0o644)
+    sidecar(out).write_bytes(src.profiles)
+    got = Published({f: (out / f).read_bytes() for f in FILES}, sidecar(out).read_bytes())
+    drift = [f for f in FILES if got.files[f] != blobs[f]] + (["profiles"] if got.profiles != src.profiles else [])
+    if drift:
+        raise SystemExit(f"published bytes differ from what was meant for {', '.join(drift)}")
+    return got
+
+
+def write_suite(out: Path, files: dict[str, str], profiles: dict) -> None:
+    claim_empty(out)
     for f in FILES:
         (out / f).write_text(files[f])
         os.chmod(out / f, 0o644)
     (out.parent / f"{out.name}.profiles.json").write_text(json.dumps(profiles, indent=2) + "\n")
+
+
+def report_repair(got: Published, src: Published, out: Path) -> None:
+    """Sizes and digests of the published bytes, each marked unchanged when it matches the input byte for byte."""
+    def line(name: str, b: bytes, was: bytes) -> str:
+        same = " (unchanged)" if b == was else ""
+        return f"{name} {len(b)} bytes sha256 {hashlib.sha256(b).hexdigest()}{same}"
+    for f in FILES:
+        print(line(f, got.files[f], src.files[f]))
+    print(line(f"profiles {sidecar(out)}", got.profiles, src.profiles))
 
 
 def main(argv: list[str]) -> int:
@@ -253,7 +367,13 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--read-root", action="append", default=[], help="extra read root for the profiles (toolchain, mirror)")
     ap.add_argument("--env", action="append", default=[], help="extra KEY=VALUE for the profiles")
+    ap.add_argument("--repair", choices=FILES, help="rewrite only this file of the suite in --from")
+    ap.add_argument("--defect", default="", help="with --repair: one plain line on what went wrong, no code")
+    ap.add_argument("--from", dest="from_", type=Path, help="with --repair: the current suite root")
     a = ap.parse_args(argv)
+    if a.repair and (a.from_ is None or not a.defect.strip() or "\n" in a.defect or len(a.defect) > 300):
+        print("--repair needs --from and a one-line --defect of at most 300 characters", file=sys.stderr)
+        return 1
     base = os.environ.get("LLAMA_SWAP", "")
     if not base:
         print("set LLAMA_SWAP=<host>:<port>", file=sys.stderr)
@@ -265,22 +385,35 @@ def main(argv: list[str]) -> int:
     intent = a.intent.read_text()
     print(f"intent {a.intent} sha256 {hashlib.sha256(intent.encode()).hexdigest()}")
     log, models = Log(a.log), Models(a.author, a.reviewer)
+    src = read_suite(a.from_) if a.repair else None  # captured once, before any model call
+    old = src.text() if src else {}
+
+    def run(m: Models) -> dict[str, str] | None:
+        if a.repair:
+            return repair(base, m, intent, old, a.repair, a.defect.strip(), a.rounds, log)
+        return generate(base, m, intent, a.rounds, log)
+
     try:
-        files = generate(base, models, intent, a.rounds, log)
+        files = run(models)
     except ModelDown as e:
         print(f"{e} kept failing; swapping author and reviewer (D264)")
         try:
-            files = generate(base, models.swapped(), intent, a.rounds, log)
+            files = run(models.swapped())
         except ModelDown as e2:
             print(f"{e2} kept failing too; no suite written")
             return 1
     if files is None:
         print(f"still flagged after {a.rounds} rounds; no suite written. Log: {log.path}")
         return 1
+    if src:
+        report_repair(write_repaired(a.out, src, a.repair, files[a.repair]), src, a.out)
+        print(f"log {log.path}")
+        return 0
     write_suite(a.out, files, profile_set(a.read_root, env))
     for f in FILES:
         b = files[f].encode()
-        print(f"{f} {len(b)} bytes sha256 {hashlib.sha256(b).hexdigest()}")
+        same = " (unchanged)" if old.get(f) == files[f] else ""
+        print(f"{f} {len(b)} bytes sha256 {hashlib.sha256(b).hexdigest()}{same}")
     print(f"profiles {a.out.parent / (a.out.name + '.profiles.json')}; log {log.path}")
     return 0
 

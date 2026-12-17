@@ -44,6 +44,7 @@ PLAN_KEYS = {
     "rand_platforms",
     "mesh_nat",
     "mux_web",
+    "board_web",
     "msrv_manifests",
     "shards",
     "components",
@@ -507,7 +508,7 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
     def test_fair_play_only_change_does_not_select_an_unrelated_app(self) -> None:
         self.assertEqual(
             specialized_job_flags(["crates/apps/rusty_fair_play/web/src/App.tsx"], []),
-            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": True, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False},
+            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": True, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False, "board_web": False},
         )
 
     def test_rleval_jobs_follow_cargo_impact_and_the_viewer_fixture(self) -> None:
@@ -641,11 +642,11 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
                 ],
                 [],
             ),
-            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": True, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False},
+            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": True, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False, "board_web": False},
         )
         self.assertEqual(
             specialized_job_flags(["crates/apps/rusty_tick/src/lib.rs"], ["rusty_tick"]),
-            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": False, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False},
+            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": False, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False, "board_web": False},
         )
 
     def test_agui_package_change_selects_agui(self) -> None:
@@ -852,7 +853,7 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
 
     def test_cargo_deny_runs_every_event_and_blocks(self) -> None:
         deny = self.workflow.split("  cargo-deny:\n")[1].split("  cargo-shear:\n")[0]
-        self.assertNotIn("    if:", deny)
+        self.assertNotRegex(deny, r"(?m)^    if:")  # No job-level selection guard.
         self.assertNotIn("    concurrency:", deny)
         self.assertNotIn("continue-on-error", deny)
         self.assertIn("cargo deny --locked --workspace check", deny)
@@ -860,7 +861,7 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
 
     def test_cargo_shear_runs_every_event_and_is_non_blocking(self) -> None:
         shear = self.workflow.split("  cargo-shear:\n")[1].split("  plan:\n")[0]
-        self.assertNotIn("    if:", shear)
+        self.assertNotRegex(shear, r"(?m)^    if:")  # Step-level inert hooks do not select the job.
         self.assertNotIn("    concurrency:", shear)
         self.assertIn("continue-on-error: true", shear)
         self.assertIn("run: cargo shear", shear)
@@ -1093,6 +1094,11 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
             with self.subTest(package=package):
                 self.assertTrue(specialized_job_flags([], [package])["mux_web"])
         self.assertFalse(specialized_job_flags([], ["rusty_config"])["mux_web"])
+
+    def test_board_web_job_is_selected_by_its_crate_only(self) -> None:
+        self.assertTrue(specialized_job_flags([], ["rusty_board_web"])["board_web"])
+        self.assertFalse(specialized_job_flags([], ["rusty_mux_web"])["board_web"])
+        self.assertFalse(specialized_job_flags([], ["rusty_config"])["board_web"])
 
     def test_two_nat_job_is_selected_by_the_hub_crates_and_its_own_ci(self) -> None:
         for packages in ("ts-hub", "ts-net", "ts-daemon"):

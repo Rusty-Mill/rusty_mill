@@ -17,7 +17,7 @@ since moved through Dependabot PRs and new advisories.
 | Not shipped: frozen Nexus | 82 | `crates/apps/nexus/` pnpm tree: 81 dev-only, 1 runtime (`katex` via mermaid) |
 | Not shipped: CopilotKit demo | 3 | `crates/apps/rusty_tick/copilotkit-demo/` |
 
-Nexus has been frozen since 2026-10-07 (`crates/apps/nexus/FROZEN.md`): its
+Nexus has been frozen since 2026-10-07 (`FROZEN.md`); it moved to `Rusty-Mill/rusty_nexus` on 2026-12-15, so these paths now live there: its
 crates are outside the workspace, CI does not build it and nothing depends on
 it. Nexus is 92% of the alert count and none of its alerts can reach a user.
 

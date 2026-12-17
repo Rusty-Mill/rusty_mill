@@ -12,11 +12,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use eventsource_stream::Eventsource;
-use futures_util::StreamExt;
 use rusty_a2a::error::Result;
 use rusty_a2a::server::{AgentExecutor, AgentServer, EventSink, RequestContext};
 use rusty_a2a::types::{AgentCard, AgentInterface, Artifact, Message, Part, TaskState};
+use rusty_stream::StreamExt;
 use tokio::sync::Notify;
 
 /// Goes `Working` -> waits for `advance` to be notified -> emits an
@@ -66,6 +65,13 @@ async fn spawn_stepped_server() -> (String, Arc<Notify>) {
 
 /// Starts the task (non-blocking, so the response arrives while the task
 /// is still `Working`) and returns its id.
+/// The SSE events of a response body.
+fn sse_events(
+    resp: reqwest::Response,
+) -> impl rusty_stream::Stream<Item = std::result::Result<rusty_stream::sse::Event, reqwest::Error>> {
+    rusty_stream::sse::events(rusty_stream::Compat::new(Box::pin(resp.bytes_stream())))
+}
+
 async fn start_task(http: &reqwest::Client, base_url: &str) -> String {
     let resp: serde_json::Value = http
         .post(format!("{base_url}/message:send"))
@@ -100,7 +106,7 @@ async fn rest_subscribe_reconnect_replays_missed_events_via_last_event_id() {
         .send()
         .await
         .expect("POST /tasks/{id}:subscribe");
-    let mut first_events = first_resp.bytes_stream().eventsource();
+    let mut first_events = sse_events(first_resp);
     let lead = first_events.next().await.expect("lead event").expect("sse event");
     let lead_value: serde_json::Value = serde_json::from_str(&lead.data).unwrap();
     assert_eq!(lead_value["task"]["id"], task_id);
@@ -130,7 +136,7 @@ async fn rest_subscribe_reconnect_replays_missed_events_via_last_event_id() {
         .send()
         .await
         .expect("POST /tasks/{id}:subscribe (reconnect)");
-    let mut second_events = second_resp.bytes_stream().eventsource();
+    let mut second_events = sse_events(second_resp);
 
     // First thing on the reconnected stream must be the missed artifact
     // update, NOT a repeat of the `Working` status from connection #1.
@@ -186,7 +192,7 @@ async fn rest_get_subscribe_is_the_spec_literal_binding_and_still_works() {
         .await
         .expect("GET /tasks/{id}:subscribe");
     assert_eq!(resp.status(), 200);
-    let mut events = resp.bytes_stream().eventsource();
+    let mut events = sse_events(resp);
 
     // Fresh subscribe (no Last-Event-ID) MUST begin with a `Task` snapshot
     // (spec Section 3.1.6).
@@ -269,7 +275,7 @@ async fn json_rpc_subscribe_sets_a_replayable_sse_event_id() {
         .send()
         .await
         .expect("POST / (subscribe)");
-    let mut events = resp.bytes_stream().eventsource();
+    let mut events = sse_events(resp);
     let first = events.next().await.expect("first event").expect("sse event");
     let seq: u64 = first.id.parse().expect("numeric SSE id");
     assert!(seq > 0);
@@ -334,7 +340,7 @@ async fn subscribe_to_an_idle_interrupted_task_replays_the_buffer_then_a_snapsho
         .send()
         .await
         .expect("POST /tasks/{id}:subscribe");
-    let mut first_events = first_resp.bytes_stream().eventsource();
+    let mut first_events = sse_events(first_resp);
     let first = first_events
         .next()
         .await
@@ -358,7 +364,7 @@ async fn subscribe_to_an_idle_interrupted_task_replays_the_buffer_then_a_snapsho
         .send()
         .await
         .expect("POST /tasks/{id}:subscribe (reconnect)");
-    let mut second_events = second_resp.bytes_stream().eventsource();
+    let mut second_events = sse_events(second_resp);
 
     let replayed = second_events
         .next()

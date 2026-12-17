@@ -24,7 +24,7 @@ l13 = ["rusty_term_core/l13"]
 # Native window backend (the tcore-font/tcore-app fork): a standalone window
 # instead of rendering into a host terminal. winit for windowing/input,
 # softbuffer for CPU presentation, rusty_font for glyph rasterization.
-gui = ["rusty_term_core/gui", "dep:rusty_font", "dep:rusty-ttf-parser", "dep:winit", "dep:softbuffer", "dep:arboard", "dep:rusty_regx", "dep:accesskit", "dep:accesskit_winit"]
+gui = ["rusty_term_core/gui", "dep:rusty_font", "dep:rusty_render", "dep:rusty-ttf-parser", "dep:winit", "dep:softbuffer", "dep:arboard", "dep:rusty_regx", "dep:accesskit", "dep:accesskit_winit"]
 # Adds the wgpu GPU renderer alongside the CPU (softbuffer) one.
 gui-gpu = ["gui", "dep:wgpu", "dep:bytemuck", "dep:pollster"]
 # WebSocket PTY bridge for the Nebula web frontend (`web/`): the
@@ -74,6 +74,7 @@ rusty_tokio = { workspace = true }
 # pinned (and current) so they're available without repeating the path-dep
 # break once rusty_gui#9 is root-caused.
 rusty_font = { path = "../rusty_font", version = "0.1.0", optional = true }
+rusty_render = { path = "../rusty_render", version = "0.1.0", optional = true }
 rusty_gui = { path = "../rusty_gui", version = "0.1.0", optional = true }
 rusty_gpu = { path = "../rusty_gpu", version = "0.1.0", optional = true }
 # Scrollback-search regex mode (in-house engine: zero-dep, linear-time POSIX

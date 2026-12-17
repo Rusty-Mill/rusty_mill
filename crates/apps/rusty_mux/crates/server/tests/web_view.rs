@@ -42,16 +42,24 @@ impl Web {
 
     /// Reads until the screen shows `needle`; its text.
     fn wait_for(&mut self, needle: &str) -> String {
+        self.wait_until(needle, |text| text.contains(needle))
+    }
+
+    /// Reads until the screen shows `marker`'s output and the prompt after it.
+    fn wait_settled(&mut self, marker: &str) -> String {
+        self.wait_until(marker, |text| settled(text, marker))
+    }
+
+    /// Reads until `ready` holds of the screen's text; that text. `what` names
+    /// the wait when it times out.
+    fn wait_until(&mut self, what: &str, ready: impl Fn(&str) -> bool) -> String {
         let start = Instant::now();
         loop {
             let text = self.text();
-            if text.contains(needle) {
+            if ready(&text) {
                 return text;
             }
-            assert!(
-                start.elapsed() < PATIENCE,
-                "{needle:?} never showed:\n{text}"
-            );
+            assert!(start.elapsed() < PATIENCE, "{what:?} never showed:\n{text}");
             let mut chunk = [0u8; 65536];
             let n = read_again(&mut self.stream, &mut chunk).expect("read");
             assert!(n > 0, "the server closed the connection");
@@ -102,15 +110,58 @@ fn trimmed(text: &str) -> String {
     rows.join("\n")
 }
 
+/// Whether `text` shows `marker` as the end of a row (the shell may print its
+/// prompt before the output on the same row) with the next prompt on the row
+/// below. A command's output and the prompt after it reach a client
+/// in separate reads, so a screen compared at the output alone can differ by
+/// that prompt.
+fn settled(text: &str, marker: &str) -> bool {
+    let rows: Vec<_> = trimmed(text).lines().map(str::to_owned).collect();
+    rows.len() >= 2 && rows[rows.len() - 2].ends_with(marker)
+}
+
+/// Reads the owner until its screen is [`settled`] after `marker`.
+fn settle_owner(owner: &mut Client, block: BlockId, marker: &str) {
+    let start = Instant::now();
+    while !settled(&owner.text(block), marker) {
+        assert!(
+            start.elapsed() < PATIENCE,
+            "the owner's screen never settled after {marker:?}:\n{}",
+            owner.text(block)
+        );
+        owner.recv();
+    }
+}
+
+#[test]
+fn a_screen_is_settled_only_once_the_prompt_follows_the_output() {
+    let echo = "echo MARK$((1*2))";
+    assert!(settled(&format!("$ {echo}\nMARK2\n$\n\n"), "MARK2"));
+    assert!(
+        settled(&format!("# {echo}\nMARK2\n# "), "MARK2"),
+        "any prompt"
+    );
+    assert!(
+        settled(&format!("{echo}\n# MARK2\n#\n\n"), "MARK2"),
+        "prompt before output"
+    );
+    assert!(
+        !settled(&format!("$ {echo}\nMARK2\n\n"), "MARK2"),
+        "no prompt yet"
+    );
+    assert!(!settled(&format!("$ {echo}\n"), "MARK2"), "no output yet");
+}
+
 #[test]
 fn the_web_view_converges_with_a_native_client_and_survives_a_reconnect() {
     let path = start_server();
     let mut owner = Client::connect(&path);
     let block = block_for(&mut owner);
     let first = run_and_wait(&mut owner, block, 1);
+    settle_owner(&mut owner, block, &first);
 
     let mut web = Web::open(&path, block, None);
-    let seen = web.wait_for(&first);
+    let seen = web.wait_settled(&first);
     assert_eq!(
         trimmed(&seen),
         trimmed(&owner.text(block)),
@@ -119,7 +170,8 @@ fn the_web_view_converges_with_a_native_client_and_survives_a_reconnect() {
 
     // Live output reaches both.
     let second = run_and_wait(&mut owner, block, 2);
-    let seen = web.wait_for(&second);
+    settle_owner(&mut owner, block, &second);
+    let seen = web.wait_settled(&second);
     assert_eq!(
         trimmed(&seen),
         trimmed(&owner.text(block)),
@@ -131,8 +183,9 @@ fn the_web_view_converges_with_a_native_client_and_survives_a_reconnect() {
     let (client, token) = web.view.takeover().expect("a token");
     drop(web);
     let third = run_and_wait(&mut owner, block, 3);
+    settle_owner(&mut owner, block, &third);
     let mut web = Web::open(&path, block, Some((client, token)));
-    let seen = web.wait_for(&third);
+    let seen = web.wait_settled(&third);
     assert!(web.view.resumed(), "the same client came back");
     assert_eq!(web.view.takeover().map(|t| t.0), Some(client));
     assert_ne!(

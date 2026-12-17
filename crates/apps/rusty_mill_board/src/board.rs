@@ -2847,7 +2847,33 @@ impl<S: Store> Board<S> {
         by: &Actor,
         approval: &crate::duties::Approval<'_>,
     ) -> Result<(Card, crate::duties::Outcome), BoardError> {
+        self.approve_fenced(id, by, approval, None)
+    }
+
+    /// [`Board::approve`], but only if the card is still at revision `if_rev` (what the
+    /// approver's readback showed). The text digest does not cover the column, so a card moved
+    /// away and back, or to another column with a gate to the same destination, would otherwise
+    /// approve a different transition than the one read back. The check runs again inside the
+    /// same write as the approval, so no writer can slip in between; a stale revision is
+    /// [`BoardError::StaleRev`] and nothing is written. `None` means no fence.
+    ///
+    /// # Errors
+    /// As [`Board::approve`], and [`BoardError::StaleRev`] on a stale revision.
+    pub fn approve_fenced(
+        &self,
+        id: Uuid,
+        by: &Actor,
+        approval: &crate::duties::Approval<'_>,
+        if_rev: Option<u64>,
+    ) -> Result<(Card, crate::duties::Outcome), BoardError> {
         use crate::duties::Outcome;
+        let fence = |c: &Card| match if_rev {
+            Some(expected) if c.rev != expected => Err(BoardError::StaleRev {
+                expected,
+                actual: c.rev,
+            }),
+            _ => Ok(()),
+        };
         // A move into a work column starts the card: serialize it with `unclose`'s scan.
         let _links = self.links();
         let flow = self.flow();
@@ -2859,6 +2885,7 @@ impl<S: Store> Board<S> {
         if !by.may_work_in(&current.project) {
             return Err(BoardError::OutOfScope(current.project));
         }
+        fence(&current)?;
         let (_, outcome) = crate::duties::approve(&current, &flow, by, approval, (self.clock)())?;
         let kind = match outcome {
             Outcome::Moves => EventKind::Moved,
@@ -2866,6 +2893,7 @@ impl<S: Store> Board<S> {
             Outcome::Expired => EventKind::ApprovalExpired,
         };
         let card = self.apply_in(&flow, id, by, kind, |c, now| {
+            fence(c)?;
             let (approved, now_outcome) = crate::duties::approve(c, &flow, by, approval, now)?;
             if now_outcome != outcome {
                 return Err(BoardError::Conflict);

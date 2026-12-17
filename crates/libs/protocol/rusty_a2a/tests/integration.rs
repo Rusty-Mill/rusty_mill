@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures_util::StreamExt;
 use rusty_a2a::client::A2aClient;
 use rusty_a2a::error::{A2aError, Result};
 use rusty_a2a::server::{AgentExecutor, AgentServer, EventSink, RequestContext};
@@ -14,6 +13,7 @@ use rusty_a2a::types::{
     AgentCard, AgentInterface, Artifact, Message, Part, SendMessageConfiguration, SendMessageResult,
     StreamResponse, TaskPushNotificationConfig, TaskState,
 };
+use rusty_stream::StreamExt;
 
 /// An executor covering every code path the harness supports:
 /// - a message containing "clarify" gets a bare `Message` reply, no task.
@@ -382,8 +382,7 @@ async fn rest_streaming_message_yields_raw_stream_response_events() {
     assert_eq!(resp.status(), 200);
     assert_eq!(resp.headers().get("content-type").unwrap(), "text/event-stream");
 
-    use eventsource_stream::Eventsource;
-    let mut events = resp.bytes_stream().eventsource();
+    let mut events = rusty_stream::sse::events(rusty_stream::Compat::new(Box::pin(resp.bytes_stream())));
     let mut saw_working = false;
     let mut saw_completed = false;
     while let Some(event) = events.next().await {

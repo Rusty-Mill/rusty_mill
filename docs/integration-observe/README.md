@@ -2,6 +2,7 @@
 
 Home: `docs/integration-observe/README.md` on main after integration.
 Tracking: Mill Board #1787; earlier slices #2281 and #2295 remain unchanged.
+P2 tested-checkout contract: [card #1822 evidence](p2/README.md).
 No card is taken or closed. No live invocation or observation run is authorized
 or performed by this PR. All development inputs are synthetic.
 
@@ -10,7 +11,9 @@ It accepts `Config`, a disposable/local DB path, `GitHubReads`, `MillBoardReads`
 an explicit clock and optional `AuthorityBoundary`, with `opt_in=True, once=True`.
 `GitHubReads` accepts an exchange and explicitly supplied `InjectedAuth` headers;
 `HTTPSExchange` implements standard-library HTTPS reads. Artifact bytes use a
-separate injected `ArtifactArchives` port; absent injection is explicitly
+separate injected `ArtifactArchives` port and a privileged `ProducerBoundary`;
+the producer verifier is unavailable by default. Absent archive injection is
+explicitly
 `artifact_download_reader_unavailable`. Importing these modules
 performs no I/O. There is no credential discovery, environment-token lookup,
 CLI live flag, actuator, scheduler, webhook or installed caller. Constructing a
@@ -22,7 +25,8 @@ facts; it does not accept input assertions that provenance was checked. The
 existing default `integration_observe.py --fake-transport` path is still synthetic.
 `integration_service_fixture.py --raw-fixture` exercises the actual service entry
 with raw fake HTTP/RPC exchanges and a synthetic noncredential header. It cannot
-select a production exchange or private verifier from a file.
+select a production exchange or live verifier from a file. Its inert
+`RawProducerVerifier` models synthetic producer authentication only.
 
 `integration_replay.py` is the sole evaluator. `integration_shadow.py` is the sole
 SQLite decision/receipt, deduplication/quarantine, frozen-label and cumulative
@@ -75,8 +79,8 @@ coverage remain unchanged. No historical unknown is filled with synthetic grants
 | Threads: fixed `ObservationThreads` GraphQL | Pinned repository database ID, complete cursor pagination, unresolved threads conservatively block | Schema/access and retention need separately authorized verification |
 | Queue: fixed `ObservationQueue` GraphQL | Exact PR, immutable entry ID and group SHA, complete ordered parents `[group_base, source_head]`; separate commit read | Deployed queue fields/permissions unproven; missing fields/null parents block finality |
 | CI: REST head check-runs, workflow runs, run detail, exact attempt jobs | Pin app ID/slug, workflow ID/path, event/head/repo; select latest run_number without success filtering; check-suite and check-run URL bind latest run/attempt/executed job | Newer queued/failed run cannot be replaced by an older green gate; ambiguous/changed attempts block |
-| CI tested artifact: run artifacts and injected archive port | Artifact workflow_run ID/repository/head and size budget, exact artifact ID; verify documented SHA-256 archive digest when present, require one unambiguous tested-tree record, then immutable commit/tree/parents | Existing GitHub connector download operation plus trusted bounded materializer can be injected. Default unavailable; generic API reader never follows redirects. Attempt >1 remains unprovable and blocked |
-| PR tested commit | Current immutable PR merge object must match artifact tree and ordered tested-base/source-head parents | This is a content/parent anchor, not a claim run.head_sha is executed merge SHA. Historical old-base tests without a matching immutable anchor block; no inference from refs/times |
+| CI tested artifact: run artifacts and injected archive port | Artifact workflow_run ID/repository/head and size budget, exact artifact ID; verify documented SHA-256 archive digest when present, require one unambiguous tested-tree record, then immutable commit/tree/parents | Existing GitHub connector download operation plus trusted bounded materializer can be injected. Default unavailable; generic API reader never follows redirects. A separate authenticated producer/required-job/attempt verifier is mandatory for every attempt; default unavailable |
+| PR tested commit | Manifest names the actual immutable checkout; fetch its Git object and match tree and ordered tested-base/source-head parents | Current synthetic merge ref and provider head are separate identities. Legacy artifacts and unbound job/attempt records remain unknown; no inference from refs/times |
 | Dependency: merged PR, merge commit, compare merge...applicable_base | Require exact declared source head, second merge parent, immutable merge commit and ancestry in PR tested base or finality group base; repeat dependency/commit/ancestry at end fence | Squash/rebase or unsupported source binding blocks; a merge elsewhere is insufficient |
 | Board: existing authenticated `card_get(id, history='all')` RPC injection | Read actual card ID/number/rev/project, claim, comments and resolved references/log blocker; hash raw card and fence revision/content | Existing Board scope is free text and deps are card UUIDs. It does not prove immutable PR/head, complete explicit hold coverage or dependency PR/head declarations. These three joins prevent evidence-complete observation/admission. No endpoint or structured declaration is invented |
 | Private authority: injected authenticated reader plus privileged verifier | Verifier receives immutable operation/time/coverage context and a boundary-local issuance capability; deep-frozen verified payload, configured issuer, exact operation, revocation coverage; canonical evaluator still checks action/expiry/scope/current holds/original intent/base advance | No existing authenticated private receipt interface was found. Default boundary is unavailable and prevents evidence-complete observation/admission. JSON verified flags, fixture hashes, issuer strings, comments or a reader's raw assertions cannot issue a verification result |
@@ -120,10 +124,13 @@ run/head/repository, and oversized metadata blocks before downloading. The retur
 archive must match the provider `sha256:...` digest when present; malformed or
 conflicting digests fail closed. Legacy missing digests remain explicitly null in
 provenance, relying on the trusted exact artifact reader for byte identity. Exactly
-one non-directory tested record is required; duplicate ZIP names cannot hide a
-conflicting record. The archive digest, artifact/run IDs and provider digest are
+one legacy tested record and one `tested-checkout-v1.json` manifest are required;
+unsafe members, duplicate ZIP names and duplicate JSON keys are rejected. The
+archive digest, artifact/run IDs and provider digest are
 retained as provenance, not download URLs. Rerun attempt attribution remains an
-independent activation gap. A caller without the authorized connector/materializer
+independent activation gap requiring the P2 privileged producer verifier for
+every attempt; see [the evidence contract](p2/README.md). A caller without the
+authorized connector/materializer
 must leave this injection unavailable; it cannot enable general cross-host egress.
 
 ## Bounds, fences and recovery

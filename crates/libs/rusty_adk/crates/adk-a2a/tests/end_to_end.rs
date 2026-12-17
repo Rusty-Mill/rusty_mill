@@ -21,7 +21,7 @@ use rusty_a2a::server::AgentServer;
 use rusty_a2a::types::{
     AgentInterface, Message, Part, SendMessageResult, StreamResponse, TaskState,
 };
-use rusty_stream::{Compat, StreamExt};
+use rusty_stream::StreamExt;
 use serde_json::json;
 use std::net::TcpListener;
 
@@ -149,12 +149,10 @@ async fn one_context_is_one_adk_session_across_turns() {
 async fn a_streaming_client_sees_working_then_completed() {
     let client = serve(echo_runner("done")).await;
 
-    let mut stream = Compat::new(
-        client
-            .send_streaming_message(Message::user_text("go"), None)
-            .await
-            .unwrap(),
-    );
+    let mut stream = client
+        .send_streaming_message(Message::user_text("go"), None)
+        .await
+        .unwrap();
 
     let mut states = Vec::new();
     while let Some(event) = stream.next().await {

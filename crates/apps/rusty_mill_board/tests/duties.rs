@@ -536,3 +536,56 @@ fn verdicts_from_before_rework_do_not_count_toward_the_cap() {
         card.duties
     );
 }
+
+#[test]
+fn an_approval_fenced_on_the_readback_rev_refuses_a_card_that_moved_to_another_gate() {
+    let b = board();
+    let nano = who(&b, "nano", "human", "human");
+    let proxy = who(&b, "nano-proxy", "approver", "human");
+    let card = b.add(&nano, "feature", "do it", vec![]).expect("add");
+    let ready = col("ready");
+    let a = approval(&card, &ready, None);
+
+    // The readback shows Backlog -> Ready at this revision.
+    let seen = b.get(card.id).expect("get").rev;
+    // Same text, but the card moves away: Blocked -> Ready is also a gate to Ready.
+    let blocked = col("blocked");
+    b.move_card(card.id, &blocked, &nano).expect("move away");
+    let moved = b.get(card.id).expect("get");
+    assert_ne!(moved.rev, seen);
+    assert_eq!(
+        text_hash(&moved.title, &moved.body),
+        a.digest,
+        "same digest"
+    );
+
+    let events = b.events(None, 1000).expect("events").len();
+    let stale = b.approve_fenced(card.id, &proxy, &a, Some(seen));
+    assert!(
+        matches!(stale, Err(BoardError::StaleRev { expected, actual }) if expected == seen && actual == moved.rev),
+        "the transition read back is not the one on offer: {stale:?}"
+    );
+    let after = b.get(card.id).expect("get");
+    assert_eq!(after, moved, "nothing was written");
+    assert_eq!(b.events(None, 1000).expect("events").len(), events);
+
+    // Read back again at the new revision and it is accepted: an unblock is filed pending for
+    // the owner, which is the transition that was on offer, not Backlog -> Ready.
+    let (done, outcome) = b
+        .approve_fenced(card.id, &proxy, &a, Some(after.rev))
+        .expect("fresh readback");
+    assert_eq!((outcome, done.column), (Outcome::Stays, blocked));
+}
+
+#[test]
+fn an_unfenced_approval_is_unchanged() {
+    let b = board();
+    let nano = who(&b, "nano", "human", "human");
+    let proxy = who(&b, "nano-proxy", "approver", "human");
+    let card = b.add(&nano, "feature", "do it", vec![]).expect("add");
+    let ready = col("ready");
+    let (done, _) = b
+        .approve_fenced(card.id, &proxy, &approval(&card, &ready, None), None)
+        .expect("no fence");
+    assert_eq!(done.column, ready);
+}

@@ -120,6 +120,127 @@ class Generate(unittest.TestCase):
             self.run_with(["x", "y", "z"])
 
 
+class Repair(unittest.TestCase):
+    OLD = suite()
+    FIXED = GOOD + "# empty groups handled\n"
+
+    def run_with(self, replies: list[str], rounds: int = 3):
+        it = iter(replies)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(g, "chat", lambda *a, **k: next(it)), mock.patch("builtins.print"):
+            return g.repair("h:1", g.Models("a", "r"), "id: x\n", self.OLD, "safety.py", "crashes on no groups", rounds, g.Log(Path(d)))
+
+    def test_only_the_target_changes_even_if_the_author_rewrites_others(self):
+        out = self.run_with([reply(suite(**{"safety.py": self.FIXED, "match.py": GOOD + "# drift\n"})), "CLEAN"])
+        self.assertEqual(out, suite(**{"safety.py": self.FIXED}))
+
+    def test_a_reply_without_the_target_is_retried(self):
+        partial = reply({"match.py": GOOD})
+        self.assertEqual(self.run_with([partial, reply(suite(**{"safety.py": self.FIXED})), "CLEAN"])["safety.py"], self.FIXED)
+
+    def test_flags_on_other_files_are_ignored(self):
+        out = self.run_with([reply(suite(**{"safety.py": self.FIXED})), "FLAG match.py one-design"], rounds=1)
+        self.assertEqual(out["safety.py"], self.FIXED)
+
+    def test_flags_on_the_target_go_another_round_then_none(self):
+        self.assertIsNone(self.run_with([reply(suite(**{"safety.py": self.FIXED})), "FLAG safety.py other-hint"], rounds=1))
+
+    def test_feedback_carries_defect_suite_and_target_flags_only(self):
+        text = g.repair_feedback("safety.py", "crashes on no groups", suite(), [("safety.py", "one-design"), ("match.py", "other-hint")])
+        self.assertIn("- safety.py: crashes on no groups", text)
+        self.assertIn("flagged safety.py for: one-design", text)
+        self.assertNotIn("other-hint", text.split("# Defect")[1])
+        self.assertEqual(g.parse_files(text), suite())
+
+    def test_cli_refuses_repair_without_from_or_with_a_multiline_defect(self):
+        with mock.patch.dict("os.environ", {"LLAMA_SWAP": "h:1"}), mock.patch("sys.stderr"):
+            base = ["--intent", "i", "--out", "o", "--log", "l", "--repair", "safety.py"]
+            self.assertEqual(g.main(base + ["--defect", "x"]), 1)
+            self.assertEqual(g.main(base + ["--from", "f", "--defect", "a\nb"]), 1)
+
+
+CRLF = GOOD.replace("\n", "\r\n")
+ODD_JSON = b'{"b" :1,  "a":[ 1,2 ]}'  # valid, not what json.dumps would write, no trailing newline
+
+
+def make_suite(root: Path, files: dict[str, str], profiles: bytes = ODD_JSON) -> None:
+    root.mkdir(parents=True)
+    for f, t in files.items():
+        (root / f).write_bytes(t.encode())
+    g.sidecar(root).write_bytes(profiles)
+
+
+def snapshot(d: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(d)): p.read_bytes() for p in sorted(d.rglob("*")) if p.is_file()}
+
+
+class ReadSuite(unittest.TestCase):
+    def test_captures_bytes_as_they_are(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "holdout"
+            make_suite(root, suite(**{"match.py": CRLF}))
+            got = g.read_suite(root)
+            self.assertEqual(got.files["match.py"], CRLF.encode())
+            self.assertEqual(got.profiles, ODD_JSON)
+            self.assertEqual(got.text()["match.py"], CRLF)
+
+    def test_refuses_a_missing_or_unreadable_profile_set(self):
+        with tempfile.TemporaryDirectory() as d:
+            make_suite(Path(d) / "bad", suite(), b"{not json")
+            with self.assertRaises(SystemExit):
+                g.read_suite(Path(d) / "bad")
+            (Path(d) / "lone").mkdir()
+            for f in g.FILES:
+                (Path(d) / "lone" / f).write_text(GOOD)
+            with self.assertRaises(SystemExit):
+                g.read_suite(Path(d) / "lone")
+
+
+class RepairCli(unittest.TestCase):
+    """Offline: no provider is called; `chat` is replaced by canned replies."""
+
+    def test_only_the_target_changes_and_the_input_is_untouched(self):
+        fixed = GOOD + "# empty groups handled\n"
+        replies = iter([reply(suite(**{"safety.py": fixed, "match.py": GOOD + "# drift\n"})), "CLEAN"])
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            src, out = d / "holdout", d / "holdout-v2"
+            make_suite(src, suite(**{"match.py": CRLF}))
+            (d / "INTENT.md").write_text("id: x\n")
+            before = snapshot(d)
+            argv = ["--intent", str(d / "INTENT.md"), "--from", str(src), "--repair", "safety.py",
+                    "--defect", "crashes on no groups", "--out", str(out), "--log", str(d / "log")]
+            with mock.patch.dict("os.environ", {"LLAMA_SWAP": "h:1"}), \
+                    mock.patch.object(g, "chat", lambda *a, **k: next(replies)), \
+                    mock.patch("builtins.print") as said:
+                self.assertEqual(g.main(argv), 0)
+            after = snapshot(d)
+            self.assertEqual({k: v for k, v in after.items() if k in before}, before)  # input untouched
+            for f in g.FILES:
+                want = fixed.encode() if f == "safety.py" else before[f"holdout/{f}"]
+                self.assertEqual(after[f"holdout-v2/{f}"], want, f)
+            self.assertEqual(after["holdout-v2.profiles.json"], ODD_JSON)
+            lines = [c.args[0] for c in said.call_args_list if c.args]
+            for f in g.FILES:
+                [l] = [l for l in lines if l.startswith(f + " ")]
+                b = after[f"holdout-v2/{f}"]
+                self.assertIn(g.hashlib.sha256(b).hexdigest(), l)
+                self.assertEqual(l.endswith("(unchanged)"), f != "safety.py", l)
+            [p] = [l for l in lines if l.startswith("profiles ")]
+            self.assertIn(g.hashlib.sha256(ODD_JSON).hexdigest(), p)
+            self.assertTrue(p.endswith("(unchanged)"))
+
+
+class WriteRepaired(unittest.TestCase):
+    def test_refuses_a_non_empty_root(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = g.Published({f: GOOD.encode() for f in g.FILES}, ODD_JSON)
+            out = Path(d) / "out"
+            out.mkdir()
+            (out / "x").write_text("")
+            with self.assertRaises(SystemExit):
+                g.write_repaired(out, src, "safety.py", GOOD)
+
+
 class WriteSuite(unittest.TestCase):
     def test_writes_files_and_profiles_beside_the_root_and_refuses_a_non_empty_root(self):
         with tempfile.TemporaryDirectory() as d:
