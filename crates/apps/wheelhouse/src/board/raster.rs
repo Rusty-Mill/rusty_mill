@@ -13,17 +13,18 @@ const SWITCH: &str = "WHEELHOUSE_GPU";
 /// Set to `0` for the plain opaque board (no glass chrome).
 const GLASS: &str = "WHEELHOUSE_GLASS";
 
-/// Set to `1` to make the glass chrome opaque (reduced transparency). The OS
-/// settings are not read yet (card #1843); until then this is the way to ask.
+/// Set to `1` to make the glass chrome opaque (reduced transparency), on top
+/// of what the config and the OS ask for (`rusty_term::gui::glass_flags`).
 const REDUCE_TRANSPARENCY: &str = "WHEELHOUSE_REDUCE_TRANSPARENCY";
 
-/// The glass chrome flags the environment asks for, or `None` for the plain
-/// opaque board. Glass is the board's look (D1131) unless switched off.
-fn glass_flags(get: impl Fn(&str) -> Option<String>) -> Option<Flags> {
+/// The glass chrome flags for the board, or `None` for the plain opaque
+/// board: `base` (from the config and the OS) plus what the environment asks
+/// for. Glass is the board's look (D1131) unless switched off.
+fn glass_flags(base: Flags, get: impl Fn(&str) -> Option<String>) -> Option<Flags> {
     let is = |name: &str, want: &str| get(name).is_some_and(|v| v == want);
     (!is(GLASS, "0")).then(|| Flags {
-        reduce_transparency: is(REDUCE_TRANSPARENCY, "1"),
-        ..Flags::default()
+        reduce_transparency: base.reduce_transparency || is(REDUCE_TRANSPARENCY, "1"),
+        ..base
     })
 }
 
@@ -76,9 +77,9 @@ pub(super) struct Raster {
 }
 
 impl Raster {
-    pub fn new() -> Self {
+    pub fn new(base: Flags) -> Self {
         Self {
-            glass: glass_flags(|k| std::env::var(k).ok()),
+            glass: glass_flags(base, |k| std::env::var(k).ok()),
             #[cfg(feature = "gpu")]
             gpu: if std::env::var(SWITCH).is_ok_and(|v| v == "0") {
                 Gpu::Off
@@ -156,7 +157,7 @@ mod tests {
     fn the_cpu_raster_is_the_painter() {
         let (mut ui, tab) = (UiText::embedded().expect("fonts"), Tab::default());
         let (c, view) = (chrome(), (400.0, 300.0));
-        let mut raster = Raster::new();
+        let mut raster = Raster::new(Flags::default());
         raster.glass = None;
         #[cfg(feature = "gpu")]
         {
@@ -178,14 +179,22 @@ mod tests {
                     .map(|(_, v)| v.to_string())
             }
         };
-        assert_eq!(glass_flags(env(&[])), Some(Flags::default()));
-        assert_eq!(glass_flags(env(&[(GLASS, "0")])), None);
-        assert_eq!(glass_flags(env(&[(GLASS, "1")])), Some(Flags::default()));
-        let reduced = glass_flags(env(&[(REDUCE_TRANSPARENCY, "1")]));
+        let base = Flags::default();
+        assert_eq!(glass_flags(base, env(&[])), Some(base));
+        assert_eq!(glass_flags(base, env(&[(GLASS, "0")])), None);
+        assert_eq!(glass_flags(base, env(&[(GLASS, "1")])), Some(base));
+        let reduced = glass_flags(base, env(&[(REDUCE_TRANSPARENCY, "1")]));
         assert!(reduced.is_some_and(|f| f.reduce_transparency));
-        assert!(
-            glass_flags(env(&[(REDUCE_TRANSPARENCY, "0")])).is_some_and(|f| !f.reduce_transparency)
-        );
+        let kept = glass_flags(base, env(&[(REDUCE_TRANSPARENCY, "0")]));
+        assert!(kept.is_some_and(|f| !f.reduce_transparency));
+        // What the config and the OS ask for is kept, and the environment adds to it.
+        let os = Flags {
+            high_contrast: true,
+            ..base
+        };
+        assert_eq!(glass_flags(os, env(&[])), Some(os));
+        let both = glass_flags(os, env(&[(REDUCE_TRANSPARENCY, "1")]));
+        assert!(both.is_some_and(|f| f.high_contrast && f.reduce_transparency));
     }
 
     /// The glass board is the glass painter, not the plain one.
@@ -193,7 +202,7 @@ mod tests {
     fn the_cpu_raster_paints_glass_chrome_when_on() {
         let (mut ui, tab) = (UiText::embedded().expect("fonts"), Tab::default());
         let (c, view) = (chrome(), (400.0, 300.0));
-        let mut raster = Raster::new();
+        let mut raster = Raster::new(Flags::default());
         raster.glass = Some(Flags::default());
         #[cfg(feature = "gpu")]
         {
@@ -214,7 +223,7 @@ mod tests {
         // The plain board: glass differs between the backends by design (the
         // GPU blurs and bends, the CPU draws the translucent fill), and the
         // glass pass has its own goldens in rusty_render_wgpu.
-        let mut raster = Raster::new();
+        let mut raster = Raster::new(Flags::default());
         raster.glass = None;
         let got = raster.paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
         let want = rusty_board_ui::paint::paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
@@ -270,7 +279,7 @@ mod tests {
         let (mut ui, tab) = (UiText::embedded().expect("fonts"), Tab::default());
         let (c, view) = (chrome(), (400.0, 300.0));
         let (calls, dropped) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
-        let mut raster = Raster::new();
+        let mut raster = Raster::new(Flags::default());
         raster.gpu = Gpu::Ready(Box::new(Stalled(Rc::clone(&calls), Rc::clone(&dropped))));
         let want = paint_with(&tab.shown(), 0, (&c, 1.0), raster.glass, &mut ui, view);
         for _ in 0..3 {

@@ -77,7 +77,7 @@ fn probe() -> bool {
 /// Run a settings reader and return its stdout, or `None` if it is missing,
 /// fails, or takes longer than a startup can afford (it is killed then).
 #[cfg(unix)]
-fn command_output(program: &str, args: &[&str]) -> Option<String> {
+pub(super) fn command_output(program: &str, args: &[&str]) -> Option<String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
@@ -123,7 +123,7 @@ fn parse_gsettings(out: &str) -> Option<bool> {
 
 /// `defaults read com.apple.universalaccess reduceMotion` prints `1` or `0`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn parse_defaults(out: &str) -> Option<bool> {
+pub(super) fn parse_defaults(out: &str) -> Option<bool> {
     match out.trim() {
         "1" => Some(true),
         "0" => Some(false),

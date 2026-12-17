@@ -236,11 +236,14 @@ fn run(socket: PathBuf, args: &Args) -> Result<(), String> {
     // One count for every window's chip: a read in any window shows in all.
     let waiting = wheelhouse::lel::Waiting::default();
     let portfolio = wheelhouse::portfolio::from_settings(&config);
+    // What the config and the OS ask of glass chrome (reduced transparency,
+    // increased contrast), read once for the board tab.
+    let glass = rusty_term::gui::glass_flags::flags(&config);
     // Hosted tabs, in strip order: each window builds its own.
     let tabs = move || -> Vec<Box<dyn rusty_term::gui::ExternalTab>> {
         let lel = wheelhouse::lel::LelHost::new(board.clone(), waiting.clone())
             .map(|h| Box::new(h) as Box<dyn rusty_term::gui::ExternalTab>);
-        let mill_board = wheelhouse::board::BoardHost::new(board.clone())
+        let mill_board = wheelhouse::board::BoardHost::new(board.clone(), glass)
             .map(|h| Box::new(h) as Box<dyn rusty_term::gui::ExternalTab>);
         let portfolio = wheelhouse::portfolio::PortfolioHost::new(portfolio.clone())
             .map(|h| Box::new(h) as Box<dyn rusty_term::gui::ExternalTab>);
