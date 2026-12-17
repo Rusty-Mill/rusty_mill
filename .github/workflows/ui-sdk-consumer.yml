@@ -1,0 +1,47 @@
+name: UI SDK consumer
+
+# Card #1861 (Wheelhouse UI SDK, slice P): a standalone app that builds `rusty_render` the way an
+# outside repository such as Nexus does, from a git dependency pinned to a `libs-*` tag (ADR-0013)
+# with a committed lockfile. Separate from ci.yml and not part of `required-gate`: it fetches the
+# tag over the network, so it must not block the merge queue on a transient failure.
+on:
+  pull_request:
+    paths:
+      - crates/libs/ui/rusty_render/consumer/**
+      - .github/workflows/ui-sdk-consumer.yml
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-sdk-consumer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  consumer:
+    name: build and test the consumer from its pinned tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: crates/libs/ui/rusty_render/consumer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.98.1"
+          targets: wasm32-unknown-unknown
+      - name: Test against the pinned tag (the lockfile must not change)
+        run: cargo test --locked
+      - name: Render the gallery
+        run: cargo run --locked --quiet -- "$RUNNER_TEMP/gallery.ppm"
+      - name: Wasm build of the same dependency tree
+        run: cargo build --locked --lib --target wasm32-unknown-unknown --release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-sdk-gallery
+          path: ${{ runner.temp }}/gallery.ppm
+          if-no-files-found: error
