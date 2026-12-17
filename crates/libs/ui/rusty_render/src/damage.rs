@@ -31,6 +31,12 @@ const TEXT_ADVANCE_EM: f32 = 1.5;
 /// only enlarges the dirty area, so it errs wide.
 pub fn bounds(item: &Item) -> Rect {
     match item {
+        Item::Clip(r) => r.unwrap_or(Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+        }),
         Item::Quad { rect, .. }
         | Item::Border { rect, .. }
         | Item::Glass { rect, .. }
@@ -83,19 +89,41 @@ fn merged(mut rects: Vec<Rect>) -> Vec<Rect> {
     rects
 }
 
+/// The clip in force at each item of `scene`.
+fn clips(scene: &Scene) -> Vec<Option<Rect>> {
+    let mut at = None;
+    scene
+        .items
+        .iter()
+        .map(|item| {
+            if let Item::Clip(r) = item {
+                at = *r;
+            }
+            at
+        })
+        .collect()
+}
+
 /// The regions where `new` can differ from `old`, as disjoint boxes. Items are
 /// compared by position, so an insertion damages everything from there on:
 /// conservative, never short.
 pub fn damage(old: &Scene, new: &Scene) -> Vec<Rect> {
     // (index of the item that changed, its box)
     let mut dirty: Vec<(usize, Rect)> = Vec::new();
+    let (old_clips, new_clips) = (clips(old), clips(new));
     for i in 0..old.items.len().max(new.items.len()) {
         let (a, b) = (old.items.get(i), new.items.get(i));
-        if a == b {
+        // An item drawn under a different clip shows different pixels even when
+        // it is unchanged, so the clip in force counts as part of the item.
+        if a == b && old_clips.get(i) == new_clips.get(i) {
             continue;
         }
-        dirty.extend(a.map(|it| (i, bounds(it))));
-        dirty.extend(b.map(|it| (i, bounds(it))));
+        // A clip box marks what it clips; lifting a clip changes no pixel itself.
+        for it in [a, b].into_iter().flatten() {
+            if !matches!(it, Item::Clip(None)) {
+                dirty.push((i, bounds(it)));
+            }
+        }
     }
     // A glass item shows what is below it, so a change at a lower index
     // within its reach damages it too, and its own box then counts in turn.
@@ -160,6 +188,24 @@ mod tests {
 
     fn scene(items: Vec<Item>) -> Scene {
         Scene { items }
+    }
+
+    #[test]
+    fn lifting_a_clip_damages_what_it_was_hiding() {
+        let q = Item::Quad {
+            rect: r(0.0, 0.0, 100.0, 100.0),
+            radius: 0.0,
+            color: 1,
+        };
+        let clip = Item::Clip(Some(r(0.0, 0.0, 10.0, 10.0)));
+        let old = Scene {
+            items: vec![clip, q.clone(), Item::Clip(None)],
+        };
+        let new = Scene {
+            items: vec![Item::Clip(None), q, Item::Clip(None)],
+        };
+        let d = damage(&old, &new);
+        assert!(d.iter().any(|b| b.w >= 100.0 && b.h >= 100.0), "{d:?}");
     }
 
     #[test]
