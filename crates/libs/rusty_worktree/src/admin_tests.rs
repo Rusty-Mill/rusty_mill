@@ -203,7 +203,9 @@ fn retained_lock_is_not_stolen_and_errors_release_only_our_guard() {
     std::fs::remove_dir(&path).unwrap();
     assert!(repo.remove(&f.0.join("missing")).is_err());
     assert!(path.is_file(), "never unlink the shared lock");
-    drop(AdminLock::until(&repo.git_dir(), Instant::now()).unwrap());
+    // A concurrent fork can retain a copy until exec closes it. Require
+    // bounded reacquisition, not a successful zero-timeout first poll.
+    drop(AdminLock::until(&repo.git_dir(), Instant::now() + Duration::from_secs(2)).unwrap());
     let target = repo.add_detached(&f.0.join("worker"), "HEAD").unwrap();
     repo.remove(&target).unwrap();
 }
