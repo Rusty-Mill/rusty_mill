@@ -246,6 +246,10 @@ pub struct Region {
     pub clip: Option<Rect>,
     /// How many scene items come before it. Paint `scene.items[..at]`, then
     /// the region, then the rest, so what the tree draws over it stays over it.
+    ///
+    /// Each submission to a backend starts with no clip. Split the scene with
+    /// [`Frame::around`], which re-applies `clip` at the head of the rest;
+    /// slicing `items[at..]` yourself would let it paint outside the clip.
     pub at: usize,
 }
 
@@ -262,6 +266,17 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// The scene split at `region`: the items before it, and the items after
+    /// it led by the clip that was in force there (see [`Region::at`]). Paint
+    /// the first, the region inside `region.clip`, then the second.
+    pub fn around(&self, region: &Region) -> (Scene, Scene) {
+        let at = region.at.min(self.scene.items.len());
+        let before = self.scene.items[..at].to_vec();
+        let mut after = vec![Item::Clip(region.clip)];
+        after.extend_from_slice(&self.scene.items[at..]);
+        (Scene { items: before }, Scene { items: after })
+    }
+
     /// The topmost target at `(x, y)`.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<Id> {
         self.hits
@@ -546,6 +561,48 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_scene_after_a_region_keeps_the_clip_the_region_sat_in() {
+        use crate::paint::Pixmap;
+        // A 30x25 view at y 100 scrolled so the custom box is half out of it,
+        // then an ordinary sibling that also runs past the view's edge.
+        let tree = Node::column()
+            .height(25.0)
+            .width(30.0)
+            .scroll(10.0)
+            .children([
+                Node::custom(4).height(20.0),
+                Node::row().height(40.0).fill(0x00FF00, 0.0),
+            ]);
+        let f = laid(&tree);
+        let region = f.regions[0];
+        assert_eq!(
+            region.clip,
+            Some(Rect {
+                x: 0.0,
+                y: 100.0,
+                w: 30.0,
+                h: 25.0
+            })
+        );
+        let (before, after) = f.around(&region);
+        assert_eq!(after.items[0], Item::Clip(region.clip));
+        // Paint the second submission alone, as a backend does: the sibling
+        // is cut at the view's bottom edge (y 125), not drawn past it.
+        let mut p = Pixmap::new(30, 140, 0);
+        after.paint(&mut p, &mut UiText::embedded().expect("fonts"));
+        let at = |y: usize| p.pixels()[y * 30 + 5];
+        assert_eq!(at(112), 0x00FF00, "inside the view");
+        assert_eq!(at(124), 0x00FF00, "last row of the view");
+        assert_eq!(at(125), 0, "outside the view");
+        assert_eq!(at(135), 0, "well outside the view");
+        assert_eq!(
+            before.items,
+            [Item::Clip(region.clip)],
+            "only the scroll box's own clip"
+        );
+    }
 
     #[test]
     fn a_custom_box_gets_a_place_hits_focus_and_a_paint_position() {
