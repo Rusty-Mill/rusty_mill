@@ -6,6 +6,11 @@ Today's mux GUI program (`rusty-mux-gui`, crate `rusty_mux_gui`) is promoted to 
 Wheelhouse. Decisions: [DECISIONS.md](DECISIONS.md). Open questions: [QUESTIONS.md](QUESTIONS.md).
 Promotion steps: [PROMOTION-PLAN.md](PROMOTION-PLAN.md).
 
+Wheelhouse is also where a reusable **UI SDK** is grown: a widget layer with glass built in,
+meant to rebuild the Nexus frontend and apps like it (Nano, 2026-12-16). The SDK is not
+Wheelhouse code; it lives in `rusty_render` (D1156), and Wheelhouse is its first caller. The
+app itself stays a single cockpit, not a toolkit (Nano, 2026-12-14). See [UI SDK](#ui-sdk).
+
 ## Boundaries
 
 | System | Role | Wheelhouse's relation |
@@ -29,6 +34,17 @@ the owning system's own interface. Tab writes: [WRITE-ACTIONS.md](WRITE-ACTIONS.
 | Mill Board | Cards and progress | Design note: [MILL-BOARD-TAB.md](MILL-BOARD-TAB.md) (#1706), awaiting approval |
 | Portfolio Intelligence | Data and insights | Design first (#1707) |
 | Markdown editor | `rusty_vmd` DocStore | Design note: [MARKDOWN-EDITOR-TAB.md](MARKDOWN-EDITOR-TAB.md) (#1799), awaiting approval |
+
+## UI SDK
+
+| Layer | Where | Wheelhouse's relation |
+| --- | --- | --- |
+| UI SDK (view tree, focus, motion, glass, widgets) | `rusty_render`, with `rusty_render_wgpu` for blur | First caller. No new crate (D1156). |
+| Workbench (commands, keybindings, layout, tabs, settings) | Its own crate above the SDK | First user; Nexus adopts it later (D1160). |
+| Nexus frontend rebuild | `Rusty-Mill/rusty_nexus` | Acceptance target: the SDK must build and run outside `rusty_mill`. |
+
+Design: [UI-SDK.md](UI-SDK.md). What Nexus needs from it: [NEXUS-FRONTEND-INVENTORY.md](NEXUS-FRONTEND-INVENTORY.md).
+Work: SDK slice cards in Mill Board project `wheelhouse`, each gated as UI-SDK.md states.
 
 ## Where it lives
 
