@@ -247,9 +247,20 @@ pub struct Region {
     /// How many scene items come before it. Paint `scene.items[..at]`, then
     /// the region, then the rest, so what the tree draws over it stays over it.
     ///
-    /// Each submission to a backend starts with no clip. Split the scene with
-    /// [`Frame::around`], which re-applies `clip` at the head of the rest;
-    /// slicing `items[at..]` yourself would let it paint outside the clip.
+    /// Each submission to a backend starts with no clip, so a span of items
+    /// must open by re-applying the clip in force where it starts.
+    /// [`Frame::around`] does that for one region. For several, walk
+    /// [`Frame::regions`] once, in order (tree order; `at` never decreases,
+    /// and regions sharing an `at` are painted in that order with no items
+    /// between them). Keep a `cursor` at 0 and, for each region:
+    /// 1. submit `items[cursor..at]`, led by `Item::Clip(c)` where `c` is the
+    ///    clip of the last `Item::Clip` in `items[..cursor]` (`None` if there
+    ///    is none), skipping the submission when the span is empty;
+    /// 2. paint the region inside `Region::clip`;
+    /// 3. set `cursor = at`.
+    ///
+    /// Then submit `items[cursor..]` the same way. The spans do not overlap,
+    /// so no ordinary item is painted twice.
     pub at: usize,
 }
 
@@ -562,9 +573,100 @@ mod tests {
 
     use super::*;
 
+    /// The documented traversal: non-overlapping spans, each led by the clip
+    /// in force where it starts, with a region painted between spans.
+    use crate::paint::Pixmap;
+
+    fn in_spans(f: &Frame, paint_region: &mut dyn FnMut(&Region, &mut Pixmap), p: &mut Pixmap) {
+        let mut ui = UiText::embedded().expect("fonts");
+        let items = &f.scene.items;
+        let clip_at = |i: usize| {
+            items[..i]
+                .iter()
+                .rev()
+                .find_map(|it| match it {
+                    Item::Clip(c) => Some(*c),
+                    _ => None,
+                })
+                .flatten()
+        };
+        let mut span = |from: usize, to: usize, p: &mut Pixmap| {
+            if from < to {
+                let mut v = vec![Item::Clip(clip_at(from))];
+                v.extend_from_slice(&items[from..to]);
+                Scene { items: v }.paint(p, &mut ui);
+            }
+        };
+        let mut cursor = 0;
+        for r in &f.regions {
+            span(cursor, r.at, p);
+            paint_region(r, p);
+            cursor = r.at;
+        }
+        span(cursor, items.len(), p);
+    }
+
+    #[test]
+    fn several_regions_paint_in_order_with_no_item_painted_twice() {
+        // Two custom boxes sharing one paint index (nothing is drawn between
+        // them), then an ordinary box over the second, all under one scroll
+        // clip that cuts the last box off.
+        let tree = Node::column()
+            .height(25.0)
+            .width(30.0)
+            .scroll(5.0)
+            .children([
+                Node::row().height(10.0).fill(0x111111, 0.0),
+                Node::column()
+                    .height(10.0)
+                    .children([Node::custom(1).height(5.0), Node::custom(2).height(5.0)]),
+                Node::stack().height(8.0).children([
+                    Node::row().fill(0x00FF00, 0.0),
+                    Node::row().fill(0x0000FF, 0.0).inset(0.0, 0.0, 0.0, 4.0),
+                ]),
+                Node::row().height(40.0).fill(0xFF00FF, 0.0),
+            ]);
+        let f = laid(&tree);
+        assert_eq!(f.regions.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(f.regions[0].at, f.regions[1].at, "same paint index");
+        let colour = |r: &Region| if r.id == 1 { 0xFF0000 } else { 0xFFFF00 };
+        // What the app draws in a region, clipped to the region's clip.
+        let mut draw = |r: &Region, p: &mut Pixmap| {
+            let q = Item::Quad {
+                rect: r.rect,
+                radius: 0.0,
+                color: colour(r),
+            };
+            Scene {
+                items: vec![Item::Clip(r.clip), q, Item::Clip(None)],
+            }
+            .paint(p, &mut UiText::embedded().expect("fonts"));
+        };
+        let mut spans = Pixmap::new(30, 140, 0);
+        in_spans(&f, &mut draw, &mut spans);
+        // Reference: the same pictures painted in one submission, the region
+        // quads spliced in where the tree puts them (in reverse, so indexes hold).
+        let mut items = f.scene.items.clone();
+        for r in f.regions.iter().rev() {
+            items.insert(
+                r.at,
+                Item::Quad {
+                    rect: r.rect,
+                    radius: 0.0,
+                    color: colour(r),
+                },
+            );
+        }
+        let mut whole = Pixmap::new(30, 140, 0);
+        Scene { items }.paint(&mut whole, &mut UiText::embedded().expect("fonts"));
+        assert_eq!(spans, whole, "the span traversal equals one submission");
+        // And it really exercised the clip: nothing leaks below the view (y 125).
+        assert!(spans.pixels()[125 * 30..].iter().all(|&c| c == 0));
+        assert_eq!(spans.pixels()[107 * 30 + 5], 0xFF0000);
+    }
+
     #[test]
     fn the_scene_after_a_region_keeps_the_clip_the_region_sat_in() {
-        use crate::paint::Pixmap;
         // A 30x25 view at y 100 scrolled so the custom box is half out of it,
         // then an ordinary sibling that also runs past the view's edge.
         let tree = Node::column()
