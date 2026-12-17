@@ -130,9 +130,11 @@ done
 cat "$OUT/claims.jsonl"
 read -r -p "Claim ids to build (up to $BUILDERS, space separated; empty stops): " -a CLAIMS
 [ ${#CLAIMS[@]} -ge 1 ] && [ ${#CLAIMS[@]} -le $BUILDERS ] || die "no claims (or more than $BUILDERS) picked"
+no_duplicates "${CLAIMS[@]}" || die "a claim id is listed twice"
 SCOPE=$("$BIN/bbp" cgroup-scope --dir "$D"); mkdir "$CG/$SCOPE"
 for C in "${CLAIMS[@]}"; do
   [[ $C =~ ^[0-9]+$ ]] || die "not a claim id: $C"
+  row_free "$C" || die "claim $C already built: its evidence stays"
   echo "=== 5. builder on claim $C $(date -u +%FT%TZ)"
   "$BIN/rusty_orch" builder run "$CFG" --bbp "$BIN/bbp" --dir "$D" --task "$TASK" --claim "$C" --state "$STATE" \
     --repo "$T/repo" --base "$BASE" --cgroup-parent "$CG/$SCOPE" --slots "$SLOTS" \

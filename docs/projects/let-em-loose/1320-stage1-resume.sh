@@ -63,6 +63,7 @@ done
 jq -c '{claim,status,score,text:.text[0:140]}' "$OUT/claims.jsonl"
 read -r -p "Claim ids to build, in order (up to $BUILDERS, space separated; empty stops): " -a CLAIMS
 [ ${#CLAIMS[@]} -ge 1 ] && [ ${#CLAIMS[@]} -le $BUILDERS ] || die "no claims (or more than $BUILDERS) picked"
+no_duplicates "${CLAIMS[@]}" || die "a claim id is listed twice"
 for C in "${CLAIMS[@]}"; do
   claim_buildable "$C" || die "claim $C not buildable. Reopen first: $BIN/bbp human --dir $D --task $TASK claim $C reopen"
 done
@@ -97,6 +98,8 @@ mcp() { # principal tool arguments-json: the tool's text reply
 SCOPE=$("$BIN/bbp" cgroup-scope --dir "$D"); mkdir "$CG/$SCOPE"
 for C in "${CLAIMS[@]}"; do
   [[ $C =~ ^[0-9]+$ ]] || die "not a claim id: $C"
+  check_stops   # an earlier run may already have hit a stop: no new builder until it is cleared
+  claim_buildable "$C" || die "claim $C is no longer buildable"
   echo "=== 5. builder on claim $C $(date -u +%FT%TZ)"
   "$BIN/rusty_orch" builder run "$CFG" --bbp "$BIN/bbp" --dir "$D" --task "$TASK" --claim "$C" --state "$STATE" \
     --repo "$T/repo" --base "$BASE" --cgroup-parent "$CG/$SCOPE" --slots "$SLOTS" \

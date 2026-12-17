@@ -3,7 +3,9 @@
 # Needs, from the caller: OUT BIN D TASK CFG STATE T MAX_CALLS MAX_SHADOW_USD, and die().
 # Offline test: bash docs/projects/let-em-loose/1320-stage1-lib.test.sh
 
-# One line per lens call. Zero when nothing ran yet.
+# One line per lens call. Zero when nothing ran yet. The lens report is buffered until a run ends, so this
+# sees the current run late: the hard stop inside a run is lens.json ceilings.task_calls (orch's call
+# meter), kept equal to MAX_CALLS. This count stops the next launch and kills a run that outgrew it.
 calls() { cat "$OUT"/lens-*.out 2>/dev/null | grep -c '^pass ' || true; }
 
 # Opus list $4 in / $20 out per MTok; tokens_in includes cache reads, so this overstates.
@@ -62,3 +64,12 @@ claim_buildable() {
   S=$(jq -r --argjson c "$C" 'select(.claim == $c) | .status' "$OUT/claims.jsonl")
   [ "$S" = Open ] || { echo "claim $C is ${S:-not a design claim}, not Open" >&2; return 1; }
 }
+
+# no_duplicates ID...: 0 when no claim id repeats ("2 2" would write one claim's row and log twice).
+no_duplicates() {
+  local d; d=$(printf '%s\n' "$@" | sort | uniq -d | head -n1)
+  [ -z "$d" ] || { echo "claim $d is listed twice" >&2; return 1; }
+}
+
+# row_free ID: 0 when claim ID has no builder row yet; checked again right before its output files open.
+row_free() { [ ! -e "$OUT/row-$1.json" ] || { echo "claim $1 already has a builder row" >&2; return 1; }; }

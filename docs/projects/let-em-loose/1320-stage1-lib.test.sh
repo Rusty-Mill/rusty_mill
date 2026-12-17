@@ -58,6 +58,14 @@ claim_buildable 3 2>/dev/null && fail "a claim with a row is refused" || ok "a c
 claim_buildable 4 2>/dev/null && fail "a Dropped claim is refused" || ok "a Dropped claim is refused"
 claim_buildable 9 2>/dev/null && fail "an unknown claim is refused" || ok "an unknown claim is refused"
 claim_buildable x 2>/dev/null && fail "a non-number is refused" || ok "a non-number is refused"
+# duplicate ids and rows
+no_duplicates 2 3 2>/dev/null && ok "distinct ids pass" || fail "distinct ids refused"
+no_duplicates 2 2 2>/dev/null && fail "a repeated id is refused" || ok "a repeated id is refused"
+row_free 2 2>/dev/null && ok "no row: free" || fail "free claim refused"
+row_free 3 2>/dev/null && fail "a claim with a row is not free" || ok "a claim with a row is not free"
+# stops are checked before each launch: both scripts call check_stops before builder run, and ceilings match
+grep -B3 'builder run' "$HERE/1320-stage1-resume.sh" | grep -q check_stops && ok "resume checks stops before a builder" || fail "resume launches without check_stops"
+grep -q "MAX_CALLS=$(jq .ceilings.task_calls "$HERE/1320/lens.json");" "$HERE/1320-stage1-run.sh" && ok "orch call ceiling equals MAX_CALLS" || fail "lens.json task_calls differs from MAX_CALLS"
 # the resume script has no once-only guard left
 grep -q 'resumes once' "$HERE/1320-stage1-resume.sh" && fail "resume still refuses a second run" || ok "resume has no once-only guard"
 exit "$bad"

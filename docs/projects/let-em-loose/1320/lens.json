@@ -47,7 +47,7 @@
   "ceilings": {
     "experiment_usd": 50,
     "task_usd": 25,
-    "task_calls": 250
+    "task_calls": 150
   },
   "lenses": [
     {
