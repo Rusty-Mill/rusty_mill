@@ -35,9 +35,11 @@ One correction to the brief: **PR 2433 (glass L3) has merged**, so L5 (#1845) no
 ## Acceptance target: rebuild the Nexus frontend on it
 
 Nano's end goal (2026-12-16): take the SDK and rebuild the Nexus frontend, and apps like it.
-Nexus now lives in its own repository, which this session cannot read, so what its frontend
-needs is **not yet known**; the list below is what any app of that kind needs, checked against
-the plan. Sizing it against the real frontend is slice S (Q1032).
+Nexus now lives in its own repository (`Rusty-Mill/rusty_nexus`). Slice S is done: its frontend is
+a plugin workbench of about 121k lines of TypeScript, mapped to this plan and to the gap slices in
+[NEXUS-FRONTEND-INVENTORY.md](NEXUS-FRONTEND-INVENTORY.md). The table below was written before that
+read; where they differ, the inventory wins (it adds slices C, V and R and a decision on workbench
+scope).
 
 The target adds a rule: **the SDK must build and run from outside `rusty_mill`**, with no
 Wheelhouse code. The two callers the principles ask for become Wheelhouse and an out-of-tree app.
@@ -173,8 +175,8 @@ its column, claim and any PR are on the board and in GitHub, not here.
 | U6 | Button and list-row nodes | first need: write confirmations | By demand |
 | U7 | Roles and labels on `Node`; DOM mirror and `accesskit` | G6 #1835 | With #1835 |
 | W | Glass on the WebGPU rung; check against D1141 | G5 PR B (#1834), L2 | Needs a card, on Nano's go |
-| S | Inventory of the Nexus frontend against the SDK | Nexus repo access | Inventory note, PR 2439 |
-| P, H, X, T, K | Acceptance-target slices above | S reports; Q1032 | Need cards, on Nano's go (Q1032) |
+| S | Inventory of the Nexus frontend against the SDK | none | Done: [NEXUS-FRONTEND-INVENTORY.md](NEXUS-FRONTEND-INVENTORY.md), PR 2439 |
+| P, C, H, T, K, V, R, B, X | Acceptance-target and gap slices | Order and dependencies in the inventory (D1159, D1160) | **Not carded.** Wait for Nano's approval of the set |
 | L4, L6 | Frame budget and damage tracking; opt-in opacity | L4: any; L6: Nano's answer | #1844, #1846 |
 
 `Frame` is `PartialEq`, so a scene diff gives L4 its damage region.
