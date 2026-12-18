@@ -39,8 +39,18 @@ function ask(host) {
   return { seq, op, args };
 }
 
-const host = x.brd_new();
-assert.ok(host, "the font loaded");
+// The page fetches the font files; the module is given their bytes.
+const faces = ["InstrumentSans-Regular.ttf", "InstrumentSans-Medium.ttf"].map((n) =>
+  readFileSync(new URL(`../../../libs/ui/rusty_render/assets/fonts/${n}`, import.meta.url)));
+function put(bytes) {
+  const p = x.brd_alloc(bytes.length);
+  new Uint8Array(x.memory.buffer, p, bytes.length).set(bytes);
+  return p;
+}
+const [rp, mp] = faces.map(put);
+const host = x.brd_new(rp, faces[0].length, mp, faces[1].length);
+assert.ok(host, "the fonts loaded");
+assert.equal(x.brd_new(0, 0, 0, 0), 0, "no fonts, no host");
 x.brd_resize(host, 480, 320, 1000);
 x.brd_frame(host);
 const blank = new Uint8Array(x.memory.buffer, x.brd_frame_ptr(host), 480 * 320 * 4).slice();
