@@ -11507,6 +11507,7 @@ dependencies = [
  "rusty_sqlite",
  "rusty_time",
  "rusty_vmd",
+ "rusty_vmd_files",
  "tempfile",
 ]
 

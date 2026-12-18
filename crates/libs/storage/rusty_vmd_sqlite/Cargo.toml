@@ -22,9 +22,16 @@ rusty_vmd = { path = "../rusty_vmd" }
 
 [dev-dependencies]
 rusty_time = { path = "../../../foundation/rusty_time" }
+# Only the vmd_transfer example reads and writes folders of markdown files.
+rusty_vmd_files = { path = "../rusty_vmd_files" }
 tempfile = { workspace = true }
 
 # The history command (D1111); `test` runs its checks.
 [[example]]
 name = "vmd_history"
+test = true
+
+# Getting notes in and out as plain markdown files; `test` runs its checks.
+[[example]]
+name = "vmd_transfer"
 test = true
