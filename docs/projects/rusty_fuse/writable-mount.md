@@ -128,7 +128,9 @@ the replaced version stays in history. Usage and limits:
 
 ## Not built
 
-- FUSE and macOS adapters; `MemFs` takes writes but not delete, rename or mkdir.
+- A macOS adapter; `MemFs` takes writes but not delete, rename or mkdir. The Linux adapter
+  (`rusty_fuse_linux`, card #1888) takes the same writes; differences: a refused save is reported to
+  `close(2)` and `fsync(2)` as `EBUSY`, and mode, owner and time changes are accepted and ignored.
 - Traces of real editors (Notepad, VS Code, Vim, Office, Explorer), which would settle the table
   above and the scratch-name list.
 - A durable journal of drafts: ending the process without unmounting loses what is still open.
