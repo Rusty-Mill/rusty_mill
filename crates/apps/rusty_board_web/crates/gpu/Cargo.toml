@@ -11,6 +11,10 @@ publish = false
 [package.metadata.rusty_mill]
 layer = "apps"
 
+[package.metadata.cargo-shear]
+# `#[wasm_bindgen]` on the async `Board::create` expands to calls into it.
+ignored = ["wasm-bindgen-futures"]
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 
