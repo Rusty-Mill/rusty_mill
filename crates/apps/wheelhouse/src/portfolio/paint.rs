@@ -166,18 +166,13 @@ mod tests {
         let theme = rusty_term::core::Theme::default();
         let chrome = rusty_term::gui::Chrome::from_theme(&theme);
         let mut font = UiText::embedded().expect("fonts");
-        let p = paint(
+        paint(
             &rows(),
             skip,
             Skin::new(&chrome, 1.0),
             &mut font,
             (400.0, 400.0),
-        );
-        if let Ok(dir) = std::env::var("PORTFOLIO_DUMP") {
-            let bytes: Vec<u8> = p.pixels().iter().flat_map(|v| v.to_le_bytes()).collect();
-            std::fs::write(format!("{dir}/skip{skip}.bin"), bytes).expect("dump");
-        }
-        p
+        )
     }
 
     #[test]
@@ -194,5 +189,96 @@ mod tests {
             ink(&a) > 4,
             "text and a picked bar add colours to the panel"
         );
+    }
+
+    /// The painter this module had before the tree: every item placed by hand.
+    /// Kept so the tree is held to its exact pixels.
+    fn reference(
+        rows: &[Row],
+        skip: usize,
+        Skin {
+            chrome: c,
+            scale: s,
+        }: Skin,
+        font: &mut UiText,
+        view: (f32, f32),
+    ) -> Pixmap {
+        let (w, h) = size(view, s);
+        let mut out = Pixmap::clear(w, h);
+        let whole = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: w as f32,
+            h: h as f32,
+        };
+        out.fill(whole, RADIUS * s, c.base);
+        out.border(whole, RADIUS * s, s, c.line);
+        let (x, inner) = (MARGIN * s, w as f32 - 2.0 * MARGIN * s);
+        let px = TITLE_PX * s;
+        out.text(
+            font,
+            "Portfolio Intelligence",
+            Weight::Medium,
+            px,
+            x,
+            MARGIN * s + HEAD_H * s / 2.0 + font.centre_drop(px),
+            c.text,
+        );
+        let top = (MARGIN + HEAD_H) * s;
+        for (i, row) in rows.iter().skip(skip).take(visible(h, s)).enumerate() {
+            let y = top + i as f32 * ROW_H * s;
+            if row.picked {
+                let bar = Rect {
+                    x: 6.0 * s,
+                    y: y - 2.0 * s,
+                    w: w as f32 - 12.0 * s,
+                    h: ROW_H * s - 4.0 * s,
+                };
+                out.fill(bar, 6.0 * s, c.raised);
+            }
+            let (name, rest) = match row.tone {
+                Tone::Plain => (c.text, c.muted),
+                Tone::Notice => (c.accent, c.muted),
+                Tone::Dimmed => (c.dim, c.dim),
+            };
+            let (npx, spx) = (NAME_PX * s, SMALL_PX * s);
+            let title = font.fit(&row.title, Weight::Medium, npx, inner);
+            out.text(
+                font,
+                &title,
+                Weight::Medium,
+                npx,
+                x,
+                y + 14.0 * s + font.centre_drop(npx),
+                name,
+            );
+            if !row.detail.is_empty() {
+                let detail = font.fit(&row.detail, Weight::Regular, spx, inner);
+                out.text(
+                    font,
+                    &detail,
+                    Weight::Regular,
+                    spx,
+                    x,
+                    y + 34.0 * s + font.centre_drop(spx),
+                    rest,
+                );
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_tree_paints_exactly_what_the_hand_placed_painter_did() {
+        let theme = rusty_term::core::Theme::default();
+        let chrome = rusty_term::gui::Chrome::from_theme(&theme);
+        let mut font = UiText::embedded().expect("fonts");
+        for skip in 0..rows().len() {
+            let look = Skin::new(&chrome, 1.5);
+            let view = (400.0, 400.0);
+            let want = reference(&rows(), skip, look, &mut font, view);
+            let got = paint(&rows(), skip, look, &mut font, view);
+            assert_eq!(got.pixels(), want.pixels(), "skip {skip}");
+        }
     }
 }
