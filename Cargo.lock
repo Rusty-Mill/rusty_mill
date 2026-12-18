@@ -10274,6 +10274,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_board_web_gpu"
+version = "0.1.0"
+dependencies = [
+ "rusty_board_web",
+ "rusty_render_wgpu",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "wgpu 31.0.1",
+]
+
+[[package]]
 name = "rusty_boot"
 version = "0.1.0"
 dependencies = [
@@ -15505,11 +15517,16 @@ dependencies = [
  "concurrent-queue",
  "document-features",
  "hashbrown 0.17.1",
+ "js-sys",
  "log",
+ "naga 31.0.1",
  "profiling",
  "raw-window-handle",
  "smallvec",
  "static_assertions",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "wgpu-core 31.0.1",
  "wgpu-hal 31.0.1",
  "wgpu-sync",
@@ -15873,11 +15890,13 @@ checksum = "0862eb6089dfbf04cf0a669346e700bd80299dba6c523c648b0d3fa57b155878"
 dependencies = [
  "bitflags 2.13.1",
  "bytemuck",
+ "js-sys",
  "log",
  "macro_rules_attribute",
  "naga-types",
  "raw-window-handle",
  "static_assertions",
+ "web-sys",
 ]
 
 [[package]]

@@ -1100,6 +1100,7 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
 
     def test_board_web_job_is_selected_by_its_crate_only(self) -> None:
         self.assertTrue(specialized_job_flags([], ["rusty_board_web"])["board_web"])
+        self.assertTrue(specialized_job_flags([], ["rusty_board_web_gpu"])["board_web"])
         self.assertFalse(specialized_job_flags([], ["rusty_mux_web"])["board_web"])
         self.assertFalse(specialized_job_flags([], ["rusty_config"])["board_web"])
 
