@@ -113,10 +113,15 @@ mod app {
         }
     }
 
-    /// Whether `folder` would lie inside the directory mounted at `point`, once symlinks are
-    /// resolved: recovery I/O through the mount itself would wait on the save that needs it.
-    fn inside(folder: &Path, point: &Path) -> Result<bool, String> {
-        Ok(resolved(folder)?.starts_with(resolved(point)?))
+    /// The recovery folder with symlinks resolved, refused when it lies inside the directory
+    /// mounted at `point`: recovery I/O through the mount itself would wait on the save that
+    /// needs it. The resolved path is the one to use, since the mount hides a symlink below it.
+    fn recovery_outside(folder: &Path, point: &Path) -> Result<PathBuf, String> {
+        let folder = resolved(folder)?;
+        match folder.starts_with(resolved(point)?) {
+            true => Err("the recovery folder must be outside the mount point".to_owned()),
+            false => Ok(folder),
+        }
     }
 
     /// How a writable mount ended: the Enter wait, and the paths of drafts that
@@ -212,19 +217,17 @@ mod app {
     }
 
     fn run(args: &[String]) -> Result<(), String> {
-        let command = parse(args)?;
-        let writing = command.write.as_deref();
-        if let Some(recovery) = writing {
-            if inside(recovery, &command.point)? {
-                return Err("the recovery folder must be outside the mount point".to_owned());
-            }
-            std::fs::create_dir_all(recovery)
+        let mut command = parse(args)?;
+        if let Some(recovery) = &command.write {
+            let recovery = recovery_outside(recovery, &command.point)?;
+            std::fs::create_dir_all(&recovery)
                 .map_err(|e| format!("{}: {e}", recovery.display()))?;
+            command.write = Some(recovery);
         }
         // Also the check before writing: a path that is not already a store is refused,
         // where `SqliteStore::open` would create one.
         let (mut documents, reports) = open_stores(&command.documents, command.reports.as_deref())?;
-        if writing.is_some() {
+        if command.write.is_some() {
             drop(documents);
             documents = SqliteStore::open(&command.documents).map_err(|e| e.to_string())?;
         }
@@ -298,13 +301,21 @@ mod app {
             let dir = std::env::temp_dir().join(format!("mount_vmd_inside-{}", std::process::id()));
             let mnt = dir.join("mnt");
             std::fs::create_dir_all(&mnt).expect("scratch");
-            assert_eq!(inside(&mnt.join("r"), &mnt), Ok(true));
-            assert_eq!(inside(&dir.join("mnt.recovery"), &mnt), Ok(false));
+            let refused = |folder: &Path| recovery_outside(folder, &mnt).is_err();
+            assert!(refused(&mnt.join("r")));
+            assert!(!refused(&dir.join("mnt.recovery")));
             // A symlink into the mount does not hide it.
             let link = dir.join("link");
             std::os::unix::fs::symlink(&mnt, &link).expect("symlink");
-            assert_eq!(inside(&link.join("r"), &mnt), Ok(true));
-            assert_eq!(inside(&mnt.join("../mnt/x"), &link), Ok(true));
+            assert!(refused(&link.join("r")));
+            assert!(refused(&mnt.join("../mnt/x")));
+            // A symlink below the mount that points out is used by its target, which the
+            // mount will not hide.
+            let outside = dir.join("outside");
+            std::fs::create_dir_all(&outside).expect("outside");
+            std::os::unix::fs::symlink(&outside, mnt.join("out")).expect("symlink");
+            let used = recovery_outside(&mnt.join("out"), &mnt).expect("outside the mount");
+            assert_eq!(used, std::fs::canonicalize(&outside).expect("canonical"));
             std::fs::remove_dir_all(&dir).expect("clean up");
         }
 
