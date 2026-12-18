@@ -68,6 +68,6 @@ mod tab;
 mod taskbar;
 mod window;
 
-pub use rusty_render::{Chrome, Pixmap, Rect, Skin, UiText, Weight, icons};
+pub use rusty_render::{Chrome, Node, Pixmap, Rect, Skin, UiText, Weight, compose, icons};
 pub use tab::{Badge, ExternalTab, Poster, TabConfirm, TabKey};
 pub use window::{run_attached, run_attached_tabs};
