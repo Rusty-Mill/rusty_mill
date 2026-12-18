@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       pr_number:
-        description: Reviewed docs-only probe PR number
+        description: Reviewed docs-only canary PR number
         required: false
         type: string
       reviewed_head:
@@ -58,19 +58,24 @@ jobs:
             echo 'Expected a PR number and a full lower-case commit SHA.' >&2
             exit 1
           }
+          # Exact scope for this single canary; operators cannot substitute another PR or commit.
+          [[ "$PR_NUMBER" == '2466' && "$REVIEWED_HEAD" == '95e3570cdfd50fc2a9a4207a7766a2247452f11c' ]] || {
+            echo 'This workflow is pinned to one docs-only canary PR and commit.' >&2
+            exit 1
+          }
           repo="repos/Rusty-Mill/rusty_mill"
           pr="$(gh api "$repo/pulls/$PR_NUMBER")"
           jq -e --arg sha "$REVIEWED_HEAD" '
             .state == "open" and .draft == false and .mergeable_state == "clean"
-            and .head.sha == $sha and .head.ref == "dottius/queue-pilot-probe"
+            and .head.sha == $sha and .head.ref == "dottius/queue-app-canary-receipt"
             and .head.repo.full_name == "Rusty-Mill/rusty_mill"
             and .base.ref == "main" and .base.repo.full_name == "Rusty-Mill/rusty_mill"
-            and .changed_files == 2
+            and .changed_files == 1
           ' <<<"$pr" >/dev/null
           gh api "$repo/pulls/$PR_NUMBER/files?per_page=3" | jq -e '
-            length == 2 and all(.[]; .status == "added")
+            length == 1 and all(.[]; .status == "added")
             and (map(.filename) | sort) ==
-              ["changes/2026-11-29-dottius-queue-pilot-probe.md", "docs/queue-pilot-probe.md"]
+              ["changes/2026-12-18-queue-app-canary-receipt.md"]
           ' >/dev/null
           gh api "$repo/rulesets/25803042" | jq -e '
             .enforcement == "active"

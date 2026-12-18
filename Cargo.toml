@@ -42,6 +42,7 @@ members = [
     "crates/libs/ui/rusty_gui",
     "crates/libs/ui/rusty_font",
     "crates/libs/ui/rusty_render",
+    "crates/libs/ui/rusty_render_host",
     "crates/libs/ui/rusty_render_wgpu",
     "crates/libs/ui/rusty_board_ui",
     "crates/libs/ui/rusty_ttf_parser",
