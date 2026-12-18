@@ -4,10 +4,16 @@
 //! owns the OS and calls [`Host::handle`] with [`HostEvent`]s and asks
 //! [`Frames::next`] when to draw. Everything here is deterministic and
 //! testable without a window or a GPU: the shell injects events and a clock.
+//!
+//! With the `winit` feature, [`shell`] is that window shell: it turns winit
+//! events into [`HostEvent`]s, drives [`Frames`] with the event loop's control
+//! flow, and hands each frame to the app to present.
 
 mod event;
 mod frames;
 mod host;
+#[cfg(feature = "winit")]
+pub mod shell;
 
 pub use event::{HostEvent, HostKey};
 pub use frames::{Frames, Next};

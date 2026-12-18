@@ -9,5 +9,13 @@ description = "The pure core of a native UI host for rusty_render: window events
 [package.metadata.rusty_mill]
 layer = "libs"
 
+[features]
+default = []
+# The winit window shell (slice H, D1184). Presentation is the app's: a CPU
+# (softbuffer) or wgpu presenter plugs into `App::present` in later slices.
+winit = ["dep:winit"]
+
 [dependencies]
 rusty_render = { workspace = true }
+# D1184: the one third-party dependency, and the version rusty_term already uses.
+winit = { version = "0.30", optional = true }
