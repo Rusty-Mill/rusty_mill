@@ -20,8 +20,10 @@
 //!   root's inode, which the kernel does not use.
 //! - **Kernel protocol.** 7.23 to 7.31 and newer kernels, negotiated down to 7.31.
 //!   No optional feature is requested.
+//! - **Linux only.** The crate is empty on other systems.
 //! - **Threads.** [`THREADS`] workers read the same descriptor.
 
+#![cfg(target_os = "linux")]
 #![deny(unsafe_code)]
 
 mod mounter;

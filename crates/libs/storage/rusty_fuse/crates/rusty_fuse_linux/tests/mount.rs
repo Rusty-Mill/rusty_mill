@@ -4,6 +4,8 @@
 //!
 //! See them run: `sudo cargo test -p rusty_fuse_linux --test mount -- --nocapture`.
 
+#![cfg(target_os = "linux")]
+
 use std::fs;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::PathBuf;
