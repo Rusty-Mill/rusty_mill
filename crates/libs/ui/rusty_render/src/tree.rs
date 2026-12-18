@@ -274,6 +274,9 @@ pub struct Frame {
     pub focus: Vec<Id>,
     /// App-painted boxes in tree order.
     pub regions: Vec<Region>,
+    /// The visible view of each scroll box that has an id, in tree order: a
+    /// later (inner) one covers an earlier one. See [`Frame::route`].
+    pub scrolls: Vec<Hit>,
 }
 
 impl Frame {
@@ -459,6 +462,9 @@ fn place(n: &Node, r: Rect, text: &UiText, clip: Option<Rect>, out: &mut Frame) 
                 let view = clip.map_or(Some(inner), |c| inner.intersect(&c));
                 if let Some(view) = view {
                     out.scene.items.push(Item::Clip(Some(view)));
+                    if let Some(id) = n.id {
+                        out.scrolls.push(Hit { rect: view, id });
+                    }
                     place_children(n, inner, offset, text, Some(view), out);
                     out.scene.items.push(Item::Clip(clip));
                 }

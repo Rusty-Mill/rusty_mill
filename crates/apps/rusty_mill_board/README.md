@@ -14,6 +14,9 @@ rusty_mill_board --http 127.0.0.1:8787                         # in memory, gone
 "Sign in now" with one of the board's own tokens; see
 [deploy/README.md](deploy/README.md#signing-in-from-claudeai-oauth).
 
+- **Tool hints:** each MCP tool says whether it only reads (`readOnlyHint`) and whether it can replace or
+  remove something (`destructiveHint`). They are advice to the client; capabilities still decide what runs. A new
+  tool is destructive until `src/mcp.rs` lists it.
 - **Columns:** set by an admin (Settings > Columns, kept in `workflow.json`); `board_columns` lists them and
   the moves between them. The default is backlog, ready, building, qa, review, done, blocked. Each column has a
   kind: `queue` (waits to be taken; `card_take` enters it into the first work column it moves to), `work`

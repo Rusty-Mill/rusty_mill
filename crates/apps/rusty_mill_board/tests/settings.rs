@@ -1725,6 +1725,13 @@ fn settings_are_mcp_tools_except_those_that_carry_a_secret() {
     ] {
         assert!(!names.contains(&secret), "{secret} stays HTTP-only");
     }
+    let read_only = |name: &str| {
+        let tools = listed["tools"].as_array().expect("tools");
+        let tool = tools.iter().find(|t| t["name"] == name).expect(name);
+        tool["annotations"]["readOnlyHint"].as_bool()
+    };
+    assert_eq!(read_only("settings_get"), Some(true));
+    assert_eq!(read_only("settings_projects_set"), Some(false));
     let got = mcp(
         f.addr,
         &f.admin,

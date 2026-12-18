@@ -2,7 +2,7 @@
 
 use rusty_board_ui::paint::{INSET, STRIP_H, extra, paint, scene, scroll, size, visible};
 use rusty_board_ui::tab::{Key as TabKey, Tab};
-use rusty_render::{Chrome, Scene, Theme, UiText};
+use rusty_render::{Chrome, Scene, Skin, Theme, UiText};
 
 /// A key the page may send. Nothing here writes: a comment, a move and an
 /// approval are not on it.
@@ -196,7 +196,13 @@ impl Host {
         let (_, h) = size(view, s);
         let picked = what.lines.iter().position(|l| l.picked).unwrap_or(0);
         self.skip = scroll(self.skip, picked, visible(h, s, extra(&what)));
-        let (scene, (w, h)) = scene(&what, self.skip, (&self.chrome, s), &mut self.text, view);
+        let (scene, (w, h)) = scene(
+            &what,
+            self.skip,
+            Skin::new(&self.chrome, s),
+            &mut self.text,
+            view,
+        );
         Some((scene, (w as u32, h as u32), &mut self.text))
     }
 
@@ -218,7 +224,13 @@ impl Host {
         let (_, h) = size(view, s);
         let picked = what.lines.iter().position(|l| l.picked).unwrap_or(0);
         self.skip = scroll(self.skip, picked, visible(h, s, extra(&what)));
-        let pixmap = paint(&what, self.skip, (&self.chrome, s), &mut self.text, view);
+        let pixmap = paint(
+            &what,
+            self.skip,
+            Skin::new(&self.chrome, s),
+            &mut self.text,
+            view,
+        );
         self.size = (pixmap.width, pixmap.height);
         self.rgba.clear();
         self.rgba.reserve(pixmap.pixels().len() * 4);
