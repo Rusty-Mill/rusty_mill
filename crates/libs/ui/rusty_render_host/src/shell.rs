@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use rusty_render::{Flags, Frame, Msg, Node, Rect, UiText, compose};
+use rusty_render::{Flags, Frame, Id, Msg, Node, Rect, UiText, compose};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -14,18 +14,33 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
-use crate::{Host, HostEvent, HostKey, Next};
+use crate::{Frames, Host, HostEvent, HostKey, Next};
 
 /// Device px one wheel notch scrolls.
 const LINE_PX: f32 = 40.0;
 
+/// What the shell tells the app on each call, and how the app asks for more
+/// frames: `frames.animating(true)` while something moves, `frames.wake_at(t)`
+/// (on the shell's clock, `now` is its reading) for a timed change.
+pub struct Cx<'a> {
+    /// The window's size in physical px.
+    pub size: (f32, f32),
+    pub scale: f32,
+    pub flags: Flags,
+    /// The target Enter or Space would activate, for drawing a focus ring.
+    pub focus: Option<Id>,
+    /// Time since the window opened.
+    pub now: Duration,
+    pub frames: &'a mut Frames,
+}
+
 /// What the shell asks of an application. Wheelhouse and the gallery are the
 /// two intended implementors.
 pub trait App {
-    /// The tree for a window of `size` physical px at `scale`.
-    fn view(&mut self, size: (f32, f32), scale: f32) -> Node;
+    /// The tree for the window described by `cx`.
+    fn view(&mut self, cx: &mut Cx) -> Node;
     /// A routed message: change state. The shell draws again afterwards.
-    fn update(&mut self, msg: Msg);
+    fn update(&mut self, msg: Msg, cx: &mut Cx);
     /// Draw `frame` (already resolved against the host's flags) into `window`.
     fn present(&mut self, window: &Window, frame: &Frame, font: &mut UiText);
 }
@@ -46,6 +61,8 @@ pub enum Error {
     /// The embedded interface fonts did not parse.
     Fonts,
     Loop(winit::error::EventLoopError),
+    /// The event loop started but the OS refused to make the window.
+    Window(winit::error::OsError),
 }
 
 /// Open a window and run `app` until it closes.
@@ -62,8 +79,10 @@ pub fn run(config: Config, app: impl App) -> Result<(), Error> {
         frame: Frame::default(),
         cursor: (0.0, 0.0),
         mods: ModifiersState::empty(),
+        failed: None,
     };
-    event_loop.run_app(&mut shell).map_err(Error::Loop)
+    event_loop.run_app(&mut shell).map_err(Error::Loop)?;
+    shell.failed.map_or(Ok(()), |e| Err(Error::Window(e)))
 }
 
 struct Shell<A: App> {
@@ -77,6 +96,8 @@ struct Shell<A: App> {
     frame: Frame,
     cursor: (f32, f32),
     mods: ModifiersState,
+    /// Why the window could not be made, reported when the loop ends.
+    failed: Option<winit::error::OsError>,
 }
 
 impl<A: App> Shell<A> {
@@ -85,27 +106,52 @@ impl<A: App> Shell<A> {
     }
 
     fn send(&mut self, event: HostEvent) {
-        if let Some(msg) = self.host.handle(event, &self.frame) {
-            self.app.update(msg);
-            self.host.frames.request();
-        }
+        let Some(msg) = self.host.handle(event, &self.frame) else {
+            return;
+        };
+        let now = self.now();
+        let mut cx = cx(&mut self.host, now);
+        self.app.update(msg, &mut cx);
+        self.host.frames.request();
     }
 
     fn redraw(&mut self) {
         let Some(window) = &self.window else { return };
-        let (w, h) = self.host.size;
-        let tree = self.app.view((w, h), self.host.scale);
-        let whole = Rect {
+        let now = self.start.elapsed();
+        self.frame = render(&mut self.host, &mut self.app, &self.font, now);
+        self.app.present(window, &self.frame, &mut self.font);
+        self.host.frames.drawn(now);
+    }
+}
+
+/// The context the app sees now.
+fn cx(host: &mut Host, now: Duration) -> Cx<'_> {
+    Cx {
+        size: host.size,
+        scale: host.scale,
+        flags: host.flags,
+        focus: host.focus.owner(),
+        now,
+        frames: &mut host.frames,
+    }
+}
+
+/// Build the app's tree and compose it for the host's window, with the flags
+/// applied: the part of a redraw that needs no window.
+fn render(host: &mut Host, app: &mut impl App, font: &UiText, now: Duration) -> Frame {
+    let (w, h) = host.size;
+    let tree = app.view(&mut cx(host, now));
+    compose(
+        &tree,
+        Rect {
             x: 0.0,
             y: 0.0,
             w,
             h,
-        };
-        self.frame = compose(&tree, whole, &self.font).with_flags(self.host.flags);
-        self.app.present(window, &self.frame, &mut self.font);
-        let now = self.now();
-        self.host.frames.drawn(now);
-    }
+        },
+        font,
+    )
+    .with_flags(host.flags)
 }
 
 impl<A: App> ApplicationHandler for Shell<A> {
@@ -119,9 +165,13 @@ impl<A: App> ApplicationHandler for Shell<A> {
                 self.config.size.0,
                 self.config.size.1,
             ));
-        let Ok(window) = event_loop.create_window(attrs) else {
-            event_loop.exit();
-            return;
+        let window = match event_loop.create_window(attrs) {
+            Ok(window) => window,
+            Err(e) => {
+                self.failed = Some(e);
+                event_loop.exit();
+                return;
+            }
         };
         let size = window.inner_size();
         self.host = Host::new(
@@ -273,5 +323,66 @@ mod tests {
             control_flow(Next::At(at), t),
             ControlFlow::WaitUntil(t + at)
         );
+    }
+
+    /// An app that asks for a timer and an animation from `view`.
+    struct Timed {
+        wake: Option<Duration>,
+        animate: bool,
+        seen_focus: Option<Id>,
+    }
+
+    impl App for Timed {
+        fn view(&mut self, cx: &mut Cx) -> Node {
+            self.seen_focus = cx.focus;
+            if let Some(at) = self.wake {
+                cx.frames.wake_at(cx.now + at);
+            }
+            cx.frames.animating(self.animate);
+            Node::row().id(1).focusable().height(10.0)
+        }
+        fn update(&mut self, _: Msg, _: &mut Cx) {}
+        fn present(&mut self, _: &Window, _: &Frame, _: &mut UiText) {}
+    }
+
+    fn timed(wake: Option<Duration>, animate: bool) -> Timed {
+        Timed {
+            wake,
+            animate,
+            seen_focus: None,
+        }
+    }
+
+    #[test]
+    fn an_app_can_schedule_a_timer_and_an_animation_through_view() {
+        let font = UiText::embedded().expect("fonts");
+        let mut host = Host::new((50.0, 50.0), 1.0, Flags::default());
+        let t0 = Duration::from_millis(100);
+
+        let mut app = timed(Some(Duration::from_millis(250)), false);
+        render(&mut host, &mut app, &font, t0);
+        host.frames.drawn(t0);
+        assert_eq!(host.frames.next(t0), Next::At(Duration::from_millis(350)));
+
+        let mut app = timed(None, true);
+        render(&mut host, &mut app, &font, t0);
+        host.frames.drawn(t0);
+        assert_eq!(
+            host.frames.next(t0),
+            Next::Now,
+            "an animation draws every frame"
+        );
+    }
+
+    #[test]
+    fn view_sees_the_focus_owner_after_tab() {
+        let font = UiText::embedded().expect("fonts");
+        let mut host = Host::new((50.0, 50.0), 1.0, Flags::default());
+        let mut app = timed(None, false);
+        let frame = render(&mut host, &mut app, &font, Duration::ZERO);
+        assert_eq!(app.seen_focus, None);
+        host.handle(HostEvent::Key(HostKey::Tab), &frame);
+        render(&mut host, &mut app, &font, Duration::ZERO);
+        assert_eq!(app.seen_focus, Some(1));
     }
 }
