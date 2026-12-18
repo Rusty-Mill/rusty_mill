@@ -93,4 +93,57 @@ const lost = () => { throw new Error("the GPU device was lost"); };
   assert.deepEqual(cpu.replies, [[7, false, "Bad Gateway"]]);
 }
 
+// Two reads get a 401 while the token form is open: one form, one submission.
+// The retired rung's read must not take the form from the live rung's.
+{
+  const { makeAuth } = await import("../www/auth.js");
+  const gpu = rung("WebGPU", { asks: [{ seq: 1, op: "board_projects" }] });
+  const cpu = rung("CPU canvas", { asks: [{ seq: 1, op: "board_projects" }] });
+  const cpuInit = deferred();
+  const sends = [];
+  const forms = [];
+  const call = makeAuth({
+    // Each request stays out until the test answers it.
+    send: (op, args, token) => { const d = deferred(); sends.push({ token, d }); return d.promise; },
+    askToken: (why) => { const d = deferred(); forms.push(d); return d.promise; },
+    saveToken: () => {},
+    initial: null,
+  });
+  const driver = makeDriver({
+    gpuRung: async () => gpu,
+    cpuRung: () => cpuInit.promise,
+    call,
+    errorText: (text, fallback) => fallback,
+    swapCanvas: () => {},
+    label: () => {},
+    ready: () => {},
+    warn: () => {},
+  });
+  await driver.choose();
+  const oldPump = driver.pump();
+  gpu.frame = lost;
+  driver.paint();
+  cpuInit.resolve(cpu);
+  await cpuInit.promise;
+  await Promise.resolve();
+  const newPump = driver.pump();
+  assert.equal(sends.length, 2, "both rungs' reads are out");
+  sends[1].d.resolve({ status: 401, ok: false, text: "" });
+  await Promise.resolve();
+  assert.equal(forms.length, 1, "the live rung's 401 opens the form");
+  sends[0].d.resolve({ status: 401, ok: false, text: "" });
+  await Promise.resolve();
+  assert.equal(forms.length, 1, "the retired rung's 401 joins the open form, it does not open another");
+  forms[0].resolve("T");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(sends.length, 4, "both reads retry once, with the new token");
+  assert.deepEqual(sends.slice(2).map((s) => s.token), ["T", "T"]);
+  // The CPU rung's read opened the form, so it retries first.
+  sends[2].d.resolve({ status: 200, ok: true, text: "new" });
+  sends[3].d.resolve({ status: 200, ok: true, text: "old" });
+  await Promise.all([oldPump, newPump]);
+  assert.deepEqual(cpu.replies, [[1, true, "new"]], "the live read finishes after one submission");
+  assert.deepEqual(gpu.replies, [], "the retired read never reaches a host");
+}
+
 console.log("driver ok");

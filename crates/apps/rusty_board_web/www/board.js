@@ -4,6 +4,7 @@
 //
 // Two rungs, one interface (`be`): WebGPU when `navigator.gpu` works, else the
 // CPU canvas. The WebGPU module is a second download, made only when asked.
+import { makeAuth } from "./auth.js";
 import { makeDriver } from "./driver.js";
 
 const POLL_MS = 5000;
@@ -107,7 +108,7 @@ function freshCanvas() {
 const driver = makeDriver({
   gpuRung,
   cpuRung,
-  call,
+  call: (op, args) => call(op, args),
   errorText,
   swapCanvas: freshCanvas,
   label: (name) => { document.getElementById("rung").textContent = name; },
@@ -155,23 +156,24 @@ function askForToken(why) {
   });
 }
 
-async function call(op, args) {
-  for (;;) {
-    const sent = token;
-    const headers = { "content-type": "application/json" };
-    if (sent) headers.authorization = "Bearer " + sent;
-    // One deadline covers the request and its body, so a stalled server fails the read.
-    const stop = AbortSignal.timeout(DEADLINE_MS);
-    const r = await fetch("/api/" + op, { method: "POST", headers, body: args ?? "{}", signal: stop });
-    const text = await r.text();
-    if (r.status !== 401) return { ok: r.ok, statusText: r.statusText, text };
-    // A 401 for a token since replaced is retried with the current one.
-    if (sent === token) {
-      token = await askForToken(sent ? "That token was refused. Enter a current one." : "This board needs a token.");
-      try { localStorage.setItem(TOKEN_KEY, token); } catch { /* page-only token */ }
-    }
-  }
+// One deadline covers the request and its body, so a stalled server fails the read.
+async function send(op, args, sent) {
+  const headers = { "content-type": "application/json" };
+  if (sent) headers.authorization = "Bearer " + sent;
+  const stop = AbortSignal.timeout(DEADLINE_MS);
+  const r = await fetch("/api/" + op, { method: "POST", headers, body: args ?? "{}", signal: stop });
+  const text = await r.text();
+  return { status: r.status, ok: r.ok, statusText: r.statusText, text };
 }
+
+const call = makeAuth({
+  send,
+  askToken: askForToken,
+  saveToken(token) {
+    try { localStorage.setItem(TOKEN_KEY, token); } catch { /* page-only token */ }
+  },
+  initial: token,
+});
 
 function errorText(text, fallback) {
   try { return JSON.parse(text).error || fallback; } catch { return fallback; }
