@@ -1639,6 +1639,7 @@ jobs:
           path: |
             target/wasm32-unknown-unknown/web/rusty_board_web.wasm
             crates/apps/rusty_board_web/www/
+            crates/libs/ui/rusty_render/assets/fonts/
             ${{ runner.temp }}/board-gpu/
           if-no-files-found: error
       - name: cargo build -p rusty_mux_web --target wasm32-unknown-unknown

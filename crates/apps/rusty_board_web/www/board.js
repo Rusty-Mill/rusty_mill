@@ -31,10 +31,33 @@ try {
 
 // ---- Rungs: each takes the canvas and returns the same few functions. ----
 
+// The interface font's two faces: fetched once, cached by the browser, shared
+// by both rungs. They are not in the wasm modules.
+let fonts;
+function loadFonts() {
+  fonts ??= Promise.all(["InstrumentSans-Regular.ttf", "InstrumentSans-Medium.ttf"].map(async (name) => {
+    const r = await fetch(name);
+    if (!r.ok) throw new Error("the interface font " + name + " could not be fetched (" + r.status + ")");
+    return new Uint8Array(await r.arrayBuffer());
+  })).catch((e) => { fonts = undefined; throw e; });
+  return fonts;
+}
+
 async function cpuRung() {
-  const { instance } = await WebAssembly.instantiateStreaming(fetch("rusty_board_web.wasm"), {});
+  const [{ instance }, [regular, medium]] = await Promise.all([
+    WebAssembly.instantiateStreaming(fetch("rusty_board_web.wasm"), {}),
+    loadFonts(),
+  ]);
   const x = instance.exports;
-  const host = x.brd_new();
+  const put = (bytes) => {
+    const p = x.brd_alloc(bytes.length);
+    new Uint8Array(x.memory.buffer, p, bytes.length).set(bytes);
+    return p;
+  };
+  const [rp, mp] = [put(regular), put(medium)];
+  const host = x.brd_new(rp, regular.length, mp, medium.length);
+  x.brd_free(rp, regular.length);
+  x.brd_free(mp, medium.length);
   if (!host) throw new Error("the interface font could not be loaded");
   const ctx = canvas.getContext("2d");
   const text = (ptr, len) => decoder.decode(new Uint8Array(x.memory.buffer, ptr, len));
@@ -72,11 +95,11 @@ async function cpuRung() {
 
 async function gpuRung() {
   if (!navigator.gpu) throw new Error("no WebGPU");
-  const mod = await import("./rusty_board_web_gpu.js");
+  const [mod, [regular, medium]] = await Promise.all([import("./rusty_board_web_gpu.js"), loadFonts()]);
   await mod.default();
   const dpr = window.devicePixelRatio || 1;
   setSize(dpr);
-  const b = await mod.Board.create(canvas, canvas.width, canvas.height);
+  const b = await mod.Board.create(canvas, canvas.width, canvas.height, regular, medium);
   return {
     name: "WebGPU",
     resize: (w, h, milli) => b.resize(w, h, milli),
