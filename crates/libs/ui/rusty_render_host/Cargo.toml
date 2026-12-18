@@ -1,0 +1,13 @@
+[package]
+name = "rusty_render_host"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "The pure core of a native UI host for rusty_render: window events to Input, on-demand frame scheduling and OS flags. No windowing, no GPU, no I/O."
+
+[package.metadata.rusty_mill]
+layer = "libs"
+
+[dependencies]
+rusty_render = { workspace = true }

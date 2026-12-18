@@ -11187,6 +11187,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_render_host"
+version = "0.1.0"
+dependencies = [
+ "rusty_render",
+]
+
+[[package]]
 name = "rusty_render_wgpu"
 version = "0.1.0"
 dependencies = [
