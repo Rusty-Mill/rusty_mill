@@ -5,12 +5,12 @@
 
 use super::tab::{Line, Shown, Status};
 use rusty_render::paint::mix;
-use rusty_render::{Chrome, Flags, Material, Node, Pixmap, Rect, Scene, UiText, Weight, compose};
+use rusty_render::{Flags, Material, Node, Pixmap, Rect, Scene, Skin, UiText, Weight, compose};
 
 /// The strip above the view and the view's inset from it and the sides.
 pub const STRIP_H: f32 = 52.0;
 pub const INSET: f32 = 8.0;
-const MARGIN: f32 = 16.0;
+const MARGIN: f32 = Skin::MARGIN;
 const RADIUS: f32 = 9.0;
 const TITLE_PX: f32 = 16.0;
 const NAME_PX: f32 = 13.0;
@@ -94,13 +94,7 @@ fn padded(h: f32, margin: f32, child: Node) -> Node {
 
 /// The Mill Board tab as a tree for a view of `size` px: lay it out over that
 /// box and draw the scene (see [`paint`]). Opaque, as the tab has always been.
-pub fn view(
-    what: &Shown,
-    skip: usize,
-    look: (&Chrome, f32),
-    font: &UiText,
-    size: (usize, usize),
-) -> Node {
+pub fn view(what: &Shown, skip: usize, look: Skin, font: &UiText, size: (usize, usize)) -> Node {
     view_with(what, skip, look, None, font, size)
 }
 
@@ -112,26 +106,31 @@ pub fn view(
 pub fn view_with(
     what: &Shown,
     skip: usize,
-    (c, s): (&Chrome, f32),
+    Skin {
+        chrome: c,
+        scale: s,
+    }: Skin,
     glass: Option<Flags>,
     font: &UiText,
     (w, h): (usize, usize),
 ) -> Node {
     let glass = glass.map(|f| c.glass(f));
     let (m, inner) = (MARGIN * s, w as f32 - 2.0 * MARGIN * s);
-    let mut body = Node::column()
-        .child(gap_h(m))
-        .child(header(what, (c, s), glass, font, inner));
+    let mut body =
+        Node::column()
+            .child(gap_h(m))
+            .child(header(what, Skin::new(c, s), glass, font, inner));
     body = match &what.detail {
-        Some(lines) => body
-            .child(gap_h(8.0 * s))
-            .children(detail(lines, (c, s), font, inner)),
+        Some(lines) => {
+            body.child(gap_h(8.0 * s))
+                .children(detail(lines, Skin::new(c, s), font, inner))
+        }
         None => body
-            .children(needs(what, (c, s), font, inner))
-            .children(stones(what, (c, s), font, inner))
-            .child(columns(what, (c, s), glass, font, inner, skip))
+            .children(needs(what, Skin::new(c, s), font, inner))
+            .children(stones(what, Skin::new(c, s), font, inner))
+            .child(columns(what, Skin::new(c, s), glass, font, inner, skip))
             .child(gap_h(8.0 * s))
-            .children(cards(what, skip, (c, s), font, (w, h))),
+            .children(cards(what, skip, Skin::new(c, s), font, (w, h))),
     };
     Node::stack()
         .fill(c.base, RADIUS * s)
@@ -149,7 +148,7 @@ const WASH_PEAK: f32 = 0.22;
 /// panel colour toward the accent, brightest a quarter of the way across, so
 /// the hard steps between them are what the blur softens. Drawn under the
 /// bar, which is the only place it shows.
-fn wash((c, _): (&Chrome, f32), w: f32, h: f32) -> Node {
+fn wash(Skin { chrome: c, .. }: Skin, w: f32, h: f32) -> Node {
     let strip = w / WASH_STRIPS as f32;
     let peak = WASH_STRIPS as f32 * 0.25;
     let mut row = Node::row().height(h);
@@ -168,7 +167,7 @@ fn on_glass(
     bar: Node,
     glass: Option<Material>,
     radius: f32,
-    look: (&Chrome, f32),
+    look: Skin,
     (w, h): (f32, f32),
     under: Option<Node>,
 ) -> Node {
@@ -185,7 +184,10 @@ fn on_glass(
 
 fn header(
     what: &Shown,
-    (c, s): (&Chrome, f32),
+    Skin {
+        chrome: c,
+        scale: s,
+    }: Skin,
     glass: Option<Material>,
     font: &UiText,
     inner: f32,
@@ -227,13 +229,28 @@ fn header(
     padded(
         HEAD_H * s,
         MARGIN * s,
-        on_glass(row, glass, 8.0 * s, (c, s), (inner, HEAD_H * s), None),
+        on_glass(
+            row,
+            glass,
+            8.0 * s,
+            Skin::new(c, s),
+            (inner, HEAD_H * s),
+            None,
+        ),
     )
 }
 
 /// The open card: its first line in medium weight, then one fitted line per
 /// fact or comment.
-fn detail(lines: &[String], (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> Vec<Node> {
+fn detail(
+    lines: &[String],
+    Skin {
+        chrome: c,
+        scale: s,
+    }: Skin,
+    font: &UiText,
+    inner: f32,
+) -> Vec<Node> {
     let (npx, spx) = (NAME_PX * s, SMALL_PX * s);
     let row = |i: usize, text: &String| {
         let (px, weight, tone) = if i == 0 {
@@ -255,7 +272,15 @@ fn detail(lines: &[String], (c, s): (&Chrome, f32), font: &UiText, inner: f32) -
 /// strip: under the glass bar they blur, so the cards are seen to pass beneath
 /// it (card #1845). Whole rows scroll, so this is the row above the first one
 /// shown, laid out to fit the strip rather than cropped to it.
-fn peek((c, s): (&Chrome, f32), font: &UiText, inner: f32, line: &Line) -> Node {
+fn peek(
+    Skin {
+        chrome: c,
+        scale: s,
+    }: Skin,
+    font: &UiText,
+    inner: f32,
+    line: &Line,
+) -> Node {
     let (npx, spx) = (NAME_PX * s, SMALL_PX * s);
     let title = font.fit(&line.title, Weight::Medium, npx, inner - 2.0 * MARGIN * s);
     let mut out = Node::stack().child(Node::text(&title, Weight::Medium, npx, c.text).inset(
@@ -280,7 +305,10 @@ fn peek((c, s): (&Chrome, f32), font: &UiText, inner: f32, line: &Line) -> Node 
 /// under it; each shows its name and card count.
 fn columns(
     what: &Shown,
-    (c, s): (&Chrome, f32),
+    Skin {
+        chrome: c,
+        scale: s,
+    }: Skin,
     glass: Option<Material>,
     font: &UiText,
     inner: f32,
@@ -289,7 +317,7 @@ fn columns(
     let peek = (skip > 0)
         .then(|| what.lines.get(skip - 1))
         .flatten()
-        .map(|line| peek((c, s), font, inner, line));
+        .map(|line| peek(Skin::new(c, s), font, inner, line));
     let cell = inner / what.heads.len().max(1) as f32;
     let px = NAME_PX * s;
     let cells = what.heads.iter().map(|head| {
@@ -320,7 +348,14 @@ fn columns(
     padded(
         COLS_H * s,
         MARGIN * s,
-        on_glass(row, glass, 8.0 * s, (c, s), (inner, COLS_H * s), peek),
+        on_glass(
+            row,
+            glass,
+            8.0 * s,
+            Skin::new(c, s),
+            (inner, COLS_H * s),
+            peek,
+        ),
     )
 }
 
@@ -329,7 +364,10 @@ fn columns(
 fn panel_head(
     text: &str,
     aside: Option<(&str, u32)>,
-    (c, s): (&Chrome, f32),
+    Skin {
+        chrome: c,
+        scale: s,
+    }: Skin,
     font: &UiText,
     inner: f32,
 ) -> Node {
@@ -345,7 +383,15 @@ fn panel_head(
 
 /// Cards waiting on Nano, as the board's tags say: the heading with the
 /// count, then up to [`PANEL_ROWS`](crate::tab::PANEL_ROWS) one-line rows.
-fn needs(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> Vec<Node> {
+fn needs(
+    what: &Shown,
+    Skin {
+        chrome: c,
+        scale: s,
+    }: Skin,
+    font: &UiText,
+    inner: f32,
+) -> Vec<Node> {
     if what.needs.is_empty() {
         return vec![];
     }
@@ -354,7 +400,7 @@ fn needs(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> Vec
     let more = (what.needs_total > what.needs.len())
         .then(|| format!("+{} more", what.needs_total - what.needs.len()));
     let aside = more.as_deref().map(|m| (m, c.muted));
-    let mut out = vec![panel_head(&head, aside, (c, s), font, inner)];
+    let mut out = vec![panel_head(&head, aside, Skin::new(c, s), font, inner)];
     for l in &what.needs {
         let text = font.fit(&l.title, Weight::Regular, px, inner - 12.0 * s);
         let row = Node::row().child(gap_w(12.0 * s)).child(label(
@@ -372,12 +418,20 @@ fn needs(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> Vec
 
 /// Each open milestone as `done/total` words and a bar; blocked cards are
 /// said in words too.
-fn stones(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> Vec<Node> {
+fn stones(
+    what: &Shown,
+    Skin {
+        chrome: c,
+        scale: s,
+    }: Skin,
+    font: &UiText,
+    inner: f32,
+) -> Vec<Node> {
     if what.stones.is_empty() {
         return vec![];
     }
     let (h, px) = (PANEL_ROW_H * s, SMALL_PX * s);
-    let mut out = vec![panel_head("Progress", None, (c, s), font, inner)];
+    let mut out = vec![panel_head("Progress", None, Skin::new(c, s), font, inner)];
     for m in &what.stones {
         let mut tally = format!("{}/{} done", m.done, m.total);
         if m.blocked > 0 {
@@ -424,7 +478,10 @@ fn stones(what: &Shown, (c, s): (&Chrome, f32), font: &UiText, inner: f32) -> Ve
 fn cards(
     what: &Shown,
     skip: usize,
-    (c, s): (&Chrome, f32),
+    Skin {
+        chrome: c,
+        scale: s,
+    }: Skin,
     font: &UiText,
     (w, h): (usize, usize),
 ) -> Vec<Node> {
@@ -498,7 +555,7 @@ fn cards(
 pub fn scene(
     what: &Shown,
     skip: usize,
-    look: (&Chrome, f32),
+    look: Skin,
     font: &mut UiText,
     view_px: (f32, f32),
 ) -> (Scene, (usize, usize)) {
@@ -509,12 +566,12 @@ pub fn scene(
 pub fn scene_with(
     what: &Shown,
     skip: usize,
-    look: (&Chrome, f32),
+    look: Skin,
     glass: Option<Flags>,
     font: &mut UiText,
     view_px: (f32, f32),
 ) -> (Scene, (usize, usize)) {
-    let (w, h) = size(view_px, look.1);
+    let (w, h) = size(view_px, look.scale);
     let whole = Rect {
         x: 0.0,
         y: 0.0,
@@ -529,7 +586,7 @@ pub fn scene_with(
 pub fn paint(
     what: &Shown,
     skip: usize,
-    look: (&Chrome, f32),
+    look: Skin,
     font: &mut UiText,
     view_px: (f32, f32),
 ) -> Pixmap {
@@ -541,7 +598,7 @@ pub fn paint(
 pub fn paint_with(
     what: &Shown,
     skip: usize,
-    look: (&Chrome, f32),
+    look: Skin,
     glass: Option<Flags>,
     font: &mut UiText,
     view_px: (f32, f32),
@@ -555,6 +612,7 @@ pub fn paint_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusty_render::Chrome;
 
     #[test]
     fn size_never_collapses_and_visible_is_at_least_one() {
@@ -688,7 +746,13 @@ mod tests {
         let mut got = Vec::new();
         for (name, what, skip) in states() {
             for s in [1.0, 1.5, 2.0] {
-                let p = paint(&what, skip, (&chrome, s), &mut font, (900.0, 1000.0));
+                let p = paint(
+                    &what,
+                    skip,
+                    Skin::new(&chrome, s),
+                    &mut font,
+                    (900.0, 1000.0),
+                );
                 got.push(format!("{name} @{s}: {:?}", p.fingerprint()));
             }
         }
@@ -723,7 +787,7 @@ detail @2: (868, 880, 13801596949170823794)
         let chrome = Chrome::from_theme(&rusty_render::Theme::default());
         let font = UiText::embedded().expect("fonts");
         let (w, h) = size((900.0, 1000.0), 1.0);
-        let tree = view(&busy(), 0, (&chrome, 1.0), &font, (w, h));
+        let tree = view(&busy(), 0, Skin::new(&chrome, 1.0), &font, (w, h));
         let whole = Rect {
             x: 0.0,
             y: 0.0,
@@ -746,7 +810,14 @@ detail @2: (868, 880, 13801596949170823794)
     fn glass_items(what: &Shown, glass: Option<Flags>) -> Vec<rusty_render::Item> {
         let chrome = Chrome::from_theme(&rusty_render::Theme::default());
         let mut font = UiText::embedded().expect("fonts");
-        let (scene, _) = scene_with(what, 0, (&chrome, 1.0), glass, &mut font, (900.0, 1000.0));
+        let (scene, _) = scene_with(
+            what,
+            0,
+            Skin::new(&chrome, 1.0),
+            glass,
+            &mut font,
+            (900.0, 1000.0),
+        );
         scene
             .items
             .into_iter()
@@ -812,7 +883,14 @@ detail @2: (868, 880, 13801596949170823794)
         let chrome = Chrome::from_theme(&rusty_render::Theme::default());
         let colors = wash_colors(&chrome);
         let mut font = UiText::embedded().expect("fonts");
-        let (scene, _) = scene_with(what, 0, (&chrome, 1.0), glass, &mut font, (900.0, 1000.0));
+        let (scene, _) = scene_with(
+            what,
+            0,
+            Skin::new(&chrome, 1.0),
+            glass,
+            &mut font,
+            (900.0, 1000.0),
+        );
         scene
             .items
             .iter()
@@ -864,7 +942,7 @@ detail @2: (868, 880, 13801596949170823794)
         let p = paint_with(
             &busy(),
             0,
-            (&chrome, 1.0),
+            Skin::new(&chrome, 1.0),
             Some(Flags::default()),
             &mut font,
             (900.0, 1000.0),
@@ -887,7 +965,7 @@ detail @2: (868, 880, 13801596949170823794)
             let (scene, (w, h)) = scene_with(
                 &what,
                 skip,
-                (&chrome, 1.0),
+                Skin::new(&chrome, 1.0),
                 None,
                 &mut font,
                 (900.0, 1000.0),
@@ -923,7 +1001,7 @@ detail @2: (868, 880, 13801596949170823794)
         let (scene, _) = scene_with(
             what,
             skip,
-            (&chrome, 1.0),
+            Skin::new(&chrome, 1.0),
             glass,
             &mut font,
             (900.0, 1000.0),
@@ -969,11 +1047,17 @@ detail @2: (868, 880, 13801596949170823794)
         let chrome = Chrome::from_theme(&rusty_render::Theme::default());
         let mut font = UiText::embedded().expect("fonts");
         let what = busy();
-        let plain = paint(&what, 0, (&chrome, 1.0), &mut font, (900.0, 1000.0));
+        let plain = paint(
+            &what,
+            0,
+            Skin::new(&chrome, 1.0),
+            &mut font,
+            (900.0, 1000.0),
+        );
         let glass = paint_with(
             &what,
             0,
-            (&chrome, 1.0),
+            Skin::new(&chrome, 1.0),
             Some(Flags::default()),
             &mut font,
             (900.0, 1000.0),
@@ -996,7 +1080,7 @@ detail @2: (868, 880, 13801596949170823794)
         let mut got = Vec::new();
         for (name, what, skip) in states() {
             for (vw, s) in [(250.0, 1.0), (160.0, 1.0), (330.0, 2.0)] {
-                let p = paint(&what, skip, (&chrome, s), &mut font, (vw, 1000.0));
+                let p = paint(&what, skip, Skin::new(&chrome, s), &mut font, (vw, 1000.0));
                 got.push(format!("{name} {vw}@{s}: {:?}", p.fingerprint()));
             }
         }

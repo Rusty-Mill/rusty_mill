@@ -5,7 +5,7 @@
 use super::paint::{INSET, STRIP_H, paint, size, visible};
 use super::rows::{Row, detail, items, rows};
 use super::{CliSource, Config, Process, View};
-use rusty_term::gui::{Badge, Chrome, ExternalTab, Pixmap, Poster, TabKey, UiText};
+use rusty_term::gui::{Badge, Chrome, ExternalTab, Pixmap, Poster, Skin, TabKey, UiText};
 use std::any::Any;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -220,7 +220,13 @@ impl ExternalTab for PortfolioHost {
             return;
         }
         self.scale = scale;
-        let pixmap = paint(&look.5, look.4, (&chrome, scale), &mut self.text, view);
+        let pixmap = paint(
+            &look.5,
+            look.4,
+            Skin::new(&chrome, scale),
+            &mut self.text,
+            view,
+        );
         self.painted = Some((look, pixmap));
     }
 
