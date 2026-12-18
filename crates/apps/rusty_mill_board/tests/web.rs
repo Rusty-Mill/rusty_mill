@@ -216,6 +216,22 @@ fn mcp_requires_token_and_lists_tools() {
     );
     assert_eq!(status, 200);
     assert!(body.contains("card_move") && body.contains("board_events"));
+
+    let reply: serde_json::Value =
+        serde_json::from_str(&body[body.find('{').expect("json")..]).expect("json-rpc");
+    let listed = reply["result"]["tools"].as_array().expect("tools");
+    let hints = |name: &str| {
+        let tool = listed.iter().find(|t| t["name"] == name).expect(name);
+        (
+            tool["annotations"]["readOnlyHint"].as_bool(),
+            tool["annotations"]["destructiveHint"].as_bool(),
+        )
+    };
+    assert_eq!(hints("card_get"), (Some(true), Some(false)));
+    assert_eq!(hints("card_add"), (Some(false), Some(false)));
+    assert_eq!(hints("card_update"), (Some(false), Some(true)));
+    assert_eq!(hints("card_claim"), (Some(false), Some(true)));
+    assert_eq!(hints("card_approve"), (Some(false), Some(true)));
 }
 
 const CLAUDE_TOKEN: &str = "claude-token-0123456789";

@@ -118,6 +118,14 @@ it upgrades a format 1 database as above.
 
 Every difference from NTFS is in [divergences.md](divergences.md) with its test.
 
+## Getting notes in and out
+
+`vmd_transfer` (example of `rusty_vmd_sqlite`) imports a folder of `.md` files into the store and
+exports it back as plain files, with `rusty_vmd`'s transfer rule: an exported file that differs is
+never overwritten, and nothing is deleted. A changed file on re-import becomes a new revision, so
+the replaced version stays in history. Usage and limits:
+[rusty_fuse_winfsp README](../../../crates/libs/storage/rusty_fuse/crates/rusty_fuse_winfsp/README.md#getting-your-notes-in-and-out).
+
 ## Not built
 
 - FUSE and macOS adapters; `MemFs` takes writes but not delete, rename or mkdir.

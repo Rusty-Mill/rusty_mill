@@ -1250,8 +1250,18 @@ mod tests {
         let outside = root.join("outside.rs");
         std::fs::write(&outside, "fn secret() {}\n").unwrap();
         let link = "diff --git a/tests/frozen/l.rs b/tests/frozen/l.rs\nnew file mode 120000\n--- /dev/null\n+++ b/tests/frozen/l.rs\n@@ -0,0 +1 @@\n+../../../../outside.rs\n\\ No newline at end of file\n";
-        trees.seal.apply(link).unwrap();
-        let tree = trees.seal.stage().unwrap();
+        // Seed the Git tree mode directly: on Windows a worktree checkout
+        // may represent symlinks as ordinary files (core.symlinks=false).
+        git_apply(&repo, &trees.seal.dir, &["--cached"], link).unwrap();
+        let tree = text(trees.seal.git(&["write-tree"]).unwrap()).unwrap();
+        let entry = text(
+            trees
+                .seal
+                .git(&["ls-tree", "-r", &tree, "--", "tests/frozen/l.rs"])
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(entry.starts_with("120000 blob "), "{entry}");
         let e = trees.seal.hashes(&frozen(&base), &tree).unwrap_err();
         assert!(e.contains("not a regular file"), "{e}");
         drop(trees);

@@ -4,6 +4,11 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Windows worktree supervision
+**2026-12-17**
+
+- Build and install `rusty_orch` as usual. It runs its own copy to supervise Git worktree operations on Windows.
+
 ## orch state moves to segment stores
 **2026-12-08**
 

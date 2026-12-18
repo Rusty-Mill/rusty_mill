@@ -13,6 +13,9 @@ use rusty_orch::cli::{self, Streams};
 const OLLAMA_TIMEOUT: Duration = Duration::from_secs(180);
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    rusty_worktree::dispatch_windows_supervisor();
+
     let mut argv = std::env::args().skip(1);
     if argv.next().as_deref() == Some("__sandbox") {
         sandbox_helper();

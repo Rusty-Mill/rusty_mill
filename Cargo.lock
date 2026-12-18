@@ -11507,6 +11507,7 @@ dependencies = [
  "rusty_sqlite",
  "rusty_time",
  "rusty_vmd",
+ "rusty_vmd_files",
  "tempfile",
 ]
 
@@ -11544,6 +11545,10 @@ version = "0.1.0"
 [[package]]
 name = "rusty_worktree"
 version = "0.1.0"
+dependencies = [
+ "rusty_libc",
+ "rusty_win32",
+]
 
 [[package]]
 name = "ryu"

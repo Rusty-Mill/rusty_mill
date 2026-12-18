@@ -13,10 +13,18 @@
 //! `\\?\UNC\server\share\…`), which git does not accept as a `--git-dir`.
 //! Every path handed to git is first spelled in the plain form when that
 //! form names the same file, and the path is refused otherwise.
+//!
+//! Library operations that read or mutate worktree administration serialize
+//! through one persistent lock file in the canonical repository. A lock is
+//! held only for the library call, never for a task's execution. Contention
+//! waits up to 30 seconds; unknown Git settlement fails closed.
+//! External git invocations must be quiesced separately.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(any(test, not(windows)))]
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 /// One repository whose worktrees share its object store.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +73,7 @@ impl Repo {
     /// # Errors
     /// When git refuses.
     pub fn add_branch(&self, dir: &Path, branch: &str, base: &str) -> Result<PathBuf, String> {
+        let admin = AdminLock::acquire(&self.git_dir())?;
         if !dir.exists() {
             let reference = format!("refs/heads/{branch}");
             let verify = [
@@ -74,7 +83,7 @@ impl Repo {
                 os(&reference),
             ];
             let target = git_path(dir)?;
-            let tail: Vec<&OsStr> = if self.git(&verify).is_ok() {
+            let tail: Vec<&OsStr> = if self.git(&admin, &verify).is_ok() {
                 vec![os("worktree"), os("add"), target.as_os_str(), os(branch)]
             } else {
                 vec![
@@ -86,7 +95,7 @@ impl Repo {
                     os(base),
                 ]
             };
-            self.git(&tail)?;
+            self.git(&admin, &tail)?;
         }
         dir.canonicalize().map_err(|e| e.to_string())
     }
@@ -97,18 +106,22 @@ impl Repo {
     /// # Errors
     /// When the leftover cannot be removed or git refuses.
     pub fn add_detached(&self, dir: &Path, rev: &str) -> Result<PathBuf, String> {
+        let admin = AdminLock::acquire(&self.git_dir())?;
         if dir.symlink_metadata().is_ok() {
             std::fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
-        self.git(&[os("worktree"), os("prune")])?;
+        self.git(&admin, &[os("worktree"), os("prune")])?;
         let target = git_path(dir)?;
-        self.git(&[
-            os("worktree"),
-            os("add"),
-            os("--detach"),
-            target.as_os_str(),
-            os(rev),
-        ])?;
+        self.git(
+            &admin,
+            &[
+                os("worktree"),
+                os("add"),
+                os("--detach"),
+                target.as_os_str(),
+                os(rev),
+            ],
+        )?;
         dir.canonicalize().map_err(|e| e.to_string())
     }
 
@@ -118,13 +131,17 @@ impl Repo {
     /// # Errors
     /// When git refuses.
     pub fn remove(&self, dir: &Path) -> Result<(), String> {
+        let admin = AdminLock::acquire(&self.git_dir())?;
         let target = git_path(dir)?;
-        self.git(&[
-            os("worktree"),
-            os("remove"),
-            os("--force"),
-            target.as_os_str(),
-        ])
+        self.git(
+            &admin,
+            &[
+                os("worktree"),
+                os("remove"),
+                os("--force"),
+                target.as_os_str(),
+            ],
+        )
         .map(drop)
     }
 
@@ -133,6 +150,12 @@ impl Repo {
     /// # Errors
     /// When `dir` is not one of this repository's worktrees.
     pub fn admin_dir(&self, dir: &Path) -> Result<PathBuf, String> {
+        let _admin = AdminLock::acquire(&self.git_dir())?;
+        self.admin_dir_locked(dir)
+    }
+
+    // Caller holds the repository administration lock.
+    fn admin_dir_locked(&self, dir: &Path) -> Result<PathBuf, String> {
         let name = dir.file_name().ok_or("worktree has no name")?;
         let admin = self.git_dir().join("worktrees").join(name);
         admin
@@ -147,7 +170,9 @@ impl Repo {
     /// # Errors
     /// When the state cannot be read.
     pub fn changed(&self, dir: &Path) -> Result<Vec<String>, String> {
+        let admin = AdminLock::acquire(&self.git_dir())?;
         let out = self.in_worktree(
+            &admin,
             dir,
             &[
                 os("status"),
@@ -164,8 +189,9 @@ impl Repo {
     /// # Errors
     /// When git refuses.
     pub fn discard(&self, dir: &Path) -> Result<(), String> {
-        self.in_worktree(dir, &[os("reset"), os("--hard"), os("-q")])?;
-        self.in_worktree(dir, &[os("clean"), os("-fdq")])?;
+        let admin = AdminLock::acquire(&self.git_dir())?;
+        self.in_worktree(&admin, dir, &[os("reset"), os("--hard"), os("-q")])?;
+        self.in_worktree(&admin, dir, &[os("clean"), os("-fdq")])?;
         Ok(())
     }
 
@@ -175,9 +201,10 @@ impl Repo {
     /// # Errors
     /// When git refuses.
     pub fn commit(&self, dir: &Path, message: &str, author: Author<'_>) -> Result<bool, String> {
-        self.in_worktree(dir, &[os("add"), os("-A")])?;
+        let admin = AdminLock::acquire(&self.git_dir())?;
+        self.in_worktree(&admin, dir, &[os("add"), os("-A")])?;
         if self
-            .in_worktree(dir, &[os("diff"), os("--cached"), os("--quiet")])
+            .in_worktree(&admin, dir, &[os("diff"), os("--cached"), os("--quiet")])
             .is_ok()
         {
             return Ok(false);
@@ -185,6 +212,7 @@ impl Repo {
         let name = format!("user.name={}", author.name);
         let email = format!("user.email={}", author.email);
         self.in_worktree(
+            &admin,
             dir,
             &[
                 os("-c"),
@@ -204,14 +232,19 @@ impl Repo {
     }
 
     /// git in the main repository.
-    fn git(&self, tail: &[&OsStr]) -> Result<String, String> {
+    fn git(&self, guard: &AdminLock, tail: &[&OsStr]) -> Result<String, String> {
         let root = git_path(&self.root)?;
-        run(&[&[os("-C"), root.as_os_str()], tail].concat())
+        run(guard, &[&[os("-C"), root.as_os_str()], tail].concat())
     }
 
     /// git on the worktree at `dir`, through its admin directory.
-    fn in_worktree(&self, dir: &Path, tail: &[&OsStr]) -> Result<String, String> {
-        let admin = git_path(&self.admin_dir(dir)?)?;
+    fn in_worktree(
+        &self,
+        guard: &AdminLock,
+        dir: &Path,
+        tail: &[&OsStr],
+    ) -> Result<String, String> {
+        let admin = git_path(&self.admin_dir_locked(dir)?)?;
         let work = git_path(dir)?;
         let base = [
             os("--git-dir"),
@@ -219,9 +252,117 @@ impl Repo {
             os("--work-tree"),
             work.as_os_str(),
         ];
-        run(&[&base[..], tail].concat())
+        run(guard, &[&base[..], tail].concat())
     }
 }
+
+// Git's per-worktree locks do not serialize enumeration/removal of sibling
+// admin records. One canonical repository guard spans whole library operations,
+// including prune + add, across threads, Repo instances and host processes.
+struct AdminLock(std::fs::File);
+
+impl AdminLock {
+    fn acquire(git_dir: &Path) -> Result<Self, String> {
+        Self::until(git_dir, Instant::now() + Duration::from_secs(30))
+    }
+
+    fn until(git_dir: &Path, deadline: Instant) -> Result<Self, String> {
+        let path = git_dir.join("rusty-worktree-admin.lock");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
+        }
+        let guard = Self(file);
+        // On Windows the helper can outlive the owner's byte-range lock.
+        // It alone may acknowledge completion. Never infer it from elapsed time.
+        loop {
+            match guard.state()? {
+                0 => return Ok(guard),
+                1 if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                3 => {
+                    // Success reached disk, but the original caller died
+                    // before acknowledging it. Recheck native metadata.
+                    check_recovery(git_dir)
+                        .map_err(|e| format!("cannot recover {}: {e}", path.display()))?;
+                    guard.clear()?;
+                    return Ok(guard);
+                }
+                _ => return Err(format!("{}: Git settlement unknown", path.display())),
+            }
+        }
+    }
+
+    fn clear(&self) -> Result<(), String> {
+        self.0.set_len(0).map_err(|e| e.to_string())
+    }
+
+    fn state(&self) -> Result<u64, String> {
+        self.0
+            .metadata()
+            .map(|m| m.len())
+            .map_err(|e| e.to_string())
+    }
+}
+
+// Never repair or delete a predecessor's native lock or incomplete record.
+fn check_recovery(git: &Path) -> std::io::Result<()> {
+    fn check_index(dir: &Path) -> std::io::Result<()> {
+        for name in ["index.lock", "HEAD.lock", "packed-refs.lock", "config.lock"] {
+            match dir.join(name).symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+                Ok(_) => {
+                    return Err(std::io::Error::other(format!(
+                        "{} still has {name}",
+                        dir.display()
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+    check_index(git)?;
+    let entries = match git.join("worktrees").read_dir() {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let admin = entry.path();
+        if !entry.file_type()?.is_dir()
+            || std::fs::read_to_string(admin.join("commondir"))?.trim() != "../.."
+        {
+            return Err(std::io::Error::other("invalid worktree commondir"));
+        }
+        for name in ["HEAD", "gitdir", "index"] {
+            let meta = admin.join(name).symlink_metadata()?;
+            if !meta.is_file() || meta.len() == 0 {
+                return Err(std::io::Error::other(format!("invalid worktree {name}")));
+            }
+        }
+        check_index(&admin)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(test)]
+mod admin_tests;
 
 fn os(s: &str) -> &OsStr {
     OsStr::new(s)
@@ -311,21 +452,60 @@ fn plain_name(name: &str) -> bool {
     !numbered && !DEVICES.contains(&stem.as_str())
 }
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+#[doc(hidden)]
+pub use windows::dispatch_windows_supervisor;
+
 /// Run git; stdout on success, stderr on failure. No inherited `GIT_*`
 /// variable can redirect it, and no hook runs.
-fn run(args: &[&OsStr]) -> Result<String, String> {
+fn run(guard: &AdminLock, args: &[&OsStr]) -> Result<String, String> {
+    // A failed probe (rev-parse, diff) can be followed by another command
+    // under this very guard. Never overwrite a missing acknowledgement.
+    if guard.state()? != 0 {
+        return Err("Git settlement unknown".into());
+    }
+    #[cfg(not(windows))]
     let mut command = Command::new("git");
+    #[cfg(windows)]
+    let mut command = windows::command(guard)?;
+    #[cfg(target_os = "linux")]
+    linux::supervise(&mut command, &guard.0)?;
+    #[cfg(not(any(windows, target_os = "linux")))]
+    command.stdin(std::process::Stdio::null());
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("GIT_") {
             command.env_remove(name);
         }
     }
+    // File length is the transaction state: 0 idle, 1 pending, 2 settled
+    // error, 3 settled success. No second authority or unlink/recreate race.
+    guard
+        .0
+        .set_len(1)
+        .and_then(|()| guard.0.sync_all())
+        .map_err(|e| e.to_string())?;
     let out = command
         .args(["-c", "core.hooksPath=/dev/null"])
         .args(args)
-        .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("git: {e}"))?;
+    #[cfg(not(any(windows, target_os = "linux")))]
+    if out.status.code().is_some() {
+        guard.0.set_len(0).map_err(|e| e.to_string())?;
+    }
+    // Only the original caller can acknowledge a settled Git error.
+    #[cfg(any(windows, target_os = "linux"))]
+    match (guard.state()?, out.status.success()) {
+        (3, true) | (2, false) => guard.clear()?,
+        _ => {
+            return Err(format!(
+                "Git settlement unknown: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ))
+        }
+    }
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
