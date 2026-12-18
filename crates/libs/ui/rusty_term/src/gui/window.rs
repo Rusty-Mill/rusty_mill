@@ -1985,6 +1985,7 @@ impl WindowState<'_> {
             badge: self.hosted.first().and_then(|t| t.badge()),
             // An ended session takes no new window either.
             offline: self.offline() || self.body.ended().is_some(),
+            glass: Some(super::glass_flags::flags(&self.config)),
         };
         self.strip.repaint(look, width);
     }
