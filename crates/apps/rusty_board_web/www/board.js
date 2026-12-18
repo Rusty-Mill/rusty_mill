@@ -105,6 +105,15 @@ function freshCanvas() {
   canvas = fresh;
 }
 
+// Nothing can draw the board: say so, and offer a reload.
+function showFailure(cause) {
+  console.error("Board page cannot draw:", cause);
+  document.getElementById("rung").textContent = "unavailable";
+  document.getElementById("failwhy").textContent = String((cause && cause.message) || cause);
+  document.getElementById("fail").classList.add("open");
+  document.getElementById("reload").focus();
+}
+
 const driver = makeDriver({
   gpuRung,
   cpuRung,
@@ -113,6 +122,7 @@ const driver = makeDriver({
   swapCanvas: freshCanvas,
   label: (name) => { document.getElementById("rung").textContent = name; },
   warn: (...what) => console.warn(...what),
+  fail: showFailure,
   // The CPU rung took over after the GPU was lost: start it as at load.
   ready(next) {
     resize();
@@ -191,7 +201,11 @@ document.body.addEventListener("keydown", (e) => {
   if (e.target.tagName !== "INPUT") onKey(e);
 });
 
-await driver.choose();
+try {
+  await driver.choose();
+} catch (e) {
+  showFailure(e);
+}
 resize();
 canvas.focus();
 driver.use((be) => be.start());

@@ -4,9 +4,9 @@ import assert from "node:assert/strict";
 import { makeDriver } from "../www/driver.js";
 
 const deferred = () => {
-  let resolve;
-  const promise = new Promise((r) => { resolve = r; });
-  return { promise, resolve };
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
 };
 
 // A rung that records what it is told. `asks` is its queue of reads.
@@ -17,7 +17,7 @@ function rung(name, { asks = [], frame = () => {} } = {}) {
 }
 
 function setup({ gpu, cpuInit }) {
-  const log = { swaps: 0, cpuCalls: 0, labels: [], ready: [], pending: [] };
+  const log = { swaps: 0, cpuCalls: 0, labels: [], ready: [], failed: [], pending: [] };
   const driver = makeDriver({
     gpuRung: async () => { if (!gpu) throw new Error("no WebGPU"); return gpu; },
     cpuRung: () => { log.cpuCalls++; return cpuInit.promise; },
@@ -27,6 +27,7 @@ function setup({ gpu, cpuInit }) {
     swapCanvas: () => { log.swaps++; },
     label: (name) => log.labels.push(name),
     ready: (next) => log.ready.push(next),
+    fail: (cause) => log.failed.push(cause),
     warn: () => {},
   });
   return { driver, log };
@@ -117,6 +118,7 @@ const lost = () => { throw new Error("the GPU device was lost"); };
     swapCanvas: () => {},
     label: () => {},
     ready: () => {},
+    fail: () => assert.fail("no failure expected"),
     warn: () => {},
   });
   await driver.choose();
@@ -144,6 +146,34 @@ const lost = () => { throw new Error("the GPU device was lost"); };
   await Promise.all([oldPump, newPump]);
   assert.deepEqual(cpu.replies, [[1, true, "new"]], "the live read finishes after one submission");
   assert.deepEqual(gpu.replies, [], "the retired read never reaches a host");
+}
+
+// The CPU rung cannot start after the GPU was lost: a visible failure, no rung,
+// no second attempt, and a read still out is dropped.
+{
+  const gpu = rung("WebGPU", { asks: [{ seq: 1, op: "board_projects" }] });
+  const cpuInit = deferred();
+  const { driver, log } = setup({ gpu, cpuInit });
+  await driver.choose();
+  const oldPump = driver.pump();
+  gpu.frame = lost;
+  driver.paint();
+  driver.paint();
+  const cause = new Error("rusty_board_web.wasm: 404");
+  cpuInit.promise.catch(() => {});
+  cpuInit.reject(cause);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(log.failed, [cause], "the failure is shown once, with its cause");
+  assert.equal(log.cpuCalls, 1, "no second attempt");
+  assert.equal(driver.rung, null, "no rung is live");
+  assert.deepEqual(log.labels, ["WebGPU"], "the label is not left claiming a rung it did not start");
+  driver.paint();
+  driver.use(() => assert.fail("nothing runs without a rung"));
+  assert.equal(await driver.pump(), undefined);
+  log.pending[0].d.resolve({ ok: true, text: "late" });
+  await oldPump;
+  assert.deepEqual(gpu.replies, [], "the lost rung's read is dropped");
+  assert.equal(log.failed.length, 1);
 }
 
 console.log("driver ok");

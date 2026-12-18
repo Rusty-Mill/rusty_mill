@@ -5,7 +5,7 @@
 // ready, so no key, poll or paint can start a second one), and a read belongs
 // to the rung that asked for it (an answer that comes back after a switch is
 // dropped, never handed to the new host, whose reads count from 1 again).
-export function makeDriver({ gpuRung, cpuRung, call, errorText, swapCanvas, label, ready, warn }) {
+export function makeDriver({ gpuRung, cpuRung, call, errorText, swapCanvas, label, ready, fail, warn }) {
   let be = null;
 
   async function choose() {
@@ -24,7 +24,15 @@ export function makeDriver({ gpuRung, cpuRung, call, errorText, swapCanvas, labe
     warn("WebGPU rung failed, using the CPU canvas:", e);
     be = null;
     swapCanvas();
-    const next = await cpuRung();
+    let next;
+    try {
+      next = await cpuRung();
+    } catch (cause) {
+      // No rung is left: say so, and stay without one (reads from the lost
+      // rung are still dropped).
+      fail(cause);
+      return;
+    }
     be = next;
     label(next.name);
     ready(next);
@@ -37,7 +45,7 @@ export function makeDriver({ gpuRung, cpuRung, call, errorText, swapCanvas, labe
       mine.frame();
     } catch (e) {
       if (mine.name !== "WebGPU") throw e;
-      fallBack(e);
+      fallBack(e).catch(fail);
     }
   }
 

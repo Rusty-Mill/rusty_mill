@@ -10,3 +10,5 @@ The Mill Board page now draws with WebGPU when the browser has it. `rusty_board_
 Checked in headless Chromium on software Vulkan (SwiftShader): the columns draw and arrow keys move between them. WebGL2 is not in this change. The board still needs to serve the wasm directory.
 
 The page's rung switch and read pump live in `www/driver.js`, tested by `tests/driver_test.mjs`: the switch to the CPU canvas happens once, and a read still out on the lost rung is dropped, not handed to the new host.
+
+If neither rung can start (for example the CPU module fails to load after the GPU was lost), the page says so and offers a reload instead of staying blank. A browser that exposes WebGPU but fails to start it downloads both modules (about 403 KB gzipped combined).

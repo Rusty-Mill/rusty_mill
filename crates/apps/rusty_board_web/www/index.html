@@ -13,6 +13,11 @@
   #sign p { margin: 0 0 12px; }
   #sign input { width: 100%; box-sizing: border-box; padding: 8px; margin-bottom: 12px; color: inherit; background: #14161a; border: 1px solid #2e323b; border-radius: 4px; }
   #sign button { padding: 8px 14px; color: #fff; background: #4f8cff; border: 0; border-radius: 4px; }
+  #fail { position: fixed; inset: 0; display: none; place-items: center; background: #14161acc; }
+  #fail.open { display: grid; }
+  #fail div { background: #1c1f25; border: 1px solid #2e323b; border-radius: 8px; padding: 20px; width: min(420px, 90vw); }
+  #fail p { margin: 0 0 12px; }
+  #fail button { padding: 8px 14px; color: #fff; background: #4f8cff; border: 0; border-radius: 4px; }
   #rung { position: fixed; right: 8px; bottom: 6px; color: #9aa0ab; font-size: 11px; }
 </style>
 </head>
@@ -24,6 +29,13 @@
     <input id="token" type="password" autocomplete="off" aria-label="Board token">
     <button type="submit">Use token</button>
   </form>
+</div>
+<div id="fail" role="alertdialog" aria-modal="true" aria-labelledby="failhead">
+  <div>
+    <p id="failhead">The board cannot be drawn in this browser.</p>
+    <p id="failwhy"></p>
+    <button id="reload" type="button" onclick="location.reload()">Reload</button>
+  </div>
 </div>
 <div id="rung"></div>
 <script type="module" src="board.js"></script>
