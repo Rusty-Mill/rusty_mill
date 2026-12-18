@@ -25,10 +25,28 @@ pub unsafe extern "C" fn brd_free(ptr: *mut u8, len: usize) {
     }
 }
 
-/// A new host, or null if the interface font is broken.
+/// A new host drawing with the interface font's regular and medium faces (the
+/// TrueType files, each `len` bytes at its pointer; copied, so the page may
+/// free them after), or null if either does not parse.
+///
+/// # Safety
+/// Each pointer is valid for its length, or the length is 0.
 #[unsafe(no_mangle)]
-pub extern "C" fn brd_new() -> *mut Host {
-    Host::new().map_or(std::ptr::null_mut(), |h| Box::into_raw(Box::new(h)))
+pub unsafe extern "C" fn brd_new(
+    regular: *const u8,
+    regular_len: usize,
+    medium: *const u8,
+    medium_len: usize,
+) -> *mut Host {
+    let bytes = |p: *const u8, n: usize| -> &[u8] {
+        if p.is_null() || n == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(p, n) }
+        }
+    };
+    Host::new(bytes(regular, regular_len), bytes(medium, medium_len))
+        .map_or(std::ptr::null_mut(), |h| Box::into_raw(Box::new(h)))
 }
 
 /// Drop a host.
@@ -225,8 +243,19 @@ mod tests {
 
     #[test]
     fn the_abi_asks_replies_and_paints() {
-        let host = brd_new();
+        let host = unsafe {
+            brd_new(
+                crate::host::tests::REGULAR.as_ptr(),
+                crate::host::tests::REGULAR.len(),
+                crate::host::tests::MEDIUM.as_ptr(),
+                crate::host::tests::MEDIUM.len(),
+            )
+        };
         assert!(!host.is_null());
+        assert!(
+            unsafe { brd_new(std::ptr::null(), 0, std::ptr::null(), 0) }.is_null(),
+            "no fonts, no host"
+        );
         unsafe {
             brd_resize(host, 200, 120, 1000);
             brd_start(host);

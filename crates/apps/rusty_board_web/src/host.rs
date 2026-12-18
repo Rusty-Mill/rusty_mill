@@ -68,11 +68,13 @@ pub struct Host {
 }
 
 impl Host {
-    /// A host with nothing read; `None` if the interface font is broken.
-    pub fn new() -> Option<Self> {
+    /// A host with nothing read, drawing with the interface font's regular
+    /// and medium faces (TrueType bytes the page fetched, so the module does
+    /// not carry them); `None` if either does not parse.
+    pub fn new(regular: &[u8], medium: &[u8]) -> Option<Self> {
         Some(Self {
             tab: Tab::default(),
-            text: UiText::embedded()?,
+            text: UiText::from_bytes(regular, medium)?,
             chrome: Chrome::from_theme(&Theme::default()),
             skip: 0,
             scale: 1.0,
@@ -244,7 +246,7 @@ impl Host {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const PROJECTS: &str = r#"{"projects":{"wheelhouse":{}}}"#;
@@ -257,8 +259,13 @@ mod tests {
     const WHOAMI: &str = r#"{"authenticated":true,"capabilities":[]}"#;
     const EVENTS: &str = r#"{"events":[],"cursor":"0"}"#;
 
+    pub(crate) const REGULAR: &[u8] =
+        include_bytes!("../../../libs/ui/rusty_render/assets/fonts/InstrumentSans-Regular.ttf");
+    pub(crate) const MEDIUM: &[u8] =
+        include_bytes!("../../../libs/ui/rusty_render/assets/fonts/InstrumentSans-Medium.ttf");
+
     fn host() -> Host {
-        let mut h = Host::new().expect("fonts");
+        let mut h = Host::new(REGULAR, MEDIUM).expect("fonts");
         h.resize(480.0, 320.0, 1.0);
         h
     }

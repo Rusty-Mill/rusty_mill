@@ -42,9 +42,16 @@ pub struct UiText {
 impl UiText {
     /// The embedded faces; `None` only if the build embedded a broken file.
     pub fn embedded() -> Option<Self> {
+        Self::from_bytes(REGULAR, MEDIUM)
+    }
+
+    /// The faces from their TrueType bytes: a host that fetches the font
+    /// files (the browser page) and never calls [`UiText::embedded`] does not
+    /// carry the embedded copies. `None` if either does not parse.
+    pub fn from_bytes(regular: &[u8], medium: &[u8]) -> Option<Self> {
         Some(Self {
-            regular: Font::parse(REGULAR).ok()?,
-            medium: Font::parse(MEDIUM).ok()?,
+            regular: Font::parse(regular).ok()?,
+            medium: Font::parse(medium).ok()?,
             cache: HashMap::new(),
         })
     }
@@ -180,6 +187,31 @@ mod tests {
             t.width("m", Weight::Regular, 13.0),
         );
         assert!(m > 2.0 * i, "m {m} is much wider than i {i}");
+    }
+
+    #[test]
+    fn faces_from_bytes_measure_like_the_embedded_ones() {
+        let (regular, medium) = (
+            include_bytes!("../assets/fonts/InstrumentSans-Regular.ttf"),
+            include_bytes!("../assets/fonts/InstrumentSans-Medium.ttf"),
+        );
+        let (a, b) = (text(), UiText::from_bytes(regular, medium).expect("parse"));
+        for weight in [Weight::Regular, Weight::Medium] {
+            assert_eq!(
+                a.width("Mill Board", weight, 13.0),
+                b.width("Mill Board", weight, 13.0)
+            );
+        }
+    }
+
+    #[test]
+    fn bytes_that_are_not_a_font_are_refused() {
+        assert!(UiText::from_bytes(b"not a font", b"nor this").is_none());
+        let ok = include_bytes!("../assets/fonts/InstrumentSans-Regular.ttf");
+        assert!(
+            UiText::from_bytes(ok, &[]).is_none(),
+            "both faces must parse"
+        );
     }
 
     #[test]

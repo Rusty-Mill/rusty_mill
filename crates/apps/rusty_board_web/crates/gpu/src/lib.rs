@@ -38,13 +38,16 @@ pub struct Board {
 impl Board {
     /// Take `canvas`, a fresh one: a canvas that has given a WebGPU context
     /// cannot give a 2D one, so the page makes a new canvas for the CPU rung
-    /// when this fails.
+    /// when this fails. The fonts are the page's fetched TrueType files.
     pub async fn create(
         canvas: HtmlCanvasElement,
         width: u32,
         height: u32,
+        regular: Vec<u8>,
+        medium: Vec<u8>,
     ) -> Result<Board, JsError> {
-        let host = Host::new().ok_or_else(|| js("the interface font is broken"))?;
+        let host =
+            Host::new(&regular, &medium).ok_or_else(|| js("the interface font is broken"))?;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
