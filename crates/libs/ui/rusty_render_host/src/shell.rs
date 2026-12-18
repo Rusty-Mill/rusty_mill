@@ -140,6 +140,7 @@ fn cx(host: &mut Host, now: Duration) -> Cx<'_> {
 /// applied: the part of a redraw that needs no window.
 fn render(host: &mut Host, app: &mut impl App, font: &UiText, now: Duration) -> Frame {
     let (w, h) = host.size;
+    host.frames.fire(now);
     let tree = app.view(&mut cx(host, now));
     compose(
         &tree,
@@ -372,6 +373,23 @@ mod tests {
             Next::Now,
             "an animation draws every frame"
         );
+    }
+
+    #[test]
+    fn a_timer_rearmed_from_view_survives_its_own_firing() {
+        let font = UiText::embedded().expect("fonts");
+        let mut host = Host::new((50.0, 50.0), 1.0, Flags::default());
+        let period = Duration::from_millis(250);
+        let mut app = timed(Some(period), false);
+
+        let t0 = Duration::from_millis(100);
+        render(&mut host, &mut app, &font, t0);
+        host.frames.drawn(t0);
+        let t1 = t0 + period;
+        assert_eq!(host.frames.next(t1), Next::Now, "the timer is due");
+        render(&mut host, &mut app, &font, t1);
+        host.frames.drawn(t1);
+        assert_eq!(host.frames.next(t1), Next::At(t1 + period));
     }
 
     #[test]

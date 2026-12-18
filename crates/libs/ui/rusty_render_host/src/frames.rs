@@ -58,6 +58,12 @@ impl Frames {
         }
     }
 
+    /// A frame is starting at `now`: spend a due timer so a request made
+    /// while building the frame (a re-armed timer) survives `drawn`.
+    pub fn fire(&mut self, now: Duration) {
+        self.wake = self.wake.filter(|&at| at > now);
+    }
+
     /// A frame was drawn at `now`: the change is shown and a due timer is spent.
     pub fn drawn(&mut self, now: Duration) {
         self.dirty = false;
