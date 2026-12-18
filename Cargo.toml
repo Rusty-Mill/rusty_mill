@@ -111,6 +111,7 @@ members = [
     "crates/apps/rusty_mux/crates/client",
     "crates/apps/rusty_mux/crates/core",
     "crates/apps/rusty_board_web",
+    "crates/apps/rusty_board_web/crates/gpu",
     "crates/apps/wheelhouse",
     "crates/apps/rusty_mux/crates/ctl",
     "crates/apps/rusty_mux/crates/mcp",

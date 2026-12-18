@@ -1,8 +1,8 @@
 //! The tab, its painter and the one read in flight.
 
-use rusty_board_ui::paint::{INSET, STRIP_H, extra, paint, scroll, size, visible};
+use rusty_board_ui::paint::{INSET, STRIP_H, extra, paint, scene, scroll, size, visible};
 use rusty_board_ui::tab::{Key as TabKey, Tab};
-use rusty_render::{Chrome, Skin, Theme, UiText};
+use rusty_render::{Chrome, Scene, Skin, Theme, UiText};
 
 /// A key the page may send. Nothing here writes: a comment, a move and an
 /// approval are not on it.
@@ -97,6 +97,12 @@ impl Host {
         self.dirty = true;
     }
 
+    /// Paint again at the next [`Host::frame`] or [`Host::scene`], as when a
+    /// GPU frame was not shown.
+    pub fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
     /// Read everything afresh; what was last read stays up meanwhile.
     pub fn start(&mut self) {
         let read = self.tab.start();
@@ -177,15 +183,44 @@ impl Host {
         )
     }
 
+    /// The view as a scene for a GPU backend, with its size in px and the
+    /// text to draw it with; `None` if nothing changed since the last frame
+    /// or scene. The CPU path is [`Host::frame`].
+    pub fn scene(&mut self) -> Option<(Scene, (u32, u32), &mut UiText)> {
+        if !self.dirty {
+            return None;
+        }
+        self.dirty = false;
+        let (s, what) = (self.scale, self.tab.shown());
+        let view = self.view_px();
+        let (_, h) = size(view, s);
+        let picked = what.lines.iter().position(|l| l.picked).unwrap_or(0);
+        self.skip = scroll(self.skip, picked, visible(h, s, extra(&what)));
+        let (scene, (w, h)) = scene(
+            &what,
+            self.skip,
+            Skin::new(&self.chrome, s),
+            &mut self.text,
+            view,
+        );
+        Some((scene, (w as u32, h as u32), &mut self.text))
+    }
+
+    /// The view the tab is laid out in. The tab's own insets and strip
+    /// belong to Wheelhouse's window: ask for a view that leaves the canvas
+    /// exactly.
+    fn view_px(&self) -> (f32, f32) {
+        let s = self.scale;
+        (
+            self.canvas.0 + 2.0 * INSET * s,
+            self.canvas.1 + (STRIP_H + INSET) * s,
+        )
+    }
+
     fn repaint(&mut self) {
         self.dirty = false;
         let (s, what) = (self.scale, self.tab.shown());
-        // The tab's own insets and strip belong to Wheelhouse's window: ask
-        // for a view that leaves the canvas exactly.
-        let view = (
-            self.canvas.0 + 2.0 * INSET * s,
-            self.canvas.1 + (STRIP_H + INSET) * s,
-        );
+        let view = self.view_px();
         let (_, h) = size(view, s);
         let picked = what.lines.iter().position(|l| l.picked).unwrap_or(0);
         self.skip = scroll(self.skip, picked, visible(h, s, extra(&what)));

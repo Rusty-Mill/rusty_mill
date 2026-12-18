@@ -1607,6 +1607,31 @@ jobs:
         run: |
           wasm=target/wasm32-unknown-unknown/web/rusty_board_web.wasm
           echo "rusty_board_web: raw $(stat -c %s "$wasm") bytes, gzip -9 $(gzip -9 -c "$wasm" | wc -c) bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+      # The WebGPU rung (card #1834, D1146): wasm-bindgen's JS glue needs its CLI, at the
+      # version the lockfile pins, from the release tarball checked against its hash.
+      - name: cargo build -p rusty_board_web_gpu --target wasm32-unknown-unknown
+        if: needs.plan.outputs.board_web == 'true'
+        run: cargo build -p rusty_board_web_gpu --target wasm32-unknown-unknown --profile web --locked
+      - name: test the page's rung switch and read pump
+        if: needs.plan.outputs.board_web == 'true'
+        run: node crates/apps/rusty_board_web/tests/driver_test.mjs
+      - name: wasm-bindgen the WebGPU module
+        if: needs.plan.outputs.board_web == 'true'
+        env:
+          WBG: 0.2.127
+          WBG_SHA256: 61d4a7dc85acfa0d2354ccc0b8361928c7e52a746d17f28ebaa795ed3dc1614a
+        run: |
+          grep -q 'name = "wasm-bindgen"' Cargo.lock && grep -A1 'name = "wasm-bindgen"' Cargo.lock | grep -q "version = \"$WBG\""
+          curl --proto '=https' --tlsv1.2 --retry 5 --fail --silent --show-error --location \
+            -o "$RUNNER_TEMP/wbg.tgz" \
+            "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$WBG/wasm-bindgen-$WBG-x86_64-unknown-linux-musl.tar.gz"
+          echo "$WBG_SHA256  $RUNNER_TEMP/wbg.tgz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/wbg.tgz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/wasm-bindgen-$WBG-x86_64-unknown-linux-musl/wasm-bindgen" \
+            target/wasm32-unknown-unknown/web/rusty_board_web_gpu.wasm \
+            --target web --no-typescript --out-dir "$RUNNER_TEMP/board-gpu"
+          wasm="$RUNNER_TEMP/board-gpu/rusty_board_web_gpu_bg.wasm"
+          echo "rusty_board_web_gpu (loaded only with WebGPU): raw $(stat -c %s "$wasm") bytes, gzip -9 $(gzip -9 -c "$wasm" | wc -c) bytes" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: needs.plan.outputs.board_web == 'true'
         with:
@@ -1614,6 +1639,7 @@ jobs:
           path: |
             target/wasm32-unknown-unknown/web/rusty_board_web.wasm
             crates/apps/rusty_board_web/www/
+            ${{ runner.temp }}/board-gpu/
           if-no-files-found: error
       - name: cargo build -p rusty_mux_web --target wasm32-unknown-unknown
         if: needs.plan.outputs.mux_web == 'true'

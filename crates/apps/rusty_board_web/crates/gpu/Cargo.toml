@@ -1,0 +1,29 @@
+[package]
+name = "rusty_board_web_gpu"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+description = "The WebGPU rung of rusty_board_web (card #1834): the same Board host as the CPU module, drawn by rusty_render_wgpu straight onto the canvas. A separate wasm module the page loads only when navigator.gpu exists."
+repository = "https://github.com/Rusty-Mill/rusty_mill"
+publish = false
+
+[package.metadata.rusty_mill]
+layer = "apps"
+
+[package.metadata.cargo-shear]
+# `#[wasm_bindgen]` on the async `Board::create` expands to calls into it.
+ignored = ["wasm-bindgen-futures"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Browser only: a native build of this crate is empty. D1146 approves the
+# wasm-bindgen family for this crate and no other.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rusty_board_web = { path = "../.." }
+rusty_render_wgpu = { workspace = true }
+wgpu = { version = "31", default-features = false, features = ["wgsl", "webgpu"] }
+wasm-bindgen = "=0.2.127"
+wasm-bindgen-futures = "=0.4.77"
+web-sys = { version = "=0.3.104", features = ["HtmlCanvasElement"] }

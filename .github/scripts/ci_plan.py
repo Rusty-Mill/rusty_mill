@@ -87,7 +87,7 @@ PACKAGE_JOB_NAMES = {
     # the server it runs against selects it too.
     "mux_web": frozenset({"rusty_mux_web", "rusty_mux_server"}),
     # The Mill Board browser host builds for wasm32 (card #1834); no other job targets it.
-    "board_web": frozenset({"rusty_board_web"}),
+    "board_web": frozenset({"rusty_board_web", "rusty_board_web_gpu"}),
     # rusty_render's tests, goldens included, run on wasm32-wasip1 under Node: the
     # fingerprints must match native bit for bit (card #1841). No other job does.
     "render_wasm": frozenset({"rusty_render"}),
