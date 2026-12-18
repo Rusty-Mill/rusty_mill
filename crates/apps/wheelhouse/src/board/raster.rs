@@ -264,23 +264,57 @@ mod tests {
         plain.glass = None;
         let want = plain.paint(&tab.shown(), 0, Skin::new(&c, 1.0), &mut ui, view);
         assert_eq!((got.width, got.height), (want.width, want.height));
+        // The bars are the scene's own glass rects, not a guessed row.
+        let (scene, _) = rusty_board_ui::paint::scene_with(
+            &tab.shown(),
+            0,
+            Skin::new(&c, 1.0),
+            Some(Flags::default()),
+            &mut ui,
+            view,
+        );
+        let bars: Vec<_> = scene
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                rusty_render::Item::Glass { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        assert!(!bars.is_empty(), "the glass board has no glass bars");
         let w = got.width;
+        let in_bar = |i: usize| {
+            let (x, y) = ((i % w) as f32, (i / w) as f32);
+            bars.iter()
+                .any(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+        };
         let off = |a: u32, b: u32| {
-            (0..3)
+            (0..4)
                 .map(|s| ((a >> (8 * s)) & 255).abs_diff((b >> (8 * s)) & 255))
                 .max()
                 .unwrap_or(0)
         };
-        // The header and the column strip end well above this row.
-        let below = 120;
-        let worst = (below * w..got.pixels().len())
-            .filter(|&i| got.pixels()[i] >> 24 == want.pixels()[i] >> 24)
-            .map(|i| off(got.pixels()[i], want.pixels()[i]))
+        // Every channel, alpha included, outside the bars: nothing moved.
+        let content: Vec<usize> = (0..got.pixels().len()).filter(|&i| !in_bar(i)).collect();
+        assert!(content.len() > got.pixels().len() / 2, "no content region");
+        let worst = content
+            .iter()
+            .map(|&i| off(got.pixels()[i], want.pixels()[i]))
             .max()
             .unwrap_or(0);
         assert!(worst <= 2, "glass changed the content area by {worst}");
-        let in_bars = (0..below * w)
-            .filter(|&i| off(got.pixels()[i], want.pixels()[i]) > 2)
+        assert_eq!(
+            (got.opacity, got.see_through),
+            (want.opacity, want.see_through)
+        );
+        let shown = content.iter().filter(|&&i| got.pixels()[i] >> 24 == 0);
+        assert!(
+            shown.count() > content.len() / 2,
+            "the content area is mostly see-through"
+        );
+        // Inside them the glass drew something.
+        let in_bars = (0..got.pixels().len())
+            .filter(|&i| in_bar(i) && off(got.pixels()[i], want.pixels()[i]) > 2)
             .count();
         assert!(in_bars > 0, "the glass bars drew nothing different");
     }
