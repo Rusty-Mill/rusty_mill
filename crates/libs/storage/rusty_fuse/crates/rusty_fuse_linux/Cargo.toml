@@ -1,0 +1,31 @@
+[package]
+name = "rusty_fuse_linux"
+description = "rusty_fuse Linux adapter: serves a rusty_fuse Filesystem over raw /dev/fuse, read-only. No libfuse, no external crates."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.98.1"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[package.metadata.rusty_mill]
+layer = "libs"
+
+[lints]
+workspace = true
+
+[dependencies]
+rusty_fuse = { path = "../rusty_fuse" }
+rusty_libc = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+rusty_fuse_conformance = { path = "../rusty_fuse_conformance" }
+rusty_fuse_vmd = { path = "../rusty_fuse_vmd" }
+rusty_vmd = { path = "../../../rusty_vmd" }
+rusty_vmd_sqlite = { path = "../../../rusty_vmd_sqlite" }
+
+# The smallest way to mount a SQLite document store read-only (card #1888).
+[[example]]
+name = "mount_vmd"
+test = true

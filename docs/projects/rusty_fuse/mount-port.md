@@ -34,3 +34,7 @@ Text only for now (markdown). Directory entries are implied by path prefixes; th
 1. WinFsp adapter spike on Nano's Windows machine (hands-on; blocked on hardware).
 2. FUSE adapter (WSL2 raw `/dev/fuse` is GO per spike B #1615).
 3. Close #1613 with the single-source verdict.
+
+## Status (2026-12-18)
+
+The Linux adapter `rusty_fuse_linux` (card #1888) serves the same port read-only over raw `/dev/fuse`; the writable half follows under [writable-mount.md](writable-mount.md).

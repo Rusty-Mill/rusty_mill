@@ -1,0 +1,485 @@
+//! The FUSE kernel protocol, sans I/O: parse a request, encode a reply body.
+//! Layouts follow `include/uapi/linux/fuse.h`, protocol 7.31; all integers are
+//! little-endian.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusty_fuse::{Attr, Entry, NodeKind, Ttl};
+
+/// Bytes of `struct fuse_in_header`.
+pub const IN_HEADER: usize = 40;
+/// Bytes of `struct fuse_out_header`.
+pub const OUT_HEADER: usize = 16;
+/// The protocol minor this adapter speaks; the kernel's is lowered to it.
+pub const MINOR: u32 = 31;
+/// The oldest kernel minor whose `fuse_init_out` this adapter can fill.
+pub const MIN_MINOR: u32 = 23;
+/// Largest write (and so largest request body) announced to the kernel.
+pub const MAX_WRITE: u32 = 128 * 1024;
+
+const LOOKUP: u32 = 1;
+const FORGET: u32 = 2;
+const GETATTR: u32 = 3;
+const READLINK: u32 = 5;
+const OPEN: u32 = 14;
+const READ: u32 = 15;
+const STATFS: u32 = 17;
+const RELEASE: u32 = 18;
+const INIT: u32 = 26;
+const OPENDIR: u32 = 27;
+const READDIR: u32 = 28;
+const RELEASEDIR: u32 = 29;
+const INTERRUPT: u32 = 36;
+const DESTROY: u32 = 38;
+const BATCH_FORGET: u32 = 42;
+
+/// `struct fuse_in_header`, less the length and the credentials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Header {
+    pub opcode: u32,
+    pub unique: u64,
+    pub nodeid: u64,
+}
+
+/// One request the adapter understands. Anything else is [`Request::Other`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum Request<'a> {
+    Init {
+        major: u32,
+        minor: u32,
+        max_readahead: u32,
+    },
+    Destroy,
+    Lookup {
+        name: &'a [u8],
+    },
+    Forget {
+        nlookup: u64,
+    },
+    BatchForget(Vec<(u64, u64)>),
+    GetAttr,
+    OpenDir,
+    ReadDir {
+        fh: u64,
+        offset: u64,
+        size: u32,
+    },
+    ReleaseDir {
+        fh: u64,
+    },
+    Open {
+        flags: u32,
+    },
+    Read {
+        fh: u64,
+        offset: u64,
+        size: u32,
+    },
+    Release {
+        fh: u64,
+    },
+    ReadLink,
+    StatFs,
+    Interrupt,
+    Other(u32),
+}
+
+fn u32_at(b: &[u8], o: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?))
+}
+
+fn u64_at(b: &[u8], o: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(b.get(o..o + 8)?.try_into().ok()?))
+}
+
+/// Reads the header of `buf`, a whole request as one `read` returned it.
+/// `None` when it is shorter than a header or its length field disagrees.
+#[must_use]
+pub fn header(buf: &[u8]) -> Option<Header> {
+    if u32_at(buf, 0)? as usize != buf.len() {
+        return None;
+    }
+    Some(Header {
+        opcode: u32_at(buf, 4)?,
+        unique: u64_at(buf, 8)?,
+        nodeid: u64_at(buf, 16)?,
+    })
+}
+
+/// Parses the body of a request. `None` when the body is too short for its opcode.
+#[must_use]
+pub fn parse<'a>(h: Header, body: &'a [u8]) -> Option<Request<'a>> {
+    Some(match h.opcode {
+        INIT => Request::Init {
+            major: u32_at(body, 0)?,
+            minor: u32_at(body, 4)?,
+            max_readahead: u32_at(body, 8)?,
+        },
+        DESTROY => Request::Destroy,
+        LOOKUP => Request::Lookup {
+            name: body
+                .split(|&b| b == 0)
+                .next()
+                .filter(|_| body.contains(&0))?,
+        },
+        FORGET => Request::Forget {
+            nlookup: u64_at(body, 0)?,
+        },
+        BATCH_FORGET => {
+            let count = u32_at(body, 0)? as usize;
+            let list = body.get(8..)?;
+            let entries = (0..count)
+                .map(|i| Some((u64_at(list, i * 16)?, u64_at(list, i * 16 + 8)?)))
+                .collect::<Option<Vec<_>>>()?;
+            Request::BatchForget(entries)
+        }
+        GETATTR => Request::GetAttr,
+        OPENDIR => Request::OpenDir,
+        READDIR => Request::ReadDir {
+            fh: u64_at(body, 0)?,
+            offset: u64_at(body, 8)?,
+            size: u32_at(body, 16)?,
+        },
+        RELEASEDIR => Request::ReleaseDir {
+            fh: u64_at(body, 0)?,
+        },
+        OPEN => Request::Open {
+            flags: u32_at(body, 0)?,
+        },
+        READ => Request::Read {
+            fh: u64_at(body, 0)?,
+            offset: u64_at(body, 8)?,
+            size: u32_at(body, 16)?,
+        },
+        RELEASE => Request::Release {
+            fh: u64_at(body, 0)?,
+        },
+        READLINK => Request::ReadLink,
+        STATFS => Request::StatFs,
+        INTERRUPT => Request::Interrupt,
+        other => Request::Other(other),
+    })
+}
+
+/// The first 16 bytes of a reply: `struct fuse_out_header` for `payload_len` bytes after it.
+#[must_use]
+pub fn out_header(unique: u64, errno: i32, payload_len: usize) -> [u8; OUT_HEADER] {
+    let mut h = [0u8; OUT_HEADER];
+    h[..4].copy_from_slice(&((OUT_HEADER + payload_len) as u32).to_le_bytes());
+    h[4..8].copy_from_slice(&(-errno).to_le_bytes());
+    h[8..].copy_from_slice(&unique.to_le_bytes());
+    h
+}
+
+fn put32(v: &mut Vec<u8>, x: u32) {
+    v.extend_from_slice(&x.to_le_bytes());
+}
+
+fn put64(v: &mut Vec<u8>, x: u64) {
+    v.extend_from_slice(&x.to_le_bytes());
+}
+
+fn secs_nanos(t: SystemTime) -> (u64, u32) {
+    t.duration_since(UNIX_EPOCH)
+        .map_or((0, 0), |d| (d.as_secs(), d.subsec_nanos()))
+}
+
+const S_IFDIR: u32 = 0o040_000;
+const S_IFREG: u32 = 0o100_000;
+const S_IFLNK: u32 = 0o120_000;
+
+/// The `d_type` of a kind.
+#[must_use]
+pub fn dirent_type(kind: NodeKind) -> u32 {
+    match kind {
+        NodeKind::Dir => 4,
+        NodeKind::File => 8,
+        NodeKind::Symlink => 10,
+    }
+}
+
+/// `struct fuse_attr`, 88 bytes, for node `ino`.
+fn put_attr(v: &mut Vec<u8>, ino: u64, a: &Attr) {
+    let (mtime, mnsec) = secs_nanos(a.mtime);
+    let (ctime, cnsec) = secs_nanos(a.ctime);
+    let kind = match a.kind {
+        NodeKind::Dir => S_IFDIR,
+        NodeKind::File => S_IFREG,
+        NodeKind::Symlink => S_IFLNK,
+    };
+    put64(v, ino);
+    put64(v, a.size);
+    put64(v, a.size.div_ceil(512));
+    for t in [mtime, mtime, ctime] {
+        put64(v, t); // atime is the modification time
+    }
+    for n in [mnsec, mnsec, cnsec] {
+        put32(v, n);
+    }
+    put32(v, kind | u32::from(a.perm));
+    put32(v, a.nlink);
+    put32(v, a.uid);
+    put32(v, a.gid);
+    put32(v, 0); // rdev
+    put32(v, 4096); // blksize
+    put32(v, 0); // flags
+}
+
+fn put_ttl(v: &mut Vec<u8>, ttl: Ttl) {
+    put64(v, ttl.0.as_secs());
+    put32(v, ttl.0.subsec_nanos());
+}
+
+/// `struct fuse_entry_out`, 128 bytes.
+#[must_use]
+pub fn entry_out(e: &Entry) -> Vec<u8> {
+    let mut v = Vec::with_capacity(128);
+    put64(&mut v, e.id.get());
+    put64(&mut v, e.generation);
+    put64(&mut v, e.ttl.0.as_secs()); // entry_valid
+    put64(&mut v, e.ttl.0.as_secs()); // attr_valid
+    put32(&mut v, e.ttl.0.subsec_nanos());
+    put32(&mut v, e.ttl.0.subsec_nanos());
+    put_attr(&mut v, e.id.get(), &e.attr);
+    v
+}
+
+/// `struct fuse_attr_out`, 104 bytes.
+#[must_use]
+pub fn attr_out(ino: u64, a: &Attr, ttl: Ttl) -> Vec<u8> {
+    let mut v = Vec::with_capacity(104);
+    put_ttl(&mut v, ttl);
+    put32(&mut v, 0); // dummy
+    put_attr(&mut v, ino, a);
+    v
+}
+
+/// `struct fuse_open_out`, 16 bytes; the kernel drops stale page cache on every open.
+#[must_use]
+pub fn open_out(fh: u64) -> Vec<u8> {
+    let mut v = Vec::with_capacity(16);
+    put64(&mut v, fh);
+    put32(&mut v, 0);
+    put32(&mut v, 0);
+    v
+}
+
+/// `struct fuse_init_out`, 64 bytes, speaking `minor` and offering no optional feature.
+#[must_use]
+pub fn init_out(minor: u32, max_readahead: u32) -> Vec<u8> {
+    let mut v = Vec::with_capacity(64);
+    put32(&mut v, 7);
+    put32(&mut v, minor);
+    put32(&mut v, max_readahead);
+    put32(&mut v, 0); // flags
+    v.extend_from_slice(&16u16.to_le_bytes()); // max_background
+    v.extend_from_slice(&12u16.to_le_bytes()); // congestion_threshold
+    put32(&mut v, MAX_WRITE);
+    put32(&mut v, 1); // time_gran
+    v.extend_from_slice(&32u16.to_le_bytes()); // max_pages
+    v.resize(64, 0);
+    v
+}
+
+/// `struct fuse_statfs_out`, 80 bytes: an empty, read-only volume.
+#[must_use]
+pub fn statfs_out() -> Vec<u8> {
+    let mut v = Vec::with_capacity(80);
+    for x in [0u64; 5] {
+        put64(&mut v, x); // blocks bfree bavail files ffree
+    }
+    for x in [4096u32, rusty_fuse::NAME_MAX as u32, 4096] {
+        put32(&mut v, x); // bsize namelen frsize
+    }
+    v.resize(80, 0);
+    v
+}
+
+/// A `READDIR` reply being filled with `struct fuse_dirent` records, each padded to 8 bytes.
+pub struct DirBuf {
+    buf: Vec<u8>,
+    cap: usize,
+}
+
+impl DirBuf {
+    /// An empty reply of at most `cap` bytes.
+    #[must_use]
+    pub fn new(cap: usize) -> Self {
+        Self {
+            buf: Vec::new(),
+            cap,
+        }
+    }
+
+    /// Appends an entry whose resume offset is `next`; `false` (nothing added) when it does not fit.
+    pub fn push(&mut self, ino: u64, next: u64, kind: NodeKind, name: &[u8]) -> bool {
+        let reclen = (24 + name.len()).next_multiple_of(8);
+        if self.buf.len() + reclen > self.cap {
+            return false;
+        }
+        put64(&mut self.buf, ino);
+        put64(&mut self.buf, next);
+        put32(&mut self.buf, name.len() as u32);
+        put32(&mut self.buf, dirent_type(kind));
+        self.buf.extend_from_slice(name);
+        self.buf
+            .resize(self.buf.len() + reclen - 24 - name.len(), 0);
+        true
+    }
+
+    /// The reply body.
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.buf
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(opcode: u32, nodeid: u64, body: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        put32(&mut v, (IN_HEADER + body.len()) as u32);
+        put32(&mut v, opcode);
+        put64(&mut v, 77);
+        put64(&mut v, nodeid);
+        v.resize(IN_HEADER, 0);
+        v.extend_from_slice(body);
+        v
+    }
+
+    fn parsed(opcode: u32, body: &[u8]) -> Option<Request<'_>> {
+        parse(
+            Header {
+                opcode,
+                unique: 1,
+                nodeid: 1,
+            },
+            body,
+        )
+    }
+
+    #[test]
+    fn a_header_needs_its_own_length() {
+        let r = request(GETATTR, 9, &[]);
+        assert_eq!(
+            header(&r),
+            Some(Header {
+                opcode: GETATTR,
+                unique: 77,
+                nodeid: 9
+            })
+        );
+        assert_eq!(header(&r[..IN_HEADER - 1]), None);
+        let mut long = r.clone();
+        long.push(0);
+        assert_eq!(header(&long), None);
+    }
+
+    #[test]
+    fn lookup_takes_a_nul_terminated_name() {
+        assert_eq!(
+            parsed(LOOKUP, b"a.md\0"),
+            Some(Request::Lookup { name: b"a.md" })
+        );
+        assert_eq!(parsed(LOOKUP, b"a.md"), None);
+        assert_eq!(parsed(LOOKUP, b""), None);
+    }
+
+    #[test]
+    fn read_and_readdir_carry_handle_offset_and_size() {
+        let mut b = Vec::new();
+        put64(&mut b, 5);
+        put64(&mut b, 4096);
+        put32(&mut b, 100);
+        b.resize(40, 0);
+        let want = Request::Read {
+            fh: 5,
+            offset: 4096,
+            size: 100,
+        };
+        assert_eq!(parsed(READ, &b), Some(want));
+        assert!(matches!(
+            parsed(READDIR, &b),
+            Some(Request::ReadDir {
+                fh: 5,
+                offset: 4096,
+                size: 100
+            })
+        ));
+        assert_eq!(parsed(READ, &b[..19]), None);
+    }
+
+    #[test]
+    fn batch_forget_checks_its_count_against_the_body() {
+        let mut b = Vec::new();
+        put32(&mut b, 2);
+        put32(&mut b, 0);
+        for x in [3u64, 1, 4, 2] {
+            put64(&mut b, x);
+        }
+        assert_eq!(
+            parsed(BATCH_FORGET, &b),
+            Some(Request::BatchForget(vec![(3, 1), (4, 2)]))
+        );
+        assert_eq!(parsed(BATCH_FORGET, &b[..b.len() - 1]), None);
+        b[0] = 200;
+        assert_eq!(parsed(BATCH_FORGET, &b), None);
+    }
+
+    #[test]
+    fn unknown_opcodes_are_kept_for_an_enosys_reply() {
+        assert_eq!(parsed(16, &[]), Some(Request::Other(16)));
+    }
+
+    #[test]
+    fn replies_have_the_kernel_sizes() {
+        let a = Attr {
+            kind: NodeKind::File,
+            size: 513,
+            perm: 0o444,
+            nlink: 1,
+            uid: 1,
+            gid: 2,
+            mtime: UNIX_EPOCH,
+            ctime: UNIX_EPOCH,
+        };
+        let id = rusty_fuse::NodeId::new(5).expect("id");
+        let e = Entry {
+            id,
+            generation: 0,
+            attr: a,
+            ttl: Ttl::ZERO,
+        };
+        assert_eq!(entry_out(&e).len(), 128);
+        assert_eq!(attr_out(5, &a, Ttl::ZERO).len(), 104);
+        assert_eq!(open_out(1).len(), 16);
+        assert_eq!(init_out(MINOR, 0).len(), 64);
+        assert_eq!(statfs_out().len(), 80);
+        let attr = attr_out(5, &a, Ttl::ZERO);
+        assert_eq!(u64_at(&attr, 16), Some(5)); // ino
+        assert_eq!(u64_at(&attr, 32), Some(2)); // 513 bytes = 2 blocks
+        assert_eq!(u32_at(&attr, 16 + 60), Some(S_IFREG | 0o444));
+    }
+
+    #[test]
+    fn an_error_reply_is_a_header_with_a_negative_errno() {
+        let h = out_header(9, 2, 0);
+        assert_eq!(u32_at(&h, 0), Some(16));
+        assert_eq!(i32::from_le_bytes(h[4..8].try_into().expect("4")), -2);
+        assert_eq!(u64_at(&h, 8), Some(9));
+    }
+
+    #[test]
+    fn directory_records_are_padded_and_capped() {
+        let mut d = DirBuf::new(80);
+        assert!(d.push(2, 1, NodeKind::File, b"a"));
+        assert!(d.push(3, 2, NodeKind::Dir, b"twenty-chars-long-nm")); // 24 + 20 = 44 -> 48
+        assert!(!d.push(4, 3, NodeKind::File, b"x")); // 32 + 48 + 32 > 80
+        let b = d.into_bytes();
+        assert_eq!(b.len(), 32 + 48);
+        assert_eq!(u32_at(&b, 20), Some(8)); // DT_REG
+        assert_eq!(u32_at(&b, 32 + 20), Some(4)); // DT_DIR
+    }
+}

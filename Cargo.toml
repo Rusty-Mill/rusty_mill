@@ -163,6 +163,7 @@ members = [
     "crates/libs/storage/rusty_vmd_sqlite",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse_conformance",
+    "crates/libs/storage/rusty_fuse/crates/rusty_fuse_linux",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse_passthrough",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse_vmd",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse_winfsp",
