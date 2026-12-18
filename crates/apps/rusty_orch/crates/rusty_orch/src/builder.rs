@@ -53,7 +53,7 @@ pub const SUBMIT: &str = ".lel/submit";
 /// How long a save waits for another process's store lock.
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 
-pub const USAGE: &str = "usage: rusty_orch builder run <config.json> --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --claim <id> --state <orch state dir> --repo <git repo> --base <commit>\n           --cgroup-parent <dir> --slots <dir> --mux-ctl <rusty-mux-ctl> [--mux-socket <path>]\n           --gateway <ip:port> [--call-log <dir>]\n           --token-key <pem> --token-kid <kid> --lens-policy <lens>.toml\n           [--jail <lel-jail>] [--read <dir>]... [--workspace <dir> [--free-floor-bytes <n>]]\n\nRun one builder session on one claim (#1318): admit it, make its worktree from --base,\nopen its cgroup below --cgroup-parent, take an agent slot from --slots, launch\n`lel-jail` running `claude-agent-acp` in a mux block, run one ACP turn, end it and post\nits candidate only when it wrote .lel/submit with a non-empty diff (D188). Prints the\nsession row as one JSON line. --cgroup-parent is the board's `lel-store-<scope>`\ncgroup (`bbp cgroup-scope`), delegated to this user. Each --read adds a read root to the jail.\nWith --workspace (an absolute <root>/<project>, #1380), the session is an alternates clone of the workspace's base mirror, which orch refreshes from --repo; its diff is taken through a sealed git dir outside the jail.\norch mints the session's gateway token, signed with --token-key (its --token-kid in the\ngateway's JWKS) and bound to the --lens-policy, and the jail hands it to the agent in\nANTHROPIC_AUTH_TOKEN. The agent's only network is a loopback port that leads to\n--gateway (a literal ip:port, such as 127.0.0.1:18412), which checks the token and\ncalls the model with the host's login; the jail holds no login. With --call-log (an absolute\npath, the gateway's `lelPolicy.callLog`), orch reads its token's call log after the session and\nposts what it holds on the claim as host findings (#1382, D401); without it nothing is posted. Linux only.\n\n`rusty_orch builder rerun` takes the same flags (#1635, D338): it starts a fresh session on a claim that\nalready ran one, through the same admission and budget checks, and refuses a claim with no earlier session.\nIt starts clean: no provider session id is captured yet, so there is nothing to resume.\n\n`rusty_orch builder sessions --help` prints the read-only command that lists saved sessions.";
+pub const USAGE: &str = "usage: rusty_orch builder run <config.json> --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --claim <id> --state <orch state dir> --repo <git repo> --base <commit>\n           --cgroup-parent <dir> --slots <dir> --mux-ctl <rusty-mux-ctl> [--mux-socket <path>]\n           --gateway <ip:port> [--call-log <dir>]\n           --token-key <pem> --token-kid <kid> --lens-policy <lens>.toml\n           [--call-meter-experiment <name>]\n           [--jail <lel-jail>] [--read <dir>]... [--workspace <dir> [--free-floor-bytes <n>]]\n\nRun one builder session on one claim (#1318): admit it, make its worktree from --base,\nopen its cgroup below --cgroup-parent, take an agent slot from --slots, launch\n`lel-jail` running `claude-agent-acp` in a mux block, run one ACP turn, end it and post\nits candidate only when it wrote .lel/submit with a non-empty diff (D188). Prints the\nsession row as one JSON line. --cgroup-parent is the board's `lel-store-<scope>`\ncgroup (`bbp cgroup-scope`), delegated to this user. Each --read adds a read root to the jail.\nWith --workspace (an absolute <root>/<project>, #1380), the session is an alternates clone of the workspace's base mirror, which orch refreshes from --repo; its diff is taken through a sealed git dir outside the jail.\norch mints the session's gateway token, signed with --token-key (its --token-kid in the\ngateway's JWKS) and bound to the --lens-policy, and the jail hands it to the agent in\nANTHROPIC_AUTH_TOKEN. The agent's only network is a loopback port that leads to\n--gateway (a literal ip:port, such as 127.0.0.1:18412), which checks the token and\ncalls the model with the host's login; the jail holds no login. With --call-meter-experiment, count this builder admission against the existing lens meter for\nthat experiment and task before launch. This counts one session, not its provider requests.\nWith --call-log (an absolute\npath, the gateway's `lelPolicy.callLog`), orch reads its token's call log after the session and\nposts what it holds on the claim as host findings (#1382, D401); without it nothing is posted. Linux only.\n\n`rusty_orch builder rerun` takes the same flags (#1635, D338): it starts a fresh session on a claim that\nalready ran one, through the same admission and budget checks, and refuses a claim with no earlier session.\nIt starts clean: no provider session id is captured yet, so there is nothing to resume.\n\n`rusty_orch builder sessions --help` prints the read-only command that lists saved sessions.";
 
 pub const SESSIONS_USAGE: &str = "usage: rusty_orch builder sessions <config.json> --dir <bbp dir> --task <task>\n           --state <orch state dir> [--claim <id>]\n\nPrint the builder sessions the orch store holds for the board (--dir, --task), one\nJSON line each in `builder run`'s row shape without notes, ordered by claim and n;\n--claim keeps one claim's. Read-only (D199): it makes and writes no file. An empty\n--state directory, or one holding only `tokens/` (no store yet), prints nothing. It fails when --state is not a\ndirectory, or holds a store that is partial, corrupt or stays locked.";
 
@@ -333,6 +333,8 @@ pub struct Options {
     /// its token's log after the session and posts the witness (D401). Unset:
     /// no witness, the run is as before (Nano, 2026-12-08).
     pub call_log: Option<PathBuf>,
+    /// Share the existing lens meter for this experiment and task.
+    pub call_meter_experiment: Option<String>,
     /// The project's layered workspace, `<root>/<project>` (#1380 S2): the
     /// session gets an alternates clone of its base instead of a worktree of
     /// `--repo`. Unset: the worktree, as before.
@@ -353,7 +355,7 @@ pub struct TokenFlags {
     pub policy: PathBuf,
 }
 
-const FLAGS: [&str; 20] = [
+const FLAGS: [&str; 21] = [
     "--bbp",
     "--dir",
     "--task",
@@ -372,6 +374,7 @@ const FLAGS: [&str; 20] = [
     "--lens-policy",
     "--gateway",
     "--call-log",
+    "--call-meter-experiment",
     "--workspace",
     "--free-floor-bytes",
 ];
@@ -423,6 +426,7 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
         },
         gateway: gateway(&required(take("--gateway"), "--gateway")?)?,
         call_log: take("--call-log").map(call_log).transpose()?,
+        call_meter_experiment: take("--call-meter-experiment"),
         workspace: take("--workspace").map(workspace).transpose()?,
         free_floor_bytes: take("--free-floor-bytes")
             .map(|v| {

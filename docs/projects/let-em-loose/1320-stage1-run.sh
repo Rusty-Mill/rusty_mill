@@ -24,7 +24,7 @@ GATEWAY=127.0.0.1:18412
 KID=${LEL_TOKEN_KID:-orch-20261206}
 KEY=$HOME/.config/lel-orch/keys/$KID.pem
 STATE=${LEL_ORCH_STATE:-$HOME/lel-1412/orch-state}   # the gateway watches this state's revoked list
-MAX_CALLS=150; MAX_SHADOW_USD=40; BUILDERS=3
+MAX_SHADOW_USD=40; BUILDERS=3
 export PATH=$NODE/bin:$TC/bin:$PATH
 
 die() { echo "STOP: $*" >&2; exit 1; }
@@ -36,6 +36,7 @@ echo "=== 0. pre-flight $(date -u +%FT%TZ)"
 [ "$(hostname -s)" = "${LEL_HOST:-ai}" ] || die "not on ${LEL_HOST:-ai}"
 for c in jq python3 git curl flock systemd-run systemctl node claude claude-agent-acp; do command -v "$c" >/dev/null || die "$c is not on PATH"; done
 for b in bbp rusty_orch lel-jail rusty-mux-server rusty-mux-ctl; do [ -x "$BIN/$b" ] || die "$BIN/$b missing"; done
+require_shared_meter
 [ -x "$TC/bin/cargo" ] || die "toolchain $TC missing (README step 1)"
 grep -q "$TC" "$HOLD.profiles.json" || die "holdout profiles do not name $TC (README step 2)"
 [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 22 ] || die "node 22+ needed"
@@ -55,7 +56,7 @@ ACCOUNT=$(sed -n 's/^claude[[:space:]].*ready if logged in as \([^[:space:]]*\).
 claude auth status 2>&1 | grep -qF "$ACCOUNT" || die "claude is not logged in as the asserted account"
 curl -fsS -m 10 http://192.168.10.104:8080/v1/models | jq -r '.data[].id' | tr '\n' ' '; echo
 
-echo "Plan: task $TASK, up to $BUILDERS builders (45 min each, one at a time), stops at $MAX_CALLS calls or \$$MAX_SHADOW_USD shadow."
+echo "Plan: task $TASK, up to $BUILDERS builders (45 min each, one at a time), 150 shared logical units or \$MAX_SHADOW_USD shadow."
 read -r -p "Type LAUNCH to start (anything else stops here, nothing made): " GO || GO=
 [ "$GO" = LAUNCH ] || die "not confirmed: nothing was made"
 
@@ -108,7 +109,7 @@ mcp() { # principal tool arguments-json: the tool's text reply
   | jq -r 'select(.id==2).result.content[0].text'
 }
 
-# ---- Stop rules: calls, shadow, check_stops, lens_run live in the lib (tested offline).
+# ---- Both launch paths use the same stop rules and durable Rust call meter.
 
 # ---- 3. Seed the question, then designs
 echo "=== 3. question"
@@ -134,13 +135,11 @@ no_duplicates "${CLAIMS[@]}" || die "a claim id is listed twice"
 SCOPE=$("$BIN/bbp" cgroup-scope --dir "$D"); mkdir "$CG/$SCOPE"
 for C in "${CLAIMS[@]}"; do
   [[ $C =~ ^[0-9]+$ ]] || die "not a claim id: $C"
-  row_free "$C" || die "claim $C already built: its evidence stays"
   echo "=== 5. builder on claim $C $(date -u +%FT%TZ)"
-  "$BIN/rusty_orch" builder run "$CFG" --bbp "$BIN/bbp" --dir "$D" --task "$TASK" --claim "$C" --state "$STATE" \
+  builder_run "$C" --bbp "$BIN/bbp" --dir "$D" --task "$TASK" --state "$STATE" \
     --repo "$T/repo" --base "$BASE" --cgroup-parent "$CG/$SCOPE" --slots "$SLOTS" \
     --mux-ctl "$BIN/rusty-mux-ctl" --mux-socket "$SOCK" --jail "$BIN/lel-jail" "${READ[@]}" \
-    --gateway "$GATEWAY" --token-key "$KEY" --token-kid "$KID" --lens-policy "$T/builder.toml" \
-    >"$OUT/row-$C.json" 2>"$OUT/builder-$C.err" || echo "builder on $C failed: $OUT/builder-$C.err"
+    --gateway "$GATEWAY" --token-key "$KEY" --token-kid "$KID" --lens-policy "$T/builder.toml"
   /usr/bin/cp -r "$STATE/builders/$C" "$OUT/builders-$C" 2>/dev/null || true
   /usr/bin/find "$OUT/builders-$C" -type d -name claude -prune -exec rm -rf {} + 2>/dev/null || true
   if grep -rhs -E 'Permission denied|Operation not permitted' "$OUT/builders-$C" | head -5 | grep .; then
