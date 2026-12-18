@@ -58,6 +58,15 @@ impl Frames {
         }
     }
 
+    /// The app is about to run at `now`: spend a due timer, keeping its frame
+    /// owed, so a timer the app arms in this callback survives `drawn`.
+    pub fn fire(&mut self, now: Duration) {
+        if self.wake.is_some_and(|at| at <= now) {
+            self.wake = None;
+            self.dirty = true;
+        }
+    }
+
     /// A frame was drawn at `now`: the change is shown and a due timer is spent.
     pub fn drawn(&mut self, now: Duration) {
         self.dirty = false;
