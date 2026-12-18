@@ -26,15 +26,18 @@ impl Host {
 
     /// Apply one event against the last composed `frame`. Returns the message
     /// for the controller, if any. Schedules a frame only when something the
-    /// user can see changed: a new size, scale or flags, a message, or focus.
+    /// user can see changed: a new size, scale or flags (invalid or repeated
+    /// values change nothing), a message, or focus.
     /// A wheel turn over nothing that scrolls, or an unmapped key, costs none.
     pub fn handle(&mut self, event: HostEvent, frame: &Frame) -> Option<Msg> {
         match event {
-            HostEvent::Resize { w, h } if w > 0.0 && h > 0.0 => {
+            HostEvent::Resize { w, h }
+                if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && (w, h) != self.size =>
+            {
                 self.size = (w, h);
                 self.frames.request();
             }
-            HostEvent::Scale(s) if s.is_finite() && s > 0.0 => {
+            HostEvent::Scale(s) if s.is_finite() && s > 0.0 && s != self.scale => {
                 self.scale = s;
                 self.frames.request();
             }
@@ -124,6 +127,8 @@ mod tests {
         h.handle(HostEvent::Key(HostKey::Other), &f);
         h.handle(HostEvent::Key(HostKey::Enter), &f);
         h.handle(HostEvent::Flags(Flags::default()), &f);
+        h.handle(HostEvent::Resize { w: 100.0, h: 100.0 }, &f);
+        h.handle(HostEvent::Scale(1.0), &f);
         assert_eq!(h.frames.next(Duration::from_secs(60)), Next::Idle);
     }
 
@@ -133,6 +138,21 @@ mod tests {
         h.handle(HostEvent::Resize { w: 0.0, h: 50.0 }, &f);
         h.handle(HostEvent::Scale(f32::NAN), &f);
         h.handle(HostEvent::Scale(-1.0), &f);
+        h.handle(HostEvent::Scale(f32::INFINITY), &f);
+        h.handle(
+            HostEvent::Resize {
+                w: f32::INFINITY,
+                h: 50.0,
+            },
+            &f,
+        );
+        h.handle(
+            HostEvent::Resize {
+                w: 50.0,
+                h: f32::NAN,
+            },
+            &f,
+        );
         assert_eq!((h.size, h.scale), ((100.0, 100.0), 1.0));
         assert_eq!(h.frames.next(T0), Next::Idle);
 
