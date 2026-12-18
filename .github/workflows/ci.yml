@@ -1612,6 +1612,9 @@ jobs:
       - name: cargo build -p rusty_board_web_gpu --target wasm32-unknown-unknown
         if: needs.plan.outputs.board_web == 'true'
         run: cargo build -p rusty_board_web_gpu --target wasm32-unknown-unknown --profile web --locked
+      - name: test the page's rung switch and read pump
+        if: needs.plan.outputs.board_web == 'true'
+        run: node crates/apps/rusty_board_web/tests/driver_test.mjs
       - name: wasm-bindgen the WebGPU module
         if: needs.plan.outputs.board_web == 'true'
         env:

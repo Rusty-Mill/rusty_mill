@@ -413,7 +413,7 @@ class CiQualificationTests(unittest.TestCase):
         # rusty_render wasm test step, card #1841; before that pristine base 3e8cff462dc439a1acb8df9f45d003a483c7c137). Works in the
         # ordinary shallow plan-tests checkout without a fetch or remote read.
         self.assertEqual(hashlib.sha256(stripped.encode()).hexdigest(),
-                         'fb6199f183123801602361a08c69820b382e4f4628f07def3e1cc081e77505a1')
+                         'a090e1990facb9afebaa46da52d3c18e24193a43a197a1d986d24678b3d8e99d')
         self.assertFalse(ci.ENABLED)
         with tempfile.TemporaryDirectory() as directory:
             for phase in ['capture', 'aggregate']:

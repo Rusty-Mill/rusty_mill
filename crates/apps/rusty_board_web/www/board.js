@@ -4,6 +4,8 @@
 //
 // Two rungs, one interface (`be`): WebGPU when `navigator.gpu` works, else the
 // CPU canvas. The WebGPU module is a second download, made only when asked.
+import { makeDriver } from "./driver.js";
+
 const POLL_MS = 5000;
 const KEYS = { ArrowUp: 1, ArrowDown: 2, ArrowLeft: 3, ArrowRight: 4, r: 5, p: 6, Tab: 6, Enter: 7 };
 const TOKEN_KEY = "rusty-board-token";
@@ -102,53 +104,37 @@ function freshCanvas() {
   canvas = fresh;
 }
 
-let be;
-async function choose() {
-  try {
-    be = await gpuRung();
-  } catch (e) {
-    console.info("WebGPU rung unavailable:", e);
-    freshCanvas();
-    be = await cpuRung();
-  }
-  document.getElementById("rung").textContent = be.name;
-}
-
-// The GPU went away mid-session: carry on with the CPU rung.
-async function fallBack(e) {
-  console.warn("WebGPU rung failed, using the CPU canvas:", e);
-  freshCanvas();
-  be = await cpuRung();
-  document.getElementById("rung").textContent = be.name;
-  resize();
-  canvas.focus();
-  be.start();
-  pump();
-}
-
-function paint() {
-  try {
-    be.frame();
-  } catch (e) {
-    if (be.name === "WebGPU") fallBack(e);
-    else throw e;
-  }
-}
+const driver = makeDriver({
+  gpuRung,
+  cpuRung,
+  call,
+  errorText,
+  swapCanvas: freshCanvas,
+  label: (name) => { document.getElementById("rung").textContent = name; },
+  warn: (...what) => console.warn(...what),
+  // The CPU rung took over after the GPU was lost: start it as at load.
+  ready(next) {
+    resize();
+    canvas.focus();
+    next.start();
+    driver.pump();
+  },
+});
 
 function resize() {
   const dpr = window.devicePixelRatio || 1;
   setSize(dpr);
-  be.resize(canvas.width, canvas.height, Math.round(dpr * 1000));
-  paint();
+  driver.use((be) => be.resize(canvas.width, canvas.height, Math.round(dpr * 1000)));
+  driver.paint();
 }
 
 function onKey(e) {
   const code = KEYS[e.key];
   if (!code || e.ctrlKey || e.metaKey || e.altKey) return;
   e.preventDefault();
-  be.key(code);
-  paint();
-  pump();
+  driver.use((be) => be.key(code));
+  driver.paint();
+  driver.pump();
 }
 
 const DEADLINE_MS = 15000;
@@ -187,25 +173,6 @@ async function call(op, args) {
   }
 }
 
-let pumping = false;
-async function pump() {
-  if (pumping) return;
-  pumping = true;
-  try {
-    for (let ask = be.ask(); ask; ask = be.ask()) {
-      try {
-        const r = await call(ask.op, ask.args || undefined);
-        be.reply(ask.seq, r.ok, r.ok ? r.text : errorText(r.text, r.statusText));
-      } catch (e) {
-        be.reply(ask.seq, false, String(e.message || e));
-      }
-    }
-  } finally {
-    pumping = false;
-  }
-  paint();
-}
-
 function errorText(text, fallback) {
   try { return JSON.parse(text).error || fallback; } catch { return fallback; }
 }
@@ -213,8 +180,8 @@ function errorText(text, fallback) {
 window.addEventListener("resize", resize);
 setInterval(() => {
   if (document.visibilityState !== "visible") return;
-  be.poll();
-  pump();
+  driver.use((be) => be.poll());
+  driver.pump();
 }, POLL_MS);
 
 // On the body, so a replaced canvas keeps working; the token field is left alone.
@@ -222,8 +189,8 @@ document.body.addEventListener("keydown", (e) => {
   if (e.target.tagName !== "INPUT") onKey(e);
 });
 
-await choose();
+await driver.choose();
 resize();
 canvas.focus();
-be.start();
-pump();
+driver.use((be) => be.start());
+driver.pump();
