@@ -10,6 +10,8 @@ changelog: Serialize shared Git worktree administration so concurrent turn clean
 - **Recovery** uses Rust 1.89 file locking and the existing rusty_libc and
   rusty_win32 crates. On Windows, mill-runner, rusty_orch and bbp
   supervise Git by re-executing themselves without a companion executable.
+- Windows package-only rusty_orch tests re-enter their own Cargo-built executable
+  even when the workspace test helper is not built.
 - **Tests** cover idle death, an active Git index transaction, a surviving
   filter descendant, unknown settlement and incomplete sibling metadata.
 - **Limits** include external Git and repository replacement. Unconfirmed
