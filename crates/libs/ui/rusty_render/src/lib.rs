@@ -15,7 +15,7 @@ pub mod text;
 pub mod tree;
 pub mod widgets;
 
-pub use chrome::Chrome;
+pub use chrome::{Chrome, Skin};
 pub use damage::{GLASS_REACH, MAX_REFRACTION, damage};
 pub use focus::Focus;
 pub use motion::{Flags, Spring};

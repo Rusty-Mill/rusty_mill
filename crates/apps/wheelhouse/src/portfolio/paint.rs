@@ -3,12 +3,12 @@
 //! (Nano, 2026-12-07); colours are the chrome's, none is new.
 
 use super::rows::{Row, Tone};
-use rusty_term::gui::{Chrome, Pixmap, Rect, UiText, Weight};
+use rusty_term::gui::{Pixmap, Rect, Skin, UiText, Weight};
 
 /// The strip above the view and the view's inset from it and the sides.
 pub(super) const STRIP_H: f32 = 52.0;
 pub(super) const INSET: f32 = 8.0;
-const MARGIN: f32 = 16.0;
+const MARGIN: f32 = Skin::MARGIN;
 const RADIUS: f32 = 9.0;
 const TITLE_PX: f32 = 16.0;
 const NAME_PX: f32 = 13.0;
@@ -33,7 +33,10 @@ pub(super) fn visible(h: usize, s: f32) -> usize {
 pub(super) fn paint(
     rows: &[Row],
     skip: usize,
-    (c, s): (&Chrome, f32),
+    Skin {
+        chrome: c,
+        scale: s,
+    }: Skin,
     font: &mut UiText,
     view: (f32, f32),
 ) -> Pixmap {

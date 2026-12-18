@@ -13,7 +13,7 @@ use crate::lel::{Board, NO_BOARD};
 use rusty_board_ui::Reply;
 use rusty_board_ui::paint::{INSET, STRIP_H, extra, scroll, size, visible};
 use rusty_board_ui::tab::{Key, Shown, Tab};
-use rusty_term::gui::{Chrome, ExternalTab, Pixmap, Poster, TabConfirm, TabKey, UiText};
+use rusty_term::gui::{Chrome, ExternalTab, Pixmap, Poster, Skin, TabConfirm, TabKey, UiText};
 
 /// The board's answer to a write, as the worker posts it (a read's is `(u64, Reply)`).
 struct Wrote(u64, Reply);
@@ -289,9 +289,13 @@ impl ExternalTab for BoardHost {
             return;
         }
         self.scale = scale;
-        let pixmap = self
-            .raster
-            .paint(&look.5, look.4, (&chrome, scale), &mut self.text, view);
+        let pixmap = self.raster.paint(
+            &look.5,
+            look.4,
+            Skin::new(&chrome, scale),
+            &mut self.text,
+            view,
+        );
         self.painted = Some((look, pixmap));
     }
 

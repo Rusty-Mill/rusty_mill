@@ -4,7 +4,7 @@
 use rusty_board_ui::Flags;
 use rusty_board_ui::paint::paint_with;
 use rusty_board_ui::tab::Shown;
-use rusty_term::gui::{Chrome, Pixmap, UiText};
+use rusty_term::gui::{Pixmap, Skin, UiText};
 
 /// Set to `0` to keep the CPU backend even where a GPU is found.
 #[cfg(feature = "gpu")]
@@ -36,7 +36,7 @@ trait Draw {
         &mut self,
         what: &Shown,
         skip: usize,
-        look: (&Chrome, f32),
+        look: Skin,
         glass: Option<Flags>,
         font: &mut UiText,
         view: (f32, f32),
@@ -49,7 +49,7 @@ impl Draw for rusty_render_wgpu::Gpu {
         &mut self,
         what: &Shown,
         skip: usize,
-        look: (&Chrome, f32),
+        look: Skin,
         glass: Option<Flags>,
         font: &mut UiText,
         view: (f32, f32),
@@ -94,7 +94,7 @@ impl Raster {
         &mut self,
         what: &Shown,
         skip: usize,
-        look: (&Chrome, f32),
+        look: Skin,
         font: &mut UiText,
         view: (f32, f32),
     ) -> Pixmap {
@@ -111,7 +111,7 @@ impl Raster {
         &mut self,
         what: &Shown,
         skip: usize,
-        look: (&Chrome, f32),
+        look: Skin,
         font: &mut UiText,
         view: (f32, f32),
     ) -> Option<Pixmap> {
@@ -148,6 +148,7 @@ mod tests {
     use super::*;
     use rusty_board_ui::tab::Tab;
     use rusty_term::core::Theme;
+    use rusty_term::gui::Chrome;
 
     fn chrome() -> Chrome {
         Chrome::from_theme(&Theme::default())
@@ -163,8 +164,8 @@ mod tests {
         {
             raster.gpu = Gpu::Off;
         }
-        let got = raster.paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
-        let want = rusty_board_ui::paint::paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
+        let got = raster.paint(&tab.shown(), 0, Skin::new(&c, 1.0), &mut ui, view);
+        let want = rusty_board_ui::paint::paint(&tab.shown(), 0, Skin::new(&c, 1.0), &mut ui, view);
         assert_eq!(got, want);
     }
 
@@ -208,8 +209,9 @@ mod tests {
         {
             raster.gpu = Gpu::Off;
         }
-        let got = raster.paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
-        let plain = rusty_board_ui::paint::paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
+        let got = raster.paint(&tab.shown(), 0, Skin::new(&c, 1.0), &mut ui, view);
+        let plain =
+            rusty_board_ui::paint::paint(&tab.shown(), 0, Skin::new(&c, 1.0), &mut ui, view);
         assert_ne!(got.fingerprint(), plain.fingerprint());
     }
 
@@ -225,8 +227,8 @@ mod tests {
         // glass pass has its own goldens in rusty_render_wgpu.
         let mut raster = Raster::new(Flags::default());
         raster.glass = None;
-        let got = raster.paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
-        let want = rusty_board_ui::paint::paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
+        let got = raster.paint(&tab.shown(), 0, Skin::new(&c, 1.0), &mut ui, view);
+        let want = rusty_board_ui::paint::paint(&tab.shown(), 0, Skin::new(&c, 1.0), &mut ui, view);
         assert_eq!((got.width, got.height), (want.width, want.height));
         let worst = got
             .pixels()
@@ -266,7 +268,7 @@ mod tests {
                 &mut self,
                 _: &Shown,
                 _: usize,
-                _: (&Chrome, f32),
+                _: Skin,
                 _: Option<Flags>,
                 _: &mut UiText,
                 _: (f32, f32),
@@ -281,9 +283,16 @@ mod tests {
         let (calls, dropped) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
         let mut raster = Raster::new(Flags::default());
         raster.gpu = Gpu::Ready(Box::new(Stalled(Rc::clone(&calls), Rc::clone(&dropped))));
-        let want = paint_with(&tab.shown(), 0, (&c, 1.0), raster.glass, &mut ui, view);
+        let want = paint_with(
+            &tab.shown(),
+            0,
+            Skin::new(&c, 1.0),
+            raster.glass,
+            &mut ui,
+            view,
+        );
         for _ in 0..3 {
-            let got = raster.paint(&tab.shown(), 0, (&c, 1.0), &mut ui, view);
+            let got = raster.paint(&tab.shown(), 0, Skin::new(&c, 1.0), &mut ui, view);
             assert_eq!(got, want, "a CPU frame");
         }
         assert_eq!(calls.get(), 1, "later paints never ask the GPU again");

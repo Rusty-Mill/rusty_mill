@@ -2,7 +2,7 @@
 
 use rusty_board_ui::paint::{INSET, STRIP_H, extra, paint, scroll, size, visible};
 use rusty_board_ui::tab::{Key as TabKey, Tab};
-use rusty_render::{Chrome, Theme, UiText};
+use rusty_render::{Chrome, Skin, Theme, UiText};
 
 /// A key the page may send. Nothing here writes: a comment, a move and an
 /// approval are not on it.
@@ -189,7 +189,13 @@ impl Host {
         let (_, h) = size(view, s);
         let picked = what.lines.iter().position(|l| l.picked).unwrap_or(0);
         self.skip = scroll(self.skip, picked, visible(h, s, extra(&what)));
-        let pixmap = paint(&what, self.skip, (&self.chrome, s), &mut self.text, view);
+        let pixmap = paint(
+            &what,
+            self.skip,
+            Skin::new(&self.chrome, s),
+            &mut self.text,
+            view,
+        );
         self.size = (pixmap.width, pixmap.height);
         self.rgba.clear();
         self.rgba.reserve(pixmap.pixels().len() * 4);
