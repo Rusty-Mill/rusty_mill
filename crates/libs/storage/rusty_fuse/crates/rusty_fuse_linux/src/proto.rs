@@ -20,18 +20,34 @@ pub const MAX_WRITE: u32 = 128 * 1024;
 const LOOKUP: u32 = 1;
 const FORGET: u32 = 2;
 const GETATTR: u32 = 3;
+const SETATTR: u32 = 4;
 const READLINK: u32 = 5;
+const MKDIR: u32 = 9;
+const UNLINK: u32 = 10;
+const RMDIR: u32 = 11;
+const RENAME: u32 = 12;
 const OPEN: u32 = 14;
 const READ: u32 = 15;
+const WRITE: u32 = 16;
 const STATFS: u32 = 17;
 const RELEASE: u32 = 18;
+const FSYNC: u32 = 20;
+const FLUSH: u32 = 25;
 const INIT: u32 = 26;
 const OPENDIR: u32 = 27;
 const READDIR: u32 = 28;
 const RELEASEDIR: u32 = 29;
+const CREATE: u32 = 35;
 const INTERRUPT: u32 = 36;
 const DESTROY: u32 = 38;
 const BATCH_FORGET: u32 = 42;
+const RENAME2: u32 = 45;
+
+/// `FATTR_SIZE`, `FATTR_FH` of `struct fuse_setattr_in`.
+const FATTR_SIZE: u32 = 1 << 3;
+const FATTR_FH: u32 = 1 << 6;
+/// `FUSE_GETATTR_FH` of `struct fuse_getattr_in`.
+const GETATTR_FH: u32 = 1;
 
 /// `struct fuse_in_header`, less the length and the credentials.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +73,9 @@ pub enum Request<'a> {
         nlookup: u64,
     },
     BatchForget(Vec<(u64, u64)>),
-    GetAttr,
+    GetAttr {
+        fh: Option<u64>,
+    },
     OpenDir,
     ReadDir {
         fh: u64,
@@ -81,6 +99,42 @@ pub enum Request<'a> {
     ReadLink,
     StatFs,
     Interrupt,
+    Write {
+        fh: u64,
+        offset: u64,
+        data: &'a [u8],
+    },
+    /// Only the parts the adapter acts on: a new size, and the handle it came with.
+    SetAttr {
+        size: Option<u64>,
+        fh: Option<u64>,
+    },
+    Flush {
+        fh: u64,
+    },
+    Fsync {
+        fh: u64,
+    },
+    Create {
+        flags: u32,
+        name: &'a [u8],
+    },
+    Mkdir {
+        name: &'a [u8],
+    },
+    Unlink {
+        name: &'a [u8],
+    },
+    Rmdir {
+        name: &'a [u8],
+    },
+    /// `flags` is `renameat2`'s, zero for a plain rename.
+    Rename {
+        newdir: u64,
+        flags: u32,
+        name: &'a [u8],
+        new_name: &'a [u8],
+    },
     Other(u32),
 }
 
@@ -90,6 +144,14 @@ fn u32_at(b: &[u8], o: usize) -> Option<u32> {
 
 fn u64_at(b: &[u8], o: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(o..o + 8)?.try_into().ok()?))
+}
+
+/// The first NUL-terminated name of `body`, and the one after it if there is one.
+fn names(body: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
+    let end = body.iter().position(|&b| b == 0)?;
+    let rest = &body[end + 1..];
+    let second = rest.iter().position(|&b| b == 0).map(|e| &rest[..e]);
+    Some((&body[..end], second))
 }
 
 /// Reads the header of `buf`, a whole request as one `read` returned it.
@@ -133,7 +195,12 @@ pub fn parse<'a>(h: Header, body: &'a [u8]) -> Option<Request<'a>> {
                 .collect::<Option<Vec<_>>>()?;
             Request::BatchForget(entries)
         }
-        GETATTR => Request::GetAttr,
+        GETATTR => {
+            let fh = (u32_at(body, 0)? & GETATTR_FH != 0)
+                .then(|| u64_at(body, 8))
+                .flatten();
+            Request::GetAttr { fh }
+        }
         OPENDIR => Request::OpenDir,
         READDIR => Request::ReadDir {
             fh: u64_at(body, 0)?,
@@ -157,6 +224,56 @@ pub fn parse<'a>(h: Header, body: &'a [u8]) -> Option<Request<'a>> {
         READLINK => Request::ReadLink,
         STATFS => Request::StatFs,
         INTERRUPT => Request::Interrupt,
+        WRITE => {
+            let size = u32_at(body, 16)? as usize;
+            Request::Write {
+                fh: u64_at(body, 0)?,
+                offset: u64_at(body, 8)?,
+                data: body.get(40..40usize.checked_add(size)?)?,
+            }
+        }
+        SETATTR => {
+            let valid = u32_at(body, 0)?;
+            Request::SetAttr {
+                size: (valid & FATTR_SIZE != 0)
+                    .then(|| u64_at(body, 16))
+                    .flatten(),
+                fh: (valid & FATTR_FH != 0).then(|| u64_at(body, 8)).flatten(),
+            }
+        }
+        FLUSH => Request::Flush {
+            fh: u64_at(body, 0)?,
+        },
+        FSYNC => Request::Fsync {
+            fh: u64_at(body, 0)?,
+        },
+        CREATE => Request::Create {
+            flags: u32_at(body, 0)?,
+            name: names(body.get(16..)?)?.0,
+        },
+        MKDIR => Request::Mkdir {
+            name: names(body.get(8..)?)?.0,
+        },
+        UNLINK => Request::Unlink {
+            name: names(body)?.0,
+        },
+        RMDIR => Request::Rmdir {
+            name: names(body)?.0,
+        },
+        RENAME | RENAME2 => {
+            let (flags, names_at) = if h.opcode == RENAME2 {
+                (u32_at(body, 8)?, 16)
+            } else {
+                (0, 8)
+            };
+            let (name, new_name) = names(body.get(names_at..)?)?;
+            Request::Rename {
+                newdir: u64_at(body, 0)?,
+                flags,
+                name,
+                new_name: new_name?,
+            }
+        }
         other => Request::Other(other),
     })
 }
@@ -251,6 +368,23 @@ pub fn attr_out(ino: u64, a: &Attr, ttl: Ttl) -> Vec<u8> {
     put_ttl(&mut v, ttl);
     put32(&mut v, 0); // dummy
     put_attr(&mut v, ino, a);
+    v
+}
+
+/// `struct fuse_write_out`, 8 bytes.
+#[must_use]
+pub fn write_out(size: usize) -> Vec<u8> {
+    let mut v = Vec::with_capacity(8);
+    put32(&mut v, size as u32);
+    put32(&mut v, 0);
+    v
+}
+
+/// The reply to `CREATE`: an entry, then an open.
+#[must_use]
+pub fn create_out(e: &Entry, fh: u64) -> Vec<u8> {
+    let mut v = entry_out(e);
+    v.extend(open_out(fh));
     v
 }
 
@@ -429,8 +563,114 @@ mod tests {
     }
 
     #[test]
+    fn write_carries_its_data_and_is_cut_to_its_size() {
+        let mut b = Vec::new();
+        for x in [4u64, 10] {
+            put64(&mut b, x);
+        }
+        put32(&mut b, 3);
+        b.resize(40, 0);
+        b.extend_from_slice(b"abcdef");
+        assert_eq!(
+            parsed(WRITE, &b),
+            Some(Request::Write {
+                fh: 4,
+                offset: 10,
+                data: b"abc"
+            })
+        );
+        assert_eq!(
+            parsed(WRITE, &b[..42]),
+            None,
+            "the data is shorter than its size"
+        );
+    }
+
+    #[test]
+    fn setattr_reports_only_a_size_and_its_handle() {
+        let mut b = vec![0u8; 88];
+        b[0..4].copy_from_slice(&(FATTR_SIZE | FATTR_FH | 1).to_le_bytes()); // size, fh, mode
+        b[8..16].copy_from_slice(&9u64.to_le_bytes());
+        b[16..24].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(
+            parsed(SETATTR, &b),
+            Some(Request::SetAttr {
+                size: Some(0),
+                fh: Some(9)
+            })
+        );
+        b[0..4].copy_from_slice(&1u32.to_le_bytes()); // mode only
+        assert_eq!(
+            parsed(SETATTR, &b),
+            Some(Request::SetAttr {
+                size: None,
+                fh: None
+            })
+        );
+    }
+
+    #[test]
+    fn names_follow_their_fixed_part() {
+        let mut create = vec![0u8; 16];
+        create[0..4].copy_from_slice(&2u32.to_le_bytes());
+        create.extend_from_slice(b"new.md\0");
+        assert_eq!(
+            parsed(CREATE, &create),
+            Some(Request::Create {
+                flags: 2,
+                name: b"new.md"
+            })
+        );
+        let mut mkdir = vec![0u8; 8];
+        mkdir.extend_from_slice(b"d\0");
+        assert_eq!(parsed(MKDIR, &mkdir), Some(Request::Mkdir { name: b"d" }));
+        assert_eq!(parsed(UNLINK, b"x\0"), Some(Request::Unlink { name: b"x" }));
+        assert_eq!(parsed(RMDIR, b"x"), None);
+    }
+
+    #[test]
+    fn rename_takes_two_names_and_rename2_flags() {
+        let mut v1 = Vec::new();
+        put64(&mut v1, 7);
+        v1.extend_from_slice(b"a\0b\0");
+        let want = Request::Rename {
+            newdir: 7,
+            flags: 0,
+            name: b"a",
+            new_name: b"b",
+        };
+        assert_eq!(parsed(RENAME, &v1), Some(want));
+        let mut v2 = Vec::new();
+        put64(&mut v2, 7);
+        put32(&mut v2, 1);
+        put32(&mut v2, 0);
+        v2.extend_from_slice(b"a\0b\0");
+        let want = Request::Rename {
+            newdir: 7,
+            flags: 1,
+            name: b"a",
+            new_name: b"b",
+        };
+        assert_eq!(parsed(RENAME2, &v2), Some(want));
+        assert_eq!(
+            parsed(RENAME, &v1[..10]),
+            None,
+            "the second name is missing"
+        );
+    }
+
+    #[test]
+    fn getattr_names_a_handle_only_when_flagged() {
+        let mut b = vec![0u8; 16];
+        b[8..16].copy_from_slice(&5u64.to_le_bytes());
+        assert_eq!(parsed(GETATTR, &b), Some(Request::GetAttr { fh: None }));
+        b[0..4].copy_from_slice(&GETATTR_FH.to_le_bytes());
+        assert_eq!(parsed(GETATTR, &b), Some(Request::GetAttr { fh: Some(5) }));
+    }
+
+    #[test]
     fn unknown_opcodes_are_kept_for_an_enosys_reply() {
-        assert_eq!(parsed(16, &[]), Some(Request::Other(16)));
+        assert_eq!(parsed(34, &[]), Some(Request::Other(34)));
     }
 
     #[test]

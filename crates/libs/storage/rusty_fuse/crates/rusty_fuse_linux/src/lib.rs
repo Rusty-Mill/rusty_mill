@@ -1,27 +1,34 @@
 //! The rusty_fuse Linux adapter: serves a [`rusty_fuse::Filesystem`] to the
 //! kernel over raw `/dev/fuse`, with no libfuse and no external crate (D7, D13).
 //!
-//! [`mount_ro`] mounts a backend read-only at a directory and returns a
-//! [`Mount`]; dropping it, or [`Mount::unmount`], detaches it. The step that
-//! attaches the device to a directory is a [`Mounter`]: [`Fusermount3`] for an
-//! ordinary user, [`DirectMount`] (root `mount(2)`) where that is not possible.
+//! [`mount_ro`] mounts a backend read-only and [`mount_rw`] mounts a
+//! [`rusty_fuse::Writable`] one; both return a [`Mount`] that detaches when
+//! dropped or on [`Mount::unmount`]. The step that attaches the device to a
+//! directory is a [`Mounter`]: [`Fusermount3`] for an ordinary user,
+//! [`DirectMount`] (root `mount(2)`) where that is not possible.
 //!
 //! # Behaviour
-//! - **Opcodes.** `INIT`, `DESTROY`, `LOOKUP`, `FORGET`, `BATCH_FORGET`,
+//! - **Opcodes.** Read: `INIT`, `DESTROY`, `LOOKUP`, `FORGET`, `BATCH_FORGET`,
 //!   `GETATTR`, `OPENDIR`, `READDIR`, `RELEASEDIR`, `OPEN`, `READ`, `RELEASE`,
-//!   `READLINK`, `STATFS`, `INTERRUPT`. Every other opcode answers `ENOSYS`.
-//! - **Read-only.** The kernel mounts with `MS_RDONLY`, so changes fail with
-//!   `EROFS` before they reach the backend; an open for writing that does get
-//!   through is passed on, and a read-only backend refuses it.
+//!   `READLINK`, `STATFS`, `INTERRUPT`. Write: `WRITE`, `SETATTR` (size only),
+//!   `FLUSH`, `FSYNC`, `CREATE`, `MKDIR`, `UNLINK`, `RMDIR`, `RENAME`,
+//!   `RENAME2` (`RENAME_NOREPLACE` only). Every other opcode answers `ENOSYS`.
+//! - **Read-only.** [`mount_ro`] mounts with `MS_RDONLY`, so changes fail with
+//!   `EROFS` before they reach the backend.
+//! - **Saves.** The backend commits on `FLUSH` (one `close(2)` of a descriptor,
+//!   through [`rusty_fuse::Writable::finish`]) and on `FSYNC`, and its
+//!   refusal reaches that call: a stale save fails with `EBUSY`. A change a
+//!   backend cannot keep, such as a mode or a time, is accepted and not applied.
 //! - **Freshness.** Nothing is cached: names and attributes are answered with
 //!   the backend's own time-to-live, and the kernel drops its page cache on
 //!   every open, so a change in the store shows on the next open.
 //! - **Directories.** `.` and `..` are added here; `..` always reports the
 //!   root's inode, which the kernel does not use.
-//! - **Kernel protocol.** 7.23 to 7.31 and newer kernels, negotiated down to 7.31.
+//! - **Kernel protocol.** 7.23 and newer kernels, negotiated down to 7.31.
 //!   No optional feature is requested.
 //! - **Linux only.** The crate is empty on other systems.
-//! - **Threads.** [`THREADS`] workers read the same descriptor.
+//! - **Threads.** [`THREADS`] workers read the same descriptor, so requests
+//!   can be served out of order: a `RELEASE` may arrive after the next `OPEN`.
 
 #![cfg(target_os = "linux")]
 #![deny(unsafe_code)]
@@ -38,7 +45,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use rusty_fuse::Filesystem;
+use rusty_fuse::{Filesystem, Writable};
 use session::Session;
 
 /// Worker threads serving one mount.
@@ -67,8 +74,33 @@ pub fn mount_ro<F>(
 where
     F: Filesystem + 'static,
 {
-    let device = Arc::new(mounter.mount(point, MountOptions { read_only: true })?);
-    let session = Arc::new(Session::new(fs));
+    start(Session::read_only(fs), point, mounter, true)
+}
+
+/// Mounts `fs` at `point`, taking changes: create, write, truncate, flush,
+/// delete, rename, make and remove directories.
+///
+/// # Errors
+/// [`MountError`] when the mounter fails; nothing is left mounted then.
+pub fn mount_rw<W>(
+    fs: Arc<W>,
+    point: &Path,
+    mounter: impl Mounter + 'static,
+) -> Result<Mount, MountError>
+where
+    W: Writable + 'static,
+{
+    start(Session::writable(fs), point, mounter, false)
+}
+
+fn start(
+    session: Session,
+    point: &Path,
+    mounter: impl Mounter + 'static,
+    read_only: bool,
+) -> Result<Mount, MountError> {
+    let device = Arc::new(mounter.mount(point, MountOptions { read_only })?);
+    let session = Arc::new(session);
     let workers = (0..THREADS)
         .map(|_| {
             let (session, device) = (session.clone(), device.clone());

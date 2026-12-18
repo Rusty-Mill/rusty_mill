@@ -37,4 +37,4 @@ Text only for now (markdown). Directory entries are implied by path prefixes; th
 
 ## Status (2026-12-18)
 
-The Linux adapter `rusty_fuse_linux` (card #1888) serves the same port read-only over raw `/dev/fuse`; the writable half follows under [writable-mount.md](writable-mount.md).
+The Linux adapter `rusty_fuse_linux` (card #1888) serves the same port over raw `/dev/fuse`, read-only or writable under [writable-mount.md](writable-mount.md).

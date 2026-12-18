@@ -12,9 +12,10 @@ mount.unmount()?;
 - **Mounters.** `Fusermount3` (the setuid helper; an ordinary user) is the default. `DirectMount`
   calls `mount(2)` itself and needs root. The `fusermount3` path is not run by the tests, which
   run where the helper is absent.
-- **Read-only.** Mounted `MS_RDONLY`; the writable adapter (conflict copies, delete, rename) is
-  card #1888's second PR.
-- **Try it on a store.** `cargo run -p rusty_fuse_linux --example mount_vmd -- documents.db /mnt/notes [--direct]`.
+- **Read-only or writable.** `mount_ro` mounts `MS_RDONLY`; `mount_rw` takes a `Writable` backend
+  (create, write, truncate, flush, delete, rename, folders). Saves, conflict copies and recovery
+  follow [writable-mount.md](../../../../../../docs/projects/rusty_fuse/writable-mount.md).
+- **Try it on a store.** `cargo run -p rusty_fuse_linux --example mount_vmd -- documents.db /mnt/notes [--direct] [--write [--recovery <folder>]]`.
 - **Tests.** `sudo cargo test -p rusty_fuse_linux`: the mount tests print `SKIPPED` without root
   and `/dev/fuse`.
 

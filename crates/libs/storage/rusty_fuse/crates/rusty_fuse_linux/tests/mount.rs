@@ -9,82 +9,17 @@
 use std::fs;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use rusty_fuse::{Filesystem, Name, NodeId};
+use rusty_fuse::{Name, NodeId};
 use rusty_fuse_conformance::{big_contents, text_big_contents, MemFs, HELLO};
-use rusty_fuse_linux::{mount_ro, DirectMount, Mount};
 use rusty_fuse_vmd::VmdFs;
 use rusty_vmd::{DocPath, DocStore, MemStore, Vmd};
 use rusty_vmd_sqlite::SqliteStore;
 
-/// Whether this process can mount; says why not when it cannot.
-fn skip() -> bool {
-    let root = rusty_libc::process::getuid() == 0;
-    let device = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/fuse")
-        .is_ok();
-    if !(root && device) {
-        println!("SKIPPED: needs root and a readable /dev/fuse");
-    }
-    !(root && device)
-}
+mod support;
 
-/// A backend mounted in a scratch directory, unmounted and removed on drop.
-struct Mounted {
-    mount: Option<Mount>,
-    dir: PathBuf,
-}
-
-impl Mounted {
-    fn new<F: Filesystem + 'static>(tag: &str, fs: Arc<F>) -> Option<Self> {
-        static N: AtomicU32 = AtomicU32::new(0);
-        if skip() {
-            return None;
-        }
-        let n = N.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("rusty_fuse_linux-{}-{tag}-{n}", std::process::id()));
-        fs::create_dir_all(dir.join("mnt")).expect("scratch");
-        let mount = mount_ro(fs, &dir.join("mnt"), DirectMount).expect("mount");
-        Some(Self {
-            mount: Some(mount),
-            dir,
-        })
-    }
-
-    fn path(&self, rest: &str) -> PathBuf {
-        self.dir.join("mnt").join(rest)
-    }
-
-    fn unmount(mut self) {
-        self.mount
-            .take()
-            .expect("mounted")
-            .unmount()
-            .expect("unmount");
-    }
-}
-
-impl Drop for Mounted {
-    fn drop(&mut self) {
-        drop(self.mount.take());
-        let _ = fs::remove_dir(self.dir.join("mnt"));
-        let _ = fs::remove_dir(&self.dir);
-    }
-}
-
-fn names(dir: &PathBuf) -> Vec<String> {
-    let mut v: Vec<String> = fs::read_dir(dir)
-        .expect("list")
-        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
-        .collect();
-    v.sort();
-    v
-}
+use support::*;
 
 fn fixture() -> Option<Mounted> {
     Mounted::new("fixture", Arc::new(MemFs::with_fixture().expect("fixture")))

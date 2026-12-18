@@ -1,13 +1,22 @@
-//! Mounts a SQLite virtualized markdown store read-only, until Enter is pressed.
+//! Mounts a SQLite virtualized markdown store, read-only unless `--write` is given, until
+//! Enter is pressed.
 //!
 //! ```text
 //! cargo run -p rusty_fuse_linux --example mount_vmd -- <documents.db> <mount point> \
-//!     [--reports <reports.db>] [--direct]
+//!     [--reports <reports.db>] [--direct] [--write [--recovery <folder>]]
 //! ```
 //!
 //! The mount point is an existing, empty directory. The databases are opened
 //! read-only. The mount goes through `fusermount3` unless `--direct` asks for
 //! `mount(2)`, which needs root. Press Enter to unmount.
+//!
+//! With `--write` documents can be edited, created, deleted and renamed, under the rulings of
+//! `docs/projects/rusty_fuse/writable-mount.md`; reports stay read-only. The database must
+//! already be a store; a format 1 store is upgraded (after a copy beside it) when it is opened
+//! for writing, which happens **before** the mount is attempted. Saves the store cannot hold
+//! go to the recovery folder, `<documents.db>.recovery` unless another is named. Unmount with
+//! Enter: ending the process another way loses what programs still have open. Content that
+//! could be written nowhere is named on screen and makes the exit status a failure.
 
 #[cfg(target_os = "linux")]
 mod app {
@@ -15,13 +24,14 @@ mod app {
     use std::process::ExitCode;
     use std::sync::Arc;
 
-    use rusty_fuse_linux::{mount_ro, DirectMount, Fusermount3};
-    use rusty_fuse_vmd::VmdFs;
+    use rusty_fuse_linux::{mount_ro, mount_rw, DirectMount, Fusermount3, Mount, MountError};
+    use rusty_fuse_vmd::{Kept, VmdFs};
     use rusty_vmd::{MemStore, Vmd};
     use rusty_vmd_sqlite::{SqliteReports, SqliteStore};
 
     const USAGE: &str =
-        "usage: mount_vmd <documents.db> <mount point> [--reports <reports.db>] [--direct]";
+        "usage: mount_vmd <documents.db> <mount point> [--reports <reports.db>] [--direct] \
+         [--write [--recovery <folder>]]";
 
     /// What the command line asked for.
     #[derive(Debug, PartialEq)]
@@ -30,6 +40,8 @@ mod app {
         point: PathBuf,
         reports: Option<PathBuf>,
         direct: bool,
+        /// The recovery folder; present only when writing was asked for.
+        write: Option<PathBuf>,
     }
 
     fn parse(args: &[String]) -> Result<Command, String> {
@@ -37,22 +49,31 @@ mod app {
         let [documents, point, flags @ ..] = args else {
             return Err(usage());
         };
-        let (mut reports, mut direct) = (None, false);
+        let (mut reports, mut recovery, mut direct, mut write) = (None, None, false, false);
         let mut flags = flags.iter();
         while let Some(flag) = flags.next() {
             match flag.as_str() {
                 "--direct" if !direct => direct = true,
+                "--write" if !write => write = true,
+                "--recovery" if recovery.is_none() => {
+                    recovery = Some(PathBuf::from(flags.next().ok_or_else(usage)?));
+                }
                 "--reports" if reports.is_none() => {
                     reports = Some(PathBuf::from(flags.next().ok_or_else(usage)?));
                 }
                 _ => return Err(usage()),
             }
         }
+        if recovery.is_some() && !write {
+            return Err(usage());
+        }
+        let beside = || PathBuf::from(format!("{documents}.recovery"));
         Ok(Command {
             documents: documents.into(),
             point: point.into(),
             reports,
             direct,
+            write: write.then(|| recovery.unwrap_or_else(beside)),
         })
     }
 
@@ -68,35 +89,121 @@ mod app {
         Ok((documents, reports.map_err(text)?))
     }
 
+    /// Whether `folder` would lie inside the directory mounted at `point`.
+    fn inside(folder: &Path, point: &Path) -> Result<bool, String> {
+        let full = |p: &Path| std::path::absolute(p).map_err(|e| format!("{}: {e}", p.display()));
+        Ok(full(folder)?.starts_with(full(point)?))
+    }
+
+    /// How a writable mount ended: the Enter wait, and the paths of drafts that
+    /// could be written nowhere (not even to the recovery folder). Conflict copies
+    /// and recovery files are durable and not listed here.
+    fn outcome(waited: Result<(), String>, lost: &[String]) -> Result<(), String> {
+        if lost.is_empty() {
+            return waited;
+        }
+        let message = format!(
+            "{} unsaved file(s) were lost: {}",
+            lost.len(),
+            lost.join(", ")
+        );
+        match waited {
+            Ok(()) => Err(message),
+            Err(e) => Err(format!("{e}; {message}")),
+        }
+    }
+
+    fn wait_for_enter() -> Result<(), String> {
+        let waited = std::io::stdin().read_line(&mut String::new());
+        waited.map(drop).map_err(|e| format!("stdin: {e}"))
+    }
+
+    fn report_left_out(unnameable: Vec<String>, failures: Vec<(String, rusty_vmd::Error)>) {
+        for path in unnameable {
+            println!("left out (name too long): {path:?}");
+        }
+        for (path, error) in failures {
+            println!("failed: {path:?}: {error}");
+        }
+    }
+
+    /// Milliseconds since the Unix epoch.
+    fn now() -> rusty_vmd::Ts {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    }
+
     fn serve<R>(vmd: Vmd<SqliteStore, R>, command: &Command) -> Result<(), String>
     where
         R: rusty_vmd::ReportStore + Send + 'static,
     {
-        let fs = Arc::new(VmdFs::new(vmd));
+        let point = &command.point;
+        let text = |e: MountError| e.to_string();
+        let Some(recovery) = &command.write else {
+            let fs = Arc::new(VmdFs::new(vmd));
+            let mounted: Mount = match command.direct {
+                true => mount_ro(fs.clone(), point, DirectMount),
+                false => mount_ro(fs.clone(), point, Fusermount3),
+            }
+            .map_err(text)?;
+            println!(
+                "mounted read-only on {}; press Enter to unmount",
+                point.display()
+            );
+            let waited = wait_for_enter();
+            let unmounted = mounted.unmount().map_err(text);
+            report_left_out(fs.unnameable(), fs.failures());
+            waited?;
+            return unmounted;
+        };
+        let fs = Arc::new(VmdFs::writable(vmd, now, recovery));
         let mounted = match command.direct {
-            true => mount_ro(fs.clone(), &command.point, DirectMount),
-            false => mount_ro(fs.clone(), &command.point, Fusermount3),
+            true => mount_rw(fs.clone(), point, DirectMount),
+            false => mount_rw(fs.clone(), point, Fusermount3),
         }
-        .map_err(|e| e.to_string())?;
+        .map_err(text)?;
         println!(
-            "mounted read-only on {}; press Enter to unmount",
-            command.point.display()
+            "mounted WRITABLE on {}; press Enter to unmount",
+            point.display()
         );
-        let waited = std::io::stdin().read_line(&mut String::new());
-        let unmounted = mounted.unmount().map_err(|e| e.to_string());
-        for path in fs.unnameable() {
-            println!("left out (name too long): {path:?}");
+        let waited = wait_for_enter();
+        let unmounted = mounted.unmount().map_err(text);
+        fs.save_leftovers();
+        report_left_out(fs.unnameable(), fs.failures());
+        let mut lost = Vec::new();
+        for rejected in fs.rejected() {
+            let path = rejected.path;
+            match rejected.kept {
+                Kept::Copy(copy) => println!("conflict: {path:?} was also saved as {copy:?}"),
+                Kept::File(file) => println!("not stored: {path:?} is in {}", file.display()),
+                Kept::Memory(_) => {
+                    println!("LOST: {path:?} could not be written anywhere");
+                    lost.push(path);
+                }
+            }
         }
-        for (path, error) in fs.failures() {
-            println!("failed: {path:?}: {error}");
-        }
-        waited.map_err(|e| format!("stdin: {e}"))?;
-        unmounted
+        unmounted?;
+        outcome(waited, &lost)
     }
 
     fn run(args: &[String]) -> Result<(), String> {
         let command = parse(args)?;
-        let (documents, reports) = open_stores(&command.documents, command.reports.as_deref())?;
+        let writing = command.write.as_deref();
+        if let Some(recovery) = writing {
+            if inside(recovery, &command.point)? {
+                return Err("the recovery folder must be outside the mount point".to_owned());
+            }
+            std::fs::create_dir_all(recovery)
+                .map_err(|e| format!("{}: {e}", recovery.display()))?;
+        }
+        // Also the check before writing: a path that is not already a store is refused,
+        // where `SqliteStore::open` would create one.
+        let (mut documents, reports) = open_stores(&command.documents, command.reports.as_deref())?;
+        if writing.is_some() {
+            drop(documents);
+            documents = SqliteStore::open(&command.documents).map_err(|e| e.to_string())?;
+        }
         match reports {
             Some(reports) => serve(Vmd::new(documents, reports), &command),
             None => serve(Vmd::new(documents, MemStore::new()), &command),
@@ -130,6 +237,45 @@ mod app {
             assert_eq!(c.reports, Some(PathBuf::from("r.db")));
             let plain = parse(&args(&["d.db", "mnt"])).expect("parses");
             assert!(!plain.direct && plain.reports.is_none());
+        }
+
+        #[test]
+        fn writing_is_only_on_request_and_has_a_recovery_folder() {
+            let write = |all: &[&str]| match parse(&args(all)) {
+                Ok(c) => c.write,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(write(&["d.db", "m"]), None);
+            assert_eq!(
+                write(&["d.db", "m", "--write"]),
+                Some(PathBuf::from("d.db.recovery"))
+            );
+            let named = write(&["d.db", "m", "--recovery", "r", "--write"]);
+            assert_eq!(named, Some(PathBuf::from("r")));
+            assert_eq!(
+                parse(&args(&["d.db", "m", "--recovery", "r"])),
+                Err(USAGE.to_owned())
+            );
+        }
+
+        #[test]
+        fn a_draft_kept_nowhere_is_not_a_success() {
+            assert_eq!(outcome(Ok(()), &[]), Ok(()));
+            let lost = ["a.md".to_owned(), "b/c.md".to_owned()];
+            let failed = outcome(Ok(()), &lost).expect_err("lost drafts fail the run");
+            assert!(
+                failed.contains("2 unsaved") && failed.contains("a.md, b/c.md"),
+                "{failed}"
+            );
+        }
+
+        #[test]
+        fn a_recovery_folder_inside_the_mount_is_noticed() {
+            assert_eq!(inside(Path::new("mnt/r"), Path::new("mnt")), Ok(true));
+            assert_eq!(
+                inside(Path::new("mnt.recovery"), Path::new("mnt")),
+                Ok(false)
+            );
         }
 
         #[test]

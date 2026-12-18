@@ -1,7 +1,7 @@
 //! The request loop: reads kernel requests from `/dev/fuse` and answers them
 //! from a [`Filesystem`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{IoSlice, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use rusty_fuse::{
     Cookie, DirEntry, DirSink, Errno, Filesystem, Handle, Name, NodeId, OpenFlags, Verifier,
+    Writable,
 };
 
 use crate::proto::{self, DirBuf, Header, Request};
@@ -20,6 +21,7 @@ const EINVAL: i32 = 22;
 const ENOSYS: i32 = 38;
 const EPROTO: i32 = 71;
 const O_ACCMODE: u32 = 3;
+const RENAME_NOREPLACE: u32 = 1;
 
 /// The Linux errno for a port error.
 #[must_use]
@@ -49,10 +51,14 @@ pub fn errno(e: Errno) -> i32 {
 const DOTS: u64 = 2;
 
 /// The state one mount shares between its worker threads.
-pub struct Session<F> {
-    fs: Arc<F>,
+pub struct Session {
+    fs: Arc<dyn Filesystem>,
+    /// The same backend, when the mount takes changes.
+    writer: Option<Arc<dyn Writable>>,
     /// Open directories: handle to the verifier the backend last returned.
     dirs: Mutex<HashMap<u64, Verifier>>,
+    /// File handles opened for writing: only these are committed or sized by handle.
+    writing: Mutex<HashSet<u64>>,
     next_dir: AtomicU64,
 }
 
@@ -63,12 +69,25 @@ enum Step {
     End(Vec<u8>),
 }
 
-impl<F: Filesystem> Session<F> {
+impl Session {
+    /// A session that refuses every change.
     #[must_use]
-    pub fn new(fs: Arc<F>) -> Self {
+    pub fn read_only<F: Filesystem + 'static>(fs: Arc<F>) -> Self {
+        Self::with(fs, None)
+    }
+
+    /// A session that passes changes to `fs`.
+    #[must_use]
+    pub fn writable<W: Writable + 'static>(fs: Arc<W>) -> Self {
+        Self::with(fs.clone(), Some(fs))
+    }
+
+    fn with(fs: Arc<dyn Filesystem>, writer: Option<Arc<dyn Writable>>) -> Self {
         Self {
             fs,
+            writer,
             dirs: Mutex::new(HashMap::new()),
+            writing: Mutex::new(HashSet::new()),
             next_dir: AtomicU64::new(1),
         }
     }
@@ -137,10 +156,60 @@ impl<F: Filesystem> Session<F> {
                 let entry = self.fs.lookup(node()?, Name::new(name)?)?;
                 Ok(proto::entry_out(&entry))
             })()),
-            Request::GetAttr => reply((|| {
+            Request::GetAttr { fh } => reply((|| {
                 let id = node()?;
-                let attr = self.fs.getattr(id)?;
+                let attr = self.attr_of(id, fh.map(Handle))?;
                 Ok(proto::attr_out(id.get(), &attr, rusty_fuse::Ttl::ZERO))
+            })()),
+            Request::Write { fh, offset, data } => reply((|| {
+                let n = self.writer()?.write(node()?, Handle(fh), offset, data)?;
+                Ok(proto::write_out(n))
+            })()),
+            Request::SetAttr { size, fh } => reply((|| {
+                let id = node()?;
+                if let Some(len) = size {
+                    self.truncate(id, fh.map(Handle), len)?;
+                }
+                // Mode, owner and times are not kept by the store: accepted, not applied.
+                let attr = self.attr_of(id, fh.map(Handle))?;
+                Ok(proto::attr_out(id.get(), &attr, rusty_fuse::Ttl::ZERO))
+            })()),
+            // `close(2)` of one descriptor: commit, and tell that program if it is refused.
+            Request::Flush { fh } => reply(self.commit(node(), fh, true)),
+            Request::Fsync { fh } => reply(self.commit(node(), fh, false)),
+            Request::Create { flags: _, name } => reply((|| {
+                let (entry, fh) = self.writer()?.create(node()?, Name::new(name)?)?;
+                self.mark_writing(fh)?;
+                Ok(proto::create_out(&entry, fh.0))
+            })()),
+            Request::Mkdir { name } => reply((|| {
+                let entry = self.writer()?.mkdir(node()?, Name::new(name)?)?;
+                Ok(proto::entry_out(&entry))
+            })()),
+            Request::Unlink { name } => reply((|| {
+                self.writer()?.unlink(node()?, Name::new(name)?)?;
+                Ok(Vec::new())
+            })()),
+            Request::Rmdir { name } => reply((|| {
+                self.writer()?.rmdir(node()?, Name::new(name)?)?;
+                Ok(Vec::new())
+            })()),
+            Request::Rename {
+                newdir,
+                flags,
+                name,
+                new_name,
+            } => reply((|| {
+                // RENAME_NOREPLACE keeps what is there; RENAME_EXCHANGE and the rest are not offered.
+                if flags & !RENAME_NOREPLACE != 0 {
+                    return Err(Errno::Inval);
+                }
+                let new_parent = NodeId::new(newdir).ok_or(Errno::Stale)?;
+                let (from, to) = (Name::new(name)?, Name::new(new_name)?);
+                let replace = flags & RENAME_NOREPLACE == 0;
+                self.writer()?
+                    .rename(node()?, from, new_parent, to, replace)?;
+                Ok(Vec::new())
             })()),
             Request::OpenDir => reply((|| {
                 node().and_then(|id| match self.fs.getattr(id)?.kind {
@@ -164,6 +233,9 @@ impl<F: Filesystem> Session<F> {
             Request::Open { flags } => reply((|| {
                 let write = flags & O_ACCMODE != 0;
                 let fh = self.fs.open(node()?, OpenFlags { write })?;
+                if write {
+                    self.mark_writing(fh)?;
+                }
                 Ok(proto::open_out(fh.0))
             })()),
             Request::Read { fh, offset, size } => reply((|| {
@@ -173,6 +245,9 @@ impl<F: Filesystem> Session<F> {
                 Ok(data)
             })()),
             Request::Release { fh } => {
+                if let Ok(mut writing) = self.writing.lock() {
+                    writing.remove(&fh);
+                }
                 if let Some(id) = NodeId::new(h.nodeid) {
                     self.fs.release(id, Handle(fh));
                 }
@@ -186,6 +261,53 @@ impl<F: Filesystem> Session<F> {
             Request::StatFs => Step::Reply(Ok(proto::statfs_out())),
             Request::Other(_) => Step::Reply(Err(ENOSYS)),
         }
+    }
+
+    fn mark_writing(&self, fh: Handle) -> Result<(), Errno> {
+        self.writing.lock().map_err(|_| Errno::Io)?.insert(fh.0);
+        Ok(())
+    }
+
+    fn is_writing(&self, fh: Handle) -> bool {
+        self.writing.lock().is_ok_and(|w| w.contains(&fh.0))
+    }
+
+    fn writer(&self) -> Result<&Arc<dyn Writable>, Errno> {
+        self.writer.as_ref().ok_or(Errno::ReadOnly)
+    }
+
+    /// Attributes, with the size this handle sees when the call came with one.
+    fn attr_of(&self, id: NodeId, fh: Option<Handle>) -> Result<rusty_fuse::Attr, Errno> {
+        let mut attr = self.fs.getattr(id)?;
+        if let (Some(fh), Some(w)) = (fh.filter(|&h| self.is_writing(h)), &self.writer) {
+            attr.size = w.len(id, fh)?;
+        }
+        Ok(attr)
+    }
+
+    /// Sets the length through the handle the call came with, or through a short-lived one.
+    fn truncate(&self, id: NodeId, fh: Option<Handle>, len: u64) -> Result<(), Errno> {
+        let w = self.writer()?;
+        if let Some(fh) = fh.filter(|&h| self.is_writing(h)) {
+            return w.set_len(id, fh, len);
+        }
+        let fh = w.open(id, OpenFlags::WRITE)?;
+        let done = w.set_len(id, fh, len).and_then(|()| w.finish(id, fh));
+        w.release(id, fh);
+        done
+    }
+
+    fn commit(&self, id: Result<NodeId, Errno>, fh: u64, close: bool) -> Result<Vec<u8>, Errno> {
+        let (w, id) = (self.writer.as_ref(), id?);
+        // Nothing to commit on a read-only mount or on a handle opened to read.
+        let Some(w) = w.filter(|_| self.is_writing(Handle(fh))) else {
+            return Ok(Vec::new());
+        };
+        match close {
+            true => w.finish(id, Handle(fh))?,
+            false => w.flush(id, Handle(fh))?,
+        }
+        Ok(Vec::new())
     }
 
     fn forget(&self, nodeid: u64, nlookup: u64) {
