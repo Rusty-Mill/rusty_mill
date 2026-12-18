@@ -1632,15 +1632,28 @@ jobs:
             --target web --no-typescript --out-dir "$RUNNER_TEMP/board-gpu"
           wasm="$RUNNER_TEMP/board-gpu/rusty_board_web_gpu_bg.wasm"
           echo "rusty_board_web_gpu (loaded only with WebGPU): raw $(stat -c %s "$wasm") bytes, gzip -9 $(gzip -9 -c "$wasm" | wc -c) bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+      # One folder, as a server would serve it: the page, both wasm modules and the fonts the
+      # page fetches by name. The check fails if anything the scripts ask for is missing.
+      - name: stage and check the page
+        if: needs.plan.outputs.board_web == 'true'
+        run: |
+          out="$RUNNER_TEMP/board-web"
+          mkdir "$out"
+          cp crates/apps/rusty_board_web/www/* "$out"/
+          cp target/wasm32-unknown-unknown/web/rusty_board_web.wasm "$out"/
+          cp crates/libs/ui/rusty_render/assets/fonts/*.ttf crates/libs/ui/rusty_render/assets/fonts/OFL.txt "$out"/
+          cp "$RUNNER_TEMP"/board-gpu/* "$out"/
+          node crates/apps/rusty_board_web/tests/package_check.mjs "$out"
+          # Bytes before the columns draw (gzip -9, the page's JavaScript and HTML aside): the CPU
+          # rung loads the module and both fonts; the WebGPU rung its module and the same fonts.
+          gz() { gzip -9 -c "$1" | wc -c; }
+          fonts=$(( $(gz "$out/InstrumentSans-Regular.ttf") + $(gz "$out/InstrumentSans-Medium.ttf") ))
+          echo "first load, uncached: CPU rung $(( $(gz "$out/rusty_board_web.wasm") + fonts )) bytes (module $(gz "$out/rusty_board_web.wasm") + fonts $fonts); WebGPU rung $(( $(gz "$out/rusty_board_web_gpu_bg.wasm") + fonts )) bytes (module $(gz "$out/rusty_board_web_gpu_bg.wasm") + fonts $fonts)" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: needs.plan.outputs.board_web == 'true'
         with:
           name: rusty-board-web
-          path: |
-            target/wasm32-unknown-unknown/web/rusty_board_web.wasm
-            crates/apps/rusty_board_web/www/
-            crates/libs/ui/rusty_render/assets/fonts/
-            ${{ runner.temp }}/board-gpu/
+          path: ${{ runner.temp }}/board-web/
           if-no-files-found: error
       - name: cargo build -p rusty_mux_web --target wasm32-unknown-unknown
         if: needs.plan.outputs.mux_web == 'true'
