@@ -7,12 +7,16 @@ on:
     inputs:
       pr_number:
         description: Reviewed docs-only probe PR number
-        required: true
+        required: false
         type: string
       reviewed_head:
         description: Full independently reviewed Git commit SHA
-        required: true
+        required: false
         type: string
+      verify_installation:
+        description: Verify the App installation with read-only access (no PR needed)
+        default: false
+        type: boolean
       enqueue:
         description: Enqueue after verification (unchecked is read-only)
         default: false
@@ -35,7 +39,14 @@ jobs:
       contents: read
       pull-requests: read
     steps:
+      - name: Reject incompatible dispatch inputs
+        if: inputs.verify_installation && inputs.enqueue
+        run: |
+          echo 'Installation verification cannot enqueue.' >&2
+          exit 1
+
       - name: Preflight reviewed head, scope, and required gate
+        if: ${{ !inputs.verify_installation }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -86,11 +97,32 @@ jobs:
           private-key: ${{ secrets.DOTTIUS_QUEUE_PILOT_PRIVATE_KEY }}
           owner: Rusty-Mill
           repositories: rusty_mill
-          permission-contents: ${{ inputs.enqueue && 'write' || 'read' }}
-          permission-pull-requests: ${{ inputs.enqueue && 'write' || 'read' }}
-          permission-merge-queues: ${{ inputs.enqueue && 'write' || 'read' }}
+          permission-contents: ${{ inputs.enqueue && !inputs.verify_installation && 'write' || 'read' }}
+          permission-pull-requests: ${{ inputs.enqueue && !inputs.verify_installation && 'write' || 'read' }}
+          permission-merge-queues: ${{ inputs.enqueue && !inputs.verify_installation && 'write' || 'read' }}
+
+      - name: Verify installation identity and repository scope
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          INSTALLATION_ID: ${{ steps.app.outputs.installation-id }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          VERIFY_INSTALLATION: ${{ inputs.verify_installation }}
+        run: |
+          set -euo pipefail
+          [[ "$INSTALLATION_ID" == '187201990' && -n "$APP_SLUG" && -n "$GH_TOKEN" ]]
+          if [[ "$VERIFY_INSTALLATION" == 'true' ]]; then
+            [[ "$APP_SLUG" == 'dottius-queue-pilot' ]]
+          fi
+          gh api '/installation/repositories?per_page=2' | jq -e '
+            .total_count == 1 and (.repositories | map(.full_name)) == ["Rusty-Mill/rusty_mill"]
+          ' >/dev/null
+          if [[ "$VERIFY_INSTALLATION" == 'true' ]]; then
+            echo 'Read-only installation verification passed for Rusty-Mill/rusty_mill.'
+          fi
 
       - name: Verify App installation and enqueue the exact head if requested
+        if: ${{ !inputs.verify_installation }}
         shell: bash
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
@@ -101,10 +133,6 @@ jobs:
           ENQUEUE: ${{ inputs.enqueue }}
         run: |
           set -euo pipefail
-          [[ "$INSTALLATION_ID" == '187201990' && -n "$APP_SLUG" && -n "$GH_TOKEN" ]]
-          gh api '/installation/repositories?per_page=2' | jq -e '
-            .total_count == 1 and (.repositories | map(.full_name)) == ["Rusty-Mill/rusty_mill"]
-          ' >/dev/null
           read_query="$(cat <<'GRAPHQL'
             query($number: Int!) {
               repository(owner: "Rusty-Mill", name: "rusty_mill") {
