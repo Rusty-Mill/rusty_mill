@@ -12,6 +12,8 @@ use super::layout::Dir;
 use super::paint::{Pixmap, Rect, icons};
 use super::source::{Session, Tree, WindowTab};
 use super::text::{UiText, Weight};
+use rusty_render::paint::mix;
+use rusty_render::{Flags, Material};
 
 /// Strip height, logical px.
 const HEIGHT: f32 = 52.0;
@@ -97,6 +99,9 @@ pub(crate) struct Look {
     /// The link to the server is down: tabs, "+" and the detached chip
     /// show at 45% and take no clicks (D62).
     pub offline: bool,
+    /// Paint the band as glass over an accent wash under these flags
+    /// (D1132, D1186); `None`: the plain opaque band.
+    pub glass: Option<Flags>,
 }
 
 /// A painted strip: its pixels and the spots on them. A click anywhere
@@ -203,6 +208,7 @@ pub(crate) fn paint(
     let s = look.scale;
     let c = &look.chrome;
     let mut p = Pixmap::new(width, height(s), c.frame);
+    let backdrop = glass_band(&mut p, look);
     let mut spots = Vec::new();
     let mid = HEIGHT * s / 2.0;
     let base = mid + font.centre_drop(TEXT_PX * s);
@@ -464,7 +470,7 @@ pub(crate) fn paint(
         spots.push((r, Spot::More));
     }
     if look.offline {
-        disable_server_spots(&mut p, &mut spots, c.frame);
+        disable_server_spots(&mut p, &mut spots, backdrop);
     }
     Strip {
         pixmap: p,
@@ -652,6 +658,67 @@ fn hosted_tab(
         base,
         fg,
     );
+}
+
+/// How many strips make the wash, and how much accent the brightest holds.
+const WASH_STRIPS: usize = 12;
+const WASH_PEAK: f32 = 0.22;
+
+/// The glass material of the band under `look`, `None` when it stays opaque:
+/// no flags, or flags that make glass opaque (reduced transparency, high
+/// contrast). The tint is the `frame` token, so the band keeps its look.
+fn band_material(look: &Look) -> Option<Material> {
+    let c = &look.chrome;
+    let m = Material {
+        tint: c.frame,
+        ..c.glass(look.glass?)
+    };
+    (m.opacity < 1.0).then_some(m)
+}
+
+/// Paint the band's backdrop for glass: a soft accent wash, brightest a
+/// quarter across (the board's, D1163), under the translucent `frame` fill
+/// and a bottom rim. Nothing is behind the strip to blur, so there is no
+/// blur, only the tint over the wash (D1132). Returns the colour dimmed
+/// controls fade into: `frame`, which the band reads as to within the wash.
+fn glass_band(p: &mut Pixmap, look: &Look) -> u32 {
+    let c = &look.chrome;
+    let Some(m) = band_material(look) else {
+        return c.frame;
+    };
+    let (w, h) = (p.width as f32, p.height as f32);
+    let strip = w / WASH_STRIPS as f32;
+    let peak = WASH_STRIPS as f32 * 0.25;
+    for i in 0..WASH_STRIPS {
+        let near = 1.0 - ((i as f32 + 0.5 - peak).abs() / (WASH_STRIPS as f32 - peak)).min(1.0);
+        let color = mix(c.frame, c.accent, WASH_PEAK * near);
+        let r = Rect {
+            x: i as f32 * strip,
+            y: 0.0,
+            w: strip + 1.0,
+            h,
+        };
+        p.fill(r, 0.0, color);
+    }
+    let whole = Rect {
+        x: 0.0,
+        y: 0.0,
+        w,
+        h,
+    };
+    p.fill_over(whole, 0.0, m.tint, m.opacity);
+    let rim = look.scale.max(1.0).round();
+    p.fill(
+        Rect {
+            x: 0.0,
+            y: h - rim,
+            w,
+            h: rim,
+        },
+        0.0,
+        m.rim,
+    );
+    c.frame
 }
 
 /// Fade the spots that need the server to 45% and drop them (D62).
@@ -918,6 +985,7 @@ mod tests {
     use crate::gui::layout::Dir;
     use crate::gui::source::Detached;
     use crate::gui::text::UiText;
+    use rusty_render::Flags;
 
     fn session(windows: usize) -> Session {
         Session {
@@ -957,6 +1025,7 @@ mod tests {
             tabs: vec![("let em loose", false)],
             badge: None,
             offline: false,
+            glass: None,
         }
     }
 
@@ -1094,6 +1163,71 @@ mod tests {
         assert_eq!(got[0], (0.0, 0.0, 0.6, 1.0));
         assert!((got[1].0 - 0.6).abs() < 1e-6 && got[1].3 == 0.5);
         assert!((got[2].1 - 0.5).abs() < 1e-6);
+    }
+
+    /// The band's top row, which no chip reaches.
+    fn top_row(glass: Option<Flags>) -> Vec<u32> {
+        let look = Look { glass, ..look(1.0) };
+        let strip = paint(&session(1), &[], &look, 1200, &mut font());
+        strip.pixmap.pixels()[..1200].to_vec()
+    }
+
+    #[test]
+    fn glass_shows_an_accent_wash_that_peaks_a_quarter_across() {
+        let c = look(1.0).chrome;
+        let row = top_row(Some(Flags::default()));
+        let dist = |p: u32| {
+            (0..3)
+                .map(|i| ((p >> (8 * i)) & 255).abs_diff((c.frame >> (8 * i)) & 255))
+                .sum::<u32>()
+        };
+        let (peak, end) = (dist(row[300]), dist(row[1199]));
+        assert!(peak > 0 && peak > end, "peak {peak}, end {end}");
+        assert_ne!(row[300], c.frame);
+    }
+
+    #[test]
+    fn reduced_transparency_or_high_contrast_keep_the_band_plain() {
+        let c = look(1.0).chrome;
+        for flags in [
+            Flags {
+                reduce_transparency: true,
+                ..Flags::default()
+            },
+            Flags {
+                high_contrast: true,
+                ..Flags::default()
+            },
+        ] {
+            assert!(top_row(Some(flags)).iter().all(|&p| p == c.frame));
+        }
+        assert!(top_row(None).iter().all(|&p| p == c.frame));
+    }
+
+    #[test]
+    fn the_glass_band_keeps_text_readable_on_every_tab_state() {
+        let c = look(1.0).chrome;
+        let row = top_row(Some(Flags::default()));
+        let lum = |p: u32| {
+            let ch = |s: u32| {
+                let v = ((p >> s) & 255) as f32 / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
+        };
+        let ratio = |a: u32, b: u32| {
+            let (x, y) = (lum(a) + 0.05, lum(b) + 0.05);
+            x.max(y) / x.min(y)
+        };
+        let worst = row
+            .iter()
+            .map(|&p| ratio(c.muted, p))
+            .fold(f32::MAX, f32::min);
+        assert!(worst >= 4.5, "muted on the band: {worst}");
     }
 
     #[test]
