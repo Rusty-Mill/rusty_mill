@@ -248,6 +248,43 @@ mod tests {
         assert!(worst <= 2, "off by {worst}");
     }
 
+    /// The glass board through the real raster (the GPU where there is one, the
+    /// CPU's translucent fill otherwise): the glass is on the chrome bars and
+    /// nowhere else. Below the bars the pixels are the plain board's, to within
+    /// a level of rounding, and in the bars they differ (card #1885).
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn the_glass_board_differs_from_the_plain_one_only_in_the_chrome_bars() {
+        let (mut ui, tab) = (UiText::embedded().expect("fonts"), Tab::default());
+        let (c, view) = (chrome(), (400.0, 300.0));
+        let mut glass = Raster::new(Flags::default());
+        glass.glass = Some(Flags::default());
+        let got = glass.paint(&tab.shown(), 0, Skin::new(&c, 1.0), &mut ui, view);
+        let mut plain = Raster::new(Flags::default());
+        plain.glass = None;
+        let want = plain.paint(&tab.shown(), 0, Skin::new(&c, 1.0), &mut ui, view);
+        assert_eq!((got.width, got.height), (want.width, want.height));
+        let w = got.width;
+        let off = |a: u32, b: u32| {
+            (0..3)
+                .map(|s| ((a >> (8 * s)) & 255).abs_diff((b >> (8 * s)) & 255))
+                .max()
+                .unwrap_or(0)
+        };
+        // The header and the column strip end well above this row.
+        let below = 120;
+        let worst = (below * w..got.pixels().len())
+            .filter(|&i| got.pixels()[i] >> 24 == want.pixels()[i] >> 24)
+            .map(|i| off(got.pixels()[i], want.pixels()[i]))
+            .max()
+            .unwrap_or(0);
+        assert!(worst <= 2, "glass changed the content area by {worst}");
+        let in_bars = (0..below * w)
+            .filter(|&i| off(got.pixels()[i], want.pixels()[i]) > 2)
+            .count();
+        assert!(in_bars > 0, "the glass bars drew nothing different");
+    }
+
     /// A GPU that never finishes is an error from its bounded draw: that
     /// frame is the CPU's, and so is every later one.
     #[cfg(feature = "gpu")]
