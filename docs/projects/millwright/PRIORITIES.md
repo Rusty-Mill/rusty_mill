@@ -34,7 +34,7 @@ Tiers:
 | tokio_migration | Low | none | project-priorities |
 | virtualized_markdown | High | rusty_vmd v1 (DocStore port, views); SQLite adapter and mount (#1590) follow | card-1589-approval |
 | wheelhouse | High | none (the Rust UI pilot slices P0 to P6 in docs/projects/wheelhouse/RUST-UI-PILOT.md, card #1802, are Wheelhouse's own, not Millwright milestones) | D1118 |
-| rusty_fuse | Low | none (Phase 0 spikes #1613 to #1615 are rusty_fuse's own, not a Millwright milestone; Phase 1 blocked on its Q1) | rusty-fuse-priority |
+| rusty_fuse | High | union mount (card #1886; needs read-write passthrough first). Phase 0 spikes #1613 to #1615 are rusty_fuse's own, not a Millwright milestone; Phase 1 blocked on its Q1 | rusty-fuse-high (supersedes rusty-fuse-priority) |
 | agent_cloud | Low | none | project-priorities |
 | rusty_tick | Low | archive after B3 | project-priorities, board-store |
 | rocket_league | Paused | B0 (paused status) | project-priorities, paused-project-status |
