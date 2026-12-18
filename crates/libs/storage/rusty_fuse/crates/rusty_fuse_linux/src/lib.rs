@@ -20,8 +20,9 @@
 //!   refusal reaches that call: a stale save fails with `EBUSY`. A change a
 //!   backend cannot keep, such as a mode or a time, is accepted and not applied.
 //! - **Freshness.** Nothing is cached: names and attributes are answered with
-//!   the backend's own time-to-live, and the kernel drops its page cache on
-//!   every open, so a change in the store shows on the next open.
+//!   the backend's own time-to-live, and files open with direct I/O, so every
+//!   read reaches the backend and a handle sees the content it pinned at open
+//!   even while another handle sees a newer revision.
 //! - **Directories.** `.` and `..` are added here; `..` always reports the
 //!   root's inode, which the kernel does not use.
 //! - **Kernel protocol.** 7.23 and newer kernels, negotiated down to 7.31.
@@ -62,7 +63,8 @@ pub struct Mount {
     mounted: bool,
 }
 
-/// Mounts `fs` read-only at `point`, which must be an existing directory.
+/// Mounts `fs` read-only at `point`, which must be an existing directory; a
+/// relative or symlinked path is resolved first.
 ///
 /// # Errors
 /// [`MountError`] when the mounter fails; nothing is left mounted then.
@@ -99,7 +101,9 @@ fn start(
     mounter: impl Mounter + 'static,
     read_only: bool,
 ) -> Result<Mount, MountError> {
-    let device = Arc::new(mounter.mount(point, MountOptions { read_only })?);
+    // Fixed now, so a later `chdir` cannot make the unmount hit another path.
+    let point = std::fs::canonicalize(point).map_err(MountError::Path)?;
+    let device = Arc::new(mounter.mount(&point, MountOptions { read_only })?);
     let session = Arc::new(session);
     let workers = (0..THREADS)
         .map(|_| {
@@ -108,7 +112,7 @@ fn start(
         })
         .collect();
     Ok(Mount {
-        point: point.to_owned(),
+        point,
         mounter: Box::new(mounter),
         workers,
         _device: device,

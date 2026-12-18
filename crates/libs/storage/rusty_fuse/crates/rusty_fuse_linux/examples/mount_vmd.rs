@@ -89,10 +89,34 @@ mod app {
         Ok((documents, reports.map_err(text)?))
     }
 
-    /// Whether `folder` would lie inside the directory mounted at `point`.
+    /// `path` with symlinks resolved as far as it exists; the part that does not exist yet is
+    /// appended as written.
+    fn resolved(path: &Path) -> Result<PathBuf, String> {
+        let full = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut missing = Vec::new();
+        let mut head = full.as_path();
+        loop {
+            match std::fs::canonicalize(head) {
+                Ok(mut found) => {
+                    found.extend(missing.iter().rev());
+                    return Ok(found);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let (Some(name), Some(parent)) = (head.file_name(), head.parent()) else {
+                        return Err(format!("{}: no existing ancestor", path.display()));
+                    };
+                    missing.push(name);
+                    head = parent;
+                }
+                Err(e) => return Err(format!("{}: {e}", head.display())),
+            }
+        }
+    }
+
+    /// Whether `folder` would lie inside the directory mounted at `point`, once symlinks are
+    /// resolved: recovery I/O through the mount itself would wait on the save that needs it.
     fn inside(folder: &Path, point: &Path) -> Result<bool, String> {
-        let full = |p: &Path| std::path::absolute(p).map_err(|e| format!("{}: {e}", p.display()));
-        Ok(full(folder)?.starts_with(full(point)?))
+        Ok(resolved(folder)?.starts_with(resolved(point)?))
     }
 
     /// How a writable mount ended: the Enter wait, and the paths of drafts that
@@ -271,11 +295,17 @@ mod app {
 
         #[test]
         fn a_recovery_folder_inside_the_mount_is_noticed() {
-            assert_eq!(inside(Path::new("mnt/r"), Path::new("mnt")), Ok(true));
-            assert_eq!(
-                inside(Path::new("mnt.recovery"), Path::new("mnt")),
-                Ok(false)
-            );
+            let dir = std::env::temp_dir().join(format!("mount_vmd_inside-{}", std::process::id()));
+            let mnt = dir.join("mnt");
+            std::fs::create_dir_all(&mnt).expect("scratch");
+            assert_eq!(inside(&mnt.join("r"), &mnt), Ok(true));
+            assert_eq!(inside(&dir.join("mnt.recovery"), &mnt), Ok(false));
+            // A symlink into the mount does not hide it.
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&mnt, &link).expect("symlink");
+            assert_eq!(inside(&link.join("r"), &mnt), Ok(true));
+            assert_eq!(inside(&mnt.join("../mnt/x"), &link), Ok(true));
+            std::fs::remove_dir_all(&dir).expect("clean up");
         }
 
         #[test]

@@ -176,6 +176,18 @@ fn a_store_change_shows_on_the_next_open() {
             fs::read(m.path("hello.txt")).expect("read"),
             b"changed, and longer than before\n"
         );
+        // Two handles over one update: each keeps the revision it opened, and neither
+        // fills the page cache the other reads from.
+        let mut old = fs::File::open(m.path("hello.txt")).expect("open");
+        let mut first = [0u8; 4];
+        old.read_exact(&mut first).expect("read");
+        put(&mut writer, "hello.txt", "newer content\n");
+        let mut new = fs::File::open(m.path("hello.txt")).expect("open");
+        let (mut from_old, mut from_new) = (String::new(), String::new());
+        old.read_to_string(&mut from_old).expect("read old");
+        new.read_to_string(&mut from_new).expect("read new");
+        assert_eq!(from_new, "newer content\n");
+        assert!(!from_old.contains("newer"), "{from_old:?}");
         put(&mut writer, "new/added.md", "added");
         assert_eq!(fs::read(m.path("new/added.md")).expect("read"), b"added");
         let write = fs::OpenOptions::new().write(true).open(m.path("hello.txt"));

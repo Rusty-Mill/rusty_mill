@@ -388,12 +388,16 @@ pub fn create_out(e: &Entry, fh: u64) -> Vec<u8> {
     v
 }
 
-/// `struct fuse_open_out`, 16 bytes; the kernel drops stale page cache on every open.
+/// `FOPEN_DIRECT_IO`: reads and writes go to the backend, never to the page cache.
+const FOPEN_DIRECT_IO: u32 = 1;
+
+/// `struct fuse_open_out`, 16 bytes. Direct I/O, because a handle may hold content
+/// pinned at its open and the kernel's page cache is shared by every handle of a file.
 #[must_use]
 pub fn open_out(fh: u64) -> Vec<u8> {
     let mut v = Vec::with_capacity(16);
     put64(&mut v, fh);
-    put32(&mut v, 0);
+    put32(&mut v, FOPEN_DIRECT_IO);
     put32(&mut v, 0);
     v
 }
@@ -695,6 +699,7 @@ mod tests {
         assert_eq!(entry_out(&e).len(), 128);
         assert_eq!(attr_out(5, &a, Ttl::ZERO).len(), 104);
         assert_eq!(open_out(1).len(), 16);
+        assert_eq!(u32_at(&open_out(1), 8), Some(FOPEN_DIRECT_IO));
         assert_eq!(init_out(MINOR, 0).len(), 64);
         assert_eq!(statfs_out().len(), 80);
         let attr = attr_out(5, &a, Ttl::ZERO);

@@ -23,8 +23,8 @@ pub enum MountError {
     Sys { what: &'static str, errno: Errno },
     /// `fusermount3` could not be run, or refused.
     Helper(String),
-    /// The mount point is not a path the kernel can take.
-    Path,
+    /// The mount point cannot be resolved, or is not a path the kernel can take.
+    Path(std::io::Error),
 }
 
 impl fmt::Display for MountError {
@@ -33,7 +33,7 @@ impl fmt::Display for MountError {
             Self::Device(e) => write!(f, "cannot open /dev/fuse: {e}"),
             Self::Sys { what, errno } => write!(f, "{what}: {errno:?}"),
             Self::Helper(m) => write!(f, "fusermount3: {m}"),
-            Self::Path => f.write_str("the mount point is not a valid path"),
+            Self::Path(e) => write!(f, "mount point: {e}"),
         }
     }
 }
@@ -63,7 +63,8 @@ pub trait Mounter: Send + Sync {
 }
 
 fn c_path(path: &Path) -> Result<CString, MountError> {
-    CString::new(path.as_os_str().as_bytes()).map_err(|_| MountError::Path)
+    CString::new(path.as_os_str().as_bytes())
+        .map_err(|e| MountError::Path(std::io::Error::new(std::io::ErrorKind::InvalidInput, e)))
 }
 
 fn open_device() -> Result<File, MountError> {
@@ -88,7 +89,7 @@ impl Mounter for DirectMount {
             "fd={},rootmode=40000,user_id={uid},group_id={gid}",
             device.as_raw_fd()
         ))
-        .map_err(|_| MountError::Path)?;
+        .map_err(|e| MountError::Path(std::io::Error::new(std::io::ErrorKind::InvalidInput, e)))?;
         let flags = MS_NOSUID | MS_NODEV | if options.read_only { MS_RDONLY } else { 0 };
         mount(
             Some(c"rusty_fuse"),
