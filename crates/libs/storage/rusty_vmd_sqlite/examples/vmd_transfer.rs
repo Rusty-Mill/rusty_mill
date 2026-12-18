@@ -397,6 +397,19 @@ fn export_refusal(e: Error) -> String {
     }
 }
 
+/// The adapter's keys for every parent; comparing only full paths can
+/// silently combine differently spelled source directories.
+fn parent_keys<'a>(
+    aliases: &'a impl PathAliases,
+    path: &'a DocPath,
+) -> impl Iterator<Item = (String, &'a str)> + 'a {
+    let name = path.as_str();
+    name.match_indices('/').map(move |(end, _)| {
+        let parent = &name[..end];
+        (aliases.alias_key(parent), parent)
+    })
+}
+
 /// Export streams note bodies, keeping one source body and (when comparing)
 /// one destination body at a time. The name inventory holds no note content.
 fn export(db: &Path, folder: &Path, out: &mut impl Write) -> Result<Summary, String> {
@@ -410,10 +423,28 @@ fn export(db: &Path, folder: &Path, out: &mut impl Write) -> Result<Summary, Str
     let mut files = FileStore::new(folder).map_err(|e| e.to_string())?;
     let mut sum = Summary::default();
     let mut taken: BTreeMap<String, DocPath> = BTreeMap::new();
+    let mut parents = BTreeMap::new();
     for path in files.list("").map_err(|e| e.to_string())? {
+        for (key, spelling) in parent_keys(&files, &path) {
+            parents.entry(key).or_insert_with(|| spelling.to_owned());
+        }
         taken.entry(files.alias_key(path.as_str())).or_insert(path);
     }
     for path in store.list("").map_err(|e| e.to_string())? {
+        let keys: Vec<_> = parent_keys(&files, &path).collect();
+        let clash = keys.iter().find_map(|(key, spelling)| {
+            parents.get(key).filter(|known| known.as_str() != *spelling)
+        });
+        if let Some(clash) = clash {
+            sum.refused += 1;
+            writeln!(out, "NOT exported {path}: its directory aliases {clash}").map_err(io)?;
+            continue;
+        }
+        // Reserve the spelling before writing: a failed write may still
+        // have made parents. A refused alias never reserves any of them.
+        for (key, spelling) in keys {
+            parents.entry(key).or_insert_with(|| spelling.to_owned());
+        }
         let body = store.read(&path, None).map_err(|e| e.to_string())?.body;
         let alias = files.alias_key(path.as_str());
         let refusal = match taken.get(&alias) {
@@ -957,6 +988,36 @@ mod tests {
         assert_eq!(fs::read(bad).expect("r"), [0xff, 0xfe, 0x00, 0x80]);
         assert_eq!(fs::read(out_dir.join("a.md")).expect("r"), b"a.md");
         assert_eq!(fs::read(out_dir.join("z.md")).expect("r"), b"z.md");
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn export_refuses_parent_aliases_and_continues() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let db = tmp.path().join("d.db");
+        let out_dir = tmp.path().join("out");
+        let mut store = SqliteStore::open(&db).expect("create");
+        for path in ["Notes/a.md", "notes/b.md", "z.md"] {
+            store.write(&dp(path), path, None, 1).expect("write");
+        }
+        drop(store);
+        let (sum, text) = go(&Command::Export {
+            db: &db,
+            folder: &out_dir,
+        });
+        assert_eq!((sum.added, sum.refused), (2, 1), "{text}");
+        assert!(text.contains("NOT exported notes/b.md"));
+        assert!(!out_dir.join("notes/b.md").exists());
+        assert_eq!(
+            fs::read(out_dir.join("Notes/a.md")).expect("read"),
+            b"Notes/a.md"
+        );
+        assert_eq!(fs::read(out_dir.join("z.md")).expect("read"), b"z.md");
+        let (sum, _) = go(&Command::Export {
+            db: &db,
+            folder: &out_dir,
+        });
+        assert_eq!((sum.added, sum.unchanged, sum.refused), (0, 2, 1));
     }
 
     #[test]
