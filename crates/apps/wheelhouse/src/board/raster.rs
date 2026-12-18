@@ -248,6 +248,65 @@ mod tests {
         assert!(worst <= 2, "off by {worst}");
     }
 
+    /// The glass board through the real raster (the GPU where there is one, the
+    /// CPU's translucent fill otherwise): the glass is on the chrome bars and
+    /// nowhere else. Below the bars the pixels are the plain board's, to within
+    /// a level of rounding, and in the bars they differ (card #1885).
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn the_glass_board_differs_from_the_plain_one_only_in_the_chrome_bars() {
+        let (mut ui, tab) = (UiText::embedded().expect("fonts"), Tab::default());
+        let (c, view) = (chrome(), (400.0, 300.0));
+        let mut glass = Raster::new(Flags::default());
+        glass.glass = Some(Flags::default());
+        let got = glass.paint(&tab.shown(), 0, Skin::new(&c, 1.0), &mut ui, view);
+        let mut plain = Raster::new(Flags::default());
+        plain.glass = None;
+        let want = plain.paint(&tab.shown(), 0, Skin::new(&c, 1.0), &mut ui, view);
+        assert_eq!((got.width, got.height), (want.width, want.height));
+        // The chrome bars at scale 1, pinned here and not read from the
+        // scene: inside the 16 px panel margin, the header (40 px) and the
+        // column strip (32 px) under it, full width. A content row that
+        // gained glass must not widen them.
+        let w = got.width;
+        let margin = 16;
+        let in_bar = |i: usize| {
+            let (x, y) = (i % w, i / w);
+            (margin..w - margin).contains(&x) && (16..88).contains(&y)
+        };
+        let off = |a: u32, b: u32| {
+            (0..4)
+                .map(|s| ((a >> (8 * s)) & 255).abs_diff((b >> (8 * s)) & 255))
+                .max()
+                .unwrap_or(0)
+        };
+        // Every channel, alpha included, outside the bars: nothing moved.
+        let content: Vec<usize> = (0..got.pixels().len()).filter(|&i| !in_bar(i)).collect();
+        assert!(content.len() > got.pixels().len() / 2, "no content region");
+        let worst = content
+            .iter()
+            .map(|&i| off(got.pixels()[i], want.pixels()[i]))
+            .max()
+            .unwrap_or(0);
+        assert!(worst <= 2, "glass changed the content area by {worst}");
+        assert_eq!(
+            (got.opacity, got.see_through),
+            (want.opacity, want.see_through)
+        );
+        let shown = content.iter().filter(|&&i| got.pixels()[i] >> 24 == 0);
+        assert!(
+            shown.count() > content.len() / 2,
+            "the content area is mostly see-through"
+        );
+        // Each bar changed, on its own.
+        for (name, rows) in [("header", 16..56), ("column strip", 56..88)] {
+            let moved = (rows.start * w..rows.end * w)
+                .filter(|&i| in_bar(i) && off(got.pixels()[i], want.pixels()[i]) > 2)
+                .count();
+            assert!(moved > 0, "the glass {name} drew nothing different");
+        }
+    }
+
     /// A GPU that never finishes is an error from its bounded draw: that
     /// frame is the CPU's, and so is every later one.
     #[cfg(feature = "gpu")]
