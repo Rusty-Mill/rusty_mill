@@ -126,6 +126,7 @@ impl<A: App> Shell<A> {
 
 /// The context the app sees now.
 fn cx(host: &mut Host, now: Duration) -> Cx<'_> {
+    host.frames.fire(now);
     Cx {
         size: host.size,
         scale: host.scale,
@@ -140,7 +141,6 @@ fn cx(host: &mut Host, now: Duration) -> Cx<'_> {
 /// applied: the part of a redraw that needs no window.
 fn render(host: &mut Host, app: &mut impl App, font: &UiText, now: Duration) -> Frame {
     let (w, h) = host.size;
-    host.frames.fire(now);
     let tree = app.view(&mut cx(host, now));
     compose(
         &tree,
@@ -390,6 +390,23 @@ mod tests {
         render(&mut host, &mut app, &font, t1);
         host.frames.drawn(t1);
         assert_eq!(host.frames.next(t1), Next::At(t1 + period));
+    }
+
+    #[test]
+    fn a_timer_armed_by_update_after_a_deadline_survives_the_redraw() {
+        let font = UiText::embedded().expect("fonts");
+        let mut host = Host::new((50.0, 50.0), 1.0, Flags::default());
+        let mut app = timed(None, false);
+        let t0 = Duration::from_millis(0);
+        host.frames.wake_at(Duration::from_millis(100));
+        host.frames.drawn(t0);
+
+        let t1 = Duration::from_millis(110);
+        let c = cx(&mut host, t1);
+        c.frames.wake_at(Duration::from_millis(500));
+        render(&mut host, &mut app, &font, t1);
+        host.frames.drawn(t1);
+        assert_eq!(host.frames.next(t1), Next::At(Duration::from_millis(500)));
     }
 
     #[test]
