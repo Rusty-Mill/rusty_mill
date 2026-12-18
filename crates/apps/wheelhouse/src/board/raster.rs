@@ -264,29 +264,15 @@ mod tests {
         plain.glass = None;
         let want = plain.paint(&tab.shown(), 0, Skin::new(&c, 1.0), &mut ui, view);
         assert_eq!((got.width, got.height), (want.width, want.height));
-        // The bars are the scene's own glass rects, not a guessed row.
-        let (scene, _) = rusty_board_ui::paint::scene_with(
-            &tab.shown(),
-            0,
-            Skin::new(&c, 1.0),
-            Some(Flags::default()),
-            &mut ui,
-            view,
-        );
-        let bars: Vec<_> = scene
-            .items
-            .iter()
-            .filter_map(|i| match i {
-                rusty_render::Item::Glass { rect, .. } => Some(*rect),
-                _ => None,
-            })
-            .collect();
-        assert!(!bars.is_empty(), "the glass board has no glass bars");
+        // The chrome bars at scale 1, pinned here and not read from the
+        // scene: inside the 16 px panel margin, the header (40 px) and the
+        // column strip (32 px) under it, full width. A content row that
+        // gained glass must not widen them.
         let w = got.width;
+        let margin = 16;
         let in_bar = |i: usize| {
-            let (x, y) = ((i % w) as f32, (i / w) as f32);
-            bars.iter()
-                .any(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+            let (x, y) = (i % w, i / w);
+            (margin..w - margin).contains(&x) && (16..88).contains(&y)
         };
         let off = |a: u32, b: u32| {
             (0..4)
@@ -312,11 +298,13 @@ mod tests {
             shown.count() > content.len() / 2,
             "the content area is mostly see-through"
         );
-        // Inside them the glass drew something.
-        let in_bars = (0..got.pixels().len())
-            .filter(|&i| in_bar(i) && off(got.pixels()[i], want.pixels()[i]) > 2)
-            .count();
-        assert!(in_bars > 0, "the glass bars drew nothing different");
+        // Each bar changed, on its own.
+        for (name, rows) in [("header", 16..56), ("column strip", 56..88)] {
+            let moved = (rows.start * w..rows.end * w)
+                .filter(|&i| in_bar(i) && off(got.pixels()[i], want.pixels()[i]) > 2)
+                .count();
+            assert!(moved > 0, "the glass {name} drew nothing different");
+        }
     }
 
     /// A GPU that never finishes is an error from its bounded draw: that
