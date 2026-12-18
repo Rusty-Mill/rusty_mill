@@ -1662,15 +1662,16 @@ jobs:
         if: needs.plan.outputs.mux_web == 'true'
         run: node crates/apps/rusty_mux/crates/web/tests/wasm_smoke.mjs target/wasm32-unknown-unknown/release/rusty_mux_web.wasm
       # Owner approved Playwright as a dev dependency for these (2026-12-09);
-      # pinned by tests/package-lock.json, installed with `npm ci`.
+      # pinned by tests/package-lock.json, installed with `npm ci`. The board page's browser
+      # check uses the same install; it adds no package.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: needs.plan.outputs.mux_web == 'true'
+        if: needs.plan.outputs.mux_web == 'true' || needs.plan.outputs.board_web == 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: crates/apps/rusty_mux/crates/web/tests/package-lock.json
       - name: Install Playwright and Chromium
-        if: needs.plan.outputs.mux_web == 'true'
+        if: needs.plan.outputs.mux_web == 'true' || needs.plan.outputs.board_web == 'true'
         working-directory: crates/apps/rusty_mux/crates/web/tests
         run: |
           npm ci --no-audit --no-fund
@@ -1681,6 +1682,9 @@ jobs:
           node crates/apps/rusty_mux/crates/web/tests/keys_focus.mjs
           node crates/apps/rusty_mux/crates/web/tests/reconnect.mjs
           node crates/apps/rusty_mux/crates/web/tests/input.mjs
+      - name: Board page in Chromium (failure dialog keeps focus, board keys)
+        if: needs.plan.outputs.board_web == 'true'
+        run: node crates/apps/rusty_board_web/tests/failure_dialog.mjs "$RUNNER_TEMP/board-web"
       # C15 W5: the page in Chromium against a real `--wss` server beside a native client.
       - name: Browser against a real server (convergence)
         if: needs.plan.outputs.mux_web == 'true'

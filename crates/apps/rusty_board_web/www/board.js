@@ -162,7 +162,11 @@ function resize() {
   driver.paint();
 }
 
+// The board's keys act only while a renderer is live and focus is on the page
+// itself (the body or the canvas): a dialog's controls, the failure dialog's
+// Reload above all, keep the browser's own Tab and Enter.
 function onKey(e) {
+  if (!driver.rung || (e.target !== document.body && e.target !== canvas)) return;
   const code = KEYS[e.key];
   if (!code || e.ctrlKey || e.metaKey || e.altKey) return;
   e.preventDefault();
@@ -219,17 +223,18 @@ setInterval(() => {
   driver.pump();
 }, POLL_MS);
 
-// On the body, so a replaced canvas keeps working; the token field is left alone.
-document.body.addEventListener("keydown", (e) => {
-  if (e.target.tagName !== "INPUT") onKey(e);
-});
+// On the body, so a replaced canvas keeps working.
+document.body.addEventListener("keydown", onKey);
 
 try {
   await driver.choose();
 } catch (e) {
   showFailure(e);
 }
-resize();
-canvas.focus();
-driver.use((be) => be.start());
-driver.pump();
+// With no renderer the failure dialog has the focus and keeps it.
+if (driver.rung) {
+  resize();
+  canvas.focus();
+  driver.use((be) => be.start());
+  driver.pump();
+}
