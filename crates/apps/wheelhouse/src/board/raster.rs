@@ -41,6 +41,11 @@ trait Draw {
         font: &mut UiText,
         view: (f32, f32),
     ) -> Result<Pixmap, String>;
+
+    /// The adapter is a software rasteriser: the CPU still does the drawing.
+    fn software(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(feature = "gpu")]
@@ -57,6 +62,10 @@ impl Draw for rusty_render_wgpu::Gpu {
         let (scene, size) = rusty_board_ui::paint::scene_with(what, skip, look, glass, font, view);
         self.paint(&scene, font, size, None)
             .map_err(|e| e.to_string())
+    }
+
+    fn software(&self) -> bool {
+        self.is_software()
     }
 }
 
@@ -90,14 +99,19 @@ impl Raster {
     }
 
     /// What draws the board now: `GPU`, or `CPU` when there is no adapter, it
-    /// is switched off, or it failed. Tries the GPU first if it is untried, so
+    /// is switched off, or it failed, and `CPU (software)` when the adapter
+    /// is a software rasteriser (lavapipe, WARP). Tries the GPU first if it is untried, so
     /// the answer is the one the next painting will use.
     pub fn backend(&mut self) -> &'static str {
         #[cfg(feature = "gpu")]
         {
             self.try_gpu();
-            if matches!(self.gpu, Gpu::Ready(_)) {
-                return "GPU";
+            if let Gpu::Ready(gpu) = &self.gpu {
+                return if gpu.software() {
+                    "CPU (software)"
+                } else {
+                    "GPU"
+                };
             }
         }
         "CPU"
@@ -245,6 +259,25 @@ mod tests {
             }
             raster.gpu = Gpu::Ready(Box::new(Fake));
             assert_eq!(raster.backend(), "GPU");
+            struct Soft;
+            impl Draw for Soft {
+                fn draw(
+                    &mut self,
+                    _: &Shown,
+                    _: usize,
+                    _: Skin,
+                    _: Option<Flags>,
+                    _: &mut UiText,
+                    _: (f32, f32),
+                ) -> Result<Pixmap, String> {
+                    Err("unused".into())
+                }
+                fn software(&self) -> bool {
+                    true
+                }
+            }
+            raster.gpu = Gpu::Ready(Box::new(Soft));
+            assert_eq!(raster.backend(), "CPU (software)");
         }
     }
 
