@@ -226,7 +226,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | rocket_league | replay-skills | Pure, config-driven mechanical-skill detection and verification over the canonical match model |
 | apps | rocket_league | replay-value | Outcome-grounded value model over the canonical match model: states -&gt; P(team scores next within T), per-player ΔV |
 | apps | rocket_league | replay-viewer | Self-contained 3D HTML viewer for replays (canonical match model) and physics captures |
-| apps | rocket_league | rl_replay | First-party Rocket League .replay parser: container, CRC and header (P1 of rleval/docs/replay-parser-scope.md). |
+| apps | rocket_league | rl_replay | First-party Rocket League .replay parser: container, CRC, header and network stream (P1 and P2 of rleval/docs/replay-parser-scope.md). |
 | apps | rocket_league | rleval-app | Unified RLEvalSystem application: one binary that serves a web UI tying the analyzer, scoring, skills, value and 3D viewer into a single page. |
 | apps | rush | rush | A small, bash-compatible shell written in Rust |
 | apps | rusty_agent_gateway | agentgateway | An AI-native gateway for MCP, speaking agentgateway's configuration |

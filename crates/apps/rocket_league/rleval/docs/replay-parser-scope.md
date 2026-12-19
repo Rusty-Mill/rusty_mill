@@ -1,6 +1,6 @@
 # Our own replay parser: scope
 
-Status: proposed, 2026-10-24; P1 done 2026-10-24 (the bit reader moved to P2, the
+Status: proposed, 2026-10-24; P1 done 2026-10-24 and P2 done 2026-12-19 (the bit reader moved to P2, the
 first slice that reads bits). The owner chose to write a first-party `.replay` parser
 instead of keeping `boxcars` (board card w7). This note sizes that work before any code
 is written. ADR-0008 kept `boxcars` and `subtr-actor` as Tier T until a first-party

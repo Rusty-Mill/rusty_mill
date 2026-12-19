@@ -1,6 +1,6 @@
 [package]
 name = "rl_replay"
-description = "First-party Rocket League .replay parser: container, CRC and header (P1 of rleval/docs/replay-parser-scope.md)."
+description = "First-party Rocket League .replay parser: container, CRC, header and network stream (P1 and P2 of rleval/docs/replay-parser-scope.md)."
 version.workspace = true
 edition.workspace = true
 rust-version = "1.75"

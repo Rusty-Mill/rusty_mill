@@ -116,7 +116,7 @@ impl<'a> Reader<'a> {
 }
 
 /// UTF-16LE with unpaired surrogates replaced by U+FFFD.
-fn decode_utf16le(bytes: &[u8]) -> String {
+pub(crate) fn decode_utf16le(bytes: &[u8]) -> String {
     let units = bytes
         .chunks_exact(2)
         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
@@ -127,7 +127,7 @@ fn decode_utf16le(bytes: &[u8]) -> String {
 
 /// Windows-1252 as the WHATWG encoding standard maps it: Latin-1 except
 /// 0x80..=0x9F, whose five unassigned bytes map to the matching C1 controls.
-fn decode_windows1252(bytes: &[u8]) -> String {
+pub(crate) fn decode_windows1252(bytes: &[u8]) -> String {
     bytes
         .iter()
         .map(|&b| match b {
