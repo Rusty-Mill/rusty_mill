@@ -59,6 +59,18 @@ impl Cover {
 /// What a painting was made for: colours, DPI scale, window size, scroll and content.
 type Look = (Chrome, f32, usize, usize, usize, Shown);
 
+/// `look` drawn by `raster`.
+fn draw(
+    raster: &mut Raster,
+    text: &mut UiText,
+    chrome: &Chrome,
+    scale: f32,
+    view: (f32, f32),
+    look: &Look,
+) -> Pixmap {
+    raster.paint(&look.5, look.4, Skin::new(chrome, scale), text, view)
+}
+
 pub struct BoardHost {
     tab: Tab,
     board: Option<Board>,
@@ -280,7 +292,8 @@ impl ExternalTab for BoardHost {
         if !self.open {
             return;
         }
-        let what = self.tab.shown();
+        let mut what = self.tab.shown();
+        what.backend = Some(self.raster.backend());
         let (w, h) = size(view, scale);
         let picked = what.lines.iter().position(|l| l.picked).unwrap_or(0);
         self.skip = scroll(self.skip, picked, visible(h, scale, extra(&what)));
@@ -289,13 +302,28 @@ impl ExternalTab for BoardHost {
             return;
         }
         self.scale = scale;
-        let pixmap = self.raster.paint(
-            &look.5,
-            look.4,
-            Skin::new(&chrome, scale),
+        let mut look = look;
+        let mut pixmap = draw(
+            &mut self.raster,
             &mut self.text,
+            &chrome,
+            scale,
             view,
+            &look,
         );
+        // A GPU that failed mid-painting left the CPU's frame: say CPU.
+        let after = self.raster.backend();
+        if look.5.backend != Some(after) {
+            look.5.backend = Some(after);
+            pixmap = draw(
+                &mut self.raster,
+                &mut self.text,
+                &chrome,
+                scale,
+                view,
+                &look,
+            );
+        }
         self.painted = Some((look, pixmap));
     }
 

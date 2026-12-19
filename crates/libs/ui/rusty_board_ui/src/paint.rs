@@ -194,17 +194,21 @@ fn header(
 ) -> Node {
     let (px, spx) = (TITLE_PX * s, SMALL_PX * s);
     let used = font.width("Mill Board", Weight::Medium, px);
+    let drawn = what
+        .backend
+        .map(|b| format!("  ·  {b}"))
+        .unwrap_or_default();
     let note = match &what.status {
-        Status::Loading => format!("{}  ·  reading…", what.project),
+        Status::Loading => format!("{}{drawn}  ·  reading…", what.project),
         Status::Ready if what.detail.is_some() => format!(
-            "{}  ·  Left or Enter back, A approve, R refresh",
+            "{}{drawn}  ·  Left or Enter back, A approve, R refresh",
             what.project
         ),
         Status::Ready => format!(
-            "{}  ·  Enter opens a card, P next project, R refresh",
+            "{}{drawn}  ·  Enter opens a card, P next project, R refresh",
             what.project
         ),
-        Status::Failed(why) => format!("{}  ·  read failed: {why}", what.project),
+        Status::Failed(why) => format!("{}{drawn}  ·  read failed: {why}", what.project),
     };
     // On glass the note is primary text; a failure is still said in words.
     let tone = match (&what.status, glass) {
@@ -650,6 +654,7 @@ mod tests {
             lines: vec![],
             status,
             detail: None,
+            backend: None,
         }
     }
 
@@ -948,6 +953,45 @@ detail @2: (868, 880, 13801596949170823794)
             (900.0, 1000.0),
         );
         assert_eq!(p.fingerprint(), (884, 940, 16206021127410423888));
+    }
+
+    /// The header says what draws the board, right after the project, and
+    /// says nothing when the host did not.
+    #[test]
+    fn the_header_names_the_backend_when_given() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let mut font = UiText::embedded().expect("fonts");
+        let mut notes = |backend: Option<&'static str>| {
+            let mut what = busy();
+            what.backend = backend;
+            let (scene, _) = scene(
+                &what,
+                0,
+                Skin::new(&chrome, 1.0),
+                &mut font,
+                (900.0, 1000.0),
+            );
+            scene
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    rusty_render::Item::Text(t) => Some(t.text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for b in ["GPU", "CPU"] {
+            let all = notes(Some(b));
+            assert!(
+                all.iter().any(|t| t.contains(&format!("  ·  {b}  ·  "))),
+                "{b} missing from {all:?}"
+            );
+        }
+        let none = notes(None);
+        assert!(
+            none.iter()
+                .all(|t| !t.contains("GPU") && !t.contains("CPU"))
+        );
     }
 
     /// A picked row's highlight reaches above its row; the scroll box must not
