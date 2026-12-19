@@ -546,6 +546,10 @@ impl<B: MatchBackend> Core<B> {
                             agent_id: label,
                             what: "nonfinite or out-of-range desired state",
                         }),
+                        Err(e) if e.kind() == ErrorKind::Unsupported => on_event(Event::Ignored {
+                            agent_id: label,
+                            what: "changing gravity or game speed is not supported",
+                        }),
                         Ok(false) => {}
                         Ok(true) => on_event(Event::Ignored {
                             agent_id: label,

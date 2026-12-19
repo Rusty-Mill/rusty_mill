@@ -48,6 +48,9 @@ impl std::fmt::Display for SetupError {
 impl std::error::Error for SetupError {}
 
 /// A goal as the real game announces it in `GoalSpawn` (see `Simulation::field_info`).
+/// What `rb_env` runs at (see `rb_physics_bullet`'s world gravity); neither can be changed.
+const WORLD_GRAVITY_Z: f32 = -650.0;
+const GAME_SPEED: f32 = 1.0;
 const GOAL_WIDTH: f32 = 1920.0;
 const GOAL_HEIGHT_ANNOUNCED: f32 = 752.0;
 const GOAL_CENTRE_Z: f32 = 312.0;
@@ -294,11 +297,22 @@ impl Simulation {
     }
 
     /// Applies a client's state-setting message: the fields it names change, the rest stay.
-    /// Only the first ball and the cars it lists by index are touched. Match info (gravity,
-    /// game speed) cannot be changed in `rb_env` and is ignored. Rejects nonfinite or out-of-range requests atomically with `InvalidInput`. Returns whether the message
+    /// Only the first ball and the cars it lists by index are touched. `rb_env` cannot change
+    /// gravity or game speed, so a message asking for different values is refused whole with
+    /// `Unsupported`; restating the actual values is accepted. Rejects nonfinite or
+    /// out-of-range requests atomically with `InvalidInput`. Returns whether the message
     /// named a car that does not exist (the rest of it was still applied).
     pub fn apply_desired(&mut self, desired: &DesiredGameState) -> std::io::Result<bool> {
         crate::validation::validate_desired(desired)?;
+        if desired.match_info.is_some_and(|m| {
+            m.world_gravity_z.is_some_and(|g| g != WORLD_GRAVITY_Z)
+                || m.game_speed.is_some_and(|v| v != GAME_SPEED)
+        }) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "rb_env runs at fixed gravity and game speed",
+            ));
+        }
         let mut frame = self.env.peek(&[]);
         if let Some(ball) = desired.ball_states.first() {
             let b = &mut frame.ball;
@@ -411,6 +425,8 @@ impl Simulation {
                 is_overtime: state.is_some_and(|s| s.overtime),
                 is_unlimited_time: state.is_none_or(|s| s.clock_ticks.is_none()),
                 match_phase: state.map_or(MatchPhase::Active, wire_phase),
+                world_gravity_z: WORLD_GRAVITY_Z,
+                game_speed: GAME_SPEED,
                 frame_num: self.frame_num,
             },
             teams: vec![

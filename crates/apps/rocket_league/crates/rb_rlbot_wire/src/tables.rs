@@ -451,7 +451,9 @@ impl TableCodec for MatchInfo {
             t.add_scalar(2, self.is_overtime, false)?;
             t.add_scalar(3, self.is_unlimited_time, false)?;
             t.add_scalar(4, self.match_phase as u8, 0)?;
-            // slots 5-7: world gravity, game speed, last spectated, not modelled
+            t.add_scalar(5, self.world_gravity_z, 0.0)?;
+            t.add_scalar(6, self.game_speed, 0.0)?;
+            // slot 7 (last spectated) is not modelled
             Ok(t.add_scalar(8, self.frame_num, 0)?)
         })
     }
@@ -462,6 +464,8 @@ impl TableCodec for MatchInfo {
             is_overtime: t.scalar(2, false)?,
             is_unlimited_time: t.scalar(3, false)?,
             match_phase: enum_field(t, 4, MatchPhase::from_u8)?,
+            world_gravity_z: t.scalar(5, 0.0)?,
+            game_speed: t.scalar(6, 0.0)?,
             frame_num: t.scalar(8, 0)?,
         })
     }

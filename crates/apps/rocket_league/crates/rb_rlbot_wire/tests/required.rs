@@ -300,6 +300,8 @@ fn packet(players: usize, balls: usize) -> CoreMessage {
             is_overtime: false,
             is_unlimited_time: false,
             match_phase: MatchPhase::Inactive,
+            world_gravity_z: -650.0,
+            game_speed: 1.0,
             frame_num: 0,
         },
         teams: vec![],

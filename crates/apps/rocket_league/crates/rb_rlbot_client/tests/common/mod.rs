@@ -110,6 +110,8 @@ pub fn packet(frame_num: u32) -> CoreMessage {
             is_overtime: false,
             is_unlimited_time: false,
             match_phase: MatchPhase::Active,
+            world_gravity_z: -650.0,
+            game_speed: 1.0,
             frame_num,
         },
         teams: Vec::new(),
