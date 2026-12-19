@@ -96,6 +96,44 @@ fn main() {
     $scored = @(Get-Content $log | ForEach-Object { Split-Path $_ -Leaf } | Sort-Object)
     Assert (($scored -join ',') -eq 'scn_run1.jsonl,scn_run2.jsonl') "scorer asked rb-verify to score: $($scored -join ', ')"
     Write-Host 'PASS sidecar'
+    # rb_run_tapes starts core and the game, which can outlive it holding its output handle. run_batch
+    # must return when rb_run_tapes exits, not when the last holder of that handle does. The stand-in
+    # exits at once after starting a 30 s grandchild that inherits its output; run_batch runs in a
+    # child pwsh whose output is a pipe, and the test waits on that pipe's end of file.
+    $layout = Join-Path $temp 'lingering'
+    $bot = Join-Path $layout 'tools/rb_tape_bot'
+    $fakes = Join-Path $layout 'fakes'
+    $null = New-Item -ItemType Directory -Force $bot, (Join-Path $bot 'target/release'), (Join-Path $layout 'target/release'), $fakes
+    Copy-Item (Join-Path $PSScriptRoot 'run_batch.ps1') $bot
+    Set-Content (Join-Path $layout 'target/release/rb-verify.exe') 'unused: no captures to score'
+    Set-Content (Join-Path $fakes 'cargo.cmd') '@exit /b 0'
+    $tapes = Join-Path $bot 'target/release/rb_run_tapes.exe'
+    $stub = Join-Path $layout 'rb_run_tapes_stub.rs'
+    Set-Content $stub @'
+use std::process::Command;
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let out = args.iter().position(|a| a == "--out").and_then(|i| args.get(i + 1)).expect("--out");
+    std::fs::create_dir_all(out).expect("create out");
+    Command::new("ping").args(["-n", "30", "127.0.0.1"]).spawn().expect("start lingering child");
+    println!("done: {out}");
+}
+'@
+    rustc --edition 2021 -o $tapes $stub
+    Assert ($LASTEXITCODE -eq 0) 'could not compile the rb_run_tapes stand-in'
+    $info = [Diagnostics.ProcessStartInfo]::new($pwsh)
+    foreach ($a in '-NoProfile', '-File', (Join-Path $bot 'run_batch.ps1'), '-NoBakkesMod', '-NoPreflight') { $info.ArgumentList.Add($a) }
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.Environment['PATH'] = "$fakes$([IO.Path]::PathSeparator)$($info.Environment['PATH'])"
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $child = [Diagnostics.Process]::Start($info)
+    $text = $child.StandardOutput.ReadToEnd()
+    $child.WaitForExit()
+    Assert ($child.ExitCode -eq 0) "run_batch failed ($($child.ExitCode)): $text"
+    Assert ($text -match 'done: ') "rb_run_tapes output was not echoed: $text"
+    Assert ($watch.Elapsed.TotalSeconds -lt 20) "run_batch waited $([int]$watch.Elapsed.TotalSeconds) s for a process rb_run_tapes started"
+    Write-Host 'PASS lingering'
 } finally {
     $env:CARGO_TARGET_DIR = $oldTarget
     $env:RB_VERIFY = $oldVerify
