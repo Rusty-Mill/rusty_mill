@@ -151,7 +151,11 @@ fn trend(
         return Trend::Unknown;
     };
     let before = mean(earlier.iter().flat_map(|g| series(g, key)).map(|m| m.raw));
-    let after = mean(series(latest, key).map(|m| m.raw));
+    let latest_raw: Vec<f32> = series(latest, key).map(|m| m.raw).collect();
+    if latest_raw.len() < MIN_MATCHES {
+        return Trend::Unknown;
+    }
+    let after = mean(latest_raw.into_iter());
     let (Some(before), Some(after)) = (before, after) else {
         return Trend::Unknown;
     };
@@ -303,16 +307,19 @@ mod tests {
         let t = 1_700_000_000;
         let day = 24 * 3600;
         // "boost" sits low and is rising toward 20; "focus" is fine; "rare" has too few matches.
-        let recs: Vec<_> = (0..4)
+        // Four daily sessions of MIN_MATCHES matches each, so the latest can claim a trend.
+        let per = MIN_MATCHES as u64;
+        let recs: Vec<_> = (0..4 * per)
             .map(|i| {
+                let d = i / per;
                 let mut ms = vec![
-                    metric("boost", 5.0 + 3.0 * i as f32, 20.0),
+                    metric("boost", 5.0 + 3.0 * d as f32, 20.0),
                     metric("focus", 18.0, 80.0),
                 ];
-                if i == 3 {
+                if i == 4 * per - 1 {
                     ms.push(metric("rare", 1.0, 1.0));
                 }
-                rec(i, t + i * day, None, true, ms)
+                rec(i, t + d * day + i, None, true, ms)
             })
             .collect();
         let plan = progress("me", &recs).unwrap().plan;
@@ -334,5 +341,39 @@ mod tests {
             .collect();
         assert_eq!(progress("me", &recs).unwrap().plan[0].trend, Trend::Unknown);
         assert!(progress("nobody", &recs).is_none());
+    }
+
+    /// Records: `early` matches in session one (raw 5), then
+    /// `late` matches in a session five days on (raw 15), all on one metric.
+    fn two_sessions(early: u64, late: u64) -> Vec<SessionRecord> {
+        let t = 1_700_000_000;
+        let day = 24 * 3600;
+        let one = (0..early).map(|i| rec(i, t + i, None, true, vec![metric("boost", 5.0, 20.0)]));
+        let two = (0..late).map(|i| {
+            rec(
+                100 + i,
+                t + 5 * day + i,
+                None,
+                true,
+                vec![metric("boost", 15.0, 20.0)],
+            )
+        });
+        one.chain(two).collect()
+    }
+
+    #[test]
+    fn a_latest_session_below_min_matches_claims_no_trend() {
+        let n = MIN_MATCHES as u64;
+        let plan = progress("me", &two_sessions(n, n - 1)).unwrap().plan;
+        assert_eq!(plan[0].trend, Trend::Unknown, "n-1 latest matches is noise");
+    }
+
+    #[test]
+    fn a_latest_session_of_exactly_min_matches_shows_a_trend_whatever_came_before() {
+        let n = MIN_MATCHES as u64;
+        for early in [1, n] {
+            let plan = progress("me", &two_sessions(early, n)).unwrap().plan;
+            assert_eq!(plan[0].trend, Trend::Improving, "early={early}");
+        }
     }
 }
