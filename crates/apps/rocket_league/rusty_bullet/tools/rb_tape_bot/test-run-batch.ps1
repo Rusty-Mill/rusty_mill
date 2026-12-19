@@ -96,6 +96,52 @@ fn main() {
     $scored = @(Get-Content $log | ForEach-Object { Split-Path $_ -Leaf } | Sort-Object)
     Assert (($scored -join ',') -eq 'scn_run1.jsonl,scn_run2.jsonl') "scorer asked rb-verify to score: $($scored -join ', ')"
     Write-Host 'PASS sidecar'
+    # rb_run_tapes starts core and the game, which can outlive it holding its output handle. run_batch
+    # must return when rb_run_tapes exits, not when the last holder of that handle does. The stand-in
+    # exits at once after starting a 30 s grandchild that inherits its output; run_batch runs in a
+    # child pwsh whose output is a pipe, and the test waits on that pipe's end of file.
+    $layout = Join-Path $temp 'lingering'
+    $bot = Join-Path $layout 'tools/rb_tape_bot'
+    $fakes = Join-Path $layout 'fakes'
+    $null = New-Item -ItemType Directory -Force $bot, (Join-Path $bot 'target/release'), (Join-Path $layout 'target/release'), $fakes
+    Copy-Item (Join-Path $PSScriptRoot 'run_batch.ps1') $bot
+    Set-Content (Join-Path $layout 'target/release/rb-verify.exe') 'unused: no captures to score'
+    Set-Content (Join-Path $fakes 'cargo.cmd') '@exit /b 0'
+    $tapes = Join-Path $bot 'target/release/rb_run_tapes.exe'
+    $stub = Join-Path $layout 'rb_run_tapes_stub.rs'
+    Set-Content $stub @'
+use std::process::Command;
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let out = args.iter().position(|a| a == "--out").and_then(|i| args.get(i + 1)).expect("--out");
+    std::fs::create_dir_all(out).expect("create out");
+    Command::new("ping").args(["-n", "30", "127.0.0.1"]).current_dir(std::env::temp_dir()).spawn().expect("start lingering child");
+    println!("done: {out}");
+}
+'@
+    rustc --edition 2021 -o $tapes $stub
+    Assert ($LASTEXITCODE -eq 0) 'could not compile the rb_run_tapes stand-in'
+    # Output goes to a file and the wait is on the process, not on its output stream: the 30 s
+    # grandchild may still hold a handle to run_batch's own output, which no script can close.
+    # The lingering child holds this file open for 30 s, so it lives outside the tree removed below.
+    $stdout = Join-Path ([IO.Path]::GetTempPath()) "rb_run_batch_$([guid]::NewGuid()).out"
+    $oldPath = $env:PATH
+    $env:PATH = "$fakes$([IO.Path]::PathSeparator)$oldPath"
+    try {
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $child = Start-Process -FilePath $pwsh -PassThru -RedirectStandardOutput $stdout -ArgumentList @('-NoProfile', '-File', "`"$(Join-Path $bot 'run_batch.ps1')`"", '-NoBakkesMod', '-NoPreflight')
+        $exited = $child.WaitForExit(20000)
+        $elapsed = $watch.Elapsed.TotalSeconds
+    } finally {
+        $env:PATH = $oldPath
+    }
+    Assert $exited "run_batch still running after $([int]$elapsed) s: it waits for a process rb_run_tapes started"
+    $text = Get-Content -Raw $stdout
+    Assert ($child.ExitCode -eq 0) "run_batch failed ($($child.ExitCode)): $text"
+    Assert ($text -match 'done: ') "rb_run_tapes output was not echoed: $text"
+    Remove-Item -LiteralPath $stdout -Force -ErrorAction SilentlyContinue   # best effort: the child may still hold it
+    Write-Host ('lingering: run_batch exited with code {0} after {1:N1} s (limit 20 s)' -f $child.ExitCode, $elapsed)
+    Write-Host 'PASS lingering'
 } finally {
     $env:CARGO_TARGET_DIR = $oldTarget
     $env:RB_VERIFY = $oldVerify

@@ -45,6 +45,26 @@ function Start-BakkesModIfNeeded([string]$exe) {
     throw "BakkesMod did not start within 20 s ($exe)"
 }
 
+# Runs rb_run_tapes and returns its exit code as soon as that one process exits. rb_run_tapes may
+# start RLBot core, which starts the game; both can inherit rb_run_tapes' output handle, and a plain
+# `& exe` reads that pipe until every holder has closed it. That is the suspected cause of the
+# 2026-10-25 hang (returned only once the game was closed by hand). Its output goes to a file, echoed while it runs,
+# so no pipe outlives the process. The game is not stopped here: core owns it.
+function Invoke-TapeRun([string]$exe, [string[]]$arguments, [string]$log) {
+    $quoted = $arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
+    $p = Start-Process -FilePath $exe -ArgumentList $quoted -NoNewWindow -PassThru `
+        -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+    $null = $p.Handle   # keeps ExitCode readable after exit
+    $seen = 0
+    do {
+        $done = $p.WaitForExit(500)
+        $lines = @(Get-Content -LiteralPath $log -ErrorAction SilentlyContinue)
+        if ($lines.Count -gt $seen) { $lines[$seen..($lines.Count - 1)] | Write-Host; $seen = $lines.Count }
+    } until ($done)
+    Get-Content -LiteralPath "$log.err" -ErrorAction SilentlyContinue | Write-Host
+    return $p.ExitCode
+}
+
 if ($ScoreOnly) {
     $out = (Resolve-Path $ScoreOnly).Path
 } else {
@@ -59,8 +79,8 @@ if ($ScoreOnly) {
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
         $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
         $out = Join-Path $root "replays\batch_$stamp"
-        & (Join-Path $bot "target\release\rb_run_tapes.exe") --out $out --repeat $Repeat @Scenarios
-        if ($LASTEXITCODE -ne 0) { throw "rb_run_tapes failed (exit $LASTEXITCODE); captures so far are in $out" }
+        $exit = Invoke-TapeRun (Join-Path $bot "target\release\rb_run_tapes.exe") (@("--out", $out, "--repeat", $Repeat) + $Scenarios) (Join-Path ([IO.Path]::GetTempPath()) "rb_run_tapes_$stamp.log")
+        if ($exit -ne 0) { throw "rb_run_tapes failed (exit $exit); captures so far are in $out" }
     } finally {
         Pop-Location
     }

@@ -19,7 +19,12 @@
 mod bot;
 mod chaser;
 mod convert;
+mod status;
 
 pub use bot::{run_policy, Policy, PolicyBot};
 pub use chaser::chaser;
 pub use convert::{controller_input, controller_state, observation, physics};
+pub use status::{
+    interval_from, spawn_reporter, status_line, Action, Cadence, Status, Watched, DEFAULT_INTERVAL,
+    STALL_AFTER,
+};
