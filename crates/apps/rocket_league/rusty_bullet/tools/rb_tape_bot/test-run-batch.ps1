@@ -121,18 +121,24 @@ fn main() {
 '@
     rustc --edition 2021 -o $tapes $stub
     Assert ($LASTEXITCODE -eq 0) 'could not compile the rb_run_tapes stand-in'
-    $info = [Diagnostics.ProcessStartInfo]::new($pwsh)
-    foreach ($a in '-NoProfile', '-File', (Join-Path $bot 'run_batch.ps1'), '-NoBakkesMod', '-NoPreflight') { $info.ArgumentList.Add($a) }
-    $info.UseShellExecute = $false
-    $info.RedirectStandardOutput = $true
-    $info.Environment['PATH'] = "$fakes$([IO.Path]::PathSeparator)$($info.Environment['PATH'])"
-    $watch = [Diagnostics.Stopwatch]::StartNew()
-    $child = [Diagnostics.Process]::Start($info)
-    $text = $child.StandardOutput.ReadToEnd()
-    $child.WaitForExit()
+    # Output goes to a file and the wait is on the process, not on its output stream: the 30 s
+    # grandchild may still hold a handle to run_batch's own output, which no script can close.
+    $stdout = Join-Path $layout 'run_batch.out'
+    $oldPath = $env:PATH
+    $env:PATH = "$fakes$([IO.Path]::PathSeparator)$oldPath"
+    try {
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $child = Start-Process -FilePath $pwsh -PassThru -RedirectStandardOutput $stdout -ArgumentList @('-NoProfile', '-File', "`"$(Join-Path $bot 'run_batch.ps1')`"", '-NoBakkesMod', '-NoPreflight')
+        $exited = $child.WaitForExit(20000)
+        $elapsed = $watch.Elapsed.TotalSeconds
+    } finally {
+        $env:PATH = $oldPath
+    }
+    Assert $exited "run_batch still running after $([int]$elapsed) s: it waits for a process rb_run_tapes started"
+    $text = Get-Content -Raw $stdout
     Assert ($child.ExitCode -eq 0) "run_batch failed ($($child.ExitCode)): $text"
     Assert ($text -match 'done: ') "rb_run_tapes output was not echoed: $text"
-    Assert ($watch.Elapsed.TotalSeconds -lt 20) "run_batch waited $([int]$watch.Elapsed.TotalSeconds) s for a process rb_run_tapes started"
+    Write-Host ('lingering: run_batch exited with code {0} after {1:N1} s (limit 20 s)' -f $child.ExitCode, $elapsed)
     Write-Host 'PASS lingering'
 } finally {
     $env:CARGO_TARGET_DIR = $oldTarget
