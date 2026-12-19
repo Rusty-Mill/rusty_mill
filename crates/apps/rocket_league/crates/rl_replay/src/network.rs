@@ -286,17 +286,17 @@ impl Run {
         let mut actors = Actors::new();
         let mut frames = Vec::new();
         while frames.len() < frames_len {
-            let (frame, bit) = (frames.len(), r.position());
-            let fault = |fault| Error::Network { frame, bit, fault };
+            let frame = frames.len();
+            let at = |bit, fault| Error::Network { frame, bit, fault };
             // A stream that stops before `NumFrames` frames, with no end
             // marker, was cut short.
             if r.is_empty() {
-                return Err(fault(Fault::Truncated { what: "frame" }));
+                return Err(at(r.position(), Fault::Truncated { what: "frame" }));
             }
             match self.frame(&mut r, &mut actors) {
                 Ok(Some(frame)) => frames.push(frame),
                 Ok(None) => break,
-                Err(f) => return Err(fault(f)),
+                Err(f) => return Err(at(r.position(), f)),
             }
         }
         Ok(frames)
@@ -398,9 +398,9 @@ impl Run {
     }
 }
 
-/// Times are non-negative and either zero or not a denormal.
+/// Times are finite, non-negative and either zero or not a denormal.
 fn check_time(what: &'static str, v: f32) -> Result<(), Fault> {
-    if v < 0.0 || (v > 0.0 && v < 1e-10) {
+    if !v.is_finite() || v < 0.0 || (v > 0.0 && v < 1e-10) {
         return Err(Fault::BadTime {
             what,
             bits: v.to_bits(),
@@ -658,6 +658,17 @@ mod tests {
             fault(decode_bits(1, &w)).1,
             Fault::ObjectOutOfRange { object: -1 }
         );
+    }
+
+    #[test]
+    fn the_error_offset_is_where_the_fault_was_found() {
+        let mut w = BitWriter::default();
+        frame_start(&mut w, 0.1, 0.1); // exactly 64 bits: the actor flag is missing
+        let Error::Network { frame, bit, fault } = decode_bits(1, &w).unwrap_err() else {
+            panic!()
+        };
+        assert_eq!((frame, bit), (0, 64));
+        assert_eq!(fault, Fault::Truncated { what: "actor flag" });
     }
 
     #[test]
