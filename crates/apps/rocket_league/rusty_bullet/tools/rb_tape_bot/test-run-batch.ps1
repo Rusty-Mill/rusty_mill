@@ -123,7 +123,8 @@ fn main() {
     Assert ($LASTEXITCODE -eq 0) 'could not compile the rb_run_tapes stand-in'
     # Output goes to a file and the wait is on the process, not on its output stream: the 30 s
     # grandchild may still hold a handle to run_batch's own output, which no script can close.
-    $stdout = Join-Path $layout 'run_batch.out'
+    # The lingering child holds this file open for 30 s, so it lives outside the tree removed below.
+    $stdout = Join-Path ([IO.Path]::GetTempPath()) "rb_run_batch_$([guid]::NewGuid()).out"
     $oldPath = $env:PATH
     $env:PATH = "$fakes$([IO.Path]::PathSeparator)$oldPath"
     try {
@@ -138,6 +139,7 @@ fn main() {
     $text = Get-Content -Raw $stdout
     Assert ($child.ExitCode -eq 0) "run_batch failed ($($child.ExitCode)): $text"
     Assert ($text -match 'done: ') "rb_run_tapes output was not echoed: $text"
+    Remove-Item -LiteralPath $stdout -Force -ErrorAction SilentlyContinue   # best effort: the child may still hold it
     Write-Host ('lingering: run_batch exited with code {0} after {1:N1} s (limit 20 s)' -f $child.ExitCode, $elapsed)
     Write-Host 'PASS lingering'
 } finally {
