@@ -115,7 +115,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let out = args.iter().position(|a| a == "--out").and_then(|i| args.get(i + 1)).expect("--out");
     std::fs::create_dir_all(out).expect("create out");
-    Command::new("ping").args(["-n", "30", "127.0.0.1"]).spawn().expect("start lingering child");
+    Command::new("ping").args(["-n", "30", "127.0.0.1"]).current_dir(std::env::temp_dir()).spawn().expect("start lingering child");
     println!("done: {out}");
 }
 '@
