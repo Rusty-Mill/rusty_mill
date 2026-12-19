@@ -26,7 +26,9 @@ const CLAIM_TEXT: &str = "Add a greeting file";
 /// The fake `claude-agent-acp`: answers `initialize` and `session/new`;
 /// on the prompt, probes the jail into `probe.json`, edits the worktree,
 /// writes `.lel/submit` and ends the turn, or, when `$FAKE/mode` says
-/// `hang`, writes `.prompted` in the worktree and hangs.
+/// `hang`, writes `.prompted` in the worktree and hangs, or, when it says
+/// `tools N M`, reports N ACP `tool_call`s and makes M `tools/call`s to the
+/// gateway's MCP route with its token (#1382 stage A), then submits.
 const AGENT: &str = r#"#!/usr/bin/python3
 import json, os, socket, sys, time
 FAKE = os.path.dirname(os.path.realpath(__file__))
@@ -82,6 +84,34 @@ def probe():
     except OSError as e:
         out["claude_write"] = "refused: %s" % e
     return out
+def mcp_calls(count):
+    import http.client
+    host, port = os.environ["ANTHROPIC_BASE_URL"].split("//", 1)[1].rsplit(":", 1)
+    c = http.client.HTTPConnection(host, int(port), timeout=20)
+    sid = []
+    seen = []
+    def rpc(verb, method=None, params=None, mid=None):
+        h = {"authorization": "Bearer " + os.environ["ANTHROPIC_AUTH_TOKEN"],
+             "content-type": "application/json",
+             "accept": "application/json, text/event-stream"}
+        if sid: h["mcp-session-id"] = sid[0]
+        body = None
+        if method:
+            m = {"jsonrpc": "2.0", "method": method}
+            if params is not None: m["params"] = params
+            if mid is not None: m["id"] = mid
+            body = json.dumps(m)
+        c.request(verb, "/mcp", body, h)
+        r = c.getresponse(); text = r.read().decode()
+        if r.getheader("mcp-session-id"): sid[:] = [r.getheader("mcp-session-id")]
+        seen.append([method or verb, r.status, text[:300]])
+    rpc("POST", "initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
+                               "clientInfo": {"name": "fake", "version": "0"}}, 1)
+    rpc("POST", "notifications/initialized")
+    for i in range(count):
+        rpc("POST", "tools/call", {"name": "sandbox_read", "arguments": {}}, 2 + i)
+    rpc("DELETE")
+    return seen
 for line in sys.stdin:
     msg = json.loads(line)
     method, mid = msg.get("method"), msg.get("id")
@@ -94,7 +124,15 @@ for line in sys.stdin:
             open(os.path.join(os.getcwd(), ".prompted"), "w").close()
             while True: time.sleep(1)
         cwd = os.getcwd()
-        json.dump(probe(), open(os.path.join(cwd, "probe.json"), "w"))
+        words = mode().split()
+        if words[:1] == ["tools"]:
+            for i in range(int(words[1])):
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1",
+                      "update": {"sessionUpdate": "tool_call", "toolCallId": "t%d" % i,
+                                 "title": "read", "kind": "read", "status": "pending"}}})
+            json.dump(mcp_calls(int(words[2])), open(os.path.join(cwd, "mcp.json"), "w"))
+        else:
+            json.dump(probe(), open(os.path.join(cwd, "probe.json"), "w"))
         open(os.path.join(cwd, "greeting.txt"), "w").write("hello\n")
         os.makedirs(os.path.join(cwd, ".lel"), exist_ok=True)
         open(os.path.join(cwd, ".lel", "submit"), "w").write("done\n")
@@ -141,6 +179,8 @@ struct World {
     home: PathBuf,
     keys: PathBuf,
     gateway: FakeGateway,
+    /// Set by [`World::real_gateway`]: the gateway `builder run` is pointed at.
+    real: Option<RealGateway>,
     _outside: std::net::TcpListener,
     socket: PathBuf,
     server: Option<Process>,
@@ -150,7 +190,8 @@ struct World {
 
 const TASK: &str = "toy";
 const PEM: &[u8] = include_bytes!("../../../orch-token/testdata/test-only-p256.pem");
-const POLICY: &str = "schema = 1\nlens = \"builder-rust\"\nrole = \"builder\"\n";
+const POLICY: &str =
+    "schema = 1\nlens = \"builder-rust\"\nrole = \"builder\"\n\n[tools]\nallow = [\"sandbox_*\"]\n";
 
 /// A stand-in for the gateway on the host: answers every request with 200
 /// and keeps each request's head, so a test sees what crossed the jail's
@@ -187,6 +228,112 @@ impl FakeGateway {
         self.heads.lock().expect("heads").clone()
     }
 }
+
+/// The real `agentgateway` binary on a loopback port: orch's key in its JWKS,
+/// orch's lens policy, and `lelPolicy.callLog` on its MCP route over the
+/// stdio mock server (#1382 stage A). Killed on drop.
+struct RealGateway {
+    addr: std::net::SocketAddr,
+    call_log: PathBuf,
+    process: Process,
+}
+
+impl RealGateway {
+    fn start(root: &Path, state: &Path) -> Self {
+        // The gateway refuses to start without orch's revoked list (D250).
+        drop(
+            super::token::acquire(&super::token::path(state, "probe", 0))
+                .expect("orch's token state"),
+        );
+        let dir = root.join("gateway");
+        let lenses = dir.join("lenses");
+        let call_log = dir.join("call-log");
+        std::fs::create_dir_all(&lenses).expect("lens dir");
+        std::fs::create_dir_all(&call_log).expect("call log dir");
+        std::fs::set_permissions(&call_log, std::fs::Permissions::from_mode(0o700))
+            .expect("call log mode");
+        std::fs::write(lenses.join("builder-rust.toml"), POLICY).expect("lens policy");
+        let key = orch_token::SigningKey::from_pem(PEM, "orch-1").expect("key");
+        let jwk = serde_json::to_value(orch_token::jwk(&key).expect("public key")).expect("jwk");
+        let jwks = dir.join("jwks.json");
+        std::fs::write(&jwks, serde_json::json!({ "keys": [jwk] }).to_string()).expect("jwks");
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("port")
+            .local_addr()
+            .expect("addr")
+            .port();
+        let host = std::fs::read_to_string("/proc/sys/kernel/hostname").expect("hostname");
+        let config = format!(
+            r#"binds:
+  - port: {port}
+    listeners:
+      - routes:
+          - name: mcp
+            matches:
+              - path:
+                  pathPrefix: /mcp
+            policies:
+              jwtAuth:
+                issuer: "lel-orch@{host}"
+                audiences: ["{audience}"]
+                jwks:
+                  file: "{jwks}"
+              lelPolicy:
+                dir: "{lenses}"
+                revoked: "{revoked}"
+                callLog: "{call_log}"
+            backends:
+              - mcp:
+                  targets:
+                    - name: sandbox
+                      mode: pooled
+                      stdio:
+                        cmd: "{mock}"
+                        env:
+                          MOCK_LABEL: sandbox
+                          MOCK_TOOLS: "read,exec,rm"
+"#,
+            host = host.trim(),
+            audience = orch_token::AUDIENCE,
+            jwks = jwks.display(),
+            lenses = lenses.display(),
+            revoked = state
+                .join(super::TOKENS_DIR)
+                .join(super::token::REVOKED)
+                .display(),
+            call_log = call_log.display(),
+            mock = bin("MOCK_MCP_TEST_BIN").display(),
+        );
+        let file = dir.join("gateway.yaml");
+        std::fs::write(&file, config).expect("gateway config");
+        let process = Command::new(bin("GATEWAY_TEST_BIN"))
+            .arg("--file")
+            .arg(&file)
+            .args(["--host", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("gateway");
+        let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().expect("addr");
+        wait_for(
+            Duration::from_secs(30),
+            "the gateway never listened",
+            || std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok(),
+        );
+        Self {
+            addr,
+            call_log,
+            process,
+        }
+    }
+}
+
+impl Drop for RealGateway {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
 const LENS_CONFIG: &str = r#"{
   "providers": {
     "codex": {"kind": "codex-cli", "context_tokens": 32768,
@@ -255,6 +402,7 @@ impl World {
             home,
             keys,
             gateway,
+            real: None,
             _outside: outside,
             socket,
             server: None,
@@ -279,6 +427,23 @@ impl World {
             assert!(Instant::now() < until, "mux server never bound");
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// Point `builder run` at the real gateway, with its call log on.
+    fn real_gateway(&mut self) {
+        self.real = Some(RealGateway::start(&self.root, &self.state()));
+    }
+
+    /// The task's event log as text: the host's `finding` notes are in it
+    /// (`bbp card` and `show` hold no messages).
+    fn findings(&self) -> String {
+        let log = std::fs::read_dir(self.dir.join("tasks"))
+            .expect("tasks dir")
+            .flatten()
+            .next()
+            .expect("the task's log")
+            .path();
+        std::fs::read_to_string(log).expect("task log")
     }
 
     fn kill_mux(&mut self) {
@@ -337,7 +502,17 @@ impl World {
             .arg("--lens-policy")
             .arg(self.keys.join("builder-rust.toml"))
             .arg("--gateway")
-            .arg(self.gateway.addr.to_string())
+            .arg(
+                self.real
+                    .as_ref()
+                    .map_or(self.gateway.addr, |g| g.addr)
+                    .to_string(),
+            )
+            .args(
+                self.real
+                    .iter()
+                    .flat_map(|g| ["--call-log".as_ref(), g.call_log.as_os_str()]),
+            )
             .env("PATH", path)
             .env("HOME", &self.home)
             .env_remove("RUSTY_MUX_SOCKET")
@@ -714,4 +889,67 @@ fn the_holder_deadline_ends_the_session_with_orch_killed() {
         "ended after {ended:?}, before the holder's deadline {backstop:?}"
     );
     println!("BBP_ACCEPTANCE PASS builder-deadline");
+}
+
+/// One builder turn against the real gateway with `--call-log`: the fake
+/// agent reports `acp` ACP `tool_call`s and makes `mcp` gateway calls.
+/// Returns the task log's text, which holds the host's findings.
+fn witnessed_turn(tag: &str, acp: u32, mcp: u32) -> String {
+    let mut w = World::new(tag);
+    w.real_gateway();
+    std::fs::write(w.fake.join("mode"), format!("tools {acp} {mcp}")).expect("mode");
+    let row = row(&w.builder().output().expect("builder run"));
+    assert_eq!(row["state"], Value::from("stored"), "{row:?}");
+    // Every gateway call reached the mock server and was allowed.
+    let calls = std::fs::read_to_string(w.worktree().join("mcp.json")).expect("mcp.json");
+    let calls = Value::parse(&calls).expect("mcp.json is JSON");
+    let statuses: Vec<_> = calls
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|c| c[1].as_u64())
+        .collect();
+    assert!(
+        statuses.iter().all(|s| matches!(s, Some(200..=299))),
+        "{calls:?}"
+    );
+    w.findings()
+}
+
+const UNDER_REPORTED: &str = "ACP under-reported";
+
+#[test]
+#[ignore = "acceptance: needs the built binaries and a delegated cgroup"]
+fn gateway_calls_beyond_the_acp_count_post_the_count_note() {
+    let text = witnessed_turn("count-over", 2, 3);
+    assert!(
+        text.contains(
+            "the gateway forwarded 3 calls, the agent's ACP session reported 2 tool calls"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("candidate diff sha256 "), "{text}");
+    println!("BBP_ACCEPTANCE PASS builder-witness-count-over");
+}
+
+/// No count note when the gateway forwarded no more calls than the ACP
+/// session reported; the sealed session head and the diff digest still post.
+fn quiet_turn(tag: &str, acp: u32, mcp: u32) {
+    let text = witnessed_turn(tag, acp, mcp);
+    assert!(!text.contains(UNDER_REPORTED), "{acp}/{mcp}: {text}");
+    assert!(text.contains("witness: call-log session"), "{text}");
+    assert!(text.contains("candidate diff sha256 "), "{text}");
+    println!("BBP_ACCEPTANCE PASS {tag}");
+}
+
+#[test]
+#[ignore = "acceptance: needs the built binaries and a delegated cgroup"]
+fn equal_acp_and_gateway_counts_post_no_count_note() {
+    quiet_turn("builder-witness-count-equal", 3, 3);
+}
+
+#[test]
+#[ignore = "acceptance: needs the built binaries and a delegated cgroup"]
+fn more_acp_than_gateway_calls_post_no_count_note() {
+    quiet_turn("builder-witness-count-under", 4, 2);
 }

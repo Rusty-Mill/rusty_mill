@@ -86,6 +86,13 @@ CASES = (
          "builder::e2e::a_mux_restart_aborts_the_turn_and_debits_nothing"),
     Case("builder-deadline", "rusty_orch", ("--lib",),
          "builder::e2e::the_holder_deadline_ends_the_session_with_orch_killed"),
+    # #1382 stage A: the real gateway with `lelPolicy.callLog`, `--call-log`.
+    Case("builder-witness-count-over", "rusty_orch", ("--lib",),
+         "builder::e2e::gateway_calls_beyond_the_acp_count_post_the_count_note"),
+    Case("builder-witness-count-equal", "rusty_orch", ("--lib",),
+         "builder::e2e::equal_acp_and_gateway_counts_post_no_count_note"),
+    Case("builder-witness-count-under", "rusty_orch", ("--lib",),
+         "builder::e2e::more_acp_than_gateway_calls_post_no_count_note"),
     *(Case(mode, "rusty_bbp_host", ("--test", "moderator_e2e"),
            f"confined_{mode}_recovery") for mode in ("timeout", "cancel", "kill")),
 )
