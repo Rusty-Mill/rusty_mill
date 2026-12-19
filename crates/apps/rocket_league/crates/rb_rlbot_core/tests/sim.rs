@@ -4,8 +4,8 @@
 use rb_rlbot_core::{SetupError, Simulation};
 use rb_rlbot_wire::{
     ControllerState, CustomBot, DesiredBallState, DesiredCarState, DesiredGameState,
-    DesiredPhysics, MatchConfiguration, MatchLengthMutator, MatchPhase, MutatorSettings,
-    PartialRotator, PartialVec3, PlayerClass, PlayerConfiguration,
+    DesiredMatchInfo, DesiredPhysics, MatchConfiguration, MatchLengthMutator, MatchPhase,
+    MutatorSettings, PartialRotator, PartialVec3, PlayerClass, PlayerConfiguration,
 };
 
 pub fn bot(agent_id: &str, team: u32, player_id: i32) -> PlayerConfiguration {
@@ -324,4 +324,55 @@ fn numbers_that_are_not_finite_cannot_poison_the_match() {
         sim.step();
     }
     assert!(all_finite(&sim.packet()));
+}
+
+fn match_info_request(world_gravity_z: Option<f32>, game_speed: Option<f32>) -> DesiredGameState {
+    DesiredGameState {
+        ball_states: vec![DesiredBallState {
+            physics: DesiredPhysics {
+                location: Some(PartialVec3 {
+                    x: Some(1000.0),
+                    y: None,
+                    z: None,
+                }),
+                ..DesiredPhysics::default()
+            },
+        }],
+        car_states: vec![],
+        match_info: Some(DesiredMatchInfo {
+            world_gravity_z,
+            game_speed,
+        }),
+    }
+}
+
+#[test]
+fn packets_report_the_gravity_and_game_speed_rb_env_runs_at() {
+    let info = two_bots().packet().match_info;
+    assert_eq!(info.world_gravity_z, -650.0);
+    assert_eq!(info.game_speed, 1.0);
+}
+
+#[test]
+fn changing_gravity_or_game_speed_is_refused_not_silently_ignored() {
+    for request in [
+        match_info_request(Some(-325.0), None),
+        match_info_request(None, Some(2.0)),
+    ] {
+        let mut sim = two_bots();
+        let before = sim.packet();
+        let err = sim.apply_desired(&request).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+        assert_eq!(sim.packet(), before, "a refused message changes nothing");
+    }
+}
+
+#[test]
+fn restating_the_actual_gravity_and_game_speed_is_accepted() {
+    let mut sim = two_bots();
+    let unknown = sim
+        .apply_desired(&match_info_request(Some(-650.0), Some(1.0)))
+        .unwrap();
+    assert!(!unknown);
+    assert_eq!(sim.packet().balls[0].physics.location.x, 1000.0);
 }

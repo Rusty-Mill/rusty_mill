@@ -156,6 +156,8 @@ mod tests {
                 is_overtime: false,
                 is_unlimited_time: false,
                 match_phase: phase,
+                world_gravity_z: -650.0,
+                game_speed: 1.0,
                 frame_num: 0,
             },
             teams: Vec::new(),

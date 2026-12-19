@@ -362,6 +362,10 @@ pub struct MatchInfo {
     pub is_overtime: bool,
     pub is_unlimited_time: bool,
     pub match_phase: MatchPhase,
+    /// World gravity on Z in uu/s^2 (-650 in a stock match).
+    pub world_gravity_z: f32,
+    /// Game speed multiplier (1.0 in a stock match).
+    pub game_speed: f32,
     pub frame_num: u32,
 }
 

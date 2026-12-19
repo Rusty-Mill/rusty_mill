@@ -144,8 +144,11 @@ Build order, each its own PR:
    started**, so bots are started by hand.
 5. Boost pads, scores and match phases in the packets; `DesiredGameState`. **Built**: `Simulation::packet`
    emits boost-pad states and timers, scores and match phases (`sim.rs`), with unit tests, and desired state
-   is applied and bounds-checked. The one gap is match info (gravity, game speed), which `rb_env` cannot change
-   and the core ignores. Not verified at runtime or against the game.
+   is applied and bounds-checked. Match info (gravity, game speed) is reported truthfully in
+   `MatchInfo` (-650, 1.0; wire slots 5 and 6), and a `DesiredGameState` asking for different values is refused
+   whole (`Unsupported`, logged as `Event::Ignored`) because `rb_env` cannot change them; restating the actual
+   values is accepted (card #1358). The live-game bridge reports the same stock constants, not values read from
+   the game. Not verified at runtime or against the game.
 6. Stretch: stock v5 bots unmodified (a Python bot, a Rust bot, a script, a hivemind). **Not started.**
 7. Later: option A's manager, launcher and GUI. **Not started.**
 

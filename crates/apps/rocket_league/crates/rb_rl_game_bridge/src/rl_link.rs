@@ -463,6 +463,8 @@ impl GameFolder {
                 is_overtime: self.overtime,
                 is_unlimited_time: self.unlimited,
                 match_phase: self.phase,
+                world_gravity_z: -650.0,
+                game_speed: 1.0,
                 frame_num: self.frame_num,
             },
             teams: self

@@ -286,6 +286,8 @@ fn a_game_packet_matches_the_reference_bytes() {
                 is_overtime: true,
                 is_unlimited_time: false,
                 match_phase: MatchPhase::GoalScored,
+                world_gravity_z: -650.0,
+                game_speed: 1.0,
                 frame_num: 1500,
             },
             teams: vec![

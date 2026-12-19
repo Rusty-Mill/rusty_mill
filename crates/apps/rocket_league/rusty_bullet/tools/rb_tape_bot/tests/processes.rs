@@ -136,6 +136,8 @@ impl Run {
                 is_unlimited_time: false,
                 // Freeplay reports Paused while physics runs; the bots go by the frame counter.
                 match_phase: MatchPhase::Paused,
+                world_gravity_z: -650.0,
+                game_speed: 1.0,
                 frame_num,
             },
             teams: Vec::new(),
