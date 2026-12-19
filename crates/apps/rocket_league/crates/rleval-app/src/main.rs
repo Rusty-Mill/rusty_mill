@@ -1160,4 +1160,61 @@ mod tests {
         assert_eq!(percent_decode("a+b"), "a b");
         assert_eq!(percent_decode("plain"), "plain");
     }
+
+    /// A provider whose every callback is refused, as for an account off the allow-list.
+    struct Refusing;
+
+    impl LoginProvider for Refusing {
+        fn begin(&self) -> Result<String, rleval_app::authn::LoginError> {
+            Err(rleval_app::authn::LoginError("unused".into()))
+        }
+        fn complete(
+            &self,
+            _: &str,
+        ) -> Result<rleval_app::authn::SignedIn, rleval_app::authn::LoginError> {
+            Err(rleval_app::authn::LoginError(
+                "not allowed to use this server".into(),
+            ))
+        }
+        fn session_account(&self, _: &str) -> Option<AccountId> {
+            None
+        }
+        fn end_session(&self, _: &str) {}
+        fn secure_cookies(&self) -> bool {
+            true
+        }
+        fn knows_account(&self, _: &AccountId) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_refused_sign_in_is_a_403_with_no_session_cookie() {
+        let state = AppState {
+            replays: PathBuf::new(),
+            corpus: PathBuf::new(),
+            allow_run: false,
+            store: None,
+            team_store: None,
+            authn: Authn::new(Accounts::open(), Some(Box::new(Refusing))),
+            teams: Teams::none(),
+            panels: PanelCache::default(),
+            jobs: Jobs::default(),
+            signer: None,
+        };
+        let req = Request {
+            method: "GET".into(),
+            path: "/auth/callback?code=c&state=s".into(),
+            headers: vec![],
+            body: vec![],
+        };
+        let res = login_callback(&req, &state);
+        assert_eq!(res.status, 403);
+        assert!(
+            !res.headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("set-cookie")),
+            "a refused login sets no session"
+        );
+    }
 }
