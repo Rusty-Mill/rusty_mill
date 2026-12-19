@@ -776,6 +776,39 @@ mod tests {
     }
 
     #[test]
+    fn startup_refuses_a_non_https_redirect_uri_and_names_it() {
+        let transport = || -> Box<dyn HttpTransport> {
+            Box::new(Fake {
+                replies: Mutex::new(HashMap::new()),
+                seen: Arc::new(Mutex::new(Vec::new())),
+            })
+        };
+        let users = || Users::parse("alice@example.com:alice").unwrap();
+        for uri in [
+            "http://rl.example/auth/callback",
+            "http://localhost.evil.example/auth/callback",
+            "ftp://rl.example/auth/callback",
+        ] {
+            let config = OidcConfig::google("client-123".into(), "s3cret".into(), uri.into());
+            let err = Oidc::new(config, users(), transport())
+                .err()
+                .unwrap_or_else(|| panic!("{uri} must be refused"))
+                .to_string();
+            assert!(err.contains("redirect URI"), "{uri}: {err}");
+            assert!(
+                !err.contains("s3cret"),
+                "the secret never reaches the error"
+            );
+        }
+        let loopback = OidcConfig::google(
+            "client-123".into(),
+            "s3cret".into(),
+            "http://127.0.0.1:8080/auth/callback".into(),
+        );
+        assert!(Oidc::new(loopback, users(), transport()).is_ok());
+    }
+
+    #[test]
     fn users_file_parsing() {
         let u = Users::parse("# team\nA@x.io:alice\n\nb@x.io : bob").unwrap();
         assert_eq!(u.account_for("a@X.io").unwrap().as_str(), "alice");
