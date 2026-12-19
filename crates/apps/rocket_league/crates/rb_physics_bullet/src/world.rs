@@ -49,14 +49,22 @@ const CAR_WORLD_MATERIAL: solver::StaticMaterial = solver::StaticMaterial::Pair 
 const ARENA_RESTITUTION: f32 = 0.3;
 const ARENA_FRICTION: f32 = 0.6;
 
+/// The game's ball friction against the arena over RocketSim's 0.35
+/// (`RB-PHYSICS-001-FR-162`): a ball sliding on the floor loses 228.0 uu/s^2
+/// in the game (`probe_ball_fast_6500`, `probe_ball_roll`, 228.0 with drag
+/// removed over 415 frames) and 0.35 x 650 = 227.5 in RocketSim, whose
+/// solver the port reproduces to the digit (1.8958 uu/s a tick).
+const GAME_BALL_FRICTION_SCALE: f32 = 228.0 / 227.5;
+
 /// The ball's material against the arena (`RB-PHYSICS-001-FR-108`):
 /// RocketSim's Bullet combines a body with a static object by the larger
 /// restitution and the smaller friction (`calculateCombinedRestitution`/
-/// `Friction`), so 0.6 and 0.35 for the standard ball.
+/// `Friction`), so 0.6 and 0.35 for the standard ball; the friction is
+/// scaled to the game's (`GAME_BALL_FRICTION_SCALE`).
 fn ball_world_material(ball: &RigidBody) -> solver::StaticMaterial {
     solver::StaticMaterial::Pair {
         restitution: ball.restitution.max(ARENA_RESTITUTION),
-        friction: ball.friction.min(ARENA_FRICTION),
+        friction: (ball.friction * GAME_BALL_FRICTION_SCALE).min(ARENA_FRICTION),
     }
 }
 
@@ -6003,7 +6011,7 @@ mod tests {
             ball_world_material(&ball),
             solver::StaticMaterial::Pair {
                 restitution: 0.6,
-                friction: 0.35
+                friction: 0.35 * GAME_BALL_FRICTION_SCALE
             }
         );
         ball.restitution = 0.1;

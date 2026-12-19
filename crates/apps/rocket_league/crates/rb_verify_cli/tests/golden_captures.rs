@@ -176,11 +176,10 @@ const CASES: &[Case] = &[
     // A ball rolling without sliding below the sleep thresholds is frozen 2.0 s in
     // (FR-037, board b19); 80 uu/s rolls on. rest_40 and rest_80 keep a rolling-decay
     // error (the port's rolling ball slows 2.1%/s, the game's 3.0%/s). A ball set at
-    // 6500 uu/s is capped before its first tick moves it. fast_6500's max is not
-    // the cap or the wall: the port slides 0.2% further along the floor (1.8958
-    // against 1.8999 uu/s a tick of friction), reaches the ramp 0.3 uu ahead and
-    // leaves its top facet a tick early (board #197; see
-    // `from_the_games_state_the_port_rides_the_side_ramp_and_bounces_off_the_wall`).
+    // 6500 uu/s is capped before its first tick moves it. fast_6500's error fell from
+    // 5.68 / 56.84 to 0.17 / 0.67 uu when the ball's floor friction became the game's,
+    // 0.2% over RocketSim's (FR-162, board #624; see
+    // `a_sliding_ball_loses_speed_as_the_games_does`).
     Case {
         scenario: "experiments/probe_ball_rest_10.json",
         fixture: "probe_ball_rest_10.jsonl",
@@ -223,7 +222,7 @@ const CASES: &[Case] = &[
         scenario: "experiments/probe_ball_fast_6500.json",
         fixture: "probe_ball_fast_6500.jsonl",
         car: (0.5, 1.5),
-        ball: Some((7.1, 71.1)),
+        ball: Some((0.3, 0.9)),
         other: None,
     },
     Case {
@@ -781,13 +780,10 @@ fn every_fixture_has_a_case() -> Result<(), Box<dyn Error>> {
 /// From the game's own state just before the side ramp (`probe_ball_fast_6500`
 /// tick 141), the port rides the ramp and bounces off the side wall the way
 /// the game does: the ball leaves the ramp at about (1500, 3200) uu/s and the
-/// wall returns it at (-210, 2855). So the scenario's remaining ball error (board
-/// #197) is not the ramp, the wall or the seam between them. It is a 0.3 uu lead
-/// built up while the ball slides along the floor (the port's sliding friction
-/// takes 1.8958 uu/s a tick, the game's 1.8999), which decides whether the ball
-/// still touches the ramp's top facet at tick 148. A guard: it passed on its
-/// base. Combining the ball's restitution with the arena's by the smaller value
-/// instead of the larger turns it red at the wall bounce.
+/// wall returns it at (-210, 2855). A guard: it passed on its base, before the
+/// ball's floor friction was the game's (board #197, #624). Combining the
+/// ball's restitution with the arena's by the smaller value instead of the
+/// larger turns it red at the wall bounce.
 #[test]
 fn from_the_games_state_the_port_rides_the_side_ramp_and_bounces_off_the_wall(
 ) -> Result<(), Box<dyn Error>> {
@@ -822,5 +818,35 @@ fn from_the_games_state_the_port_rides_the_side_ramp_and_bounces_off_the_wall(
         worst.0,
         worst.1
     );
+    Ok(())
+}
+
+/// The game slows a ball sliding along the floor by 1.8999 uu/s a tick of
+/// friction (`probe_ball_fast_6500`, ticks 2 to 100, drag included), 0.2% more
+/// than RocketSim's 0.35 x 650 / 120 = 1.8958 that the port gave. One tick at a
+/// time from the game's own state, the port's mean loss of speed stays within
+/// 0.001 uu/s of the game's (the capture holds speed to 0.0005 uu/s, so a single
+/// tick is too coarse). Board #624.
+#[test]
+fn a_sliding_ball_loses_speed_as_the_games_does() -> Result<(), Box<dyn Error>> {
+    const TICKS: usize = 99;
+    let frames =
+        CaptureFileSource::new(bot_dir().join("fixtures/probe_ball_fast_6500.jsonl")).frames()?;
+    let mut gap = 0.0f64;
+    for pair in frames[1..=TICKS + 1].windows(2) {
+        let (before, recorded) = (&pair[0], &pair[1]);
+        let mut env = rb_env::Env::new();
+        env.reset(before);
+        let inputs: Vec<_> = recorded
+            .cars
+            .iter()
+            .map(|car| car.input.unwrap_or_default())
+            .collect();
+        let predicted = env.step(&inputs);
+        // Along x, the ball's whole slide: the capture has no y or z motion.
+        gap += f64::from(predicted.ball.velocity.x - recorded.ball.velocity.x);
+    }
+    let mean = gap / TICKS as f64;
+    assert!(mean.abs() < 0.001, "mean speed gap {mean:.5} uu/s a tick");
     Ok(())
 }
