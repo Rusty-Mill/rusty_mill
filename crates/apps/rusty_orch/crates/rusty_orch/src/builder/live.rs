@@ -631,11 +631,13 @@ impl<'a> Live<'a> {
         if diff.trim().is_empty() {
             return Ok(None);
         }
-        self.diff_digest = Some((witness::sha(diff.as_bytes()), diff.len()));
         let op = format!("builder-{}-{}", self.session.claim.0, self.session.n);
-        self.seat
-            .put_candidate(&op, &self.base, &diff, self.session.claim)
-            .map(Some)
+        let id = self
+            .seat
+            .put_candidate(&op, &self.base, &diff, self.session.claim)?;
+        // Only a stored candidate gets a digest: a refused one never existed.
+        self.diff_digest = Some((witness::sha(diff.as_bytes()), diff.len()));
+        Ok(Some(id))
     }
 }
 
