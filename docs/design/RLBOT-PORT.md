@@ -139,8 +139,9 @@ Build order, each its own PR:
    crate:** the socket server is the `Core` in `rb_rlbot_core`, so `rb_rlbot_server` does not exist.
 3. `rb_rlbot_core`: `Env` to `GamePacket`; **first vertical slice** below. **Built**, with lockstep and
    real-time pacing and a binary; the slice's done-criteria are tested (see below).
-4. `rb_rlbot_launch` and `rb_rlbot_match`: start bots from a `bot.toml` and a `match.toml`. **Not started**;
-   neither crate exists, so bots are started by hand.
+4. `rb_rlbot_launch` and `rb_rlbot_match`: start bots from a `bot.toml` and a `match.toml`. **`rb_rlbot_match`
+   built** (the typed `match.toml` / `bot.toml` model with its own small TOML reader); `rb_rlbot_launch` **not
+   started**, so bots are started by hand.
 5. Boost pads, scores and match phases in the packets; `DesiredGameState`. **Built**: `Simulation::packet`
    emits boost-pad states and timers, scores and match phases (`sim.rs`), with unit tests, and desired state
    is applied and bounds-checked. The one gap is match info (gravity, game speed), which `rb_env` cannot change
@@ -182,7 +183,8 @@ also covered at component level by `the_same_bot_gives_the_same_match_every_time
 1. Confirm the recommendation: B first, A later, C dropped.
 2. Is "task 6" the wire spec? This note assumes so.
 3. TOML: reuse the workspace's `toml` dependency, or write a small reader? The sovereignty policy suggests the
-   latter; the cost is small for four simple file types.
+   latter; the cost is small for four simple file types. **Decided in `rb_rlbot_match`: a small reader** (about
+   150 lines, no dependency).
 4. Ask RLBot about the schema's licence before the spec is published.
 5. Should option A's GUI be a web UI on `rusty_serve` (as `rleval-app`) or native?
 6. What does the real core do on aspects not read here (`FlatBuffersSession`, readiness, comms, rendering)?

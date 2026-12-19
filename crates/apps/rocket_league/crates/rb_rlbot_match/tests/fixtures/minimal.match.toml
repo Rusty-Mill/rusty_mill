@@ -1,0 +1,11 @@
+#:schema https://rlbot.org/schemas/match.json
+
+[[cars]]
+team = 0
+type = "rlbot"
+config_file = "bots/a.bot.toml"
+
+[[cars]]
+team = 1
+type = "rlbot"
+config_file = "bots/b.bot.toml"

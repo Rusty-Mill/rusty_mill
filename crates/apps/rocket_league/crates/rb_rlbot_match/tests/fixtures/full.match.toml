@@ -1,0 +1,39 @@
+#:schema https://rlbot.org/schemas/match.json
+
+[rlbot]
+launcher = "epic"
+auto_start_agents = true
+wait_for_agents = false
+
+[match]
+game_mode = "Hoops"
+game_map_upk = "HoopsStadium_P"
+skip_replays = true
+start_without_countdown = true
+existing_match_behavior = "Continue_And_Spawn"
+enable_rendering = true
+enable_state_setting = false
+auto_save_replay = true
+freeplay = false
+
+[mutators]
+match_length = "Unlimited"
+gravity = "Low"
+
+[[cars]]
+team = "Blue"
+type = "RLBot"
+config_file = "bots/a.bot.toml"
+name = "Alpha"
+
+[[cars]]
+team = "orange"
+type = "Psyonix"
+skill = "Pro"
+
+[[cars]]
+team = 1
+type = "Human"
+
+[[scripts]]
+config_file = "scripts/s.script.toml"
