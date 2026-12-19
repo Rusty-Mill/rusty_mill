@@ -16,7 +16,7 @@
 //!   none of them gets a job: proposing goes on, support does not.
 //! - **Build first.** A candidate is reviewed only once it has a
 //!   `test_report` (`Card::built`), or once its builder gave up
-//!   ([`State::builder_exhausted`]): then it is reviewed on paper and the
+//!   (`Card::exhausted`, from the builder session records): then it is reviewed on paper and the
 //!   job says so ([`Job::on_paper`]). An unbuilt sibling never holds back a
 //!   built one (1320-followup §1).
 //! - **Fair attacks.** A candidate is attacked only while it has no more
@@ -155,8 +155,6 @@ pub struct State {
     pub progress: BTreeMap<(String, MsgId), Progress>,
     pub questions: BTreeMap<MsgId, Proposals>,
     pub in_flight: BTreeSet<JobKey>,
-    /// Candidates whose builder attempts ran out with no build.
-    pub exhausted: BTreeSet<MsgId>,
 }
 
 /// The jobs to start now, and those the rules allow but nobody can serve.
@@ -361,13 +359,13 @@ pub fn reviews_settled(config: &LensConfig, card: &Card, state: &State) -> bool 
 pub(crate) fn review_ready(card: &Card, by_id: &BTreeMap<MsgId, &Card>, state: &State) -> bool {
     match card.answers {
         None => true,
-        Some(q) => judgeable(card, state) && attack_ready(card, q, by_id, state),
+        Some(q) => judgeable(card) && attack_ready(card, q, by_id, state),
     }
 }
 
 /// Is `card` built, or given up on by its builder?
-fn judgeable(card: &Card, state: &State) -> bool {
-    card.built || state.exhausted.contains(&card.id)
+fn judgeable(card: &Card) -> bool {
+    card.built || card.exhausted
 }
 
 /// May candidate `card` of question `q` be attacked now? Only built (or
@@ -388,7 +386,7 @@ fn attack_ready(card: &Card, q: MsgId, by_id: &BTreeMap<MsgId, &Card>, state: &S
         .filter(|c| {
             by_id
                 .get(c)
-                .is_some_and(|c| c.status == ClaimStatus::Open && judgeable(c, state))
+                .is_some_and(|c| c.status == ClaimStatus::Open && c.built)
         })
         .collect();
     if question.candidates.len() < 2 || !rebel_settled {
@@ -401,8 +399,10 @@ fn attack_ready(card: &Card, q: MsgId, by_id: &BTreeMap<MsgId, &Card>, state: &S
             .filter(|a| a.epoch == epoch)
             .map_or(0, |a| a.passes)
     };
+    // A paper review is not fairness-ranked: it neither waits for nor
+    // holds back the built siblings.
     let least = open.iter().map(passes).min().unwrap_or(0);
-    passes(&card.id) <= least
+    !card.built || passes(&card.id) <= least
 }
 
 pub(crate) fn foreign(card: &Card, lens: &str) -> usize {
@@ -428,12 +428,6 @@ pub(crate) fn allowed(lens: &Lens, card: &Card, slot: Slot) -> Allowed {
 }
 
 impl State {
-    /// A candidate's builder attempts ran out with no build: it may now be
-    /// reviewed on paper.
-    pub fn builder_exhausted(&mut self, claim: MsgId) {
-        self.exhausted.insert(claim);
-    }
-
     /// Mark a job started.
     pub fn start(&mut self, job: &Job) {
         self.in_flight.insert(job.key.clone());
@@ -838,14 +832,32 @@ mod tests {
     }
 
     #[test]
-    fn a_builder_exhausted_claim_is_reviewed_on_paper_with_that_stated() {
+    fn a_paper_review_does_not_hold_back_a_built_candidate() {
         let cfg = config();
         let mut st = proposed();
         let mut gone = candidate(11, 3);
         gone.built = false;
+        gone.exhausted = true;
+        let cards = [question(3, &[10, 11]), candidate(10, 3), gone];
+        st.attacked(MsgId(3), MsgId(10), 0);
+        let (jobs, _) = schedule(&cfg, &cards, &st);
+        assert!(
+            reviewed(&jobs, 10),
+            "10 has a pass, 11 none: still reviewed"
+        );
+        assert!(reviewed(&jobs, 11));
+    }
+
+    #[test]
+    fn a_builder_exhausted_claim_is_reviewed_on_paper_with_that_stated() {
+        let cfg = config();
+        let st = proposed();
+        let mut gone = candidate(11, 3);
+        gone.built = false;
         let cards = [question(3, &[10, 11]), candidate(10, 3), gone];
         assert!(!reviewed(&schedule(&cfg, &cards, &st).0, 11));
-        st.builder_exhausted(MsgId(11));
+        let mut cards = cards;
+        cards[2].exhausted = true;
         let (jobs, _) = schedule(&cfg, &cards, &st);
         let paper: Vec<&Job> = jobs.iter().filter(|j| j.key.claim == MsgId(11)).collect();
         assert!(!paper.is_empty());

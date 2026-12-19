@@ -84,13 +84,28 @@ pub struct Ctx<'a> {
     pub save: &'a mut dyn FnMut(&Meter) -> Result<(), String>,
 }
 
+/// Appended to the question of a review of a claim that has no build.
+pub const ON_PAPER: &str = "No build exists for this candidate: its builder attempts ran out. Judge it on paper and say so in your notes.";
+
+/// The job's question suffix: the allowance, the job's own suffix, and the
+/// on-paper warning when the claim has no build.
+fn suffix(job: &Job) -> String {
+    let mut out = allowance(&job.allowed);
+    for extra in job
+        .suffix
+        .into_iter()
+        .chain(job.on_paper.then_some(ON_PAPER))
+    {
+        out.push('\n');
+        out.push_str(extra);
+    }
+    out
+}
+
 /// Run `job` with `parts`. Its phase comes from the job, and its suffix is
 /// what the job may post ([`allowance`]) then the job's own suffix.
 pub fn call(job: &Job, parts: &Parts<'_>, mut ctx: Ctx<'_>, models: &mut dyn Models) -> Called {
-    let suffix = match job.suffix {
-        Some(s) => format!("{}\n{s}", allowance(&job.allowed)),
-        None => allowance(&job.allowed),
-    };
+    let suffix = suffix(job);
     let parts = Parts {
         phase: job.phase,
         suffix: Some(&suffix),
@@ -809,6 +824,15 @@ mod tests {
         assert!(held > 0);
         assert_eq!(r.meter.task_spent(T), held);
         assert_eq!(r.meter.reserved(), 0, "nothing left held");
+    }
+
+    #[test]
+    fn an_on_paper_job_tells_the_reviewer_no_build_exists() {
+        let mut j = job(&["a"]);
+        assert!(!suffix(&j).contains(ON_PAPER));
+        j.on_paper = true;
+        let s = suffix(&j);
+        assert!(s.contains(ON_PAPER) && s.contains("Look harder."), "{s}");
     }
 
     #[test]

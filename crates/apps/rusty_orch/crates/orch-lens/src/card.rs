@@ -42,6 +42,9 @@ pub struct Card {
     /// The current candidate has a runner `test_report` (1320-followup §1):
     /// BBP's view carries its id.
     pub built: bool,
+    /// Its builder attempts ran out with no build; set by the shell from
+    /// the builder session records, so the scheduler keeps no memory of it.
+    pub exhausted: bool,
     pub class: DataClass,
 }
 
@@ -131,6 +134,7 @@ impl Card {
             candidates: view.candidates.clone(),
             current: view.current,
             built: view.report.is_some(),
+            exhausted: false,
             class,
         }
     }
@@ -268,6 +272,7 @@ pub(crate) mod fixtures {
             candidates: vec![],
             current: None,
             built: false,
+            exhausted: false,
             class: DataClass::Internal,
         }
     }

@@ -540,6 +540,7 @@ mod tests {
             candidates: vec![],
             current: Some(ArtId(50 + id)),
             built: false,
+            exhausted: false,
             class: DataClass::Internal,
         }
     }

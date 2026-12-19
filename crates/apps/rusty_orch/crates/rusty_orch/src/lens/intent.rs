@@ -321,6 +321,7 @@ mod tests {
             candidates: vec![],
             current: None,
             built: false,
+            exhausted: false,
             class,
         }
     }
