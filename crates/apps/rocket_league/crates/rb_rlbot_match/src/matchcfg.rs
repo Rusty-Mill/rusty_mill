@@ -98,6 +98,7 @@ impl MatchConfig {
 /// Parse `src`, resolving relative paths against `base` (the folder holding the file).
 pub fn parse_match(src: &str, base: &Path) -> Result<MatchConfig, ConfigError> {
     let doc = toml::parse(src)?;
+    doc.expect_kinds(&["rlbot", "match", "mutators"], &["cars", "scripts"])?;
     let rl = fields(&doc, "rlbot");
     let m = fields(&doc, "match");
     let cars = doc

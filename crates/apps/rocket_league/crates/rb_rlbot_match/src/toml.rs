@@ -24,6 +24,24 @@ pub(crate) struct Doc {
     pub arrays: BTreeMap<String, Vec<Table>>,
 }
 
+impl Doc {
+    /// Known sections must be of the stated kind: a `[[match]]` is not a `[match]`.
+    pub fn expect_kinds(&self, tables: &[&str], arrays: &[&str]) -> Result<(), ConfigError> {
+        let wrong = |name: &str, want: &str| ConfigError::Invalid {
+            section: name.into(),
+            key: "section",
+            msg: format!("must be written as {want}"),
+        };
+        if let Some(t) = tables.iter().find(|t| self.arrays.contains_key(**t)) {
+            return Err(wrong(t, &format!("[{t}], not [[{t}]]")));
+        }
+        if let Some(a) = arrays.iter().find(|a| self.tables.contains_key(**a)) {
+            return Err(wrong(a, &format!("[[{a}]], not [{a}]")));
+        }
+        Ok(())
+    }
+}
+
 enum Cur {
     Table(String),
     Array(String),
@@ -45,6 +63,11 @@ pub(crate) fn parse(src: &str) -> Result<Doc, ConfigError> {
         if let Some(h) = line.strip_prefix("[[") {
             let name = header(h.strip_suffix("]]").ok_or_else(|| err("unclosed `[[`"))?)
                 .map_err(|m| err(&m))?;
+            if doc.tables.contains_key(&name) || scalar_at(&doc, &name) {
+                return Err(err(&format!(
+                    "`{name}` is already defined as a different kind"
+                )));
+            }
             doc.arrays
                 .entry(name.clone())
                 .or_default()
@@ -53,8 +76,13 @@ pub(crate) fn parse(src: &str) -> Result<Doc, ConfigError> {
         } else if let Some(h) = line.strip_prefix('[') {
             let name = header(h.strip_suffix(']').ok_or_else(|| err("unclosed `[`"))?)
                 .map_err(|m| err(&m))?;
-            if doc.tables.contains_key(&name) || doc.arrays.contains_key(&name) {
-                return Err(err(&format!("table [{name}] defined twice")));
+            if doc.tables.contains_key(&name)
+                || doc.arrays.contains_key(&name)
+                || scalar_at(&doc, &name)
+            {
+                return Err(err(&format!(
+                    "`{name}` defined twice or as a different kind"
+                )));
             }
             doc.tables.insert(name.clone(), Table::new());
             cur = Cur::Table(name);
@@ -64,6 +92,16 @@ pub(crate) fn parse(src: &str) -> Result<Doc, ConfigError> {
                 .ok_or_else(|| err("expected `key = value`"))?;
             let key = bare_key(k.trim()).map_err(|m| err(&m))?;
             let val = value(v.trim()).map_err(|m| err(&m))?;
+            if let Cur::Table(n) = &cur {
+                let child = if n.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{n}.{key}")
+                };
+                if doc.tables.contains_key(&child) || doc.arrays.contains_key(&child) {
+                    return Err(err(&format!("key `{key}` clashes with table [{child}]")));
+                }
+            }
             let table = match &cur {
                 Cur::Table(n) => doc.tables.get_mut(n),
                 Cur::Array(n) => doc.arrays.get_mut(n).and_then(|a| a.last_mut()),
@@ -75,6 +113,12 @@ pub(crate) fn parse(src: &str) -> Result<Doc, ConfigError> {
         }
     }
     Ok(doc)
+}
+
+/// Is `name` (dotted) already a plain key in its parent table?
+fn scalar_at(doc: &Doc, name: &str) -> bool {
+    let (parent, key) = name.rsplit_once('.').unwrap_or(("", name));
+    doc.tables.get(parent).is_some_and(|t| t.contains_key(key))
 }
 
 /// Cut a trailing `# comment`, ignoring `#` inside strings.
@@ -133,11 +177,55 @@ fn scalar(s: &str) -> Result<Value, String> {
         "false" => return Ok(Value::Bool(false)),
         _ => {}
     }
-    let n = s.replace('_', "");
-    n.parse::<i64>()
-        .map(Value::Int)
-        .or_else(|_| n.parse::<f64>().map(Value::Float))
-        .map_err(|_| format!("unsupported value `{s}`"))
+    if int_ok(s) {
+        return s
+            .replace('_', "")
+            .parse()
+            .map(Value::Int)
+            .map_err(|_| format!("integer out of range `{s}`"));
+    }
+    if float_ok(s) {
+        return s
+            .replace('_', "")
+            .parse()
+            .map(Value::Float)
+            .map_err(|_| format!("unsupported value `{s}`"));
+    }
+    Err(format!("unsupported value `{s}`"))
+}
+
+/// TOML digit run: digits with single underscores between digits.
+fn digits(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('_')
+        && !s.ends_with('_')
+        && !s.contains("__")
+        && s.chars().all(|c| c.is_ascii_digit() || c == '_')
+}
+
+/// Decimal integer part: no leading zeros (`0` alone is fine).
+fn int_part(s: &str) -> bool {
+    digits(s) && (s == "0" || !s.starts_with('0'))
+}
+
+fn int_ok(s: &str) -> bool {
+    int_part(s.strip_prefix(['+', '-']).unwrap_or(s))
+}
+
+fn float_ok(s: &str) -> bool {
+    let s = s.strip_prefix(['+', '-']).unwrap_or(s);
+    let (mant, exp) = match s.split_once(['e', 'E']) {
+        Some((m, e)) => (m, Some(e)),
+        None => (s, None),
+    };
+    let (whole, frac) = match mant.split_once('.') {
+        Some((w, f)) => (w, Some(f)),
+        None => (mant, None),
+    };
+    int_part(whole)
+        && frac.map_or(true, digits)
+        && exp.map_or(true, |e| digits(e.strip_prefix(['+', '-']).unwrap_or(e)))
+        && (frac.is_some() || exp.is_some())
 }
 
 fn basic_string(s: &str) -> Result<String, String> {

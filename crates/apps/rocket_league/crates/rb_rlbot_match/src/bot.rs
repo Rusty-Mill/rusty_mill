@@ -32,6 +32,7 @@ pub struct BotConfig {
 /// Parse `src`, resolving relative paths against `base` (the folder holding the file).
 pub fn parse_bot(src: &str, base: &Path) -> Result<BotConfig, ConfigError> {
     let doc = toml::parse(src)?;
+    doc.expect_kinds(&["settings", "settings.environment", "details"], &[])?;
     let s = section(&doc, "settings")?;
     let join = |p: &str| base.join(p);
     Ok(BotConfig {

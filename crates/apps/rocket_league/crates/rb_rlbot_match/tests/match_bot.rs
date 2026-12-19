@@ -179,3 +179,40 @@ fn load_match_uses_the_files_folder() {
         matches!(&c.cars()[0].kind, CarKind::Bot { config_file } if config_file.ends_with("fixtures/bots/a.bot.toml"))
     );
 }
+
+#[test]
+fn fails_closed_on_wrong_container_kinds() {
+    let car = "[[cars]]\nteam = 0\ntype = \"human\"\n";
+    assert!(msg(&format!("[[match]]\nenable_state_setting = false\n{car}")).contains("[match]"));
+    assert!(msg("[cars]\nteam = 0\ntype = \"human\"\n").contains("[[cars]]"));
+    assert!(parse_bot("[[settings]]\nname = \"a\"\nagent_id = \"a\"\n", base()).is_err());
+}
+
+#[test]
+fn rejects_conflicting_definitions() {
+    let car = "[[cars]]\nteam = 0\ntype = \"human\"\n";
+    assert!(matches!(
+        m(&format!("[cars]\n{car}")).unwrap_err(),
+        ConfigError::Syntax { line: 2, .. }
+    ));
+    assert!(matches!(
+        m(&format!("match = false\n[match]\n{car}")).unwrap_err(),
+        ConfigError::Syntax { line: 2, .. }
+    ));
+    assert!(matches!(
+        m("[a.b]\n[a]\nb = 1\n").unwrap_err(),
+        ConfigError::Syntax { line: 3, .. }
+    ));
+}
+
+#[test]
+fn numbers_follow_the_toml_grammar() {
+    let team = |v: &str| msg(&format!("[[cars]]\nteam = {v}\ntype = \"human\"\n"));
+    for bad in [
+        "_0_", "01", "0_", "+", "1__0", "inf", "nan", "1.", ".5", "0x1",
+    ] {
+        assert!(team(bad).starts_with("line 2"), "{bad}: {}", team(bad));
+    }
+    let ok = m("[[cars]]\nteam = +1\ntype = \"human\"\n[[cars]]\nteam = 0\ntype = \"human\"\nx = 1_0.5e1_0\n");
+    assert!(ok.is_ok(), "{ok:?}");
+}
