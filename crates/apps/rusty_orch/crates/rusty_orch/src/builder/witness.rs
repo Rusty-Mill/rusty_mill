@@ -61,7 +61,7 @@ struct Log {
     denied: u64,
 }
 
-fn sha(bytes: &[u8]) -> String {
+pub(super) fn sha(bytes: &[u8]) -> String {
     rusty_hex::encode(&rusty_rsa::sha256(bytes))
 }
 
@@ -478,24 +478,47 @@ pub struct Target<'a> {
     pub claim: u64,
     /// The session's `acp-tools.jsonl`, when the capture was on.
     pub tools: Option<&'a Path>,
+    /// The staged candidate diff's SHA-256 (lowercase hex) and byte length,
+    /// when the session posted one (#1382 PR D, D367 item 4).
+    pub diff: Option<(&'a str, usize)>,
+}
+
+/// The diff digest note: what orch staged from the sealed git dir, hashed
+/// outside the jail, so the claim carries a digest the agent cannot edit.
+/// Only a 64-character lowercase hex digest is posted; anything else is
+/// dropped rather than echoed. Non-scoring, like every witness note.
+fn diff_note(jti: &str, diff: Option<(&str, usize)>) -> Vec<Finding> {
+    let Some((hex, len)) = diff else {
+        return Vec::new();
+    };
+    let ok = hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if !ok || !session_name_ok(jti) {
+        return Vec::new();
+    }
+    note(
+        jti,
+        "diff",
+        format!("candidate diff sha256 {hex}, {len} bytes"),
+    )
 }
 
 /// Read the call log and post its findings. Returns the notes for stderr:
 /// one per read or post that failed; empty means every finding posted.
 pub fn run(call_log: &Path, jti: &str, to: &Target<'_>) -> Vec<String> {
-    findings_within(
+    let mut all = findings_within(
         call_log,
         jti,
         MAX_TOTAL_BYTES,
         to.tools.and_then(count_tools),
-    )
-    .iter()
-    .filter_map(|f| {
-        post_one(to.bbp, to.dir, to.task, to.claim, f)
-            .err()
-            .map(|e| format!("witness: post {}: {e}", f.op))
-    })
-    .collect()
+    );
+    all.extend(diff_note(jti, to.diff));
+    all.iter()
+        .filter_map(|f| {
+            post_one(to.bbp, to.dir, to.task, to.claim, f)
+                .err()
+                .map(|e| format!("witness: post {}: {e}", f.op))
+        })
+        .collect()
 }
 
 #[cfg(test)]
