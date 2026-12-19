@@ -365,3 +365,5 @@ Step 1, the BBP claims model, is tracked on Mill Board as card #593 (bbp_factory
 | remind-me active-project audit | #592 | rusty-remind-me | none |
 
 Experiment card: #596 (bbp_factory), value-driven scheduling beyond loop versus event; depends on #593 and #594.
+
+First-proof: builder took a card and shipped it, 2026-12-19.

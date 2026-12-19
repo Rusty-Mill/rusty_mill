@@ -1308,6 +1308,7 @@ mod tests {
         let cand = |n| {
             let mut c = plain(n);
             c.answers = Some(MsgId(3));
+            c.built = true;
             c
         };
         let mut st = State::default();

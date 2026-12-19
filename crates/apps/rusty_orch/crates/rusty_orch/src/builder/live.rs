@@ -229,6 +229,9 @@ struct Live<'a> {
     /// The `acp-tools.jsonl` this run itself created (#1382 C2b); an existing
     /// file from an earlier run is never this run's capture, so it is never set.
     capture: Option<PathBuf>,
+    /// The staged candidate diff's SHA-256 hex and length, set by `post`
+    /// when it put a candidate (#1382 PR D); posted by the witness.
+    diff_digest: Option<(String, usize)>,
     /// The session's Claude config dir once made; removed when the ports
     /// drop, after the end path (D251).
     config: Option<SessionDir>,
@@ -291,6 +294,7 @@ impl<'a> Live<'a> {
             token: None,
             jti: None,
             capture: None,
+            diff_digest: None,
             config: None,
             tmp: None,
             cache: None,
@@ -412,6 +416,7 @@ impl<'a> Live<'a> {
             task: &self.o.task,
             claim: self.session.claim.0,
             tools: self.capture.as_deref(),
+            diff: self.diff_digest.as_ref().map(|(h, n)| (h.as_str(), *n)),
         };
         let token = self.token.take();
         let notes = witness::after_session(
@@ -627,9 +632,12 @@ impl<'a> Live<'a> {
             return Ok(None);
         }
         let op = format!("builder-{}-{}", self.session.claim.0, self.session.n);
-        self.seat
-            .put_candidate(&op, &self.base, &diff, self.session.claim)
-            .map(Some)
+        let id = self
+            .seat
+            .put_candidate(&op, &self.base, &diff, self.session.claim)?;
+        // Only a stored candidate gets a digest: a refused one never existed.
+        self.diff_digest = Some((witness::sha(diff.as_bytes()), diff.len()));
+        Ok(Some(id))
     }
 }
 
