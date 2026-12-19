@@ -162,6 +162,9 @@ pub struct Shown {
     pub status: Status,
     /// The open card as text lines; replaces the panels and cards.
     pub detail: Option<Vec<String>>,
+    /// What draws this board, `GPU` or `CPU`, as the host says; shown in the
+    /// header so it is never a guess. `None`: not said.
+    pub backend: Option<&'static str>,
 }
 
 /// What is known of the board's event log.
@@ -1152,6 +1155,7 @@ impl Tab {
                 lines.splice(at..at, top);
                 lines
             }),
+            backend: None,
         }
     }
 }

@@ -41,6 +41,11 @@ trait Draw {
         font: &mut UiText,
         view: (f32, f32),
     ) -> Result<Pixmap, String>;
+
+    /// The adapter is a software rasteriser: the CPU still does the drawing.
+    fn software(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(feature = "gpu")]
@@ -57,6 +62,10 @@ impl Draw for rusty_render_wgpu::Gpu {
         let (scene, size) = rusty_board_ui::paint::scene_with(what, skip, look, glass, font, view);
         self.paint(&scene, font, size, None)
             .map_err(|e| e.to_string())
+    }
+
+    fn software(&self) -> bool {
+        self.is_software()
     }
 }
 
@@ -89,6 +98,25 @@ impl Raster {
         }
     }
 
+    /// What draws the board now: `GPU`, or `CPU` when there is no adapter, it
+    /// is switched off, or it failed, and `CPU (software)` when the adapter
+    /// is a software rasteriser (lavapipe, WARP). Tries the GPU first if it is untried, so
+    /// the answer is the one the next painting will use.
+    pub fn backend(&mut self) -> &'static str {
+        #[cfg(feature = "gpu")]
+        {
+            self.try_gpu();
+            if let Gpu::Ready(gpu) = &self.gpu {
+                return if gpu.software() {
+                    "CPU (software)"
+                } else {
+                    "GPU"
+                };
+            }
+        }
+        "CPU"
+    }
+
     /// The tab on a fresh pixmap.
     pub fn paint(
         &mut self,
@@ -105,6 +133,20 @@ impl Raster {
         paint_with(what, skip, look, self.glass, font, view)
     }
 
+    /// Open the GPU the first time it is wanted; say why not, once.
+    #[cfg(feature = "gpu")]
+    fn try_gpu(&mut self) {
+        if matches!(self.gpu, Gpu::Untried) {
+            self.gpu = match rusty_render_wgpu::Gpu::headless(rusty_render_wgpu::Backends::all()) {
+                Ok(g) => Gpu::Ready(Box::new(g)),
+                Err(e) => {
+                    eprintln!("wheelhouse: board on the CPU: {e}");
+                    Gpu::Off
+                }
+            };
+        }
+    }
+
     /// The GPU's painting, or `None` to use the CPU's (and say why, once).
     #[cfg(feature = "gpu")]
     fn on_gpu(
@@ -115,15 +157,7 @@ impl Raster {
         font: &mut UiText,
         view: (f32, f32),
     ) -> Option<Pixmap> {
-        if matches!(self.gpu, Gpu::Untried) {
-            self.gpu = match rusty_render_wgpu::Gpu::headless(rusty_render_wgpu::Backends::all()) {
-                Ok(g) => Gpu::Ready(Box::new(g)),
-                Err(e) => {
-                    eprintln!("wheelhouse: board on the CPU: {e}");
-                    Gpu::Off
-                }
-            };
-        }
+        self.try_gpu();
         let Gpu::Ready(gpu) = &mut self.gpu else {
             return None;
         };
@@ -196,6 +230,55 @@ mod tests {
         assert_eq!(glass_flags(os, env(&[])), Some(os));
         let both = glass_flags(os, env(&[(REDUCE_TRANSPARENCY, "1")]));
         assert!(both.is_some_and(|f| f.high_contrast && f.reduce_transparency));
+    }
+
+    /// The raster says what it draws with: the CPU when the GPU is off.
+    #[test]
+    fn the_raster_names_its_backend() {
+        let mut raster = Raster::new(Flags::default());
+        #[cfg(feature = "gpu")]
+        {
+            raster.gpu = Gpu::Off;
+        }
+        assert_eq!(raster.backend(), "CPU");
+        #[cfg(feature = "gpu")]
+        {
+            struct Fake;
+            impl Draw for Fake {
+                fn draw(
+                    &mut self,
+                    _: &Shown,
+                    _: usize,
+                    _: Skin,
+                    _: Option<Flags>,
+                    _: &mut UiText,
+                    _: (f32, f32),
+                ) -> Result<Pixmap, String> {
+                    Err("unused".into())
+                }
+            }
+            raster.gpu = Gpu::Ready(Box::new(Fake));
+            assert_eq!(raster.backend(), "GPU");
+            struct Soft;
+            impl Draw for Soft {
+                fn draw(
+                    &mut self,
+                    _: &Shown,
+                    _: usize,
+                    _: Skin,
+                    _: Option<Flags>,
+                    _: &mut UiText,
+                    _: (f32, f32),
+                ) -> Result<Pixmap, String> {
+                    Err("unused".into())
+                }
+                fn software(&self) -> bool {
+                    true
+                }
+            }
+            raster.gpu = Gpu::Ready(Box::new(Soft));
+            assert_eq!(raster.backend(), "CPU (software)");
+        }
     }
 
     /// The glass board is the glass painter, not the plain one.

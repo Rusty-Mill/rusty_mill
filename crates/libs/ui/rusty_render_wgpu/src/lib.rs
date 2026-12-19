@@ -79,6 +79,14 @@ impl Gpu {
             .map_err(|_| Error::NoAdapter)?;
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
             .map_err(|e| Error::Device(e.to_string()))?;
-        Self::new(device, queue, wgpu::TextureFormat::Rgba8Unorm)
+        let mut gpu = Self::new(device, queue, wgpu::TextureFormat::Rgba8Unorm)?;
+        gpu.software = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+        Ok(gpu)
+    }
+
+    /// Whether the adapter is a software rasteriser (lavapipe, WARP), so the
+    /// CPU does the drawing: only [`Self::headless`] knows, else `false`.
+    pub fn is_software(&self) -> bool {
+        self.software
     }
 }
