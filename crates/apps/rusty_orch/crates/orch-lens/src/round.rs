@@ -584,7 +584,7 @@ impl Settled {
     /// same provider is not asked to repeat it; a blind review keeps its
     /// row with no items, replacing its write-ahead.
     fn refused(job: &Job, state: &mut State, refusal: (AgentId, Code, String)) -> Self {
-        state.failed(job);
+        state.refused(job);
         Self {
             row: review(job, Vec::new()),
             halt: None,
