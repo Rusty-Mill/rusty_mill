@@ -39,9 +39,6 @@ pub const REBEL: &str =
     "You are the rebel proposer: propose an approach that departs from the obvious prior art.";
 /// A rebel that failed this often no longer holds attacks back.
 pub const REBEL_TRIES: u32 = 2;
-/// Same-provider retries an ordinary slot gets after an empty or failed
-/// reply (#1850, D1147). A refused reply gets none (D378).
-const SLOT_RETRIES: usize = 1;
 
 /// What a job is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -131,7 +128,7 @@ pub struct Proposals {
     /// Ordinary slots owed a same-provider retry, with the provider. Not
     /// saved: a resume forgets it and may retry once more.
     pub retry: BTreeMap<Slot, AgentId>,
-    /// Ordinary slots that already used their [`SLOT_RETRIES`].
+    /// Ordinary slots that already used their one retry.
     pub retried: BTreeSet<Slot>,
     /// Attack passes per candidate, in the candidate's epoch.
     pub attacks: BTreeMap<MsgId, Attacks>,
@@ -248,7 +245,7 @@ fn cleared_for(config: &LensConfig, card: &Card, p: AgentId) -> bool {
 
 /// Proposal jobs a lens owes a question: its first `proposal_slots - 1`
 /// proposers and its rebel, each slot once (an ordinary slot also once more
-/// after an empty or failed reply, on the same provider). Each job gets exactly one provider, so no two
+/// after an empty or failed reply, on the same provider; #1850, D1147). Each job gets exactly one provider, so no two
 /// proposals of a question ever share a model: none a provider that already
 /// proposed a candidate, none a provider another slot is running on or was
 /// just given. A slot that only waits on a running provider gets no job; a
@@ -542,7 +539,7 @@ impl State {
     }
 
     /// Record a job that no provider could answer. An ordinary proposal
-    /// slot gets one retry on the same provider ([`SLOT_RETRIES`]); after
+    /// slot gets one retry on the same provider; after
     /// that, or for the rebel, the slot does not ask that provider again:
     /// an ordinary slot moves to an unused provider and settles only once
     /// none is left (see [`State::unservable`]); the rebel also spends one
