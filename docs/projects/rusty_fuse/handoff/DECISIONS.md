@@ -1,6 +1,6 @@
 # Decisions: rusty_fuse
 
-Generated from remind-me on 2026-12-18 by `rusty-remind-me export --template decisions --project rusty_fuse`; do not hand-edit.
+Generated from remind-me on 2026-12-19 by `rusty-remind-me export --template decisions --project rusty_fuse`; do not hand-edit.
 D1001 and up are global; lower numbers are this project's legacy numbers.
 
 | D | Date | Decision | Rationale | Rejected | Tag | Status | Superseded by | Source |
@@ -38,4 +38,4 @@ D1001 and up are global; lower numbers are this project's legacy numbers.
 | — | 2026-11-19 | rusty_fuse: the fusermount3 helper is acceptable for unprivileged Linux mounts, with a plan to migrate away from it. | Nano, 2026-11-19, answering open question 2: 'Acceptable with a plan to migrate away'. Transitional dependency under ADR-0002 Tier T: needs owner, first-party seam, and tracked replacement milestone. | — | — | open | — | `mem_9d6827a3579042a6997b6fd78c9a7909` |
 | — | 2026-11-19 | rusty_fuse: name confirmed as rusty_fuse; it lives under crates/libs/storage/. | Nano, 2026-11-19, answering open questions 3 and 4 ('right', '/libs/storage'). Consistent with ADR-0003 layer rule: libs may depend on foundation and platform. | — | — | open | — | `mem_2cae3222584d43d8ac93236a25d5567b` |
 | — | 2026-11-19 | rusty_fuse: macOS (FSKit) is low priority for now; WinFsp/ProjFS approvability on NIPR/SIPR is unknown; Nano wants the fsk crate studied before Phase 0. | Nano, 2026-11-19, answering open questions 5-7: 'little right now', 'not sure', 'yes study it'. | — | — | open | — | `mem_0d314231f99b4257b960779fb8c8d8fb` |
-<!-- remind-me sha256:33ef6f683fa1495f190821eec6701714e5f96a34117e0682e767667f6f1a0f69; verify: sed '$d' FILE | sha256sum -->
+<!-- remind-me sha256:bb2d5890be557feb885c8a2aba5b4f372b776fbcf10981b9e185642b0719ca88; verify: sed '$d' FILE | sha256sum -->
