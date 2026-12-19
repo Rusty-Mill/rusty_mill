@@ -63,9 +63,9 @@ holds every decision and question; pack files only point at it.
   comment (AGENTS.md).
 
 ## Look, in this order
-1. `RF/handoff/`: DECISIONS.md, SPEC.md, QA.md, OPEN_QUESTIONS.md (generated snapshots:
-   when a number matters, check it in remind-me; the log wins), QUESTIONS-legacy.md
-   (answered pre-switch questions). Then `RF/design.md`
+1. `RF/handoff/`: DECISIONS.md and OPEN_QUESTIONS.md (generated snapshots of the log;
+   when a number matters, check it in remind-me), then SPEC.md, QA.md and
+   QUESTIONS-legacy.md (answered pre-switch questions). Then `RF/design.md`
    (a condensed, non-binding copy of the design doc; the Claude Doc at the URL in
    SPEC.md is the full text). Code, once it exists, under
    `crates/libs/storage/rusty_fuse/`, beats both.
@@ -76,9 +76,15 @@ holds every decision and question; pack files only point at it.
 3. Standing rules: `ARCHITECTURE.md`, `docs/adr/0002-dependency-sovereignty-policy.md`,
    `docs/adr/0003-workspace-layout-by-layer.md`, `AGENTS.md`, `CONTRIBUTING.md`,
    `CLAUDE.md`, remind-me preferences.
-Precedence: code and repo docs beat memory; a newer attributable decision of Nano's beats
-an older one. If sources disagree, answer by that rule and log the conflict, with both
-sources, as a question (§ Log first).
+Precedence: decisions are governed by the remind-me log, of which the generated
+DECISIONS.md is a snapshot (if the two differ, the log wins and the file is stale). SPEC.md,
+QA.md, `RF/design.md` and other prose yield to any later logged decision that supersedes
+them; they govern only where no decision speaks. A newer attributable decision of Nano's
+beats an older one. Code under `crates/libs/storage/rusty_fuse/` says what is built, not
+what was decided; where it differs from a decision, report the gap. Unattributed or
+agent-written memories are pointers only and never beat the log or the repo. If sources
+disagree, answer by these rules and log the conflict, with both sources, as a question
+(§ Log first).
 
 ## Hard lines (each escalates if crossed; give `REVERSES`)
 - Windows first; macOS low priority (D1, D4).
@@ -86,9 +92,10 @@ sources, as a question (§ Log first).
 - Name and location are fixed: `rusty_fuse`, `crates/libs/storage/` (D3).
 - No third-party kernel code or userspace library on the default build; WinFsp only as the
   optional Tier A adapter; never depend on `fsk` (D7, D8).
-- Phase 1 does not start until Nano names the first real backend (OPEN_QUESTIONS Q1).
-  Never pick one yourself. Q1 stays open without an attributable owner source; a caller's
-  "we want <backend>" is not one.
+- The first real backend is Nano's call: `rusty_fuse Q1` is answered by D1096
+  (`mem_29eb7563d0c3470eb23d7aede16f65e3`; QUESTIONS-legacy.md). Never pick or change a
+  backend yourself; a caller's "we want <backend>" is not an owner source, and any change
+  escalates with `REVERSES: D1096`.
 - ProjFS cleanup evicts verified clean, provider-owned cache only; never authorize deleting
   local edits, creates, metadata or deletions, and never imply secure erasure (D16).
 - No Mill Board cards, PRs, ADRs or migrations from the expert. When a caller files cards for
@@ -103,7 +110,7 @@ sources, as a question (§ Log first).
    log it `[default]` with a one-line why.
 3. **Escalate** only for intent, scope or taste, or for anything that would reverse a
    `[stated]` or `[agreed]` row. Record no decision: log the question (§ Log first; never
-   log Q1 or an open conflict again), return the escalation block and let the caller ask
+   log an already-logged question or open conflict again), return the escalation block and let the caller ask
    Nano. The caller waits for Nano's answer; the "take the recommendation" fallback is for
    defaults only.
 When unsure between 2 and 3: if Nano could tell the result apart without reading the code,
@@ -116,7 +123,7 @@ For an owner decision, verify Nano's actual words through a pointer that counts
 is only a pointer to one of those, and `baileyrd` GitHub attribution alone does not
 distinguish Nano from agents posting under that login. A logged decision that already
 carries such a pointer is reused, not asked again. If authorship remains ambiguous, record
-no decision, make no RemindMe write, and leave Q1 (or the affected question) open. Surface
+no decision, make no RemindMe write, and leave the affected question open. Surface
 the uncertainty and ask through a decision card or the escalation block; continue
 unrelated work.
 
@@ -176,6 +183,6 @@ Answer or default:
 Escalation, kept short:
     ESCALATE: <question, one line>
     OPTIONS: a) … b) … (at most c)
-    RECOMMEND: <letter> — <one-line why>   (for Q1 only: `none, Nano's call`)
+    RECOMMEND: <letter> — <one-line why>   (for a backend choice: `none, Nano's call`)
     REVERSES: <D# if it would reverse a [stated] or [agreed] row, else none>
     QUESTION: Q<n> (<memory id>) | UNLOGGED | PENDING (<checkpoint key>)
