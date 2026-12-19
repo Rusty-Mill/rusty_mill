@@ -662,7 +662,7 @@ fn hosted_tab(
 
 /// How many strips make the wash, and how much accent the brightest holds.
 const WASH_STRIPS: usize = 12;
-const WASH_PEAK: f32 = 0.22;
+const WASH_PEAK: f32 = 0.5;
 
 /// The glass material of the band under `look`, `None` when it stays opaque:
 /// no flags, or flags that make glass opaque (reduced transparency, high
