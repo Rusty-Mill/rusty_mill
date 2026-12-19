@@ -141,7 +141,7 @@ pub fn view_with(
 /// Title at the left, the status note fitted into what is left at the right.
 /// How many strips make the wash, and how much accent its brightest strip
 /// holds (Nano, D1163: a soft accent wash behind the glass bars).
-const WASH_STRIPS: usize = 12;
+const WASH_STRIPS: usize = 64;
 const WASH_PEAK: f32 = 0.8;
 
 /// A soft accent glow `w` by `h` px for glass to blur: opaque strips from the
@@ -947,7 +947,7 @@ detail @2: (868, 880, 13801596949170823794)
             &mut font,
             (900.0, 1000.0),
         );
-        assert_eq!(p.fingerprint(), (884, 940, 16206021127410423888));
+        assert_eq!(p.fingerprint(), (884, 940, 10289131738139982963));
     }
 
     /// A picked row's highlight reaches above its row; the scroll box must not
