@@ -1163,6 +1163,7 @@ mod tests {
             evidence: vec![],
             candidates: vec![],
             current: None,
+            built: false,
             class: orch_lens::DataClass::Internal,
         }
     }
@@ -2266,6 +2267,7 @@ mod tests {
         let candidate = |n: u64, epoch: u32| {
             let mut c = card(n);
             c.answers = Some(MsgId(3));
+            c.built = true;
             c.epoch = epoch;
             c
         };

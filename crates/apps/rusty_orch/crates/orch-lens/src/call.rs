@@ -598,6 +598,7 @@ mod tests {
             foreign_seen: 0,
             epoch: 0,
             tools: Tools::None,
+            on_paper: false,
         }
     }
 

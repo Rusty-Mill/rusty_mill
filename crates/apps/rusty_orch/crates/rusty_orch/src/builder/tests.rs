@@ -181,6 +181,7 @@ fn the_prompt_names_the_claim_and_the_submit_marker() {
         evidence: vec![],
         candidates: vec![],
         current: None,
+        built: false,
         class: DataClass::Internal,
     };
     let p = prompt(&card, Path::new("/wt/7/1"));

@@ -218,6 +218,7 @@ pub fn asks(config: &LensConfig, cards: &[Card], state: &State, asked: &[Asked])
                 foreign_seen: foreign(card, &lens.id),
                 epoch: card.epoch,
                 tools: lens.tools,
+                on_paper: card.answers.is_some() && !card.built,
             })
         })
         .collect()
@@ -542,6 +543,7 @@ mod tests {
             let mut c = open(vec![]);
             c.id = MsgId(n);
             c.answers = Some(MsgId(3));
+            c.built = true;
             c
         };
         let mut state = reviewed();

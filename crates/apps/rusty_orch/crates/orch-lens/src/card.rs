@@ -39,6 +39,10 @@ pub struct Card {
     /// The code candidate stored last for this claim, when the lens may
     /// read it.
     pub current: Option<ArtId>,
+    /// The current candidate has a runner `test_report` (1320-followup §1).
+    /// Not in BBP's claim view yet: [`Card::from_view`] leaves it false and
+    /// the shell sets it from whatever source #1848 settles on.
+    pub built: bool,
     pub class: DataClass,
 }
 
@@ -127,6 +131,7 @@ impl Card {
             evidence,
             candidates: view.candidates.clone(),
             current: view.current,
+            built: false,
             class,
         }
     }
@@ -263,6 +268,7 @@ pub(crate) mod fixtures {
             evidence,
             candidates: vec![],
             current: None,
+            built: false,
             class: DataClass::Internal,
         }
     }
