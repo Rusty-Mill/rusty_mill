@@ -29,6 +29,7 @@ pub mod alien;
 pub mod assertions;
 pub mod bbp;
 pub mod breaker;
+pub mod build;
 pub mod calibrate;
 pub mod catalog;
 pub mod check;
