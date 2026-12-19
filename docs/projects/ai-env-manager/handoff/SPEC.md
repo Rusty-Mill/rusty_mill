@@ -6,7 +6,7 @@ Tags: [stated] [default] [open]. Pack root: `docs/projects/ai-env-manager/handof
 ## Status
 Priority tier Normal: active, one change in flight (DECISIONS.md D16, supersedes D13).
 M0 cards (core and linker) and the crate scaffold (D11) may start after the overlap check
-(OPEN_QUESTIONS.md Q7). New third-party dependencies stay ask-first (D12).
+(Q7, answered by D18; QUESTIONS-legacy.md). New third-party dependencies stay ask-first (D12).
 
 ## Intent
 One tool that manages the AI working environment Nano already keeps in git: skills,
@@ -50,6 +50,14 @@ drift. Built small and safe, because it writes into other tools' config folders.
 Front ends never call adapters directly; everything goes through the core, so all
 front ends share the same safety rules (D4). Mutations are a `Plan` first, applied only
 with explicit consent (D6). Home when code starts: `crates/apps/ai_env_manager/` (D11).
+
+## Recording decisions and questions
+- The log is remind-me, project `ai-env-manager` (registered 2026-12-19; AGENTS.md "Decisions and questions"; Mill Board #1712). Decisions and questions are added there with `decision_ref: "next"` or `question_ref: "next"`; the expert does it (`.claude/agents/ai-env-manager-expert.md`).
+- [DECISIONS.md](DECISIONS.md) and [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) are generated on the remind-me host by `rusty-remind-me export --template decisions --project ai-env-manager` and `rusty-remind-me export --template questions --project ai-env-manager`. Never hand-edit them: change the log, regenerate, and commit the new file in a PR.
+- Each ends with a seal over its bytes; check it with `sed '$d' FILE | sha256sum` against the hash on the last line (CI: `.github/scripts/check_export_seals.sh`, rows in `docs/projects/packs.tsv`). A daily host timer (rusty-remind-me `scripts/check_export_drift.sh`) reports a file that has fallen behind the log; the expert then requests a regeneration.
+- A question that isn't blocking doesn't stop work: log it (`blocking: n`, or a condition such as "n until M1"), state the interim choice in its text, and carry on. A question is closed by the deciding decision's `answers`, never by editing a file.
+- Decisions are never edited: a change is a new decision that says `confirms D<n>` or `supersedes D<n>`. Implementers may revise `[default]` decisions through `ai-env-manager-expert` (a new decision, with why). `[stated]` decisions need Nano's words and a pointer that counts (CLAUDE.md "Nano's answers: record once, reuse").
+- Superseded decisions (D13) are hidden by the export. Answered questions from before the switch, and notes the export does not carry, are frozen in [QUESTIONS-legacy.md](QUESTIONS-legacy.md).
 
 ## Acceptance — first slice (M0: core and linker)
 - [x] Core crate with `Entry` (kind = skill to start), `Source`, `Tool`, `Link`, `Plan`;
