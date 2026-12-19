@@ -11,7 +11,6 @@
 //! made its first call is recorded whatever happened next, so its calls
 //! are never spent twice.
 
-use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -27,7 +26,6 @@ use orch_lens::hunt::{hunt, Hunted, Probes, Seat as Asking, Target, Unrecorded};
 use orch_lens::meter::Stop;
 use orch_lens::schedule::{reviews_settled, State};
 use orch_lens::LensConfig;
-use orch_store::Store;
 use rusty_bbp::{ArtId, MsgId};
 use rusty_sandbox::Executor;
 use rusty_worktree::Repo;
