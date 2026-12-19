@@ -83,7 +83,7 @@ repo holds code and docs.
   starting `UNLOGGED:` with its source, and say so in your reply. The next session with
   remind-me logs it and comments the number on the card.
 
-## Cards: finality and citing (card #1766, Nano 2026-12-09)
+## Cards: finality and citing (card #1766, Nano 2026-12-09; D1198 2026-12-19)
 
 One owner per fact; everywhere else a pointer, never a copy. GitHub owns PR state, remind-me owns
 decisions and questions, the board owns column and claim, a document's home owns its latest version.
@@ -91,10 +91,16 @@ decisions and questions, the board owns column and claim, a document's home owns
 - A merged PR is **evidence** on its card (`card_evidence`), not authority to close it. A card ends
   only on an eligible standalone `Closes card #N` marker in a merged PR (ADR-0008 merge watch) or a
   separately authorized manual close. An intermediate PR of a multi-PR card never closes it.
-- An agent that finds an open card whose work is fully merged records the PR as evidence and
-  reports the card as a candidate; it moves the card to Done only as a separately authorized
-  manual close (a person's instruction, not a capable role alone). ADR-0008 and the existing
-  hold and gate rules are unchanged.
+- An agent that finds an open card whose work is fully merged records each merged PR as evidence
+  (`card_evidence`), checks every acceptance item against those PRs, comments the PRs and items
+  covered, and moves the card to Done with `card_move`. A role holding `close` may do this; it is
+  not left to someone else. If any item is uncovered, the card stays open and the comment says what
+  remains. A mention alone, partial work or an unmerged PR never closes a card. The earlier
+  PRs of a multi-PR card say `Refs card #N`; only the last says `Closes card #N`.
+- `card_close` serves cards nobody has started (wont_do, duplicate, superseded) and refuses claimed
+  ones; use `card_move` for those. If the board refuses a move, quote the refusal verbatim and say
+  whether the limit is the board's or a written rule. "Someone else closes cards" is not a reason.
+  ADR-0008 and the existing hold and gate rules are unchanged.
 - Cite by number or link (`D1006`, `card #1716`, a PR URL, a repo path); never paste a decision's
   text into a card or a document. A document names its one home: a repo path on `main`, else an
   artifact or Doc id. `/mnt/project-files` is scratch, not a home.
