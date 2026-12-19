@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::panic)]
 use rb_rlbot_match::*;
 use std::path::{Path, PathBuf};
 
