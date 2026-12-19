@@ -2637,6 +2637,7 @@ mod tests {
             candidates: vec![],
             sole_candidate: false,
             current: None,
+            report: None,
             failing: vec![],
             tests_changed: vec![],
             endorsement: None,
