@@ -169,10 +169,20 @@ pub struct State {
 
 /// The jobs to start now, and those the rules allow but nobody can serve.
 pub fn schedule(config: &LensConfig, cards: &[Card], state: &State) -> (Vec<Job>, Vec<Skipped>) {
+    schedule_with(config, cards, state, ordinary_slots(config))
+}
+
+/// [`schedule`] with the question's ordinary slot count given. A caller that
+/// holds only one lens of the configuration passes the count of the whole one.
+pub fn schedule_with(
+    config: &LensConfig,
+    cards: &[Card],
+    state: &State,
+    ordinary: usize,
+) -> (Vec<Job>, Vec<Skipped>) {
     let by_id: BTreeMap<MsgId, &Card> = cards.iter().map(|c| (c.id, c)).collect();
     let mut jobs = Vec::new();
     let mut skipped = Vec::new();
-    let ordinary = ordinary_slots(config);
     for card in cards.iter().filter(|c| c.status == ClaimStatus::Open) {
         for lens in config
             .lenses
@@ -525,6 +535,14 @@ impl State {
                     q.rebel_failures += 1;
                 }
             }
+        }
+    }
+
+    /// A proposal whose post may have landed (an unconfirmed write): the
+    /// slot settles and is never retried, since a retry could post a duplicate.
+    pub fn no_retry(&mut self, job: &Job) {
+        if let Some(q) = self.questions.get_mut(&job.key.claim) {
+            q.retried.insert(job.key.slot);
         }
     }
 
@@ -1207,6 +1225,38 @@ mod tests {
         let mut st = State::default();
         let first = started(&cfg, &q, &mut st, Slot::Propose(0));
         st.answered(&first, id("claude"), 1, 0);
+        assert!(st.questions[&MsgId(3)].settled.contains(&0));
+        assert!(st.questions[&MsgId(3)].retry.is_empty());
+    }
+
+    #[test]
+    fn a_one_lens_view_takes_the_slot_count_of_the_whole_config() {
+        let cfg = config();
+        let one = LensConfig {
+            lenses: vec![cfg.lens("adversary").expect("adversary").clone()],
+            ..cfg.clone()
+        };
+        let q = [question(3, &[4, 5]), candidate(4, 3), candidate(5, 3)];
+        let mut st = State::default();
+        let p = st.questions.entry(MsgId(3)).or_default();
+        p.settled = [0, 1].into();
+        p.rebel_landed = true;
+        let reviews = |(jobs, _): (Vec<Job>, Vec<Skipped>)| {
+            jobs.iter().filter(|j| j.key.slot == Slot::Review).count()
+        };
+        assert_eq!(reviews(schedule(&one, &q, &st)), 0, "guesses the default 3");
+        let n = ordinary_slots(&cfg);
+        assert!(reviews(schedule_with(&one, &q, &st, n)) > 0);
+    }
+
+    #[test]
+    fn an_unconfirmed_proposal_post_settles_without_a_retry() {
+        let cfg = four_slot_config();
+        let q = [question(3, &[])];
+        let mut st = State::default();
+        let first = started(&cfg, &q, &mut st, Slot::Propose(0));
+        st.no_retry(&first);
+        st.answered(&first, id("claude"), 0, 0);
         assert!(st.questions[&MsgId(3)].settled.contains(&0));
         assert!(st.questions[&MsgId(3)].retry.is_empty());
     }

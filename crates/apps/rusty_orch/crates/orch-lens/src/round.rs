@@ -39,7 +39,7 @@ use crate::meter::Stop;
 use crate::policy::Policy;
 use crate::post::Post;
 use crate::record::Review;
-use crate::schedule::{schedule, Job, JobKey, Skipped, Slot, State};
+use crate::schedule::{ordinary_slots, schedule_with, Job, JobKey, Skipped, Slot, State};
 use crate::taint;
 
 /// Where answers go: the shared board.
@@ -263,7 +263,7 @@ pub fn round(
         meter,
         save,
     } = ctx;
-    let (jobs, skipped) = schedule(config, view.cards, state);
+    let (jobs, skipped) = schedule_with(config, view.cards, state, ordinary_slots(view.whole));
     for s in &skipped {
         state.unservable(s);
     }
@@ -543,6 +543,9 @@ fn partial(
         return Settled::abandoned(halt);
     }
     let landed = &posts[..e.posted.len().min(posts.len())];
+    if landed.is_empty() {
+        state.no_retry(job);
+    }
     state.answered(job, provider, landed.len(), counters(landed));
     if let (Slot::Review | Slot::LookHarder | Slot::Ask(_), Some(q)) = (job.key.slot, card.answers)
     {
@@ -642,6 +645,7 @@ fn counters(posts: &[Post]) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use crate::schedule::schedule;
     use std::collections::BTreeSet;
 
     use orch_core::AgentId;
