@@ -163,7 +163,7 @@ const CASES: &[Case] = &[
         scenario: "experiments/probe_ball_roll.json",
         fixture: "probe_ball_roll.jsonl",
         car: (0.5, 1.5),
-        ball: Some((1.5, 4.3)),
+        ball: Some((0.2, 0.6)),
         other: None,
     },
     Case {
@@ -177,7 +177,7 @@ const CASES: &[Case] = &[
     // (FR-037, board b19); 80 uu/s rolls on. rest_40 and rest_80 keep a rolling-decay
     // error (the port's rolling ball slows 2.1%/s, the game's 3.0%/s). A ball set at
     // 6500 uu/s is capped before its first tick moves it. fast_6500's error fell from
-    // 5.68 / 56.84 to 0.17 / 0.67 uu when the ball's floor friction became the game's,
+    // 5.68 / 56.84 to 0.08 / 0.62 uu when the ball's floor friction became the game's,
     // 0.2% over RocketSim's (FR-162, board #624; see
     // `a_sliding_ball_loses_speed_as_the_games_does`).
     Case {
@@ -215,14 +215,14 @@ const CASES: &[Case] = &[
         scenario: "experiments/probe_ball_fast_4500.json",
         fixture: "probe_ball_fast_4500.jsonl",
         car: (0.5, 1.5),
-        ball: Some((0.5, 1.5)),
+        ball: Some((0.2, 0.3)),
         other: None,
     },
     Case {
         scenario: "experiments/probe_ball_fast_6500.json",
         fixture: "probe_ball_fast_6500.jsonl",
         car: (0.5, 1.5),
-        ball: Some((0.3, 0.9)),
+        ball: Some((0.2, 0.8)),
         other: None,
     },
     Case {

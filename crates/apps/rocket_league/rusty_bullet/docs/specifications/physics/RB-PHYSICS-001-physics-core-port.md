@@ -8354,10 +8354,12 @@ See [docs/traceability/TRACEABILITY.md](../../traceability/TRACEABILITY.md).
     the game and RocketSim, not a solver bug. The game's ball slides at 228.0 uu/s^2 with drag removed
     (`PHYSICS-PARITY-VS-ROCKETSIM.md`, 415 frames). One tick at a time from the game's state
     (`probe_ball_fast_6500`, ticks 2 to 100) the game's drag slope is the port's (2.540e-4 per uu/s) and
-    its friction 1.8985 against 1.8956: the port was 0.0037 uu/s a tick short on average, now -0.0002.
+    its friction 1.8985 against 1.8956: the port was 0.0037 uu/s a tick short on average, now within 0.001.
     The board card's 1.8999 is the same gap measured on a longer window.
-  - Golden captures (ball mean / max, uu): `probe_ball_fast_6500` 5.68 / 56.84 -> 0.17 / 0.67 (bound
-    7.1 / 71.1 lowered to 0.3 / 0.9); no other golden or human capture bound changed or is exceeded.
+  - Golden captures (ball mean / max, uu): `probe_ball_fast_6500` 5.68 / 56.84 -> 0.08 / 0.62 (bound
+    7.1 / 71.1 lowered to 0.2 / 0.8), `probe_ball_roll` 1.20 / 3.43 -> 0.08 / 0.39 (bound 1.5 / 4.3 to
+    0.2 / 0.6), `probe_ball_fast_4500` 0.13 / 0.45 -> 0.05 / 0.09 (bound to 0.2 / 0.3); no other bound
+    changed or is exceeded.
   - Not changed: a rolling ball still slows 2.1%/s where the game's slows 3.0%/s (board #195).
   - **Verification**: `world` test `ball_world_material_takes_the_bouncier_restitution_and_the_lower_friction`;
     `rb_verify_cli` golden test `a_sliding_ball_loses_speed_as_the_games_does` (mean speed gap under
