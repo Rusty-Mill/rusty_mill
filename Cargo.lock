@@ -8642,6 +8642,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rb_rlbot_match"
+version = "0.1.0"
+
+[[package]]
 name = "rb_rlbot_wire"
 version = "0.1.0"
 dependencies = [

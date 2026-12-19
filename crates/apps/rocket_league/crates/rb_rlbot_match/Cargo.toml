@@ -1,0 +1,22 @@
+[package]
+name = "rb_rlbot_match"
+description = "RLBot v5 match.toml and bot.toml as validated types: a small in-house TOML-subset reader (no dependency) and a typed model, parsed and checked at the boundary. Feeds the launcher and the simulated core."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Rusty-Mill/rusty_mill"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+[dependencies]
+
+[package.metadata.rusty_mill]
+layer = "apps"
