@@ -199,6 +199,7 @@ fn target<'a>(bbp: &'a Path, dir: &'a Path) -> Target<'a> {
         task: "t1",
         claim: 7,
         tools: None,
+        diff: None,
     }
 }
 
@@ -583,4 +584,50 @@ fn run_posts_the_count_note_from_the_captured_file() {
     assert!(run(&root, JTI, &to).is_empty());
     let argv = fs::read_to_string(root.join("argv")).expect("argv");
     assert!(argv.contains("ACP under-reported"), "{argv}");
+}
+
+#[test]
+fn the_diff_digest_is_posted_as_a_note_and_only_when_well_formed() {
+    let hex = "a".repeat(64);
+    let f = diff_note(JTI, Some((&hex, 42)));
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].op, format!("witness-{JTI}-diff"));
+    assert_eq!(
+        f[0].text,
+        format!("witness: candidate diff sha256 {hex}, 42 bytes")
+    );
+    assert!(
+        diff_note(JTI, None).is_empty(),
+        "no candidate: nothing posted"
+    );
+    for bad in [
+        "",
+        "A".repeat(64).as_str(),
+        "g".repeat(64).as_str(),
+        "a".repeat(63).as_str(),
+    ] {
+        assert!(
+            diff_note(JTI, Some((bad, 1))).is_empty(),
+            "malformed digest refused: {bad}"
+        );
+    }
+    assert!(
+        diff_note("../x", Some((&hex, 1))).is_empty(),
+        "bad token id refused"
+    );
+}
+
+#[test]
+fn run_posts_the_diff_digest_with_the_call_log_notes() {
+    let root = sealed_root("rundiff", 3);
+    let bbp = fake_bbp(&root, "{\"Posted\":1}");
+    let mut to = target(&bbp, &root);
+    let hex = "b".repeat(64);
+    to.diff = Some((&hex, 7));
+    assert!(run(&root, JTI, &to).is_empty());
+    let argv = fs::read_to_string(root.join("argv")).expect("argv");
+    assert!(
+        argv.contains(&format!("candidate diff sha256 {hex}, 7 bytes")),
+        "{argv}"
+    );
 }
