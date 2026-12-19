@@ -631,18 +631,35 @@ mod tests {
 
     #[test]
     fn bad_times_and_objects_are_faults() {
-        for (time, delta, what) in [
+        // (time, delta, the field at fault); the offset is just past that field.
+        let cases = [
             (-1.0f32, 0.1f32, "time"),
             (0.1, -0.5, "delta"),
             (1e-12, 0.1, "time"),
-        ] {
+            (0.1, 1e-12, "delta"),
+            (f32::NAN, 0.1, "time"),
+            (f32::INFINITY, 0.1, "time"),
+            (f32::NEG_INFINITY, 0.1, "time"),
+            (0.1, f32::NAN, "delta"),
+            (0.1, f32::INFINITY, "delta"),
+            (0.1, f32::NEG_INFINITY, "delta"),
+        ];
+        for (time, delta, what) in cases {
             let mut w = BitWriter::default();
             frame_start(&mut w, time, delta);
-            let (_, f) = fault(decode_bits(1, &w));
-            assert!(
-                matches!(f, Fault::BadTime { what: w, .. } if w == what),
-                "{f}"
-            );
+            let Error::Network { frame, bit, fault } = decode_bits(1, &w).unwrap_err() else {
+                panic!("{time} {delta}")
+            };
+            let (value, offset) = if what == "time" {
+                (time, 32)
+            } else {
+                (delta, 64)
+            };
+            let expected = Fault::BadTime {
+                what,
+                bits: value.to_bits(),
+            };
+            assert_eq!((frame, bit, fault), (0, offset, expected), "{time} {delta}");
         }
         let mut w = BitWriter::default();
         frame_start(&mut w, 0.1, 0.1);
