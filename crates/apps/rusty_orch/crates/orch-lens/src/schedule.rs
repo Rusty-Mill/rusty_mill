@@ -14,6 +14,11 @@
 //!   rebel failures; an empty rebel answer is a failure).
 //! - **Single candidate.** While a question has fewer than two candidates,
 //!   none of them gets a job: proposing goes on, support does not.
+//! - **Build first.** A candidate is reviewed only once it has a
+//!   `test_report` (`Card::built`), or once its builder gave up
+//!   (`Card::exhausted`, from the builder session records): then it is reviewed on paper and the
+//!   job says so ([`Job::on_paper`]). An unbuilt sibling never holds back a
+//!   built one (1320-followup §1).
 //! - **Fair attacks.** A candidate is attacked only while it has no more
 //!   attack passes than its least-attacked open sibling.
 //! - **One at a time.** At most one job per (lens, claim, slot) in flight.
@@ -83,6 +88,9 @@ pub struct Job {
     pub epoch: u32,
     /// The lens's tool access, which picks the adapter variant.
     pub tools: Tools,
+    /// The claim has no build: its builder attempts ran out, so this
+    /// review is on paper and the context must say so.
+    pub on_paper: bool,
 }
 
 /// A job the rules allow but no provider can take. For a proposal slot
@@ -189,6 +197,7 @@ pub fn schedule(config: &LensConfig, cards: &[Card], state: &State) -> (Vec<Job>
                     foreign_seen: foreign(card, &lens.id),
                     epoch: card.epoch,
                     tools: lens.tools,
+                    on_paper: card.answers.is_some() && !card.built,
                     key,
                     phase,
                     providers,
@@ -350,11 +359,17 @@ pub fn reviews_settled(config: &LensConfig, card: &Card, state: &State) -> bool 
 pub(crate) fn review_ready(card: &Card, by_id: &BTreeMap<MsgId, &Card>, state: &State) -> bool {
     match card.answers {
         None => true,
-        Some(q) => attack_ready(card, q, by_id, state),
+        Some(q) => judgeable(card) && attack_ready(card, q, by_id, state),
     }
 }
 
-/// May candidate `card` of question `q` be attacked now?
+/// Is `card` built, or given up on by its builder?
+fn judgeable(card: &Card) -> bool {
+    card.built || card.exhausted
+}
+
+/// May candidate `card` of question `q` be attacked now? Only built (or
+/// given-up) siblings count: an unbuilt one cannot hold the review back.
 fn attack_ready(card: &Card, q: MsgId, by_id: &BTreeMap<MsgId, &Card>, state: &State) -> bool {
     let Some(question) = by_id.get(&q) else {
         return false;
@@ -368,7 +383,11 @@ fn attack_ready(card: &Card, q: MsgId, by_id: &BTreeMap<MsgId, &Card>, state: &S
         .candidates
         .iter()
         .copied()
-        .filter(|c| by_id.get(c).is_some_and(|c| c.status == ClaimStatus::Open))
+        .filter(|c| {
+            by_id
+                .get(c)
+                .is_some_and(|c| c.status == ClaimStatus::Open && c.built)
+        })
         .collect();
     if question.candidates.len() < 2 || !rebel_settled {
         return false;
@@ -380,8 +399,10 @@ fn attack_ready(card: &Card, q: MsgId, by_id: &BTreeMap<MsgId, &Card>, state: &S
             .filter(|a| a.epoch == epoch)
             .map_or(0, |a| a.passes)
     };
+    // A paper review is not fairness-ranked: it neither waits for nor
+    // holds back the built siblings.
     let least = open.iter().map(passes).min().unwrap_or(0);
-    passes(&card.id) <= least
+    !card.built || passes(&card.id) <= least
 }
 
 pub(crate) fn foreign(card: &Card, lens: &str) -> usize {
@@ -750,7 +771,101 @@ mod tests {
     fn candidate(n: u64, q: u64) -> Card {
         let mut c = plain(n);
         c.answers = Some(MsgId(q));
+        c.built = true;
         c
+    }
+
+    /// Two settled proposers and a landed rebel, so only the build gate
+    /// can hold a candidate's review back.
+    fn proposed() -> State {
+        let mut st = State::default();
+        st.questions.insert(
+            MsgId(3),
+            Proposals {
+                settled: [0, 1].into(),
+                rebel_landed: true,
+                ..Proposals::default()
+            },
+        );
+        st
+    }
+
+    fn reviewed(jobs: &[Job], claim: u64) -> bool {
+        jobs.iter().any(|j| j.key.claim == MsgId(claim))
+    }
+
+    #[test]
+    fn no_review_before_a_test_report() {
+        let cfg = config();
+        let st = proposed();
+        let mut a = candidate(10, 3);
+        let mut b = candidate(11, 3);
+        a.built = false;
+        b.built = false;
+        let cards = [question(3, &[10, 11]), a.clone(), b.clone()];
+        let (jobs, _) = schedule(&cfg, &cards, &st);
+        assert!(!reviewed(&jobs, 10) && !reviewed(&jobs, 11));
+        a.built = true;
+        let cards = [question(3, &[10, 11]), a, b];
+        let (jobs, _) = schedule(&cfg, &cards, &st);
+        assert!(reviewed(&jobs, 10) && !reviewed(&jobs, 11));
+        assert!(jobs
+            .iter()
+            .filter(|j| j.key.claim == MsgId(10))
+            .all(|j| !j.on_paper));
+    }
+
+    #[test]
+    fn an_unbuilt_sibling_does_not_block_a_built_one() {
+        let cfg = config();
+        let mut st = proposed();
+        let mut unbuilt = candidate(11, 3);
+        unbuilt.built = false;
+        let cards = [question(3, &[10, 11]), candidate(10, 3), unbuilt];
+        let (jobs, _) = schedule(&cfg, &cards, &st);
+        assert!(reviewed(&jobs, 10), "the built one is reviewed");
+        // Fairness still counts only built siblings: one pass on 10 is
+        // not held back by the unbuilt 11 having none.
+        st.attacked(MsgId(3), MsgId(10), 0);
+        let (jobs, _) = schedule(&cfg, &cards, &st);
+        assert!(reviewed(&jobs, 10));
+    }
+
+    #[test]
+    fn a_paper_review_does_not_hold_back_a_built_candidate() {
+        let cfg = config();
+        let mut st = proposed();
+        let mut gone = candidate(11, 3);
+        gone.built = false;
+        gone.exhausted = true;
+        let cards = [question(3, &[10, 11]), candidate(10, 3), gone];
+        st.attacked(MsgId(3), MsgId(10), 0);
+        let (jobs, _) = schedule(&cfg, &cards, &st);
+        assert!(
+            reviewed(&jobs, 10),
+            "10 has a pass, 11 none: still reviewed"
+        );
+        assert!(reviewed(&jobs, 11));
+    }
+
+    #[test]
+    fn a_builder_exhausted_claim_is_reviewed_on_paper_with_that_stated() {
+        let cfg = config();
+        let st = proposed();
+        let mut gone = candidate(11, 3);
+        gone.built = false;
+        let cards = [question(3, &[10, 11]), candidate(10, 3), gone];
+        assert!(!reviewed(&schedule(&cfg, &cards, &st).0, 11));
+        let mut cards = cards;
+        cards[2].exhausted = true;
+        let (jobs, _) = schedule(&cfg, &cards, &st);
+        let paper: Vec<&Job> = jobs.iter().filter(|j| j.key.claim == MsgId(11)).collect();
+        assert!(!paper.is_empty());
+        assert!(paper.iter().all(|j| j.on_paper));
+        assert!(jobs
+            .iter()
+            .filter(|j| j.key.claim == MsgId(10))
+            .all(|j| !j.on_paper));
     }
 
     #[test]
