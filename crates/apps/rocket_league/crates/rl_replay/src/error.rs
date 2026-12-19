@@ -70,6 +70,85 @@ pub enum Error {
         /// Bytes left.
         bytes: usize,
     },
+    /// A header property the network decoder needs is absent or not an int.
+    MissingProperty {
+        /// The property's name.
+        name: &'static str,
+    },
+    /// A table entry refers to an object index outside the object table.
+    ObjectIndex {
+        /// What referred to the object.
+        what: &'static str,
+        /// The index as written.
+        index: i32,
+    },
+    /// The network stream could not be decoded. `frame` counts from zero and
+    /// `bit` is the offset into the network stream where the fault was found.
+    Network {
+        /// Index of the frame being decoded.
+        frame: usize,
+        /// Bit offset into the network stream when the fault was found.
+        bit: usize,
+        /// What went wrong.
+        fault: Fault,
+    },
+}
+
+/// What went wrong inside the network stream. Wrapped by [`Error::Network`]
+/// with the frame and bit offset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fault {
+    /// The stream ended while `what` was being read.
+    Truncated {
+        /// What was being read.
+        what: &'static str,
+    },
+    /// A frame time or delta is negative or a denormal; `bits` is the raw
+    /// IEEE-754 value.
+    BadTime {
+        /// `"time"` or `"delta"`.
+        what: &'static str,
+        /// The value's raw `f32` bits.
+        bits: u32,
+    },
+    /// A spawn names an object id outside the object table.
+    ObjectOutOfRange {
+        /// The object id as written.
+        object: i32,
+    },
+    /// A spawned actor's class has no property cache (the table is incomplete).
+    MissingCache {
+        /// The actor's channel id.
+        actor: i32,
+        /// The object id it spawned as.
+        object: i32,
+    },
+    /// An update names an actor channel that has no live actor.
+    MissingActor {
+        /// The actor's channel id.
+        actor: i32,
+    },
+    /// An update uses a stream id its class does not define, or one whose
+    /// attribute type this parser does not decode: add it to `data.rs`.
+    UnknownAttribute {
+        /// The actor's channel id.
+        actor: i32,
+        /// The object id the actor spawned as.
+        object: i32,
+        /// The stream id as written.
+        stream_id: i32,
+    },
+    /// A player id names a platform this parser does not know.
+    UnrecognizedRemoteId {
+        /// The platform's system id.
+        system_id: u8,
+    },
+    /// A string's length is negative-overflowing, over the 1 KiB limit or
+    /// longer than the stream.
+    BadText {
+        /// The length field as written.
+        size: i32,
+    },
 }
 
 impl fmt::Display for Error {
@@ -122,8 +201,50 @@ impl fmt::Display for Error {
             Error::TrailingHeaderData { bytes } => {
                 write!(f, "{bytes} bytes left after the header properties")
             }
+            Error::MissingProperty { name } => write!(f, "header property {name} is missing"),
+            Error::ObjectIndex { what, index } => {
+                write!(
+                    f,
+                    "{what} refers to object {index}, outside the object table"
+                )
+            }
+            Error::Network { frame, bit, fault } => {
+                write!(f, "network frame {frame}, bit {bit}: {fault}")
+            }
+        }
+    }
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Fault::Truncated { what } => write!(f, "stream ended reading {what}"),
+            Fault::BadTime { what, bits } => {
+                write!(f, "frame {what} {} out of range", f32::from_bits(*bits))
+            }
+            Fault::ObjectOutOfRange { object } => {
+                write!(f, "spawn of object {object}, outside the object table")
+            }
+            Fault::MissingCache { actor, object } => write!(
+                f,
+                "actor {actor} spawned as object {object}, which has no property cache"
+            ),
+            Fault::MissingActor { actor } => write!(f, "update for unknown actor {actor}"),
+            Fault::UnknownAttribute {
+                actor,
+                object,
+                stream_id,
+            } => write!(
+                f,
+                "actor {actor} (object {object}): unknown or unimplemented stream id {stream_id}"
+            ),
+            Fault::UnrecognizedRemoteId { system_id } => {
+                write!(f, "unrecognized player platform {system_id}")
+            }
+            Fault::BadText { size } => write!(f, "bad string length {size}"),
         }
     }
 }
 
 impl std::error::Error for Error {}
+impl std::error::Error for Fault {}

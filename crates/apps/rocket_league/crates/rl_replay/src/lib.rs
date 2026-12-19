@@ -1,11 +1,11 @@
 //! A first-party Rocket League `.replay` parser, with no external
 //! dependencies (ADR-0002 Tier S).
 //!
-//! This is slice P1 of `rleval/docs/replay-parser-scope.md`: the container,
-//! both section CRCs and the header. [`parse`] checks the framing and CRCs,
-//! decodes the header and hands back the content section's bytes for the
-//! network decoder that later slices add. `boxcars` is a test oracle only:
-//! every committed sample's header must equal what it decodes.
+//! Slices P1 and P2 of `rleval/docs/replay-parser-scope.md`. [`parse`] checks
+//! the container framing and both CRCs and decodes the header; [`Replay::decode`]
+//! then reads the content section's tables and every network frame. `boxcars` is
+//! a test oracle only: every committed sample's header, tables and frames must
+//! equal what it decodes.
 //!
 //! The format is described in `rleval/docs/replay-file-format.md`. Errors fail
 //! closed and name what was being read and the byte offset.
@@ -14,16 +14,30 @@
 //! let data = std::fs::read("match.replay").unwrap();
 //! let replay = rl_replay::parse(&data).unwrap();
 //! println!("{:?}", replay.header.get("MapName"));
+//! let decoded = replay.decode().unwrap();
+//! println!("{} frames", decoded.frames.len());
 //! ```
 
+mod attribute;
+mod bits;
 mod crc;
+mod data;
 mod error;
 mod header;
+mod model;
+mod network;
 mod reader;
+mod tables;
 
+pub use attribute::*;
 pub use crc::crc;
-pub use error::Error;
+pub use error::{Error, Fault};
 pub use header::{Header, Properties, Property, MAX_PROPERTY_DEPTH, MIN_VERSION};
+pub use model::{
+    ActorId, Frame, NewActor, ObjectId, Quaternion, Rotation, StreamId, Trajectory,
+    UpdatedAttribute, Vector3f, Vector3i,
+};
+pub use tables::{CacheProp, ClassIndex, ClassNetCache, DebugInfo, KeyFrame, Tables, TickMark};
 
 use reader::Reader;
 
@@ -42,6 +56,30 @@ pub struct Replay<'a> {
     pub content_crc: u32,
     /// The content section's bytes: tables, keyframes and the network stream.
     pub content: &'a [u8],
+}
+
+/// A fully decoded replay body: the tables that key the stream, and its frames.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decoded {
+    /// The object, name and net-cache tables (and the smaller ones).
+    pub tables: Tables,
+    /// Every network frame, in order.
+    pub frames: Vec<Frame>,
+}
+
+impl Replay<'_> {
+    /// Decode the content section: its tables and the whole network stream.
+    ///
+    /// Fails closed: an unknown class, an unrecognised property or a stream
+    /// that ends early is an [`Error`] naming the frame and bit offset, never
+    /// a guess or a panic.
+    pub fn decode(&self) -> Result<Decoded, Error> {
+        // The content bytes start after both section headers and the header data.
+        let base = 16 + self.header_size as usize;
+        let (tables, network) = tables::parse(self.content, base)?;
+        let frames = network::decode(&self.header, &tables, network)?;
+        Ok(Decoded { tables, frames })
+    }
 }
 
 /// Parse a replay file's container and header.
