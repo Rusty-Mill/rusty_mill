@@ -264,6 +264,14 @@ struct Cli {
     /// default) is off; needs the BBP host above.
     #[arg(long, env = "MILL_BOARD_BBP_ANCHOR_SECS", default_value_t = 0)]
     bbp_anchor_secs: u64,
+    /// Seconds between reconciler passes (#1783): one stale note per idle card, and the
+    /// disagreement report logged (and written to `--reconcile-report`). 0 (the default) is
+    /// off; 604800 is weekly.
+    #[arg(long, env = "MILL_BOARD_RECONCILE_SECS", default_value_t = 0)]
+    reconcile_secs: u64,
+    /// File the latest reconciler report replaces on each pass.
+    #[arg(long, env = "MILL_BOARD_RECONCILE_REPORT")]
+    reconcile_report: Option<PathBuf>,
 }
 
 /// The decision log behind a short cache, when `--remind-me-url` is given.
@@ -324,6 +332,30 @@ fn start_anchoring(board: &Arc<Shared>, cli: &Cli) -> Result<(), String> {
         })
         .map_err(|e| format!("could not start the anchor timer: {e}"))?;
     rusty_log::info!(secs = cli.bbp_anchor_secs, "claim-log anchoring is on");
+    Ok(())
+}
+
+/// The reconciler timer (#1783), when `--reconcile-secs` is set: one pass per period on its
+/// own thread, each failure logged, never fatal. The first pass waits one period.
+fn start_reconciler(board: &Arc<Shared>, cli: &Cli) -> Result<(), String> {
+    if cli.reconcile_secs == 0 {
+        return Ok(());
+    }
+    let period = Duration::from_secs(cli.reconcile_secs);
+    let (board, report) = (Arc::clone(board), cli.reconcile_report.clone());
+    std::thread::Builder::new()
+        .name("reconciler".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(period);
+                match rusty_mill_board::weekly::run(&board, report.as_deref()) {
+                    Ok(p) => rusty_log::info!(commented = p.commented, report = %p.report, "reconciler: pass done"),
+                    Err(e) => rusty_log::warn!(error = %e, "reconciler: pass failed"),
+                }
+            }
+        })
+        .map_err(|e| format!("could not start the reconciler timer: {e}"))?;
+    rusty_log::info!(secs = cli.reconcile_secs, "reconciler schedule is on");
     Ok(())
 }
 
@@ -754,6 +786,7 @@ fn run(cli: Cli) -> Result<(), String> {
         );
     }
     start_anchoring(&board, &cli)?;
+    start_reconciler(&board, &cli)?;
     // Cards made before numbering, or directly in rusty_tick, get their numbers now. A store
     // that is not up yet is not fatal: the next new card numbers them.
     match board.number_cards() {
