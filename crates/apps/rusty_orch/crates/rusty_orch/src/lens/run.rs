@@ -53,6 +53,7 @@ use rusty_bbp::{ArtId, MsgId};
 
 use super::assertions::{self, Grants};
 use super::bbp::{run_id, Child, Diffs, Rpc, Session};
+use super::build::{mark, Builds};
 use super::catalog::Catalog;
 use super::check::DEFAULT_ASSERTIONS;
 use super::hunts::{Kit, Ordinary};
@@ -81,6 +82,9 @@ pub struct Options {
     pub max_passes: u32,
     /// Run the alien lens's pass after the ordinary passes (#708).
     pub alien: bool,
+    /// `builder run` flags, from `--builder-flags` (#1848): build each
+    /// candidate claim before its review.
+    pub builder_flags: Option<PathBuf>,
     /// The policy that picks each round's jobs, and one only reported (#596).
     pub policy: PolicySpec,
     pub shadow: Option<PolicySpec>,
@@ -97,7 +101,8 @@ pub fn options(argv: impl IntoIterator<Item = String>, cwd: PathBuf) -> Result<O
     let mut config = None;
     let mut alien = false;
     let mut flags: BTreeMap<&'static str, String> = BTreeMap::new();
-    const FLAGS: [&str; 11] = [
+    const FLAGS: [&str; 12] = [
+        "--builder-flags",
         "--policy",
         "--shadow",
         "--bbp",
@@ -167,6 +172,7 @@ pub fn options(argv: impl IntoIterator<Item = String>, cwd: PathBuf) -> Result<O
         repo: take("--repo").map(PathBuf::from).unwrap_or(cwd),
         max_passes,
         alien,
+        builder_flags: take("--builder-flags").map(PathBuf::from),
         policy,
         shadow,
     })
@@ -228,6 +234,60 @@ impl<R: Rpc> Seat for Session<R> {
 impl Models for Registry {
     fn get(&mut self, id: AgentId, tools: Tools) -> Option<&mut dyn Model> {
         Registry::get(self, id, tools)
+    }
+}
+
+/// The run's store, held open between uses and let go of with
+/// [`Shared::release`], so a builder session (which opens the store itself)
+/// never waits out the run's own lock (#1848). Reopened on the next use.
+pub struct Shared {
+    state: PathBuf,
+    cell: RefCell<Option<Store>>,
+}
+
+impl Shared {
+    /// Open the store now, so a bad directory refuses the run at its start.
+    ///
+    /// # Errors
+    ///
+    /// When the store cannot be opened or locked.
+    pub fn open(state: &Path) -> Result<Self, String> {
+        let store = Store::open(state).map_err(|e| e.to_string())?;
+        Ok(Self {
+            state: state.to_owned(),
+            cell: RefCell::new(Some(store)),
+        })
+    }
+
+    /// Let go of the store's lock until the next [`Shared::with`].
+    pub fn release(&self) {
+        self.cell.borrow_mut().take();
+    }
+
+    /// Run `f` on the store, reopening it first if released (waiting up to
+    /// 30 s for a builder that still holds it).
+    ///
+    /// # Errors
+    ///
+    /// The reopen's, or `f`'s.
+    pub fn with<T>(&self, f: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
+        let mut cell = self.cell.borrow_mut();
+        if cell.is_none() {
+            let start = std::time::Instant::now();
+            *cell = Some(loop {
+                match Store::open(&self.state) {
+                    Ok(s) => break s,
+                    Err(orch_store::StoreError::Locked(_))
+                        if start.elapsed() < std::time::Duration::from_secs(30) =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                    }
+                    Err(e) => return Err(e.to_string()),
+                }
+            });
+        }
+        let store = cell.as_mut().ok_or("store closed")?;
+        f(store)
     }
 }
 
@@ -323,6 +383,9 @@ pub struct Scheduling<'a> {
     pub asked: Vec<Asked>,
     /// Where an ask that made a call goes (lel:596:question-record).
     pub save_question: &'a mut dyn FnMut(&QuestionRow) -> Result<(), String>,
+    /// The builder loop, when the run builds (#1848); none: no card is
+    /// ever `exhausted` and the lenses going quiet ends the run.
+    pub builds: Option<Builds<'a>>,
 }
 
 /// Where blind review jobs go and each lens's track record comes from.
@@ -567,6 +630,10 @@ pub fn passes(
                 BTreeMap::new()
             }
         };
+        let rows = match scheduling.builds.as_mut() {
+            Some(b) => (b.sessions)().map_err(|e| format!("builder sessions: {e}"))?,
+            None => Vec::new(),
+        };
         let mut started = 0;
         for lens in &config.lenses {
             let seat = seats
@@ -578,7 +645,7 @@ pub fn passes(
             prefixes
                 .update(&lens.id, seat.as_mut(), prompts)
                 .map_err(|e| format!("{}: {e}", lens.id))?;
-            let cards = seat.cards(config);
+            let cards = mark(seat.cards(config), &rows);
             let composed = prefixes
                 .composed(&lens.id, &cards, prompts, log)
                 .map_err(|e| format!("{}: {e}", lens.id))?;
@@ -702,7 +769,15 @@ pub fn passes(
             }
         }
         if started == 0 {
-            return Ok(Ended::Quiet);
+            // Nothing to review or propose: build what waits for a build,
+            // and look again (#1848).
+            let built = match scheduling.builds.as_mut() {
+                Some(b) => b.round(&task_cards(seats, config), log)?,
+                None => 0,
+            };
+            if built == 0 {
+                return Ok(Ended::Quiet);
+            }
         }
     }
     Ok(Ended::MaxPasses)
@@ -752,6 +827,48 @@ pub(super) fn load_state(store: &Store, board: &str) -> Result<State, String> {
     }
 }
 
+/// The `builder run` flags a run's `--builder-flags` file holds, split on
+/// whitespace; none without the flag. Parsed once against a stand-in claim, so
+/// a bad file refuses the run before any lens call.
+fn builder_flags(o: &Options) -> Result<Vec<String>, String> {
+    let Some(path) = &o.builder_flags else {
+        return Ok(Vec::new());
+    };
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let args: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+    builder_options(o, MsgId(1), &args).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(args)
+}
+
+/// `builder run`'s options for `claim`: the run's own config, BBP, board and
+/// state, then the file's flags.
+fn builder_options(
+    o: &Options,
+    claim: MsgId,
+    args: &[String],
+) -> Result<crate::builder::Options, String> {
+    let path = |p: &Path| p.display().to_string();
+    let argv = ["run".to_owned(), path(&o.config)]
+        .into_iter()
+        .chain(
+            [
+                ("--bbp", path(&o.bbp)),
+                ("--dir", path(&o.dir)),
+                ("--task", o.task.clone()),
+                ("--state", path(&o.state)),
+                ("--claim", claim.0.to_string()),
+            ]
+            .into_iter()
+            .flat_map(|(f, v)| [f.to_owned(), v]),
+        )
+        .chain(args.iter().cloned());
+    crate::builder::options(argv).map_err(|e| match e {
+        ArgsError::Usage(m) => format!("builder flags: {m}"),
+        ArgsError::Help => "builder flags: -h is not a flag here".to_owned(),
+    })
+}
+
 /// Run `o`: open the store and the sessions, build the providers, read
 /// the prompts, then [`passes`] and, with `--alien`, the alien lens's
 /// pass ([`Kit::sweep`]). Returns the log and how it ended.
@@ -790,13 +907,11 @@ pub fn run(o: &Options) -> Result<String, String> {
         }
     };
     let mut registry = Registry::build(&config, &o.repo, &grants)?;
-    let store = RefCell::new(Store::open(&o.state).map_err(|e| e.to_string())?);
+    let builder_args = builder_flags(o)?;
+    let store = Shared::open(&o.state)?;
     let board = board(&o.dir, &o.task)?;
-    let mut state = load_state(&store.borrow(), &board)?;
-    let loaded = store
-        .borrow()
-        .load_meter(&o.experiment)
-        .map_err(|e| e.to_string())?;
+    let mut state = store.with(|s| load_state(s, &board))?;
+    let loaded = store.with(|s| s.load_meter(&o.experiment).map_err(|e| e.to_string()))?;
     let mut meter = match loaded {
         Some(snap) => Meter::restore(config.ceilings, &snap),
         None => Meter::new(config.ceilings, 0),
@@ -827,33 +942,24 @@ pub fn run(o: &Options) -> Result<String, String> {
     };
     let experiment = o.experiment.clone();
     let mut save = |m: &Meter| {
-        store
-            .borrow_mut()
-            .save_meter(&experiment, &m.snapshot())
-            .map_err(|e| e.to_string())
+        store.with(|s| {
+            s.save_meter(&experiment, &m.snapshot())
+                .map_err(|e| e.to_string())
+        })
     };
     let mut keep = |s: &State| {
-        store
-            .borrow_mut()
-            .save_lens_state(&board, &s.saved())
-            .map_err(|e| e.to_string())
+        store.with(|st| {
+            st.save_lens_state(&board, &s.saved())
+                .map_err(|e| e.to_string())
+        })
     };
-    let mut save_review = |r: &Review| {
-        store
-            .borrow_mut()
-            .save_lens_review(&board, r)
-            .map_err(|e| e.to_string())
-    };
+    let mut save_review =
+        |r: &Review| store.with(|s| s.save_lens_review(&board, r).map_err(|e| e.to_string()));
     let mut taints = store
-        .borrow()
-        .load_taints(&board)
+        .with(|s| s.load_taints(&board).map_err(|e| e.to_string()))
         .map_err(|e| format!("taint table: {e}"))?;
-    let mut save_taints = |t: &Taints| {
-        store
-            .borrow_mut()
-            .save_taints(&board, t)
-            .map_err(|e| e.to_string())
-    };
+    let mut save_taints =
+        |t: &Taints| store.with(|s| s.save_taints(&board, t).map_err(|e| e.to_string()));
     if let Some(s) = &config.survey {
         let mut metering = Metering {
             task: &o.task,
@@ -906,10 +1012,7 @@ pub fn run(o: &Options) -> Result<String, String> {
         save_taints: &mut save_taints,
     };
     let mut read_records = || {
-        let rows = store
-            .borrow()
-            .lens_reviews(&board)
-            .map_err(|e| e.to_string())?;
+        let rows = store.with(|s| s.lens_reviews(&board).map_err(|e| e.to_string()))?;
         super::record::read(&o.bbp, &o.dir, &o.task, &rows)
     };
     let records = Records {
@@ -927,26 +1030,39 @@ pub fn run(o: &Options) -> Result<String, String> {
         prompts: &prompts,
     };
     let mut save_shadow =
-        |r: &ShadowRow| store.borrow_mut().save_shadow(r).map_err(|e| e.to_string());
+        |r: &ShadowRow| store.with(|s| s.save_shadow(r).map_err(|e| e.to_string()));
     // Only a policy that asks reads the question records, so a plain run
     // never opens them (lel:596:question-record).
     let asking = o.policy.build().asks() || o.shadow.is_some_and(|s| s.build().asks());
     let asked: Vec<Asked> = if asking {
         store
-            .borrow_mut()
-            .questions(&board)
-            .map_err(|e| format!("question records: {e}"))?
+            .with(|s| {
+                s.questions(&board)
+                    .map_err(|e| format!("question records: {e}"))
+            })?
             .iter()
             .map(QuestionRow::asked)
             .collect()
     } else {
         Vec::new()
     };
-    let mut save_question = |r: &QuestionRow| {
-        store
-            .borrow_mut()
-            .save_question(r)
-            .map_err(|e| e.to_string())
+    let mut save_question =
+        |r: &QuestionRow| store.with(|s| s.save_question(r).map_err(|e| e.to_string()));
+    let mut read_rows =
+        || store.with(|s| s.load_builder_sessions(&board).map_err(|e| e.to_string()));
+    let mut launch = |claim: MsgId| {
+        // The session opens the store itself: let go of ours first.
+        store.release();
+        crate::builder::run(&builder_options(o, claim, &builder_args)?)
+    };
+    let builds = match o.builder_flags {
+        Some(_) => Some(Builds {
+            limits: config.builders,
+            sessions: &mut read_rows,
+            launch: &mut launch,
+            now: now_ms,
+        }),
+        None => None,
     };
     let scheduling = Scheduling {
         policy: o.policy,
@@ -956,6 +1072,7 @@ pub fn run(o: &Options) -> Result<String, String> {
         save: &mut save_shadow,
         asked,
         save_question: &mut save_question,
+        builds,
     };
     if let Some(s) = o.shadow {
         let _ = writeln!(log, "policy {}, shadow {s}", o.policy);
@@ -1383,6 +1500,7 @@ mod tests {
             save: &mut save,
             asked: Vec::new(),
             save_question: &mut |_| Ok(()),
+            builds: None,
         };
         go_scheduled(
             state, keep, records, seats, echo, task_calls, max, guard, scheduling,
@@ -2396,6 +2514,7 @@ mod tests {
             save: &mut save,
             asked: Vec::new(),
             save_question: &mut |_| Ok(()),
+            builds: None,
         };
         let mut save_review = |_: &Review| Ok(());
         let mut read_records = || Ok(BTreeMap::new());
@@ -2516,6 +2635,7 @@ mod tests {
             save: &mut save,
             asked,
             save_question: &mut save_question,
+            builds: None,
         };
         let mut save_review = |_: &Review| Ok(());
         let mut read_records = || Ok(BTreeMap::new());
