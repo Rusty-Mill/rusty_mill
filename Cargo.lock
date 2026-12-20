@@ -11512,6 +11512,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_vmd_remind_me"
+version = "0.1.0"
+dependencies = [
+ "rusty_json",
+ "rusty_vmd",
+ "tempfile",
+]
+
+[[package]]
 name = "rusty_vmd_sqlite"
 version = "0.1.0"
 dependencies = [
