@@ -221,7 +221,7 @@ impl<'a> WireRequest<'a> {
             seed: req.seed,
             logprobs: req.logprobs,
             top_logprobs: req.top_logprobs,
-            stream_options: stream.then_some(StreamOptions {
+            stream_options: (stream && stream_usage).then_some(StreamOptions {
                 include_usage: true,
             }),
         }
