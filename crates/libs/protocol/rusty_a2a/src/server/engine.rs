@@ -7,11 +7,12 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use rusty_stream::stream;
+use async_stream::stream;
 use chrono::Utc;
-use rusty_stream::Stream;
+use futures_core::Stream;
 use rusty_uuid::Uuid;
-use rusty_tokio::sync::{broadcast, mpsc, Mutex, CancellationToken};
+use tokio::sync::{broadcast, mpsc, Mutex};
+use tokio_util::sync::CancellationToken;
 
 /// How many recent events [`subscribe_to_task`](Engine::subscribe_to_task)
 /// can replay per task on reconnect - matches the broadcast bus's own
@@ -456,8 +457,8 @@ impl Engine {
         let bg_context_id = context_id.clone();
         let bg_tenant = req.tenant.clone();
 
-        rusty_tokio::spawn(async move {
-            let exec_handle = rusty_tokio::spawn(async move { executor.execute(ctx, sink).await });
+        tokio::spawn(async move {
+            let exec_handle = tokio::spawn(async move { executor.execute(ctx, sink).await });
 
             // `saw_turn_outcome` tracks whether the executor ever
             // communicated a real outcome (terminal, interrupted, or a
@@ -730,7 +731,7 @@ impl Engine {
                 // Fresh subscribe to an idle task: the lead snapshot above
                 // already satisfies "current state at time of
                 // subscription" on its own - nothing else to add.
-                Ok(Box::pin(rusty_stream::stream! {
+                Ok(Box::pin(async_stream::stream! {
                     yield lead.expect("lead is Some in this branch");
                 }))
             }
@@ -740,7 +741,7 @@ impl Engine {
                 // so replay whatever's buffered, then a final
                 // current-state snapshot.
                 let snapshot_seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-                Ok(Box::pin(rusty_stream::stream! {
+                Ok(Box::pin(async_stream::stream! {
                     for item in replay {
                         yield item;
                     }
@@ -1348,7 +1349,7 @@ async fn notify_push_configs(
     for config in store.list_push_configs(tenant, &task.id).await {
         let push = push.clone();
         let task = task.clone();
-        rusty_tokio::spawn(async move { push.notify(&config, &task).await });
+        tokio::spawn(async move { push.notify(&config, &task).await });
     }
 }
 

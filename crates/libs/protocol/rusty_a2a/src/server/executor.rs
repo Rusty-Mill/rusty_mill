@@ -3,7 +3,8 @@
 
 use async_trait::async_trait;
 use chrono::Utc;
-use rusty_tokio::sync::{mpsc, CancellationToken};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use crate::error::Result;
 use crate::types::{
