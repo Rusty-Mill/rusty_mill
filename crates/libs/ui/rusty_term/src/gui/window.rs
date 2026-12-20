@@ -7135,9 +7135,17 @@ impl WindowState<'_> {
     /// Forward a pointer event to the open tab, in its page's own px, then
     /// repaint. `at` builds the event from that point; `inside` drops it
     /// when the pointer is off the page. False when nothing was sent: no tab
-    /// owns the body, a popover or confirm is up, or the page is not drawn.
+    /// owns the body, something covers the page at the pointer, or the page
+    /// is not drawn.
     fn tab_pointer(&mut self, inside: bool, at: impl FnOnce(f32, f32) -> TabPointer) -> bool {
-        if !self.tab_owns_body() || self.popover_open() || self.confirm.is_some() {
+        // Something drawn over the page keeps the pointer: a popover, a
+        // confirm, the overview, or the explorer where the pointer is over it.
+        if !self.tab_owns_body()
+            || self.popover_open()
+            || self.confirm.is_some()
+            || self.overview.is_open()
+            || self.explorer.over(self.mouse_pos.0, self.mouse_pos.1)
+        {
             return false;
         }
         let Some(n) = self.open_tab() else {
