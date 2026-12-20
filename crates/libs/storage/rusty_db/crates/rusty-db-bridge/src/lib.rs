@@ -52,6 +52,41 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// A task result that drops with the private runtime entered, wherever it
+/// is dropped: a result buffered in the channel when the caller cancels is
+/// destroyed by the receiver on the caller's thread, which would otherwise
+/// run sqlx destructors outside the runtime.
+struct InRuntime<T>(Option<T>);
+
+impl<T> InRuntime<T> {
+    fn into_inner(mut self) -> Option<T> {
+        self.0.take()
+    }
+}
+
+impl<T> Drop for InRuntime<T> {
+    fn drop(&mut self) {
+        if let Some(value) = self.0.take() {
+            drop_in_runtime(value);
+        }
+    }
+}
+
+type Reply<T> = oneshot::Receiver<InRuntime<Result<T>>>;
+
+/// Spawns `fut` on the private runtime; its result arrives on the receiver.
+fn dispatch<T, F>(fut: F) -> Result<(Reply<T>, tokio::task::JoinHandle<()>)>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T>> + Send + 'static,
+{
+    let (tx, rx) = oneshot::channel();
+    let task = handle()?.spawn(async move {
+        let _ = tx.send(InRuntime(Some(fut.await)));
+    });
+    Ok((rx, task))
+}
+
 /// Runs `fut` on the private runtime and awaits its result from any
 /// executor. Dropping the returned future aborts the task.
 pub async fn run<T, F>(fut: F) -> Result<T>
@@ -59,16 +94,16 @@ where
     T: Send + 'static,
     F: Future<Output = Result<T>> + Send + 'static,
 {
-    let (tx, rx) = oneshot::channel();
-    let task = handle()?.spawn(async move {
-        let _ = tx.send(fut.await);
-    });
+    let (rx, task) = dispatch(fut)?;
     let _abort = AbortOnDrop(task.abort_handle());
-    rx.await.unwrap_or_else(|_| {
-        Err(Error::Connection(
+    match rx.await {
+        Ok(reply) => reply
+            .into_inner()
+            .unwrap_or_else(|| Err(Error::Connection("database reply was empty".into()))),
+        Err(_) => Err(Error::Connection(
             "database task was aborted or panicked".into(),
-        ))
-    })
+        )),
+    }
 }
 
 /// A driver whose every call runs on the private runtime.
@@ -366,6 +401,30 @@ mod tests {
             conn.execute("x", &[]).await,
             Err(Error::Connection(_))
         ));
+    }
+
+    /// Records whether the private runtime was entered when it dropped.
+    struct Probe(Arc<AtomicUsize>);
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            if Handle::try_current().is_ok() {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[test]
+    fn a_buffered_result_dropped_by_a_cancelled_caller_drops_inside_the_runtime() {
+        let seen = Arc::new(AtomicUsize::new(0));
+        let probe = Probe(Arc::clone(&seen));
+        let (rx, task) = dispatch(async move { Ok(probe) }).unwrap();
+        // Wait, outside any runtime, until the task has sent its result.
+        handle().unwrap().block_on(task).unwrap();
+        // The caller cancels now: the buffered result drops on this thread.
+        assert!(Handle::try_current().is_err());
+        drop(rx);
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
     }
 
     #[test]
