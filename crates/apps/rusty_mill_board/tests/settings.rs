@@ -470,7 +470,8 @@ fn roles_are_edited_live_and_written_to_their_file() {
             "project",
             "admin",
             "enrol",
-            "approve"
+            "approve",
+            "inbox_read"
         ])
     );
     let mut roles = out["roles"].clone();
