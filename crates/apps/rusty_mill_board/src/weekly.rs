@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::board::{Board, Roles};
+use crate::board::Board;
 use crate::domain::{Actor, BoardError, Capability};
 use crate::reconcile::{Limits, report};
 use crate::store::Store;
@@ -54,6 +54,7 @@ pub fn run<S: Store>(board: &Board<S>, report_path: Option<&Path>) -> Result<Pas
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::Roles;
     use crate::store::MemStore;
 
     #[test]
