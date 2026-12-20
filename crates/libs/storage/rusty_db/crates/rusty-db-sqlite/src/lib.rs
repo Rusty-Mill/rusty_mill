@@ -709,7 +709,13 @@ impl Executor for SqliteConnection {
     }
 }
 
+#[async_trait]
 impl Connection for SqliteConnection {
+    async fn close(self: Box<Self>) -> Result<()> {
+        let SqliteConnection { conn } = *self;
+        conn.close().await.map_err(to_core_err)
+    }
+
     fn cached_statement_count(&self) -> usize {
         self.conn.cached_statements_size()
     }

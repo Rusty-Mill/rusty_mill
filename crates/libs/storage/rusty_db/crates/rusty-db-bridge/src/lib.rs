@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use rusty_db_core::{
     Connection, Dialect, Driver, Error, Executor, PoolStats, Result, Row, TableSchema, Value,
 };
-use rusty_stream::{BoxStream, StreamExt};
+use rusty_stream::{BoxFuture, BoxStream, StreamExt};
 use rusty_tokio::sync::{mpsc, oneshot};
 use tokio::runtime::{Handle, Runtime};
 
@@ -195,30 +195,66 @@ pub use rusty_db_core::{
     Result as __Result, TableSchema as __TableSchema,
 };
 
+/// Holds a connection inside a bridged task. If the task is cancelled
+/// while the guard still owns it, the connection is closed, not returned to
+/// the pool: it may be mid-query or inside a transaction begun with raw SQL,
+/// and the next borrower must not inherit that state.
+struct Discard(Option<Box<dyn Connection>>);
+
+impl Drop for Discard {
+    fn drop(&mut self) {
+        let Some(conn) = self.0.take() else { return };
+        match handle() {
+            Ok(rt) => {
+                rt.spawn(async move {
+                    let _ = conn.close().await;
+                });
+            }
+            Err(_) => drop_in_runtime(conn),
+        }
+    }
+}
+
+type Outcome<T> = (Option<Box<dyn Connection>>, Result<T>);
+
+/// Runs `op` on the connection, handing it back unless `op` is cancelled.
+async fn guarded<T, Op>(conn: Box<dyn Connection>, op: Op) -> Outcome<T>
+where
+    Op: for<'a> FnOnce(&'a mut Box<dyn Connection>) -> BoxFuture<'a, Result<T>>,
+{
+    let mut guard = Discard(Some(conn));
+    let result = match guard.0.as_mut() {
+        Some(conn) => op(conn).await,
+        None => Err(lost()),
+    };
+    (guard.0.take(), result)
+}
+
 /// A connection whose calls run on the private runtime. The inner
 /// connection moves into the task per call; a cancelled call drops it, so
 /// later calls fail instead of reusing a connection left mid-query.
 struct BridgedConnection(Option<Box<dyn Connection>>);
 
 impl BridgedConnection {
-    async fn with<T, F, Fut>(&mut self, f: F) -> Result<T>
+    async fn with<T, Op>(&mut self, op: Op) -> Result<T>
     where
         T: Send + 'static,
-        F: FnOnce(Box<dyn Connection>) -> Fut + Send + 'static,
-        Fut: Future<Output = (Box<dyn Connection>, Result<T>)> + Send + 'static,
+        Op: for<'a> FnOnce(&'a mut Box<dyn Connection>) -> BoxFuture<'a, Result<T>>
+            + Send
+            + 'static,
     {
         let conn = self.0.take().ok_or_else(lost)?;
-        let (conn, result) = run_pair(f(conn)).await?;
-        self.0 = Some(conn);
+        let (conn, result) = run_outcome(guarded(conn, op)).await?;
+        self.0 = conn;
         result
     }
 }
 
 /// Like `run`, for a task that hands the connection back with its result.
-async fn run_pair<T, F>(fut: F) -> Result<(Box<dyn Connection>, Result<T>)>
+async fn run_outcome<T, F>(fut: F) -> Result<Outcome<T>>
 where
     T: Send + 'static,
-    F: Future<Output = (Box<dyn Connection>, Result<T>)> + Send + 'static,
+    F: Future<Output = Outcome<T>> + Send + 'static,
 {
     run(async move { Ok(fut.await) }).await
 }
@@ -235,38 +271,26 @@ impl Drop for BridgedConnection {
 impl Executor for BridgedConnection {
     async fn execute(&mut self, sql: &str, params: &[Value]) -> Result<u64> {
         let (sql, params) = (sql.to_owned(), params.to_vec());
-        self.with(move |mut c| async move {
-            let r = c.execute(&sql, &params).await;
-            (c, r)
-        })
-        .await
+        self.with(move |c| Box::pin(async move { c.execute(&sql, &params).await }))
+            .await
     }
 
     async fn fetch_all(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
         let (sql, params) = (sql.to_owned(), params.to_vec());
-        self.with(move |mut c| async move {
-            let r = c.fetch_all(&sql, &params).await;
-            (c, r)
-        })
-        .await
+        self.with(move |c| Box::pin(async move { c.fetch_all(&sql, &params).await }))
+            .await
     }
 
     async fn fetch_optional(&mut self, sql: &str, params: &[Value]) -> Result<Option<Row>> {
         let (sql, params) = (sql.to_owned(), params.to_vec());
-        self.with(move |mut c| async move {
-            let r = c.fetch_optional(&sql, &params).await;
-            (c, r)
-        })
-        .await
+        self.with(move |c| Box::pin(async move { c.fetch_optional(&sql, &params).await }))
+            .await
     }
 
     async fn execute_unprepared(&mut self, sql: &str) -> Result<u64> {
         let sql = sql.to_owned();
-        self.with(move |mut c| async move {
-            let r = c.execute_unprepared(&sql).await;
-            (c, r)
-        })
-        .await
+        self.with(move |c| Box::pin(async move { c.execute_unprepared(&sql).await }))
+            .await
     }
 }
 
@@ -368,7 +392,15 @@ mod tests {
         }
     }
 
-    impl Connection for Slow {}
+    static CLOSED: AtomicUsize = AtomicUsize::new(0);
+
+    #[async_trait]
+    impl Connection for Slow {
+        async fn close(self: Box<Self>) -> Result<()> {
+            CLOSED.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
 
     fn bridged(drops: &Arc<AtomicUsize>) -> BridgedConnection {
         BridgedConnection(Some(Box::new(Slow(Arc::clone(drops)))))
@@ -397,6 +429,8 @@ mod tests {
             rusty_tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(drops.load(Ordering::SeqCst), 1);
+        // Closed outright, not handed back to a pool with possible open state.
+        assert_eq!(CLOSED.load(Ordering::SeqCst), 1);
         assert!(matches!(
             conn.execute("x", &[]).await,
             Err(Error::Connection(_))
