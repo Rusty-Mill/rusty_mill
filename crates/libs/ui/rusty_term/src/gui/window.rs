@@ -70,7 +70,7 @@ use super::source::{
     Show, Source, Tree, Uploaded,
 };
 use super::strip::{self, Spot, StripState};
-use super::tab::{Badge, ExternalTab, Poster, TabKey};
+use super::tab::{Badge, ExternalTab, Poster, TabKey, TabPointer};
 use super::{link_policy, link_trust};
 use crate::backend::BackendHandle;
 use crate::compact::Compactor;
@@ -7132,6 +7132,39 @@ impl WindowState<'_> {
         }
     }
 
+    /// Forward a pointer event to the open tab, in its page's own px, then
+    /// repaint. `at` builds the event from that point; `inside` drops it
+    /// when the pointer is off the page. False when nothing was sent: no tab
+    /// owns the body, a popover or confirm is up, or the page is not drawn.
+    fn tab_pointer(&mut self, inside: bool, at: impl FnOnce(f32, f32) -> TabPointer) -> bool {
+        if !self.tab_owns_body() || self.popover_open() || self.confirm.is_some() {
+            return false;
+        }
+        let Some(n) = self.open_tab() else {
+            return false;
+        };
+        let Some((size, origin)) = self.hosted[n]
+            .painted()
+            .map(|(p, origin)| ((p.width, p.height), origin))
+        else {
+            return false;
+        };
+        let (x, y) = page_point(self.mouse_pos, origin);
+        if inside && !page_has((x, y), size) {
+            return false;
+        }
+        let Some(poster) = self.poster(n) else {
+            return false;
+        };
+        let pointer = at(x, y);
+        self.watch_capture(n, |t| t.pointer(pointer, &poster));
+        self.tab_sync_confirm();
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+        true
+    }
+
     /// Show the confirm the tab wants (D58), under the strip at the right;
     /// drop ours when it wants none. A confirm that is not the tab's is left.
     fn tab_sync_confirm(&mut self) {
@@ -8165,6 +8198,7 @@ impl WindowState<'_> {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse_pos = (position.x, position.y);
+                self.tab_pointer(true, |x, y| TabPointer::Move { x, y });
                 if self.settings_drag(position.x) {
                     return;
                 }
@@ -8280,6 +8314,11 @@ impl WindowState<'_> {
                         self.popover_click(self.mouse_pos.0, self.mouse_pos.1);
                     }
                     ElementState::Pressed => {
+                        // An open tab hears a press on its page; the window's
+                        // own handling (resize edge, chrome) runs as before.
+                        if kind == MouseButtonKind::Left {
+                            self.tab_pointer(true, |x, y| TabPointer::Press { x, y });
+                        }
                         // Ctrl+click follows an OSC 8 hyperlink under the
                         // pointer, suppressing selection and mouse reporting
                         // for that click. Left-button only: the resize/chrome/
@@ -8332,6 +8371,7 @@ impl WindowState<'_> {
                     }
                     ElementState::Released => {
                         if kind == MouseButtonKind::Left {
+                            self.tab_pointer(false, |x, y| TabPointer::Release { x, y });
                             // The release pairs with the press like any other
                             // click's: the drag ends, the rest runs as before.
                             self.slider_drag = None;
@@ -8370,6 +8410,12 @@ impl WindowState<'_> {
             // the live bottom. A notch is `WHEEL_LINES`; trackpads report pixels.
             WindowEvent::MouseWheel { delta, .. } => {
                 if self.tab_owns_body() {
+                    let lines = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y * WHEEL_LINES as f32,
+                        MouseScrollDelta::PixelDelta(p) => p.y as f32 / self.cell_h as f32,
+                    };
+                    let dy = tab_wheel_px(lines, self.cell_h as f32);
+                    self.tab_pointer(true, |x, y| TabPointer::Wheel { x, y, dy });
                     return;
                 }
                 // Accumulate fractional delta across events instead of
@@ -9792,6 +9838,25 @@ fn rerun_plan(class: Class, anchored: bool) -> Rerun {
 /// The tab key `key` stands for; `plain` is no Ctrl, Alt or Cmd (Shift allowed).
 /// A held Enter (`repeat`) is dropped: it toggles, so repeats must not
 /// alternate open and closed. Arrows keep repeating to scroll.
+/// `pos` (window px) in the px of a page placed at `origin`.
+fn page_point(pos: (f64, f64), origin: (usize, usize)) -> (f32, f32) {
+    (
+        pos.0 as f32 - origin.0 as f32,
+        pos.1 as f32 - origin.1 as f32,
+    )
+}
+
+/// Whether `point` (page px) lies on a page of `size`.
+fn page_has(point: (f32, f32), size: (usize, usize)) -> bool {
+    (0.0..size.0 as f32).contains(&point.0) && (0.0..size.1 as f32).contains(&point.1)
+}
+
+/// A wheel's `lines` (winit: positive is wheel up) as page px, positive
+/// scrolling the content up.
+fn tab_wheel_px(lines: f32, line_px: f32) -> f32 {
+    -lines * line_px
+}
+
 fn tab_key_for(key: &Key, plain: bool, repeat: bool) -> Option<TabKey> {
     use winit::keyboard::NamedKey;
     match key {
@@ -10007,6 +10072,31 @@ mod tests {
         assert!(super::read_shader(&big).unwrap_err().contains("64 KiB"));
         assert!(super::read_shader(&dir.join("none.wgsl")).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_pointer_is_given_to_a_tab_in_its_page_px() {
+        // A page drawn at (10, 40): the window point (25, 52) is (15, 12).
+        assert_eq!(super::page_point((25.0, 52.0), (10, 40)), (15.0, 12.0));
+        assert!(super::page_has((15.0, 12.0), (100, 50)));
+        assert!(super::page_has((0.0, 0.0), (100, 50)));
+        assert!(
+            !super::page_has((100.0, 10.0), (100, 50)),
+            "past the right edge"
+        );
+        assert!(
+            !super::page_has((-1.0, 10.0), (100, 50)),
+            "left of the page"
+        );
+        assert!(!super::page_has((10.0, 50.0), (100, 50)), "below the page");
+    }
+
+    #[test]
+    fn a_wheel_up_scrolls_the_tab_content_down() {
+        // winit: positive lines are wheel up; the tab's dy is the other way.
+        assert_eq!(super::tab_wheel_px(1.0, 18.0), -18.0);
+        assert_eq!(super::tab_wheel_px(-2.0, 18.0), 36.0);
+        assert_eq!(super::tab_wheel_px(0.0, 18.0), 0.0);
     }
 
     #[test]
