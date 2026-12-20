@@ -255,7 +255,7 @@ through `Cargo.lock`. The counts are not a vetted audit.
 | `rk-app` | `apps/rusty_key/crates/app` | f t | 17 | t::test×55, t::fs::create_dir_all×26, t::io::split×10, t::spawn×7, t::io::duplex×5, t::select!×3, +27 | aisdk, axum, tower, tower-http | rk-compose, rk-constrain, rk-feed, rk-kernel, rk-mcp, rusty_mcp_server | G1 G4 G6 G7 G9 | C |
 | `rk-compose` | `apps/rusty_key/crates/compose` | t | 1 | t::test×2, t::process::Command::new×1, t::time::timeout×1 | — | — | — | A |
 | `rk-constrain` | `apps/rusty_key/crates/constrain` | t | 2 | t::test×8, t::sync::mpsc×1, t::sync::oneshot×1, t::task::JoinHandle×1, t::spawn×1 | — | — | — | A |
-| `rk-feed` | `apps/rusty_key/crates/feed` | t | 14 | t::test×37, t::fs::read_to_string×2, t::fs::write×2, t::spawn×2, t::process::Command×2, t::sync::mpsc::UnboundedSender×1, +7 | aisdk, reqwest | rk-constrain | G9 | C |
+| `rk-feed` | `apps/rusty_key/crates/feed` | t | 14 | t::test×37, t::fs::read_to_string×2, t::fs::write×2, t::spawn×2, t::process::Command×2, t::sync::mpsc::UnboundedSender×1, +7 | — | rk-constrain | — | C |
 | `rk-kernel` | `apps/rusty_key/crates/kernel` | f t | 3 | t::test×6, f::StreamExt×1, t::task::block_in_place×1, t::runtime::Handle::current×1, f::Stream×1, f::stream::once×1 | aisdk | rk-constrain | G1 G4 G7 G9 | C |
 | `rk-mcp` | `apps/rusty_key/crates/mcp` | — | 0 | — (connection lock on `rusty_tokio::sync::Mutex`, card #402) | — | rk-constrain, rk-feed, rusty-mcp-client | — | done |
 | `rusty_mill_board` | `apps/rusty_mill_board` | t | 2 | t::signal::ctrl_c×2, t::runtime::Builder::new_current_thread×1, t::signal::unix::signal×1, t::signal::unix::SignalKind::terminate×1, t::select!×1, t::runtime::Builder×1, +1 | — | rusty_http, rusty_mcp_server, rusty_request | G1 | A |

@@ -6,7 +6,7 @@
 //! memory + context assembly. Depends on `config`, `observe`, `constrain`
 //! (ARCHITECTURE §4-5).
 //!
-//! Phase 1 scope: the [`ToolFn`] seam, the [`AiSdkTool`] adapter, the
+//! Phase 1 scope: the [`ToolFn`] seam, the [`FnTool`] adapter, the
 //! [`ToolRegistry`] (which implements `constrain::ToolDispatch`), and the
 //! built-in filesystem tools.
 
@@ -47,5 +47,5 @@ pub use memory::{
 pub use plan::register_plan_tools;
 pub use prompt::{compaction_prompt, system_prompt, COMPACTION_SYSTEM};
 pub use taskmgmt::{register_task_management_tools, BackgroundTaskStore};
-pub use tool::{AiSdkTool, ToolFn, ToolRegistry};
+pub use tool::{FnTool, ToolFn, ToolRegistry, ToolSpec};
 pub use web::register_web_tools;
