@@ -936,6 +936,10 @@ fn the_padpass_drift_is_the_tapes_one_tick_input_latency() -> Result<(), Box<dyn
     let frames = CaptureFileSource::new(bot.join("fixtures/padpass_0.jsonl")).frames()?;
     let tape = compare_scenario(&scenario, &frames)?;
     assert_eq!(tape.first_position_error_over(10.0), Some(241));
-    assert!(tape.max_position_error() < 11.0, "{}", tape.max_position_error());
+    assert!(
+        tape.max_position_error() < 11.0,
+        "{}",
+        tape.max_position_error()
+    );
     Ok(())
 }
