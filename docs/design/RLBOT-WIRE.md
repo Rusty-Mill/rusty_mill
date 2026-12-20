@@ -73,14 +73,13 @@ An unmodelled member decodes to `Other(tag)` and cannot be encoded; a tag outsid
 
 Every message the server reads or writes in the session order above is modelled and round-trips in
 `tests/golden.rs`: `ConnectionSettings`, `InitComplete`, `PlayerInput`, `MatchConfiguration`, `FieldInfo`,
-`ControllableTeamInfo`, `GamePacket`, ping both ways, `RenderingStatus` both ways, `BallPrediction`. 16 of 27 union
-members are modelled; the 11 left as `Other(tag)` are listed in the tables. A generator is not worth building yet
+`ControllableTeamInfo`, `GamePacket`, ping both ways, `RenderingStatus` both ways, `BallPrediction`. 19 of 27 union
+members are modelled; the 8 left as `Other(tag)` are listed in the tables. A generator is not worth building yet
 (far below ~60 types); revisit when render groups or comms are added.
 
 ## Not verified
 
 - Behaviour beyond the wiki: what core does on bad ordering, a second `ConnectionSettings`, `close_between_matches`,
   rendering when `DebugRendering.AlwaysOff` (`RLBOT-PORT.md` question 6).
-- Real-core captures of `RenderingStatus` and `BallPrediction`: none exist; the vectors are `rlbot_flat` output. A run
-  sheet for capturing them is on card #164 (needs the game, so it is Nano's to run).
+- Real-core captures of `RenderingStatus` and `BallPrediction`: none exist; the vectors are `rlbot_flat` output. Capturing them needs the game, so it is Nano's to run; no run sheet is written yet.
 - Our core sends no `BallPrediction` or `RenderingStatus` yet; wiring them into `rb_rlbot_core` is M7 work.
