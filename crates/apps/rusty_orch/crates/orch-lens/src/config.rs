@@ -88,13 +88,27 @@ pub struct Lens {
     /// Proposers for questions, in order, and the rebel's provider.
     pub proposers: Vec<AgentId>,
     pub rebel: Option<AgentId>,
+    /// Blind proposals per question: the ordinary proposers plus the rebel
+    /// ([`DEFAULT_PROPOSAL_SLOTS`] unless configured).
+    pub proposal_slots: usize,
     pub tools: Tools,
     pub diversity_group: Option<String>,
     /// The gaps the board may ask this lens to close (lel:596:gap-routing).
     pub gaps: BTreeSet<Gap>,
 }
 
+/// Proposal slots per question when a lens does not set `proposal_slots`:
+/// three ordinary proposers and the rebel (#1850, D1147).
+pub const DEFAULT_PROPOSAL_SLOTS: usize = 4;
+/// The fewest and most slots a lens may configure.
+const SLOTS_RANGE: std::ops::RangeInclusive<usize> = 3..=8;
+
 impl Lens {
+    /// Ordinary (non-rebel) proposal slots: one slot is the rebel's.
+    pub fn ordinary_slots(&self) -> usize {
+        self.proposal_slots - 1
+    }
+
     /// Does this lens follow `domain`?
     pub fn follows(&self, domain: &str) -> bool {
         self.domains.iter().any(|d| d == "*" || d == domain)
@@ -478,6 +492,7 @@ const LENS_KEYS: &[&str] = &[
     "models",
     "proposers",
     "rebel",
+    "proposal_slots",
     "tools",
     "diversity_group",
     "gaps",
@@ -512,7 +527,20 @@ fn lens(v: &Value, providers: &BTreeMap<AgentId, Provider>) -> Result<Lens, Stri
         None => None,
         Some(r) => Some(provider_id(r, providers).map_err(|e| format!("rebel: {e}"))?),
     };
-    check_proposers(&proposers, rebel, claims)?;
+    let proposal_slots = match m.get("proposal_slots") {
+        None => DEFAULT_PROPOSAL_SLOTS,
+        Some(_) => usize::try_from(uint(m, "proposal_slots")?)
+            .ok()
+            .filter(|n| SLOTS_RANGE.contains(n))
+            .ok_or_else(|| {
+                format!(
+                    "proposal_slots: {} to {} required",
+                    SLOTS_RANGE.start(),
+                    SLOTS_RANGE.end()
+                )
+            })?,
+    };
+    check_proposers(&proposers, rebel, claims, proposal_slots - 1)?;
     let tools = match m.get("tools").map(|t| t.as_str()) {
         None | Some(Some("none")) => Tools::None,
         Some(Some("read-only")) => Tools::ReadOnly,
@@ -557,6 +585,7 @@ fn lens(v: &Value, providers: &BTreeMap<AgentId, Provider>) -> Result<Lens, Stri
         contested,
         proposers,
         rebel,
+        proposal_slots,
         tools,
         diversity_group,
         gaps,
@@ -716,12 +745,13 @@ fn may_post(v: &Value) -> Result<(BTreeSet<DirectionKey>, bool), String> {
     Ok((evidence, claims))
 }
 
-/// Two distinct proposers and a rebel that is neither of them; only a lens
-/// that may post claims proposes.
+/// `ordinary` distinct proposers and a rebel that is none of them; only a
+/// lens that may post claims proposes.
 fn check_proposers(
     proposers: &[AgentId],
     rebel: Option<AgentId>,
     claims: bool,
+    ordinary: usize,
 ) -> Result<(), String> {
     if proposers.is_empty() && rebel.is_none() {
         return Ok(());
@@ -729,14 +759,16 @@ fn check_proposers(
     if !claims {
         return Err("proposers: only a lens that may post claims proposes".to_owned());
     }
-    let first_two: BTreeSet<_> = proposers.iter().take(2).collect();
-    if first_two.len() < 2 {
-        return Err("proposers: at least two different providers required".to_owned());
+    let first: BTreeSet<_> = proposers.iter().take(ordinary).collect();
+    if first.len() < ordinary {
+        return Err(format!(
+            "proposers: at least {ordinary} different providers required (or lower proposal_slots)"
+        ));
     }
     match rebel {
         None => Err("rebel: required beside proposers".to_owned()),
-        Some(r) if first_two.contains(&r) => Err(format!(
-            "rebel: {r} is already one of the first two proposers"
+        Some(r) if first.contains(&r) => Err(format!(
+            "rebel: {r} is already one of the first {ordinary} proposers"
         )),
         Some(_) => Ok(()),
     }
@@ -876,7 +908,7 @@ pub(crate) mod tests {
       "lenses": [
         {"id": "architect", "prompt": "lenses/architect.md", "domains": ["*"],
          "may_post": {"claim": true},
-         "proposers": ["claude", "local"], "rebel": "codex",
+         "proposers": ["claude", "local"], "rebel": "codex", "proposal_slots": 3,
          "models": {"routine": ["claude", "local", "codex"], "contested": ["claude", "local-high"]}},
         {"id": "research", "prompt": "lenses/research.md", "domains": ["*"],
          "may_post": {"evidence": ["support", "counter"], "claim": true}, "tools": "read-only",
@@ -1040,11 +1072,38 @@ pub(crate) mod tests {
             r#"{"id": "research","#,
             r#"{"id": "architect-2", "prompt": "lenses/architect.md", "domains": ["*"],
          "may_post": {"claim": true},
-         "proposers": ["claude", "local"], "rebel": "codex",
+         "proposers": ["claude", "local"], "rebel": "codex", "proposal_slots": 3,
          "models": {"routine": ["claude", "local", "codex"], "contested": ["claude"]}},
         {"id": "research","#,
             "lenses: only one lens may propose, and both \"architect\" and \"architect-2\" do",
         );
+    }
+
+    #[test]
+    fn proposal_slots_default_to_four_and_need_that_many_proposers() {
+        let three = STARTER
+            .replace(
+                r#""proposers": ["claude", "local"]"#,
+                r#""proposers": ["claude", "local", "local-high"]"#,
+            )
+            .replace(r#", "proposal_slots": 3"#, "");
+        let c = LensConfig::parse(&three).expect("loads");
+        assert_eq!(c.lens("architect").expect("architect").proposal_slots, 4);
+        let e = LensConfig::parse(&STARTER.replace(r#", "proposal_slots": 3"#, ""))
+            .expect_err("refused");
+        assert!(
+            e.contains("lenses[0].proposers: at least 3 different providers"),
+            "{e}"
+        );
+        let dup = three.replace(
+            r#"["claude", "local", "local-high"]"#,
+            r#"["claude", "local", "claude"]"#,
+        );
+        let e = LensConfig::parse(&dup).expect_err("refused");
+        assert!(e.contains("at least 3 different providers"), "{e}");
+        let low = STARTER.replace(r#""proposal_slots": 3"#, r#""proposal_slots": 2"#);
+        let e = LensConfig::parse(&low).expect_err("refused");
+        assert!(e.contains("proposal_slots: 3 to 8 required"), "{e}");
     }
 
     #[test]
@@ -1057,7 +1116,7 @@ pub(crate) mod tests {
         refused(
             r#""rebel": "codex""#,
             r#""rebel": "local""#,
-            "lenses[0].rebel: local is already one of the first two proposers",
+            "lenses[0].rebel: local is already one of the first 2 proposers",
         );
         refused(
             r#""rebel": "codex""#,
@@ -1067,7 +1126,7 @@ pub(crate) mod tests {
         refused(
             r#""proposers": ["claude", "local"]"#,
             r#""proposers": ["claude", "claude"]"#,
-            "lenses[0].proposers: at least two different providers",
+            "lenses[0].proposers: at least 2 different providers",
         );
         refused(
             r#""routine": ["claude", "codex"], "contested": ["claude"]"#,

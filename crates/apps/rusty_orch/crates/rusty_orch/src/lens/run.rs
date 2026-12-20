@@ -2274,7 +2274,7 @@ mod tests {
         };
         let mut st = State::default();
         let p = st.questions.entry(MsgId(3)).or_default();
-        p.settled = [0, 1].into();
+        p.settled = [0, 1, 2].into();
         p.rebel_landed = true;
         (vec![q, candidate(10, epoch_10), candidate(11, 0)], st)
     }
