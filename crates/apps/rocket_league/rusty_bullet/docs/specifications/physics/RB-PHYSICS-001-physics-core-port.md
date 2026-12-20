@@ -8360,6 +8360,10 @@ See [docs/traceability/TRACEABILITY.md](../../traceability/TRACEABILITY.md).
     `ballfuzz_218` 7.0 / 44.5 -> 0.17 / 0.33; `probe_ball_roll` max 1.0 -> 0.03; `ballfuzz_203`
     4.6 / 13.7 -> 0.12 / 0.25; ceiling 2.5 / 4.6 -> 0.01 / 0.05; wall 0.9 / 3.2 -> 0.02 / 0.06. Their
     bounds came down with them.
+  - One human capture got worse: `goal-shot-net-entry` ball 7.6 / 26.2 -> 25.4 / 113.9 (bound raised to
+    31.8 / 142.5). From each recorded frame its ball velocity is within 0.5 uu/s on every tick but the
+    two hit ticks, net included; the free run reaches the back net 3.5 uu off (the hit-tick error) and
+    the net turns that into a different rebound. Fixing the hit tick is the way to bring it down.
   - Cars are not changed (their ground contact is not a bounce; not examined). Left: the net hit of
     `probe_ball_goal` (tick 108, 99 uu/s off in one tick) and `probe_ball_roll` tick 473 (29 uu/s).
   - **Verification**: `rb_verify_cli` golden test `a_ball_bounces_off_its_speed_before_gravity`
