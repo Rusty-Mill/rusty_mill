@@ -43,6 +43,8 @@ struct Fake {
     ignore_id: AtomicBool,
     /// `open` answers only a lone task, not a list (so the board's inbox cannot see rows).
     list_only_alone: AtomicBool,
+    /// Tasks the host lacks: asking for any of them fails with `UnknownTask`.
+    unknown: Mutex<Vec<String>>,
     /// The decision ids the host applied, with the rev.
     decided: Mutex<Vec<String>>,
     /// The `verb args` of every command each act sent.
@@ -66,6 +68,12 @@ impl Fake {
 impl Escalations for Fake {
     fn open(&self, tasks: &[String]) -> Result<Vec<Escalation>, InboxError> {
         self.asked.lock().unwrap().push(tasks.to_vec());
+        if tasks
+            .iter()
+            .any(|t| self.unknown.lock().unwrap().contains(t))
+        {
+            return Err(InboxError::UnknownTask);
+        }
         if self.list_only_alone.load(Ordering::SeqCst) && tasks.len() != 1 {
             return Ok(Vec::new());
         }
@@ -224,6 +232,23 @@ fn refused(r: Result<Value, CallError>) -> String {
         Err(CallError::Board(e)) => e.to_string(),
         other => panic!("expected a refusal, got {other:?}"),
     }
+}
+
+#[test]
+fn an_unknown_task_hides_nothing_and_is_named_with_its_card() {
+    let (b, fake) = setup();
+    let nano = b.roles().actor("nano", "human").unwrap();
+    let card = b.add(&nano, "ran elsewhere", "", vec![]).unwrap();
+    b.bind_execution(card.id, link("T0"), &nano).unwrap();
+    fake.unknown.lock().unwrap().push("T0".into());
+    let out = call(&b, &owner(), "inbox_list", json!({})).unwrap();
+    let rows = out.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{out}");
+    assert_eq!(rows[0]["id"], "T1/msg:1/3");
+    let gaps = call(&b, &owner(), "inbox_gaps", json!({})).unwrap();
+    assert_eq!(gaps.as_array().unwrap().len(), 1, "{gaps}");
+    assert_eq!(gaps[0]["task"], "T0");
+    assert_eq!(gaps[0]["card"]["title"], "ran elsewhere");
 }
 
 #[test]

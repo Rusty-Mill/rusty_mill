@@ -1130,7 +1130,9 @@ impl Settings {
         args: &Value,
         err: &CallError,
     ) {
-        if op.starts_with("board_") || matches!(op, "card_get" | "card_trace" | "inbox_list") {
+        if op.starts_with("board_")
+            || matches!(op, "card_get" | "card_trace" | "inbox_list" | "inbox_gaps")
+        {
             return;
         }
         let text = |k: &str| {

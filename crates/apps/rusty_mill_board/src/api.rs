@@ -1748,6 +1748,14 @@ pub fn ops() -> Vec<Op> {
             },
         ),
         op(
+            "inbox_gaps",
+            "Linked BBP tasks the host does not know (needs an authenticated admin credential; read-only): `{task, card}` each, so `inbox_list` can skip them and still show every other decision.",
+            |b, i, a: WhoArgs| {
+                let who = bound_acting(b, i, &a.who)?;
+                Ok(json!(b.inbox_gaps(&who)?))
+            },
+        ),
+        op(
             "inbox_act",
             "Decide an escalation from `inbox_list` (needs an authenticated admin credential). `action`: `approve` (do it, keep it, or spend exactly one more allowance), `reject` (drop it; a task total needs `reason`), `choose` with `chosen` (a stuck question's candidate id), or `refine` with `note` (clarify the intent, then the lenses judge again). Pass the `rev` you read; `dry_run: true` shows what BBP would write and writes nothing.",
             |b, i, a: InboxActArgs| {

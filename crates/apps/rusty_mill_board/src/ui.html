@@ -1449,10 +1449,10 @@ async function refresh(){await catchUp();await loadPending();await reloadDates()
    inbox (a 403 or 422), which hides the button. Any other failure is a read failure: `pendingErr` says
    so, and the decisions last read stay shown, marked stale, so a host hiccup never hides one.
    Each action is dry-run first, and BBP's answer is shown before it is taken. */
-let pending=null,pendingAt=0,pendingRead=0,pendingErr=null;
+let pending=null,pendingAt=0,pendingRead=0,pendingErr=null,gaps=[];
 async function loadPending(){
   pendingAt=Date.now();
-  try{pending=await api("inbox_list",who());pendingRead=pendingAt;pendingErr=null}
+  try{pending=await api("inbox_list",who());gaps=await api("inbox_gaps",who()).catch(()=>[]);pendingRead=pendingAt;pendingErr=null}
   catch(e){
     if(e.status===403||e.status===422){pending=null;pendingErr=null}
     else pendingErr=e.message||"no answer";
@@ -1501,6 +1501,7 @@ function renderDecisions(){
   if(pendingErr)b.append(el("p","Could not read the inbox: "+pendingErr+(pending?". Showing what was read at "+new Date(pendingRead).toLocaleTimeString()+", which may be stale.":"."),"meta stale"));
   if(pending===null&&pendingErr){renderSide();return}
   if(pending===null){b.append(el("p","The inbox needs an admin token (sign in with one) and a board started with --bbp-bin and --bbp-root.","meta"));renderSide();return}
+  if(gaps.length)b.append(el("p","The BBP host does not know "+gaps.map(g=>g.task+(g.card?" (card "+(g.card.number?"#"+g.card.number:g.card.title)+")":"")).join(", ")+"; their decisions are not shown.","meta stale"));
   if(!pending.length){b.append(el("p","Nothing needs you.","meta"));renderSide();return}
   for(const it of pending){
     const s=el("section",null,"col"),c=it.claim;
