@@ -645,7 +645,11 @@ pub fn passes(
             prefixes
                 .update(&lens.id, seat.as_mut(), prompts)
                 .map_err(|e| format!("{}: {e}", lens.id))?;
-            let cards = mark(seat.cards(config), &rows);
+            let cards = seat.cards(config);
+            let cards = match scheduling.builds {
+                Some(_) => mark(cards, &rows),
+                None => cards,
+            };
             let composed = prefixes
                 .composed(&lens.id, &cards, prompts, log)
                 .map_err(|e| format!("{}: {e}", lens.id))?;
@@ -772,7 +776,14 @@ pub fn passes(
             // Nothing to review or propose: build what waits for a build,
             // and look again (#1848).
             let built = match scheduling.builds.as_mut() {
-                Some(b) => b.round(&task_cards(seats, config), log)?,
+                Some(b) => {
+                    let n = b.round(&task_cards(seats, config), log)?;
+                    if n > 0 {
+                        // Sessions may have charged the shared meter.
+                        *metering.meter = (b.meter)()?;
+                    }
+                    n
+                }
                 None => 0,
             };
             if built == 0 {
@@ -1055,11 +1066,19 @@ pub fn run(o: &Options) -> Result<String, String> {
         store.release();
         crate::builder::run(&builder_options(o, claim, &builder_args)?)
     };
+    let mut reload_meter = || {
+        let saved = store.with(|s| s.load_meter(&o.experiment).map_err(|e| e.to_string()))?;
+        Ok(match saved {
+            Some(snap) => Meter::restore(config.ceilings, &snap),
+            None => Meter::new(config.ceilings, 0),
+        })
+    };
     let builds = match o.builder_flags {
         Some(_) => Some(Builds {
             limits: config.builders,
             sessions: &mut read_rows,
             launch: &mut launch,
+            meter: &mut reload_meter,
             now: now_ms,
         }),
         None => None,
