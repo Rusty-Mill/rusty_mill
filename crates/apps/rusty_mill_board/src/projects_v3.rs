@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use crate::board::{Board, Roles};
 use crate::projects::Projects;
-use crate::settings::projects_sink;
+use crate::settings::migration_sink;
 use crate::sqlite::SqliteStore;
 
 /// What [`run`] did.
@@ -67,7 +67,7 @@ pub fn run(projects_file: &Path, db: &Path) -> Result<Option<Report>, String> {
         .map_err(|e| format!("{}: {e}", projects_snapshot.display()))?;
     let board = Board::new(store, Roles::default())
         .with_projects(migrated)
-        .with_projects_sink(projects_sink(projects_file.to_path_buf()));
+        .with_projects_sink(migration_sink(projects_file.to_path_buf()));
     let cards_moved = board
         .finish_projects_migration(&folds)
         .map_err(|e| format!("{e}; restore the snapshots to undo"))?;

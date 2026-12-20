@@ -109,3 +109,38 @@ fn it_refuses_to_run_over_existing_snapshots_and_does_nothing_to_a_current_file(
     assert!(restore(&file, &db).is_err());
     assert_eq!(std::fs::read(&file).expect("read"), before);
 }
+
+#[test]
+fn a_registry_edit_before_the_migration_is_refused_and_cannot_consume_it() {
+    let dir = Dir::new("edit-first");
+    let (file, db) = before(&dir);
+    let original = std::fs::read(&file).expect("read");
+    let board = Board::new(SqliteStore::open(&db).expect("db"), Roles::default())
+        .with_projects(Projects::load(&file).expect("load"))
+        .with_projects_sink(rusty_mill_board::settings::projects_sink(file.clone()));
+    let admin = board.roles().actor("nano", "human").expect("role");
+    // Every registry writer goes through the sink: an edit is refused, the file is untouched
+    // and the live registry unchanged.
+    let e = board
+        .add_project(&admin, "rusty_nexus", "extra", &["docs".to_owned()])
+        .expect_err("refused");
+    assert!(format!("{e:?}").contains("--migrate-projects"), "{e:?}");
+    assert_eq!(std::fs::read(&file).expect("read"), original);
+    assert!(!board.projects().contains("extra"));
+    drop(board);
+    // The migration still sees an older file, and its folds and card moves still run.
+    let report = run(&file, &db).expect("run").expect("still an older file");
+    assert_eq!(
+        report.folds,
+        [("rusty_nexus".to_owned(), "nexus".to_owned())]
+    );
+    assert_eq!(report.cards_moved, 1);
+    // Once migrated, edits save again.
+    let board = Board::new(SqliteStore::open(&db).expect("db"), Roles::default())
+        .with_projects(Projects::load(&file).expect("load"))
+        .with_projects_sink(rusty_mill_board::settings::projects_sink(file.clone()));
+    let admin = board.roles().actor("nano", "human").expect("role");
+    board
+        .add_project(&admin, "rusty_nexus", "extra", &["docs".to_owned()])
+        .expect("saved");
+}

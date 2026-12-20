@@ -290,12 +290,34 @@ pub fn load_workflow(path: &Path) -> Result<Workflow, String> {
 
 /// Roles must be plainly named, and some role must hold `Admin`.
 /// Persist a project registry to the projects file at `path`, atomically.
+///
+/// Refuses while the file on disk is older than version 3: saving would write version 3 and
+/// so consume the marker the offline migration ([`crate::projects_v3`]) looks for, before its
+/// folds and card moves have run (card #1873).
 pub fn projects_sink(path: PathBuf) -> ProjectsSink {
     Box::new(move |projects: &Projects| {
-        let json = projects.file_json()?;
-        rusty_atomic_file::write(&path, json.as_bytes())
-            .map_err(|e| format!("{}: {e}", path.display()))
+        let on_disk = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|json| Projects::parse_versioned(&json).ok());
+        if on_disk.is_some_and(|(_, legacy)| legacy) {
+            return Err(format!(
+                "{} is older than version 3: stop the board and run --migrate-projects before changing the registry",
+                path.display()
+            ));
+        }
+        write_projects(&path, projects)
     })
+}
+
+/// [`projects_sink`] without the guard: for the offline migration itself, which saves version 3
+/// after the snapshots are taken.
+pub fn migration_sink(path: PathBuf) -> ProjectsSink {
+    Box::new(move |projects: &Projects| write_projects(&path, projects))
+}
+
+fn write_projects(path: &Path, projects: &Projects) -> Result<(), String> {
+    let json = projects.file_json()?;
+    rusty_atomic_file::write(path, json.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn check_roles(roles: &Roles) -> Result<(), String> {
