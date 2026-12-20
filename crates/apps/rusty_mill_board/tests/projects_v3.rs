@@ -144,3 +144,25 @@ fn a_registry_edit_before_the_migration_is_refused_and_cannot_consume_it() {
         .add_project(&admin, "rusty_nexus", "extra", &["docs".to_owned()])
         .expect("saved");
 }
+
+#[test]
+fn an_unreadable_or_invalid_registry_file_is_never_replaced() {
+    let dir = Dir::new("invalid");
+    let file = dir.at("projects.json");
+    let sink = rusty_mill_board::settings::projects_sink(file.clone());
+    let registry = Projects::default();
+    // Missing: created.
+    sink(&registry).expect("created");
+    assert!(Projects::load(&file).is_ok());
+    // Malformed or unsupported: refused, bytes untouched.
+    for bad in ["{not json", r#"{"version": 9}"#, "[]"] {
+        std::fs::write(&file, bad).expect("write");
+        let e = sink(&registry).expect_err(bad);
+        assert!(e.contains("not replaced"), "{e}");
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), bad);
+    }
+    // Unreadable (a directory where the file should be): refused, not treated as missing.
+    std::fs::remove_file(&file).expect("remove");
+    std::fs::create_dir(&file).expect("dir");
+    assert!(sink(&registry).expect_err("dir").contains("not replaced"));
+}

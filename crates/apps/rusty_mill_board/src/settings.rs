@@ -291,19 +291,25 @@ pub fn load_workflow(path: &Path) -> Result<Workflow, String> {
 /// Roles must be plainly named, and some role must hold `Admin`.
 /// Persist a project registry to the projects file at `path`, atomically.
 ///
-/// Refuses while the file on disk is older than version 3: saving would write version 3 and
+/// Refuses while the file on disk is older than version 3, unreadable or invalid: saving would write version 3 and
 /// so consume the marker the offline migration ([`crate::projects_v3`]) looks for, before its
 /// folds and card moves have run (card #1873).
 pub fn projects_sink(path: PathBuf) -> ProjectsSink {
     Box::new(move |projects: &Projects| {
-        let on_disk = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|json| Projects::parse_versioned(&json).ok());
-        if on_disk.is_some_and(|(_, legacy)| legacy) {
-            return Err(format!(
-                "{} is older than version 3: stop the board and run --migrate-projects before changing the registry",
-                path.display()
-            ));
+        // Only a missing file may be created; anything unread or unverified is not replaced.
+        match std::fs::read_to_string(&path) {
+            Ok(json) => {
+                let (_, legacy) = Projects::parse_versioned(&json)
+                    .map_err(|e| format!("{}: not replaced: {e}", path.display()))?;
+                if legacy {
+                    return Err(format!(
+                        "{} is older than version 3: stop the board and run --migrate-projects before changing the registry",
+                        path.display()
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: not replaced: {e}", path.display())),
         }
         write_projects(&path, projects)
     })
