@@ -27,8 +27,9 @@
 //! with folders may be marked `catch_all` there. The catch-all owns the paths no project
 //! claims; a repository with one linked project needs no mark. Older files (flat, `repos`,
 //! version 2) still load: each repository's implicit project becomes an ordinary project of
-//! the same name linked to the whole repository, and [`Projects::legacy_twins`] names the
-//! repository projects that duplicate a project of the same repository, to be folded.
+//! the same name linked to the whole repository, so nothing changes until the file is moved
+//! offline ([`crate::projects_v3`]): [`Projects::legacy_twins`] names the repository projects
+//! that duplicate a project of the same repository, to be folded then.
 //! Project names are unique across repositories, so a card needs only its project to be
 //! placed; a project that spans repositories has a `default_repo` for what needs a single one.
 

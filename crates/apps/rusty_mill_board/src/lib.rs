@@ -55,6 +55,7 @@ pub mod milestones;
 mod owner_authority;
 pub mod page;
 pub mod projects;
+pub mod projects_v3;
 pub mod receipts;
 pub mod reconcile;
 pub mod refs;

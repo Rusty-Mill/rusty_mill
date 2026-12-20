@@ -101,6 +101,17 @@ struct Cli {
     /// Requires --projects; emits the existing projects file format.
     #[arg(long, requires = "projects")]
     export_projects: bool,
+    /// Move an older projects file to version 3 and exit (card #1873): fold each repository
+    /// project that doubles another project of its repository, re-point its cards in --db and
+    /// save the file. Stop the board first. Takes `projects.json.pre-v3` and `<db>.pre-v3`
+    /// snapshots before changing anything, and refuses to run if either exists. Starting the
+    /// board never does this.
+    #[arg(long, requires = "db", conflicts_with_all = ["export_projects", "migrate_from_tick", "restore_projects_snapshot", "http"])]
+    migrate_projects: bool,
+    /// Undo --migrate-projects after a failure or a rollback: put the two snapshots back over
+    /// the projects file and --db, and remove them. Stop the board first.
+    #[arg(long, requires = "db", conflicts_with_all = ["export_projects", "migrate_from_tick", "http"])]
+    restore_projects_snapshot: bool,
     /// Re-file cards between columns and exit, e.g. `qa=v_and_ving,review=v_and_ving` when
     /// the workflow drops columns. Prints the plan as JSON; nothing is written without
     /// `--apply`.
@@ -611,6 +622,23 @@ fn open_stores(cli: &Cli) -> Result<Stores, String> {
     }
 }
 
+/// `--migrate-projects` and `--restore-projects-snapshot`: see [`rusty_mill_board::projects_v3`].
+fn run_projects_v3(cli: &Cli) -> Result<(), String> {
+    let (Some(file), Some(db)) = (files(cli).projects, &cli.db) else {
+        return Err("this needs --projects (or --settings-dir) and --db".into());
+    };
+    if cli.restore_projects_snapshot {
+        rusty_mill_board::projects_v3::restore(&file, db)?;
+        eprintln!("restored the projects file and the card database from their snapshots");
+        return Ok(());
+    }
+    match rusty_mill_board::projects_v3::run(&file, db)? {
+        Some(report) => println!("{}", json(&report)?),
+        None => eprintln!("{} is already version 3: nothing to do", file.display()),
+    }
+    Ok(())
+}
+
 /// `--migrate-from-tick`: copy, compare, print the report; an inexact copy is an error.
 fn run_migrate(cli: &Cli) -> Result<(), String> {
     let (Some(url), Some(path)) = (&cli.tick_url, &cli.db) else {
@@ -668,6 +696,9 @@ fn run(cli: Cli) -> Result<(), String> {
     if cli.migrate_from_tick {
         return run_migrate(&cli);
     }
+    if cli.migrate_projects || cli.restore_projects_snapshot {
+        return run_projects_v3(&cli);
+    }
     // A plan that writes nothing reads the file read-only: opening the store would create it and
     // migrate its schema.
     if let (true, None, Some(path), None) =
@@ -694,9 +725,9 @@ fn run(cli: Cli) -> Result<(), String> {
         Some(path) if path.exists() => load_roles(path)?,
         _ => Roles::default(),
     };
-    let (projects, migration) = match &files.projects {
-        Some(path) if path.exists() => Projects::load_migrating(path)?,
-        _ => (Projects::default(), None),
+    let projects = match &files.projects {
+        Some(path) if path.exists() => Projects::load(path)?,
+        _ => Projects::default(),
     };
     let rules = files
         .rules
@@ -730,17 +761,6 @@ fn run(cli: Cli) -> Result<(), String> {
         .with_homes(homes);
     if let Some(path) = &files.projects {
         board = board.with_projects_sink(projects_sink(path.clone()));
-    }
-    if let Some(folds) = migration {
-        // An older projects file: its repositories' implicit projects are ordinary projects now.
-        match board.finish_projects_migration(&folds) {
-            Ok(moved) => rusty_log::info!(
-                folds = folds.len(),
-                moved,
-                "projects file migrated to version 3"
-            ),
-            Err(e) => return Err(format!("projects file migration: {e}")),
-        }
     }
     if let Some(path) = &cli.approval_key {
         let key = rusty_mill_board::receipts::load_or_create(path)?;

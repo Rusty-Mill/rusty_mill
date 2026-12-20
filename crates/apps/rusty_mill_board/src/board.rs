@@ -899,8 +899,8 @@ impl<S: Store> Board<S> {
 
     /// Finish migrating an older projects file (card #1873): re-point the cards of each folded
     /// twin project to the project it folded into, then save the registry in its current
-    /// form. Safe to repeat: until the file is saved, the next start does it again. Returns
-    /// how many cards moved.
+    /// form. Used by the offline move ([`crate::projects_v3`]), never at startup. Returns how
+    /// many cards moved.
     ///
     /// # Errors
     /// On storage failure, or if the registry cannot be saved.
