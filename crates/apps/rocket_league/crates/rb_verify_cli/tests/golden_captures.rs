@@ -149,49 +149,50 @@ const CASES: &[Case] = &[
         scenario: "experiments/probe_ball_ceiling.json",
         fixture: "probe_ball_ceiling.jsonl",
         car: (0.5, 1.5),
-        ball: Some((3.5, 8.0)),
+        ball: Some((3.2, 5.8)),
         other: None,
     },
     Case {
         scenario: "experiments/probe_ball_goal.json",
         fixture: "probe_ball_goal.jsonl",
         car: (0.5, 1.5),
-        ball: Some((5.3, 14.2)),
+        ball: Some((7.2, 21.0)),
         other: None,
     },
     Case {
         scenario: "experiments/probe_ball_roll.json",
         fixture: "probe_ball_roll.jsonl",
         car: (0.5, 1.5),
-        ball: Some((0.2, 0.6)),
+        ball: Some((0.2, 1.3)),
         other: None,
     },
     Case {
         scenario: "experiments/probe_ball_wall.json",
         fixture: "probe_ball_wall.jsonl",
         car: (0.5, 1.5),
-        ball: Some((1.9, 5.9)),
+        ball: Some((1.2, 4.0)),
         other: None,
     },
     // A ball rolling without sliding below the sleep thresholds is frozen 2.0 s in
-    // (FR-037, board b19); 80 uu/s rolls on. rest_40 and rest_80 keep a rolling-decay
-    // error (the port's rolling ball slows 2.1%/s, the game's 3.0%/s). A ball set at
-    // 6500 uu/s is capped before its first tick moves it. fast_6500's error fell from
-    // 5.68 / 56.84 to 0.08 / 0.62 uu when the ball's floor friction became the game's,
-    // 0.2% over RocketSim's (FR-162, board #624; see
-    // `a_sliding_ball_loses_speed_as_the_games_does`).
+    // (FR-037, board b19); 80 uu/s and more rolls on. Rounding the ball's velocity
+    // every tick (FR-163, card #195) took rest_10 to rest_300 to 0.1 uu mean or
+    // less (rest_80 was 2.1 / 6.4 uu). It also lowered ceiling, wall and ballfuzz_203,
+    // and raised probe_ball_goal (2.3 / 6.5 -> 5.7 / 16.8), ballfuzz_218
+    // (4.7 / 13.4 -> 7.0 / 44.5) and probe_ball_roll's max (0.4 -> 1.0); those
+    // three bounds went up to match, each error plus a quarter. A ball set at
+    // 6500 uu/s is capped before its first tick moves it.
     Case {
         scenario: "experiments/probe_ball_rest_10.json",
         fixture: "probe_ball_rest_10.jsonl",
         car: (0.5, 1.5),
-        ball: Some((1.0, 1.4)),
+        ball: Some((0.2, 0.3)),
         other: None,
     },
     Case {
         scenario: "experiments/probe_ball_rest_20.json",
         fixture: "probe_ball_rest_20.jsonl",
         car: (0.5, 1.5),
-        ball: Some((1.3, 1.8)),
+        ball: Some((0.2, 0.2)),
         other: None,
     },
     // rest_40's ball error fell when the ball's spin moved to its 91.25 uu
@@ -201,14 +202,35 @@ const CASES: &[Case] = &[
         scenario: "experiments/probe_ball_rest_40.json",
         fixture: "probe_ball_rest_40.jsonl",
         car: (0.5, 1.5),
-        ball: Some((0.5, 1.5)),
+        ball: Some((0.3, 0.4)),
         other: None,
     },
     Case {
         scenario: "experiments/probe_ball_rest_80.json",
         fixture: "probe_ball_rest_80.jsonl",
         car: (0.5, 1.5),
-        ball: Some((2.7, 8.0)),
+        ball: Some((0.2, 0.2)),
+        other: None,
+    },
+    Case {
+        scenario: "experiments/probe_ball_rest_100.json",
+        fixture: "probe_ball_rest_100.jsonl",
+        car: (0.5, 1.5),
+        ball: Some((0.2, 0.2)),
+        other: None,
+    },
+    Case {
+        scenario: "experiments/probe_ball_rest_200.json",
+        fixture: "probe_ball_rest_200.jsonl",
+        car: (0.5, 1.5),
+        ball: Some((0.2, 0.2)),
+        other: None,
+    },
+    Case {
+        scenario: "experiments/probe_ball_rest_300.json",
+        fixture: "probe_ball_rest_300.jsonl",
+        car: (0.5, 1.5),
+        ball: Some((0.2, 0.3)),
         other: None,
     },
     Case {
@@ -372,14 +394,14 @@ const CASES: &[Case] = &[
         scenario: "experiments/ballfuzz_203.json",
         fixture: "ballfuzz_203.jsonl",
         car: (0.2, 0.2),
-        ball: Some((9.7, 28.8)),
+        ball: Some((5.8, 17.2)),
         other: None,
     },
     Case {
         scenario: "experiments/ballfuzz_218.json",
         fixture: "ballfuzz_218.jsonl",
         car: (0.2, 0.2),
-        ball: Some((6.2, 13.7)),
+        ball: Some((8.8, 55.7)),
         other: None,
     },
     Case {
@@ -449,7 +471,7 @@ const CASES: &[Case] = &[
         scenario: "experiments/probe_ball_bounce_car_side.json",
         fixture: "probe_ball_bounce_car_side.jsonl",
         car: (0.5, 1.5),
-        ball: Some((1.0, 3.0)),
+        ball: Some((0.2, 0.2)),
         other: None,
     },
     Case {
@@ -647,6 +669,44 @@ fn a_sliding_ball_spins_up_as_the_games_does() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// The game loses speed faster than drag and friction alone give, because it
+/// rounds the ball's velocity toward zero every tick (FR-163, card #195):
+/// 80 uu/s falls to 68.6 in five seconds where the unrounded port keeps 71.8.
+/// From the game's first rolling frame the port's speed stays with it.
+#[test]
+fn a_rolling_ball_loses_speed_as_the_games_does() -> Result<(), Box<dyn Error>> {
+    const FROM: usize = 1;
+    for name in [10, 20, 40, 80, 100, 200, 300] {
+        let fixture = format!("fixtures/probe_ball_rest_{name}.jsonl");
+        let frames = CaptureFileSource::new(bot_dir().join(&fixture)).frames()?;
+        let start = frames.get(FROM).ok_or("the capture is empty")?;
+        let mut env = rb_env::Env::new();
+        env.reset(start);
+        let mut ticks = 0u32;
+        let mut worst = 0.0f32;
+        let mut speed = start.ball.velocity.length();
+        for frame in &frames[FROM + 1..] {
+            // 1.9 s: before the slowest balls are frozen asleep (FR-037).
+            if frame.timestamp_secs - start.timestamp_secs > 1.9 {
+                break;
+            }
+            let due = ((frame.timestamp_secs - start.timestamp_secs) / rb_env::TICK_SECS).round();
+            while (ticks as f32) < due as f32 {
+                let inputs: Vec<_> = frame
+                    .cars
+                    .iter()
+                    .map(|car| car.input.unwrap_or_default())
+                    .collect();
+                speed = env.step(&inputs).ball.velocity.length();
+                ticks += 1;
+            }
+            worst = worst.max((speed - frame.ball.velocity.length()).abs());
+        }
+        assert!(worst < 0.05, "{fixture}: worst speed gap {worst:.3} uu/s");
+    }
+    Ok(())
+}
+
 fn bot_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../rusty_bullet/tools/rb_tape_bot")
 }
@@ -822,9 +882,10 @@ fn from_the_games_state_the_port_rides_the_side_ramp_and_bounces_off_the_wall(
 }
 
 /// The game slows a ball sliding along the floor by 1.8999 uu/s a tick of
-/// friction (`probe_ball_fast_6500`, ticks 2 to 100, drag included), 0.2% more
-/// than RocketSim's 0.35 x 650 / 120 = 1.8958 that the port gave. One tick at a
-/// time from the game's own state, the port's mean loss of speed stays within
+/// friction (`probe_ball_fast_6500`, ticks 2 to 100, drag included): RocketSim's
+/// 0.35 x 650 / 120 = 1.8958, plus what rounding the velocity toward zero each
+/// tick takes off (FR-163, which replaced FR-162's scaled friction). One tick at
+/// a time from the game's own state, the port's mean loss of speed stays within
 /// 0.001 uu/s of the game's (the capture holds speed to 0.0005 uu/s, so a single
 /// tick is too coarse). Board #624.
 #[test]
