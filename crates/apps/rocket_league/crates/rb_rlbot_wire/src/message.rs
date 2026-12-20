@@ -5,10 +5,11 @@ use rusty_flatbuffers::{Builder, Offset, Table};
 
 use crate::codec::{TableCodec, R};
 use crate::tables::{
-    ConnectionSettings, InitComplete, Ping, PlayerInput, StartCommand, StopCommand,
+    ConnectionSettings, InitComplete, Ping, PlayerInput, RenderingStatus, StartCommand, StopCommand,
 };
 use crate::types::{
-    ControllableTeamInfo, DesiredGameState, FieldInfo, GamePacket, MatchConfiguration,
+    BallPrediction, ControllableTeamInfo, DesiredGameState, FieldInfo, GamePacket,
+    MatchConfiguration,
 };
 use crate::Error;
 
@@ -44,6 +45,8 @@ pub enum InterfaceMessage {
     ConnectionSettings(ConnectionSettings),
     StopCommand(StopCommand),
     InitComplete(InitComplete),
+    /// Ask for an agent's rendering permission to change.
+    RenderingStatus(RenderingStatus),
     /// The client asks core for a ping answer (latency measurement).
     PingRequest(Ping),
     /// The answer to [`CoreMessage::PingRequest`].
@@ -65,6 +68,7 @@ const I_DESIRED_GAME_STATE: u8 = 5;
 const I_CONNECTION_SETTINGS: u8 = 9;
 const I_STOP_COMMAND: u8 = 10;
 const I_INIT_COMPLETE: u8 = 12;
+const I_RENDERING_STATUS: u8 = 13;
 const I_PING_RESPONSE: u8 = 15;
 
 impl InterfaceMessage {
@@ -90,6 +94,7 @@ impl InterfaceMessage {
             }
             InterfaceMessage::StopCommand(m) => packet(I_STOP_COMMAND, |b| m.write(b)),
             InterfaceMessage::InitComplete(m) => packet(I_INIT_COMPLETE, |b| m.write(b)),
+            InterfaceMessage::RenderingStatus(m) => packet(I_RENDERING_STATUS, |b| m.write(b)),
             InterfaceMessage::PingResponse(m) => packet(I_PING_RESPONSE, |b| m.write(b)),
         }
     }
@@ -116,6 +121,7 @@ impl InterfaceMessage {
             }
             I_STOP_COMMAND => InterfaceMessage::StopCommand(StopCommand::read(&t)?),
             I_INIT_COMPLETE => InterfaceMessage::InitComplete(InitComplete::read(&t)?),
+            I_RENDERING_STATUS => InterfaceMessage::RenderingStatus(RenderingStatus::read(&t)?),
             I_PING_RESPONSE => InterfaceMessage::PingResponse(Ping::read(&t)?),
             tag @ 1..=I_LAST => InterfaceMessage::Other(tag),
             tag => {
@@ -135,11 +141,15 @@ pub enum CoreMessage {
     FieldInfo(FieldInfo),
     MatchConfiguration(MatchConfiguration),
     ControllableTeamInfo(ControllableTeamInfo),
+    /// The ball's path for the next six seconds; precedes each `GamePacket` when asked for.
+    BallPrediction(BallPrediction),
+    /// An agent's rendering permission changed.
+    RenderingStatus(RenderingStatus),
     /// The client should exit.
     DisconnectSignal,
     /// Core asks for a [`InterfaceMessage::PingResponse`] with the same cookie.
     PingRequest(Ping),
-    /// A message type this crate does not model (comms, ball prediction, ...), by tag.
+    /// A message type this crate does not model (comms, ping response), by tag.
     Other(u8),
 }
 
@@ -147,7 +157,9 @@ const C_DISCONNECT_SIGNAL: u8 = 1;
 const C_GAME_PACKET: u8 = 2;
 const C_FIELD_INFO: u8 = 3;
 const C_MATCH_CONFIGURATION: u8 = 4;
+const C_BALL_PREDICTION: u8 = 6;
 const C_CONTROLLABLE_TEAM_INFO: u8 = 7;
+const C_RENDERING_STATUS: u8 = 8;
 const C_PING_REQUEST: u8 = 9;
 
 impl CoreMessage {
@@ -162,7 +174,9 @@ impl CoreMessage {
                 | C_GAME_PACKET
                 | C_FIELD_INFO
                 | C_MATCH_CONFIGURATION
+                | C_BALL_PREDICTION
                 | C_CONTROLLABLE_TEAM_INFO
+                | C_RENDERING_STATUS
                 | C_PING_REQUEST
         ) {
             return Ok(CoreMessage::Other(tag));
@@ -181,6 +195,8 @@ impl CoreMessage {
             C_FIELD_INFO => CoreMessage::FieldInfo(FieldInfo::read(&t)?),
             C_MATCH_CONFIGURATION => CoreMessage::MatchConfiguration(MatchConfiguration::read(&t)?),
             C_PING_REQUEST => CoreMessage::PingRequest(Ping::read(&t)?),
+            C_BALL_PREDICTION => CoreMessage::BallPrediction(BallPrediction::read(&t)?),
+            C_RENDERING_STATUS => CoreMessage::RenderingStatus(RenderingStatus::read(&t)?),
             _ => CoreMessage::ControllableTeamInfo(ControllableTeamInfo::read(&t)?),
         })
     }
@@ -194,6 +210,8 @@ impl CoreMessage {
             CoreMessage::ControllableTeamInfo(m) => {
                 packet(C_CONTROLLABLE_TEAM_INFO, |b| m.write(b))
             }
+            CoreMessage::BallPrediction(m) => packet(C_BALL_PREDICTION, |b| m.write(b)),
+            CoreMessage::RenderingStatus(m) => packet(C_RENDERING_STATUS, |b| m.write(b)),
             // `DisconnectSignal` is an empty table, the same shape as `InitComplete`.
             CoreMessage::DisconnectSignal => packet(C_DISCONNECT_SIGNAL, |b| InitComplete.write(b)),
             CoreMessage::PingRequest(m) => packet(C_PING_REQUEST, |b| m.write(b)),
@@ -222,4 +240,5 @@ into_interface!(
     StopCommand(StopCommand),
     InitComplete(InitComplete),
     StartCommand(StartCommand),
+    RenderingStatus(RenderingStatus),
 );

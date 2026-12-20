@@ -585,6 +585,10 @@ impl<B: MatchBackend> Core<B> {
                 agent_id: label,
                 what: "latency pings are not answered",
             }),
+            InterfaceMessage::RenderingStatus(_) => on_event(Event::Ignored {
+                agent_id: label,
+                what: "rendering is not supported",
+            }),
             // Render groups, comms, loadouts and the like are not modelled; skipping them is
             // what lets a client that sends them stay connected.
             InterfaceMessage::Other(_) => on_event(Event::Ignored {
