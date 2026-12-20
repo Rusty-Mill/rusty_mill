@@ -125,6 +125,9 @@ pub(crate) fn errno(err: &io::Error) -> Errno {
         io::ErrorKind::IsADirectory => Errno::IsDir,
         io::ErrorKind::InvalidInput => Errno::Inval,
         io::ErrorKind::ReadOnlyFilesystem => Errno::ReadOnly,
+        io::ErrorKind::AlreadyExists => Errno::Exists,
+        io::ErrorKind::DirectoryNotEmpty => Errno::NotEmpty,
+        io::ErrorKind::FileTooLarge => Errno::FileTooLarge,
         io::ErrorKind::Unsupported => Errno::NotSupported,
         _ => Errno::Io,
     }
@@ -133,9 +136,8 @@ pub(crate) fn errno(err: &io::Error) -> Errno {
 /// Reads at `offset` without moving a shared cursor, filling `buf` until it
 /// is full or the file ends.
 pub(crate) fn read_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
-    // Host offsets are signed 64-bit; no file reaches past `i64::MAX`, so a
-    // read starting there is past end of file (Windows rejects it otherwise).
-    const MAX_OFFSET: u64 = i64::MAX as u64;
+    // No file reaches past `i64::MAX`, so a read starting there is past end of
+    // file (Windows rejects it otherwise).
     let mut done = 0;
     while done < buf.len() {
         let at = offset.saturating_add(done as u64);
@@ -155,6 +157,74 @@ pub(crate) fn read_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<us
         done += n;
     }
     Ok(done)
+}
+
+/// Host offsets are signed 64-bit: nothing is written or sized past this.
+const MAX_OFFSET: u64 = i64::MAX as u64;
+
+/// Writes all of `data` at `offset` without moving a shared cursor; the file
+/// is extended with zeros when `offset` is past its end.
+///
+/// # Errors
+/// `FileTooLarge` (before writing anything) when the end passes `i64::MAX`.
+pub(crate) fn write_at(file: &File, offset: u64, data: &[u8]) -> Result<(), Errno> {
+    let end = offset.checked_add(data.len() as u64);
+    if end.is_none_or(|end| end > MAX_OFFSET) {
+        return Err(Errno::FileTooLarge);
+    }
+    let mut done = 0;
+    while done < data.len() {
+        match write_once(file, offset + done as u64, &data[done..]) {
+            Ok(0) => return Err(Errno::Io),
+            Ok(n) => done += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(errno(&e)),
+        }
+    }
+    Ok(())
+}
+
+/// Truncates or zero-extends `file` to `len`.
+pub(crate) fn set_len(file: &File, len: u64) -> Result<(), Errno> {
+    if len > MAX_OFFSET {
+        return Err(Errno::FileTooLarge);
+    }
+    file.set_len(len).map_err(|e| errno(&e))
+}
+
+/// Removes a file or symlink (on Windows a directory symlink or junction is a
+/// directory to the OS).
+pub(crate) fn remove_link(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if std::fs::symlink_metadata(path)?
+            .file_type()
+            .is_symlink_dir()
+        {
+            return std::fs::remove_dir(path);
+        }
+    }
+    std::fs::remove_file(path)
+}
+
+#[cfg(unix)]
+fn write_once(file: &File, offset: u64, buf: &[u8]) -> io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    file.write_at(buf, offset)
+}
+
+#[cfg(windows)]
+fn write_once(file: &File, offset: u64, buf: &[u8]) -> io::Result<usize> {
+    use std::os::windows::fs::FileExt;
+    file.seek_write(buf, offset)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn write_once(mut file: &File, offset: u64, buf: &[u8]) -> io::Result<usize> {
+    use std::io::{Seek, SeekFrom, Write};
+    file.seek(SeekFrom::Start(offset))?;
+    file.write(buf)
 }
 
 #[cfg(unix)]

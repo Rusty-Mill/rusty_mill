@@ -1,4 +1,5 @@
-//! A read-only rusty_fuse backend that mirrors a plain host directory.
+//! A rusty_fuse backend that mirrors a plain host directory, read-only unless
+//! asked otherwise with [`PassthroughFs::writable`].
 //!
 //! [`PassthroughFs`] serves an ordinary folder (NTFS on Windows, ext4 or APFS
 //! elsewhere) through the [`rusty_fuse::Filesystem`] port. It needs no ProjFS,
@@ -20,8 +21,10 @@
 //! writers to the source folder.
 //!
 //! # Limits
-//! - Read-only: `open` for writing fails with [`Errno::ReadOnly`]; there is no
-//!   `Writable` yet (D9).
+//! - Read-only by default: every change, including `open` for writing, fails
+//!   with [`Errno::ReadOnly`]. After [`PassthroughFs::writable`] the mirror
+//!   implements [`Writable`] and changes go straight to the host folder; it
+//!   never answers `Conflict`, because it holds no copy to go stale.
 //! - FIFOs, sockets and devices are not served: `lookup` answers
 //!   `NotSupported` and `readdir` skips them.
 //! - On Windows, names that are not valid Unicode are skipped by `readdir`,
@@ -35,31 +38,40 @@ mod host;
 mod table;
 
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusty_fuse::{
     Attr, Cookie, DirEntry, DirSink, Entry, Errno, Filesystem, Handle, Name, NodeId, NodeKind,
-    OpenFlags, Ttl, Verifier,
+    OpenFlags, Ttl, Verifier, Writable,
 };
 
 use table::NodeTable;
 
-/// Open files by handle number, each with the node it was opened for.
-type HandleMap = HashMap<u64, (NodeId, Arc<File>)>;
+/// One open file: the node it was opened for and whether it takes writes.
+#[derive(Debug)]
+struct Open {
+    id: NodeId,
+    file: Arc<File>,
+    write: bool,
+}
+
+/// Open files by handle number.
+type HandleMap = HashMap<u64, Open>;
 
 /// One listed entry: name bytes, kind, and the host name to join paths with.
 type Listed = (Vec<u8>, NodeKind, std::ffi::OsString);
 
-/// A read-only mirror of one host directory.
+/// A mirror of one host directory.
 #[derive(Debug)]
 pub struct PassthroughFs {
     root: PathBuf,
     nodes: Mutex<NodeTable>,
     handles: Mutex<HandleMap>,
     next_handle: AtomicU64,
+    writable: bool,
 }
 
 impl PassthroughFs {
@@ -80,7 +92,15 @@ impl PassthroughFs {
             nodes: Mutex::new(NodeTable::new()),
             handles: Mutex::new(HashMap::new()),
             next_handle: AtomicU64::new(1),
+            writable: false,
         })
+    }
+
+    /// Lets this mirror take changes, through [`Writable`].
+    #[must_use]
+    pub fn writable(mut self) -> Self {
+        self.writable = true;
+        self
     }
 
     /// The mirrored directory, as resolved by [`PassthroughFs::new`].
@@ -134,6 +154,66 @@ impl PassthroughFs {
         }
     }
 
+    /// Opens the regular file `id` for reading and writing.
+    fn open_file_rw(&self, id: NodeId) -> Result<File, Errno> {
+        let (path, _, kind) = self.stat(&self.rel(id)?)?;
+        match kind {
+            NodeKind::File => OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .map_err(|e| host::errno(&e)),
+            NodeKind::Dir => Err(Errno::IsDir),
+            NodeKind::Symlink => Err(Errno::Inval),
+        }
+    }
+
+    fn check_writable(&self) -> Result<(), Errno> {
+        if self.writable {
+            Ok(())
+        } else {
+            Err(Errno::ReadOnly)
+        }
+    }
+
+    fn add_handle(&self, id: NodeId, file: File, write: bool) -> Result<Handle, Errno> {
+        let fh = self.next_handle.fetch_add(1, Ordering::Relaxed);
+        let file = Arc::new(file);
+        self.handles()?.insert(fh, Open { id, file, write });
+        Ok(Handle(fh))
+    }
+
+    /// The file behind a write handle of `id`.
+    fn write_file(&self, id: NodeId, fh: Handle) -> Result<Arc<File>, Errno> {
+        match self.handles()?.get(&fh.0) {
+            Some(open) if open.id == id && open.write => Ok(Arc::clone(&open.file)),
+            Some(open) if open.id == id => Err(Errno::Access),
+            _ => Err(Errno::BadHandle),
+        }
+    }
+
+    /// The entry for `rel`, taking one lookup reference.
+    fn entry(&self, rel: PathBuf) -> Result<Entry, Errno> {
+        let (_, meta, kind) = self.stat(&rel)?;
+        let id = self.nodes()?.lookup(rel);
+        Ok(Entry {
+            id,
+            generation: 0,
+            attr: host::attr(&meta, kind),
+            ttl: Ttl::ZERO,
+        })
+    }
+
+    /// The relative path of `name` in directory `parent`, and its kind if it exists.
+    fn child(&self, parent: NodeId, name: Name<'_>) -> Result<(PathBuf, Option<NodeKind>), Errno> {
+        let rel = self.dir_rel(parent)?.join(host::component(name)?);
+        match self.stat(&rel) {
+            Ok((_, _, kind)) => Ok((rel, Some(kind))),
+            Err(Errno::NoEnt) => Ok((rel, None)),
+            Err(e) => Err(e),
+        }
+    }
+
     fn dir_rel(&self, dir: NodeId) -> Result<PathBuf, Errno> {
         let rel = self.rel(dir)?;
         match self.stat(&rel)?.2 {
@@ -183,15 +263,7 @@ fn verifier(entries: &[Listed]) -> Verifier {
 
 impl Filesystem for PassthroughFs {
     fn lookup(&self, parent: NodeId, name: Name<'_>) -> Result<Entry, Errno> {
-        let rel = self.dir_rel(parent)?.join(host::component(name)?);
-        let (_, meta, kind) = self.stat(&rel)?;
-        let id = self.nodes()?.lookup(rel);
-        Ok(Entry {
-            id,
-            generation: 0,
-            attr: host::attr(&meta, kind),
-            ttl: Ttl::ZERO,
-        })
+        self.entry(self.dir_rel(parent)?.join(host::component(name)?))
     }
 
     fn getattr(&self, id: NodeId) -> Result<Attr, Errno> {
@@ -231,12 +303,10 @@ impl Filesystem for PassthroughFs {
 
     fn open(&self, id: NodeId, flags: OpenFlags) -> Result<Handle, Errno> {
         if flags.write {
-            return Err(Errno::ReadOnly);
+            self.check_writable()?;
+            return self.add_handle(id, self.open_file_rw(id)?, true);
         }
-        let file = Arc::new(self.open_file(id)?);
-        let fh = self.next_handle.fetch_add(1, Ordering::Relaxed);
-        self.handles()?.insert(fh, (id, file));
-        Ok(Handle(fh))
+        self.add_handle(id, self.open_file(id)?, false)
     }
 
     fn read(&self, id: NodeId, fh: Handle, offset: u64, buf: &mut [u8]) -> Result<usize, Errno> {
@@ -245,7 +315,7 @@ impl Filesystem for PassthroughFs {
         } else {
             let handles = self.handles()?;
             match handles.get(&fh.0) {
-                Some((owner, file)) if *owner == id => Arc::clone(file),
+                Some(open) if open.id == id => Arc::clone(&open.file),
                 _ => return Err(Errno::BadHandle),
             }
         };
@@ -275,5 +345,105 @@ impl Filesystem for PassthroughFs {
         if let Ok(mut nodes) = self.nodes() {
             nodes.forget(id, nlookup);
         }
+    }
+}
+
+impl Writable for PassthroughFs {
+    fn write(&self, id: NodeId, fh: Handle, offset: u64, data: &[u8]) -> Result<usize, Errno> {
+        let file = self.write_file(id, fh)?;
+        host::write_at(&file, offset, data)?;
+        Ok(data.len())
+    }
+
+    fn set_len(&self, id: NodeId, fh: Handle, len: u64) -> Result<(), Errno> {
+        let file = self.write_file(id, fh)?;
+        host::set_len(&file, len)
+    }
+
+    fn flush(&self, id: NodeId, fh: Handle) -> Result<(), Errno> {
+        // A read handle has nothing to sync (and Windows refuses to try).
+        match self.write_file(id, fh) {
+            Ok(file) => file.sync_all().map_err(|e| host::errno(&e)),
+            Err(Errno::Access) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn create(&self, parent: NodeId, name: Name<'_>) -> Result<(Entry, Handle), Errno> {
+        self.check_writable()?;
+        let (rel, existing) = self.child(parent, name)?;
+        if existing.is_some() {
+            return Err(Errno::Exists);
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(self.root.join(&rel))
+            .map_err(|e| host::errno(&e))?;
+        let entry = self.entry(rel)?;
+        let fh = self.add_handle(entry.id, file, true)?;
+        Ok((entry, fh))
+    }
+
+    fn mkdir(&self, parent: NodeId, name: Name<'_>) -> Result<Entry, Errno> {
+        self.check_writable()?;
+        let (rel, existing) = self.child(parent, name)?;
+        if existing.is_some() {
+            return Err(Errno::Exists);
+        }
+        fs::create_dir(self.root.join(&rel)).map_err(|e| host::errno(&e))?;
+        self.entry(rel)
+    }
+
+    fn unlink(&self, parent: NodeId, name: Name<'_>) -> Result<(), Errno> {
+        self.check_writable()?;
+        match self.child(parent, name)? {
+            (_, None) => Err(Errno::NoEnt),
+            (_, Some(NodeKind::Dir)) => Err(Errno::IsDir),
+            (rel, Some(_)) => host::remove_link(&self.root.join(rel)).map_err(|e| host::errno(&e)),
+        }
+    }
+
+    fn rmdir(&self, parent: NodeId, name: Name<'_>) -> Result<(), Errno> {
+        self.check_writable()?;
+        match self.child(parent, name)? {
+            (_, None) => Err(Errno::NoEnt),
+            (rel, Some(NodeKind::Dir)) => {
+                fs::remove_dir(self.root.join(rel)).map_err(|e| host::errno(&e))
+            }
+            (_, Some(_)) => Err(Errno::NotDir),
+        }
+    }
+
+    fn rename(
+        &self,
+        parent: NodeId,
+        name: Name<'_>,
+        new_parent: NodeId,
+        new_name: Name<'_>,
+        replace: bool,
+    ) -> Result<(), Errno> {
+        self.check_writable()?;
+        let (from, kind) = self.child(parent, name)?;
+        let kind = kind.ok_or(Errno::NoEnt)?;
+        let (to, existing) = self.child(new_parent, new_name)?;
+        if from == to {
+            return Ok(());
+        }
+        if kind == NodeKind::Dir && to.starts_with(&from) {
+            return Err(Errno::Inval);
+        }
+        match (existing, kind) {
+            (None, _) => {}
+            (Some(_), _) if !replace => return Err(Errno::Exists),
+            (Some(NodeKind::Dir), NodeKind::Dir) => return Err(Errno::Exists),
+            (Some(NodeKind::Dir), _) => return Err(Errno::IsDir),
+            (Some(_), NodeKind::Dir) => return Err(Errno::NotDir),
+            (Some(_), _) => {}
+        }
+        fs::rename(self.root.join(&from), self.root.join(&to)).map_err(|e| host::errno(&e))?;
+        self.nodes()?.rename(&from, &to);
+        Ok(())
     }
 }

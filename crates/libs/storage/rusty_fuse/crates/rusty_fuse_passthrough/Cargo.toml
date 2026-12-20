@@ -1,6 +1,6 @@
 [package]
 name = "rusty_fuse_passthrough"
-description = "Read-only rusty_fuse reference backend that mirrors a plain host directory (NTFS, ext4, APFS) through the Filesystem port."
+description = "rusty_fuse reference backend (read-only unless made writable) that mirrors a plain host directory (NTFS, ext4, APFS) through the Filesystem port."
 version.workspace = true
 edition.workspace = true
 rust-version = "1.85"

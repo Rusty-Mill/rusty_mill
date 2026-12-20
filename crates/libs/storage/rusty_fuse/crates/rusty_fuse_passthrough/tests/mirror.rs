@@ -5,8 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use rusty_fuse::{Cookie, Errno, Filesystem, Handle, Name, NodeId, NodeKind, OpenFlags};
-use rusty_fuse_conformance::{assert_fixture, collect_dir, fixture, CappedSink, FixtureItem};
+use rusty_fuse::{Cookie, Errno, Filesystem, Handle, Name, NodeId, NodeKind, OpenFlags, Writable};
+use rusty_fuse_conformance::{
+    assert_fixture, assert_writable, collect_dir, fixture, CappedSink, FixtureItem,
+};
 use rusty_fuse_passthrough::PassthroughFs;
 
 /// A uniquely named directory under the system temp dir, removed on drop.
@@ -78,11 +80,32 @@ fn root_must_be_an_existing_directory() {
 }
 
 #[test]
-fn opening_for_write_is_refused() {
+fn a_default_mirror_refuses_every_change() {
     let (_tmp, root) = fixture_dir();
     let fs = PassthroughFs::new(&root).expect("mirror");
     let hello = fs.lookup(NodeId::ROOT, name("hello.txt")).expect("lookup");
     assert_eq!(fs.open(hello.id, OpenFlags::WRITE), Err(Errno::ReadOnly));
+    assert_eq!(
+        fs.create(NodeId::ROOT, name("n")).map(|_| ()),
+        Err(Errno::ReadOnly)
+    );
+    assert_eq!(
+        fs.mkdir(NodeId::ROOT, name("n")).map(|_| ()),
+        Err(Errno::ReadOnly)
+    );
+    assert_eq!(
+        fs.unlink(NodeId::ROOT, name("hello.txt")),
+        Err(Errno::ReadOnly)
+    );
+    assert_eq!(fs.rmdir(NodeId::ROOT, name("dir")), Err(Errno::ReadOnly));
+    let renamed = fs.rename(
+        NodeId::ROOT,
+        name("hello.txt"),
+        NodeId::ROOT,
+        name("n"),
+        false,
+    );
+    assert_eq!(renamed, Err(Errno::ReadOnly));
 }
 
 #[test]
@@ -263,4 +286,198 @@ fn a_read_reaching_the_signed_offset_limit_is_end_of_file() {
     for at in [i64::MAX as u64 - 2, i64::MAX as u64, i64::MAX as u64 + 1] {
         assert_eq!(fs.read(hello.id, Handle::NONE, at, &mut buf), Ok(0), "{at}");
     }
+}
+
+fn writable(root: &Path) -> PassthroughFs {
+    PassthroughFs::new(root).expect("mirror").writable()
+}
+
+#[test]
+fn writable_passes_the_shared_write_assertions_and_hits_the_host() {
+    let (_tmp, root) = fixture_dir();
+    let fs = writable(&root);
+    assert_fixture(&fs);
+    assert_writable(&fs);
+    assert_eq!(
+        fs::read(root.join("hello.txt")).expect("host read"),
+        b"saved\n"
+    );
+}
+
+#[test]
+fn create_makes_an_empty_file_and_refuses_a_taken_name() {
+    let (_tmp, root) = fixture_dir();
+    let fs = writable(&root);
+    let (entry, fh) = fs.create(NodeId::ROOT, name("new.txt")).expect("create");
+    assert_eq!(entry.attr.kind, NodeKind::File);
+    assert_eq!(entry.attr.size, 0);
+    assert_eq!(fs.write(entry.id, fh, 0, b"hi"), Ok(2));
+    assert_eq!(fs.flush(entry.id, fh), Ok(()));
+    fs.release(entry.id, fh);
+    assert_eq!(fs::read(root.join("new.txt")).expect("host read"), b"hi");
+    let again = fs.create(NodeId::ROOT, name("new.txt")).map(|_| ());
+    assert_eq!(again, Err(Errno::Exists));
+    let dir = fs.lookup(NodeId::ROOT, name("dir")).expect("dir");
+    let (inner, _) = fs.create(dir.id, name("b.txt")).expect("create in dir");
+    assert!(root.join("dir/b.txt").is_file());
+    let file_parent = fs.create(inner.id, name("x")).map(|_| ());
+    assert_eq!(file_parent, Err(Errno::NotDir));
+}
+
+#[test]
+fn mkdir_and_rmdir_cover_taken_missing_and_non_empty() {
+    let (_tmp, root) = fixture_dir();
+    let fs = writable(&root);
+    let made = fs.mkdir(NodeId::ROOT, name("fresh")).expect("mkdir");
+    assert_eq!(made.attr.kind, NodeKind::Dir);
+    assert!(root.join("fresh").is_dir());
+    assert_eq!(
+        fs.mkdir(NodeId::ROOT, name("fresh")).map(|_| ()),
+        Err(Errno::Exists)
+    );
+    assert_eq!(fs.rmdir(NodeId::ROOT, name("fresh")), Ok(()));
+    assert!(!root.join("fresh").exists());
+    assert_eq!(fs.rmdir(NodeId::ROOT, name("fresh")), Err(Errno::NoEnt));
+    assert_eq!(fs.rmdir(NodeId::ROOT, name("dir")), Err(Errno::NotEmpty));
+    assert_eq!(
+        fs.rmdir(NodeId::ROOT, name("hello.txt")),
+        Err(Errno::NotDir)
+    );
+}
+
+#[test]
+fn unlink_removes_files_and_refuses_directories_and_missing_names() {
+    let (_tmp, root) = fixture_dir();
+    let fs = writable(&root);
+    let hello = fs.lookup(NodeId::ROOT, name("hello.txt")).expect("hello");
+    assert_eq!(fs.unlink(NodeId::ROOT, name("hello.txt")), Ok(()));
+    assert!(!root.join("hello.txt").exists());
+    assert_eq!(
+        fs.getattr(hello.id),
+        Err(Errno::NoEnt),
+        "the old id reports gone"
+    );
+    assert_eq!(
+        fs.unlink(NodeId::ROOT, name("hello.txt")),
+        Err(Errno::NoEnt)
+    );
+    assert_eq!(fs.unlink(NodeId::ROOT, name("dir")), Err(Errno::IsDir));
+}
+
+#[test]
+fn rename_keeps_ids_and_handles_and_honours_replace() {
+    let (_tmp, root) = fixture_dir();
+    let fs = writable(&root);
+    let hello = fs.lookup(NodeId::ROOT, name("hello.txt")).expect("hello");
+    let fh = fs.open(hello.id, OpenFlags::WRITE).expect("open");
+    assert_eq!(
+        fs.rename(
+            NodeId::ROOT,
+            name("hello.txt"),
+            NodeId::ROOT,
+            name("moved.txt"),
+            false
+        ),
+        Ok(())
+    );
+    assert!(root.join("moved.txt").is_file() && !root.join("hello.txt").exists());
+    let moved = fs.lookup(NodeId::ROOT, name("moved.txt")).expect("moved");
+    assert_eq!(moved.id, hello.id, "the node keeps its id");
+    assert_eq!(
+        fs.write(hello.id, fh, 0, b"J"),
+        Ok(1),
+        "the handle still works"
+    );
+    fs.release(hello.id, fh);
+    assert_eq!(
+        fs::read(root.join("moved.txt")).expect("host read")[0],
+        b'J'
+    );
+
+    let dir = fs.lookup(NodeId::ROOT, name("dir")).expect("dir");
+    let a = fs.lookup(dir.id, name("a.txt")).expect("a");
+    let clash = fs.rename(
+        NodeId::ROOT,
+        name("moved.txt"),
+        dir.id,
+        name("a.txt"),
+        false,
+    );
+    assert_eq!(clash, Err(Errno::Exists));
+    let over = fs.rename(NodeId::ROOT, name("moved.txt"), dir.id, name("a.txt"), true);
+    assert_eq!(over, Ok(()));
+    assert_eq!(
+        fs.getattr(a.id),
+        Err(Errno::Stale),
+        "the replaced node is gone"
+    );
+    assert_eq!(
+        fs::read(root.join("dir/a.txt")).expect("host read")[0],
+        b'J'
+    );
+}
+
+#[test]
+fn rename_directories_move_their_subtree_and_refuse_bad_targets() {
+    let (_tmp, root) = fixture_dir();
+    let fs = writable(&root);
+    let dir = fs.lookup(NodeId::ROOT, name("dir")).expect("dir");
+    let big = fs.lookup(dir.id, name("big.bin")).expect("big");
+    let empty = fs.lookup(dir.id, name("empty")).expect("empty");
+    let into_self = fs.rename(NodeId::ROOT, name("dir"), empty.id, name("x"), false);
+    assert_eq!(into_self, Err(Errno::Inval));
+    let dir_over_file = fs.rename(
+        NodeId::ROOT,
+        name("dir"),
+        NodeId::ROOT,
+        name("hello.txt"),
+        true,
+    );
+    assert_eq!(dir_over_file, Err(Errno::NotDir));
+    let file_over_dir = fs.rename(
+        NodeId::ROOT,
+        name("hello.txt"),
+        NodeId::ROOT,
+        name("dir"),
+        true,
+    );
+    assert_eq!(file_over_dir, Err(Errno::IsDir));
+    let missing = fs.rename(NodeId::ROOT, name("nope"), NodeId::ROOT, name("x"), false);
+    assert_eq!(missing, Err(Errno::NoEnt));
+    assert_eq!(
+        fs.rename(
+            NodeId::ROOT,
+            name("dir"),
+            NodeId::ROOT,
+            name("renamed"),
+            false
+        ),
+        Ok(())
+    );
+    let attr = fs.getattr(big.id).expect("child id follows its parent");
+    assert_eq!(attr.size, rusty_fuse_conformance::BIG_LEN as u64);
+    let found = fs.lookup(NodeId::ROOT, name("renamed")).expect("renamed");
+    assert_eq!(found.id, dir.id);
+}
+
+#[test]
+fn write_handles_are_checked() {
+    let (_tmp, root) = fixture_dir();
+    let fs = writable(&root);
+    let hello = fs.lookup(NodeId::ROOT, name("hello.txt")).expect("hello");
+    let a = fs.lookup(NodeId::ROOT, name("dir")).expect("dir");
+    let read_fh = fs.open(hello.id, OpenFlags::READ).expect("open to read");
+    assert_eq!(fs.write(hello.id, read_fh, 0, b"x"), Err(Errno::Access));
+    assert_eq!(fs.flush(hello.id, read_fh), Ok(()), "nothing to flush");
+    let write_fh = fs.open(hello.id, OpenFlags::WRITE).expect("open to write");
+    assert_eq!(
+        fs.write(a.id, write_fh, 0, b"x"),
+        Err(Errno::BadHandle),
+        "wrong node"
+    );
+    assert_eq!(
+        fs.write(hello.id, Handle(9999), 0, b"x"),
+        Err(Errno::BadHandle)
+    );
+    assert_eq!(fs.open(a.id, OpenFlags::WRITE), Err(Errno::IsDir));
 }
