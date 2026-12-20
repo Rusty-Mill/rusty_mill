@@ -195,6 +195,9 @@ pub struct Tab {
     fresh_cols: Option<Vec<Column>>,
     col: usize,
     row: usize,
+    /// The project's first full read has been shown: until then the column
+    /// strip opens on the first column that holds a card.
+    landed: bool,
     step: Option<Step>,
     /// The cursors the read in progress has followed.
     seen: Vec<String>,
@@ -827,6 +830,7 @@ impl Tab {
         self.drop_fresh();
         self.col = 0;
         self.row = 0;
+        self.landed = false;
         self.failed = None;
         self.seen.clear();
         self.step = Some(Step::Cards);
@@ -954,6 +958,7 @@ impl Tab {
             self.stones.clear();
             self.col = 0;
             self.row = 0;
+            self.landed = false;
         }
         self.project = kept.unwrap_or(0);
         self.projects = names;
@@ -1042,6 +1047,11 @@ impl Tab {
         let found = std::mem::take(&mut self.fresh_needs);
         self.needs = self.waiting(found);
         self.step = None;
+        if !std::mem::replace(&mut self.landed, true) {
+            // Open on a column with something in it, not an empty Backlog.
+            let first = (0..self.columns.len()).find(|&i| self.column_cards(i).next().is_some());
+            self.col = first.unwrap_or(0);
+        }
         self.col = self.col.min(self.columns.len().saturating_sub(1));
         self.row = self.row.min(self.in_column().saturating_sub(1));
         // What the credential may do is asked once, after the first full read.
@@ -1312,6 +1322,47 @@ mod tests {
         assert_eq!(s.heads.iter().map(|h| h.count).collect::<Vec<_>>(), [2, 1]);
         assert_eq!(s.lines[0].title, "#1  One");
         assert_eq!(s.lines[0].detail, "claimed by a#1  ·  x");
+    }
+
+    /// The same board with an empty Backlog column in front.
+    const COLS3: &str = r#"{"columns":[{"id":"backlog","label":"Backlog","kind":"queue"},
+        {"id":"ready","label":"Ready","kind":"queue"},
+        {"id":"done","label":"Done","kind":"done"}]}"#;
+
+    fn with_empty_backlog() -> Tab {
+        let mut t = Tab::default();
+        t.start();
+        t.reply(Ok(PROJECTS));
+        t.reply(Ok(COLS3));
+        t.reply(Ok(PAGE1));
+        t.reply(Ok(PAGE2));
+        tail(&mut t);
+        t
+    }
+
+    #[test]
+    fn it_opens_on_the_first_column_with_cards_not_an_empty_one() {
+        let t = with_empty_backlog();
+        let s = t.shown();
+        assert_eq!(
+            s.heads.iter().map(|h| h.count).collect::<Vec<_>>(),
+            [0, 2, 1]
+        );
+        assert_eq!(s.lines[0].title, "#1  One", "Ready is showing");
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_column_the_user_moved_to() {
+        let mut t = with_empty_backlog();
+        t.key(Key::Left);
+        assert_eq!(t.shown().lines.len(), 0, "the user went back to Backlog");
+        t.key(Key::Refresh);
+        t.reply(Ok(PROJECTS));
+        t.reply(Ok(COLS3));
+        t.reply(Ok(PAGE1));
+        t.reply(Ok(PAGE2));
+        tail(&mut t);
+        assert_eq!(t.shown().lines.len(), 0, "a refresh does not move them");
     }
 
     #[test]

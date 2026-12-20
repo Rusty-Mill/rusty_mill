@@ -10,6 +10,9 @@ use rusty_render::{Flags, Material, Node, Pixmap, Rect, Scene, Skin, UiText, Wei
 /// The strip above the view and the view's inset from it and the sides.
 pub const STRIP_H: f32 = 52.0;
 pub const INSET: f32 = 8.0;
+/// The status bar under the view, which the view must stop above (as the
+/// LEL tab does).
+pub const RIBBON_H: f32 = 34.0;
 const MARGIN: f32 = Skin::MARGIN;
 const RADIUS: f32 = 9.0;
 const TITLE_PX: f32 = 16.0;
@@ -26,7 +29,7 @@ const BAR_W: f32 = 120.0;
 /// The view's size in px for a window `view` px wide and high at `s`.
 pub fn size(view: (f32, f32), s: f32) -> (usize, usize) {
     let w = (view.0 - 2.0 * INSET * s).max(1.0);
-    let h = (view.1 - (STRIP_H + INSET) * s).max(1.0);
+    let h = (view.1 - (STRIP_H + RIBBON_H + INSET) * s).max(1.0);
     (w.round() as usize, h.round() as usize)
 }
 
@@ -619,6 +622,13 @@ mod tests {
     use rusty_render::Chrome;
 
     #[test]
+    fn the_view_stops_above_the_status_bar() {
+        // Strip 52 + status bar 34 + inset 8 off a 1000 px window.
+        assert_eq!(size((900.0, 1000.0), 1.0), (884, 906));
+        assert_eq!(size((900.0, 1000.0), 2.0).1, 812);
+    }
+
+    #[test]
     fn size_never_collapses_and_visible_is_at_least_one() {
         assert_eq!(size((0.0, 0.0), 1.0), (1, 1));
         assert_eq!(visible(1, 1.0, 0.0), 1);
@@ -765,24 +775,24 @@ mod tests {
     }
 
     const GOLDEN: &str = "
-loading @1: (884, 940, 1957207607313687111)
-loading @1.5: (876, 910, 17519250909962140418)
-loading @2: (868, 880, 14315768273787162972)
-failed @1: (884, 940, 14994247802302338822)
-failed @1.5: (876, 910, 693256276176066633)
-failed @2: (868, 880, 7026610843502799077)
-empty column @1: (884, 940, 1855234707966334355)
-empty column @1.5: (876, 910, 12042957209790934431)
-empty column @2: (868, 880, 5208895817570563317)
-busy @1: (884, 940, 2479499355552113111)
-busy @1.5: (876, 910, 2578092780786090535)
-busy @2: (868, 880, 14893251771692638796)
-busy scrolled @1: (884, 940, 13978215842320711638)
-busy scrolled @1.5: (876, 910, 10805207779398679293)
-busy scrolled @2: (868, 880, 7777640564150992706)
-detail @1: (884, 940, 2228887520955128039)
-detail @1.5: (876, 910, 2624594824107350228)
-detail @2: (868, 880, 13801596949170823794)
+loading @1: (884, 906, 17919818240973223079)
+loading @1.5: (876, 859, 12770667172520996330)
+loading @2: (868, 812, 13942997072609817084)
+failed @1: (884, 906, 6649659054245191478)
+failed @1.5: (876, 859, 3338203524237626001)
+failed @2: (868, 812, 749751615323860005)
+empty column @1: (884, 906, 15638501535843803091)
+empty column @1.5: (876, 859, 10703435287661338295)
+empty column @2: (868, 812, 16668141654222498869)
+busy @1: (884, 906, 14840509026674252983)
+busy @1.5: (876, 859, 7762628194471859862)
+busy @2: (868, 812, 16714125190931554110)
+busy scrolled @1: (884, 906, 203011345094508486)
+busy scrolled @1.5: (876, 859, 17673577226402811781)
+busy scrolled @2: (868, 812, 16875652336730731673)
+detail @1: (884, 906, 18338905152734310599)
+detail @1.5: (876, 859, 1613324040202756356)
+detail @2: (868, 812, 5113805588311204626)
 ";
 
     /// The tree, not just its pixels: laid out, the title sits on the left
@@ -952,7 +962,7 @@ detail @2: (868, 880, 13801596949170823794)
             &mut font,
             (900.0, 1000.0),
         );
-        assert_eq!(p.fingerprint(), (884, 940, 10289131738139982963));
+        assert_eq!(p.fingerprint(), (884, 906, 14897641067836058291));
     }
 
     /// The header says what draws the board, right after the project, and
@@ -1132,23 +1142,23 @@ detail @2: (868, 880, 13801596949170823794)
     }
 
     const NARROW: &str = "
-loading 250@1: (234, 940, 15364553821466863792)
-loading 160@1: (144, 940, 10020978956433798707)
-loading 330@2: (298, 880, 13759010325955404162)
-failed 250@1: (234, 940, 731007861904610946)
-failed 160@1: (144, 940, 1335683318302014605)
-failed 330@2: (298, 880, 11484493897102688640)
-empty column 250@1: (234, 940, 5288928510163897367)
-empty column 160@1: (144, 940, 5912889873272153228)
-empty column 330@2: (298, 880, 11192447217872600980)
-busy 250@1: (234, 940, 105864265069176637)
-busy 160@1: (144, 940, 13004607839412278768)
-busy 330@2: (298, 880, 6894821817846208813)
-busy scrolled 250@1: (234, 940, 16610746451972320415)
-busy scrolled 160@1: (144, 940, 9050618300454753106)
-busy scrolled 330@2: (298, 880, 193496624961962424)
-detail 250@1: (234, 940, 13427878264941597504)
-detail 160@1: (144, 940, 10316700654747025372)
-detail 330@2: (298, 880, 2818108641570986715)
+loading 250@1: (234, 906, 13867118309002433656)
+loading 160@1: (144, 906, 2417512058567546515)
+loading 330@2: (298, 812, 3144380051905065202)
+failed 250@1: (234, 906, 4471849199333788650)
+failed 160@1: (144, 906, 11630197818805047021)
+failed 330@2: (298, 812, 5064490761150330576)
+empty column 250@1: (234, 906, 7104714554839459815)
+empty column 160@1: (144, 906, 5586175557547467692)
+empty column 330@2: (298, 812, 11784076627449924388)
+busy 250@1: (234, 906, 17323757302864387693)
+busy 160@1: (144, 906, 11771034802224698288)
+busy 330@2: (298, 812, 9518008406546833921)
+busy scrolled 250@1: (234, 906, 271180669050809839)
+busy scrolled 160@1: (144, 906, 9501535655865677874)
+busy scrolled 330@2: (298, 812, 727248572008383363)
+detail 250@1: (234, 906, 15127676458196597320)
+detail 160@1: (144, 906, 2508582917883339260)
+detail 330@2: (298, 812, 7393029244634638971)
 ";
 }
