@@ -1323,16 +1323,14 @@ fn a_connector_admin_without_the_grant_reads_nothing_and_without_approve_acts_on
 }
 
 #[test]
-fn a_reversible_item_acts_on_a_recorded_yes() {
+fn a_reversible_item_on_a_relayed_yes_is_filed_not_sent() {
     let (b, fake) = grant_board(vec![reversible("T1", 7)]);
     let out = conn(&b, "proxy", "inbox_act", act(said())).unwrap();
-    assert!(out.get("outcome").is_some(), "{out}");
-    assert_eq!(fake.acted.lock().unwrap().len(), 1);
+    assert!(out.get("pending").is_some(), "{out}");
+    assert!(fake.acted.lock().unwrap().is_empty(), "nothing reaches BBP");
     let log = card_comments(&b).join("\n");
     assert!(
-        log.contains("Approve T1? Yes, go.")
-            && log.contains("cmsg_1")
-            && log.contains("sent to BBP"),
+        log.contains("Approve T1? Yes, go.") && log.contains("cmsg_1") && log.contains("PENDING"),
         "{log}"
     );
 }
@@ -1352,10 +1350,7 @@ fn a_relayed_decision_needs_the_words_and_is_bounded() {
 fn an_irreversible_item_waits_for_the_owner_who_then_acts_directly() {
     let (b, fake) = grant_board(vec![escalation("T1", 7)]);
     let out = conn(&b, "proxy", "inbox_act", act(said())).unwrap();
-    assert_eq!(
-        out["pending"]["why"], "irreversible or of unknown reversibility",
-        "{out}"
-    );
+    assert!(out.get("pending").is_some(), "{out}");
     assert!(fake.acted.lock().unwrap().is_empty());
     assert!(card_comments(&b).join("\n").contains("PENDING"));
     // The same agent's same call again files nothing new.
@@ -1387,7 +1382,7 @@ fn an_unknown_reversibility_fails_closed() {
 }
 
 #[test]
-fn a_drop_of_acted_on_work_waits_even_when_reversible() {
+fn a_drop_of_acted_on_work_is_filed_without_a_remediate_card() {
     let mut e = shipped();
     e.reversible = Some(true);
     let (b, fake) = grant_board(vec![e]);
@@ -1395,7 +1390,7 @@ fn a_drop_of_acted_on_work_waits_even_when_reversible() {
     let reject = json!({"id": reject["id"], "rev": 7, "action": "reject",
                         "verbatim": "Drop it? Yes.", "source": "cmsg_2"});
     let out = conn(&b, "proxy", "inbox_act", reject).unwrap();
-    assert_eq!(out["pending"]["why"], "drops acted-on work", "{out}");
+    assert!(out.get("pending").is_some(), "{out}");
     assert!(fake.acted.lock().unwrap().is_empty());
     assert!(
         remediate_cards(&b).is_empty(),

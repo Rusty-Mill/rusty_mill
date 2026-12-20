@@ -1173,28 +1173,19 @@ impl<S: Store> Board<S> {
         }
         let dropped = e.dropped_acted(action).map_err(inbox_error)?;
         if let Some(said) = said.filter(|_| !owner_acts) {
-            // Only a reversible decision that drops nothing goes on a relayed yes; anything
-            // else (an unknown reversibility included) waits for the owner's own act.
-            let pending = e.reversible != Some(true) || !dropped.is_empty();
+            // Relayed words are an audit note, not proof the owner said them (review of
+            // #2515): an agent's decision is only ever filed, and the owner decides it
+            // himself. Sending on a verified owner receipt is a later change.
             let card = owner.as_ref().ok_or_else(|| {
                 BoardError::Refused(
                     "this escalation has no card to record the owner's words on".into(),
                 )
             })?;
-            let text = filing(by, id, rev, action, said, pending);
+            let text = filing(by, id, rev, action, said);
             if !self.get(card.id)?.comments.iter().any(|c| c.text == text) {
                 self.comment(card.id, by, &text)?;
             }
-            if pending {
-                return Ok(InboxAnswer::Pending {
-                    card: card.clone(),
-                    why: if dropped.is_empty() {
-                        "irreversible or of unknown reversibility"
-                    } else {
-                        "drops acted-on work"
-                    },
-                });
-            }
+            return Ok(InboxAnswer::Pending { card: card.clone() });
         }
         if dropped.is_empty() {
             let outcome = source
@@ -3308,8 +3299,6 @@ pub enum InboxAnswer {
     Pending {
         /// The card the owner's words were recorded on.
         card: InboxCard,
-        /// Why it waits.
-        why: &'static str,
     },
     /// The escalation is closed and a decision sent from here had filed this Remediate
     /// card for it: the answer to a retry, without sending anything to BBP again.
@@ -3416,23 +3405,11 @@ fn check_said(by: &Actor, said: Option<&Said<'_>>) -> Result<(), BoardError> {
 }
 
 /// The card comment that records a relayed decision, with the words it rests on.
-fn filing(
-    by: &Actor,
-    id: &str,
-    rev: u64,
-    action: &Action,
-    said: &Said<'_>,
-    pending: bool,
-) -> String {
+fn filing(by: &Actor, id: &str, rev: u64, action: &Action, said: &Said<'_>) -> String {
     let what = serde_json::to_string(action).unwrap_or_default();
     let what: String = what.chars().take(300).collect();
-    let state = if pending {
-        "filed PENDING, nothing sent to BBP: the owner confirms by deciding it himself"
-    } else {
-        "sent to BBP on this word"
-    };
     format!(
-        "Inbox decision {what} on {id} at rev {rev} by {}: {state}. Owner's words (source {}): {}",
+        "Inbox decision {what} on {id} at rev {rev} by {}: filed PENDING, nothing sent to BBP; the owner decides it himself. Words relayed as the owner's, not verified (source {}): {}",
         by.name, said.source, said.verbatim
     )
 }
