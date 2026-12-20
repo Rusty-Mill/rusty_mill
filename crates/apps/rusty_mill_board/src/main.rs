@@ -739,7 +739,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 moved,
                 "projects file migrated to version 3"
             ),
-            Err(e) => return Err(format!("projects file migration: {e}").into()),
+            Err(e) => return Err(format!("projects file migration: {e}")),
         }
     }
     if let Some(path) = &cli.approval_key {
