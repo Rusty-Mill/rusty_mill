@@ -1366,11 +1366,7 @@ async fn chat_stream_sends_no_stream_options_by_default() {
         .expect(1)
         .mount(&server)
         .await;
-    stream_once(
-        OpenAiCompatibleProvider::new("openai", server.uri(), "k"),
-        &server,
-    )
-    .await;
+    stream_once(OpenAiCompatibleProvider::new("openai", server.uri(), "k")).await;
 }
 
 #[tokio::test]
