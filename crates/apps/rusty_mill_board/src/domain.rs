@@ -135,11 +135,14 @@ pub enum Capability {
     /// capability (#447). A merge or an unblock is filed pending until an `Admin` holder
     /// confirms it.
     Approve,
+    /// Read the Let Em Loose inbox (`inbox_list`, `lel_claims`, `lel_spend`, `inbox_act` with
+    /// `dry_run`) and nothing more. A person grants it in Settings (#1872).
+    InboxRead,
 }
 
 impl Capability {
     /// Every capability, in display order.
-    pub const ALL: [Capability; 13] = [
+    pub const ALL: [Capability; 14] = [
         Capability::Triage,
         Capability::Plan,
         Capability::Architect,
@@ -153,6 +156,7 @@ impl Capability {
         Capability::Admin,
         Capability::Enrol,
         Capability::Approve,
+        Capability::InboxRead,
     ];
 
     /// What holding this lets a role do, for the settings view.
@@ -180,6 +184,9 @@ impl Capability {
             }
             Capability::Approve => {
                 "Cross a gate on the owner's stated approval (card_approve); merges and unblocks wait for the owner's confirmation."
+            }
+            Capability::InboxRead => {
+                "Read the Let Em Loose inbox and preview a decision (dry run). Acting needs the owner's own sign-in, or approve with the owner's recorded words."
             }
         }
     }

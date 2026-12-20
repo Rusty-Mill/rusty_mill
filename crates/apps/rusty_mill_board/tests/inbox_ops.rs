@@ -1204,3 +1204,208 @@ fn lel_reads_need_a_bound_admin() {
     }
     assert!(fake.claim_reads.lock().unwrap().is_empty());
 }
+
+// --- The read grant and relayed decisions (#1872) ---
+
+/// A board whose connector roles are `scout` (`inbox_read`), `proxy` (read and `approve`) and
+/// `fat` (admin, as the builder role has live: it is the connector's, not the owner's).
+fn grant_board(rows: Vec<Escalation>) -> (Arc<Shared>, Arc<Fake>) {
+    use rusty_mill_board::domain::Capability::{Admin, Approve, Build, InboxRead};
+    let fake = Arc::new(Fake::with(rows));
+    let mut roles = Roles::default();
+    roles.0.insert("scout".into(), [Build, InboxRead].into());
+    roles
+        .0
+        .insert("proxy".into(), [Build, InboxRead, Approve].into());
+    roles.0.insert("fat".into(), [Build, Admin].into());
+    roles
+        .0
+        .insert("fat_proxy".into(), [Build, Admin, Approve].into());
+    roles
+        .0
+        .insert("fat_reader".into(), [Build, Admin, InboxRead].into());
+    let board: Shared = Board::new(Box::new(MemStore::default()) as Box<dyn Store>, roles)
+        .with_escalations(Arc::clone(&fake) as Arc<dyn Escalations>);
+    let nano = board.roles().actor("nano", "human").unwrap();
+    let card = board.add(&nano, "ship the release", "", vec![]).unwrap();
+    board.bind_execution(card.id, link("T1"), &nano).unwrap();
+    (Arc::new(board), fake)
+}
+
+fn conn(b: &Shared, role: &str, op: &str, args: Value) -> Result<Value, CallError> {
+    let agent = b
+        .register_agent(
+            "conn",
+            rusty_mill_board::agents::Grant {
+                role: Some(role.into()),
+                projects: None,
+            },
+        )
+        .unwrap();
+    conn_as(b, &agent, op, args)
+}
+
+fn conn_as(
+    b: &Shared,
+    (id, key): &(String, String),
+    op: &str,
+    mut args: Value,
+) -> Result<Value, CallError> {
+    args["agent_id"] = json!(id);
+    args["agent_key"] = json!(key);
+    let who = Identity {
+        actor: "conn".into(),
+        role: "builder".into(),
+        projects: None,
+        connector: true,
+        provider: None,
+        view: Default::default(),
+    };
+    call(b, &who, op, args)
+}
+
+fn reversible(task: &str, rev: u64) -> Escalation {
+    let mut e = escalation(task, rev);
+    e.reversible = Some(true);
+    e
+}
+
+fn act(extra: Value) -> Value {
+    let mut a = json!({"id": "T1/msg:1/3", "rev": 7, "action": "approve"});
+    for (k, v) in extra.as_object().unwrap() {
+        a[k] = v.clone();
+    }
+    a
+}
+
+fn said() -> Value {
+    json!({"verbatim": "Approve T1? Yes, go.", "source": "cmsg_1"})
+}
+
+fn card_comments(b: &Shared) -> Vec<String> {
+    let card = b.list(None).unwrap().into_iter().next().unwrap();
+    card.comments.iter().map(|c| c.text.clone()).collect()
+}
+
+#[test]
+fn the_read_grant_lists_and_dry_runs_but_a_real_act_is_refused() {
+    let (b, fake) = grant_board(vec![escalation("T1", 7)]);
+    let rows = conn(&b, "scout", "inbox_list", json!({})).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    *fake.claims.lock().unwrap() = json!([{"id": 1, "spent": 2, "budget": 16}]);
+    assert!(conn(&b, "scout", "lel_claims", json!({"task": "T1"})).is_ok());
+    assert!(conn(&b, "scout", "lel_spend", json!({"task": "T1"})).is_ok());
+    let dry = conn(&b, "scout", "inbox_act", act(json!({"dry_run": true}))).unwrap();
+    assert!(dry.get("dry_run").is_some(), "{dry}");
+    let why = refused(conn(&b, "scout", "inbox_act", act(said())));
+    assert!(
+        why.contains("approve") && why.contains("own signed-in"),
+        "{why}"
+    );
+    assert!(fake.acted.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_connector_admin_without_the_grant_reads_nothing_and_without_approve_acts_on_nothing() {
+    let (b, fake) = grant_board(vec![escalation("T1", 7)]);
+    for role in ["fat", "fat_proxy"] {
+        let why = refused(conn(&b, role, "inbox_list", json!({})));
+        assert!(why.contains("InboxRead"), "{role}: {why}");
+        assert!(refused(conn(&b, role, "inbox_act", act(said()))).contains("InboxRead"));
+    }
+    // An admin with only the read grant still cannot act: admin is the owner's sign-in.
+    let why = refused(conn(&b, "fat_reader", "inbox_act", act(said())));
+    assert!(
+        why.contains("approve") && why.contains("own signed-in"),
+        "{why}"
+    );
+    assert!(fake.acted.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_reversible_item_acts_on_a_recorded_yes() {
+    let (b, fake) = grant_board(vec![reversible("T1", 7)]);
+    let out = conn(&b, "proxy", "inbox_act", act(said())).unwrap();
+    assert!(out.get("outcome").is_some(), "{out}");
+    assert_eq!(fake.acted.lock().unwrap().len(), 1);
+    let log = card_comments(&b).join("\n");
+    assert!(
+        log.contains("Approve T1? Yes, go.")
+            && log.contains("cmsg_1")
+            && log.contains("sent to BBP"),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_relayed_decision_needs_the_words_and_is_bounded() {
+    let (b, fake) = grant_board(vec![reversible("T1", 7)]);
+    assert!(conn(&b, "proxy", "inbox_act", act(json!({}))).is_err());
+    let blank = act(json!({"verbatim": " ", "source": "cmsg_1"}));
+    assert!(conn(&b, "proxy", "inbox_act", blank).is_err());
+    let long = act(json!({"verbatim": "y".repeat(1201), "source": "cmsg_1"}));
+    assert!(conn(&b, "proxy", "inbox_act", long).is_err());
+    assert!(fake.acted.lock().unwrap().is_empty() && card_comments(&b).is_empty());
+}
+
+#[test]
+fn an_irreversible_item_waits_for_the_owner_who_then_acts_directly() {
+    let (b, fake) = grant_board(vec![escalation("T1", 7)]);
+    let out = conn(&b, "proxy", "inbox_act", act(said())).unwrap();
+    assert_eq!(
+        out["pending"]["why"], "irreversible or of unknown reversibility",
+        "{out}"
+    );
+    assert!(fake.acted.lock().unwrap().is_empty());
+    assert!(card_comments(&b).join("\n").contains("PENDING"));
+    // The same agent's same call again files nothing new.
+    let agent = b
+        .register_agent(
+            "conn",
+            rusty_mill_board::agents::Grant {
+                role: Some("proxy".into()),
+                projects: None,
+            },
+        )
+        .unwrap();
+    conn_as(&b, &agent, "inbox_act", act(said())).unwrap();
+    conn_as(&b, &agent, "inbox_act", act(said())).unwrap();
+    assert_eq!(card_comments(&b).len(), 2, "one per agent, none repeated");
+    // The owner's own sign-in acts directly, with no words needed.
+    call(&b, &owner(), "inbox_act", act(json!({}))).unwrap();
+    assert_eq!(fake.acted.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn an_unknown_reversibility_fails_closed() {
+    let mut e = escalation("T1", 7);
+    e.reversible = None;
+    let (b, fake) = grant_board(vec![e]);
+    let out = conn(&b, "proxy", "inbox_act", act(said())).unwrap();
+    assert!(out.get("pending").is_some(), "{out}");
+    assert!(fake.acted.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_drop_of_acted_on_work_waits_even_when_reversible() {
+    let mut e = shipped();
+    e.reversible = Some(true);
+    let (b, fake) = grant_board(vec![e]);
+    let reject = act(json!({"action": "reject"}));
+    let reject = json!({"id": reject["id"], "rev": 7, "action": "reject",
+                        "verbatim": "Drop it? Yes.", "source": "cmsg_2"});
+    let out = conn(&b, "proxy", "inbox_act", reject).unwrap();
+    assert_eq!(out["pending"]["why"], "drops acted-on work", "{out}");
+    assert!(fake.acted.lock().unwrap().is_empty());
+    assert!(
+        remediate_cards(&b).is_empty(),
+        "no Remediate card before the owner decides"
+    );
+}
+
+#[test]
+fn the_grant_is_a_capability_only_a_person_in_settings_can_give() {
+    use rusty_mill_board::domain::Capability;
+    assert!(Capability::ALL.contains(&Capability::InboxRead));
+    assert_eq!(json!(Capability::InboxRead), "inbox_read");
+}
