@@ -263,6 +263,7 @@ members = [
     "crates/apps/rusty_key/crates/constrain",
     "crates/apps/rusty_key/crates/feed",
     "crates/apps/rusty_key/crates/kernel",
+    "crates/apps/rusty_key/crates/model",
     "crates/apps/rusty_key/crates/mcp",
     "crates/apps/rusty_key/crates/compose",
     "crates/apps/rusty_key/crates/app",
@@ -703,6 +704,7 @@ rk-observe = { path = "crates/apps/rusty_key/crates/observe" }
 rk-constrain = { path = "crates/apps/rusty_key/crates/constrain" }
 rk-feed = { path = "crates/apps/rusty_key/crates/feed" }
 rk-kernel = { path = "crates/apps/rusty_key/crates/kernel" }
+rk-model = { path = "crates/apps/rusty_key/crates/model" }
 rk-mcp = { path = "crates/apps/rusty_key/crates/mcp" }
 rk-compose = { path = "crates/apps/rusty_key/crates/compose" }
 rk-app = { path = "crates/apps/rusty_key/crates/app" }

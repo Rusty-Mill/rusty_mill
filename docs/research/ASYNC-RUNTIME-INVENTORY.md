@@ -258,6 +258,7 @@ through `Cargo.lock`. The counts are not a vetted audit.
 | `rk-feed` | `apps/rusty_key/crates/feed` | t | 14 | t::test×37, t::fs::read_to_string×2, t::fs::write×2, t::spawn×2, t::process::Command×2, t::sync::mpsc::UnboundedSender×1, +7 | aisdk, reqwest | rk-constrain | G9 | C |
 | `rk-kernel` | `apps/rusty_key/crates/kernel` | f t | 3 | t::test×6, f::StreamExt×1, t::task::block_in_place×1, t::runtime::Handle::current×1, f::Stream×1, f::stream::once×1 | aisdk | rk-constrain | G1 G4 G7 G9 | C |
 | `rk-mcp` | `apps/rusty_key/crates/mcp` | — | 0 | — (connection lock on `rusty_tokio::sync::Mutex`, card #402) | — | rk-constrain, rk-feed, rusty-mcp-client | — | done |
+| `rk-model` | `apps/rusty_key/crates/model` | — | 0 | — | — | rp-core, rp-providers | — | done |
 | `rusty_mill_board` | `apps/rusty_mill_board` | t | 2 | t::signal::ctrl_c×2, t::runtime::Builder::new_current_thread×1, t::signal::unix::signal×1, t::signal::unix::SignalKind::terminate×1, t::select!×1, t::runtime::Builder×1, +1 | — | rusty_http, rusty_mcp_server, rusty_request | G1 | A |
 | `rp-core` | `apps/rusty_provider/crates/core` | — | 0 | — (moved to `rusty_stream`, #910) | — | — | — | done |
 | `rp-mcp` | `apps/rusty_provider/crates/mcp` | — | — | — (on `rusty_tokio`, #910) | — | rp-core, rp-router, rusty-mcp-client, rusty_mcp_server | — | done |

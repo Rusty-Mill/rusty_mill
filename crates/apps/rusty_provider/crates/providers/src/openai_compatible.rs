@@ -173,6 +173,15 @@ struct WireRequest<'a> {
     logprobs: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     top_logprobs: Option<u32>,
+    /// OpenAI only sends token usage on a stream when asked; without it a
+    /// streamed turn reports no usage. Streaming requests only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<StreamOptions>,
+}
+
+#[derive(Serialize)]
+struct StreamOptions {
+    include_usage: bool,
 }
 
 impl<'a> WireRequest<'a> {
@@ -199,6 +208,9 @@ impl<'a> WireRequest<'a> {
             seed: req.seed,
             logprobs: req.logprobs,
             top_logprobs: req.top_logprobs,
+            stream_options: stream.then_some(StreamOptions {
+                include_usage: true,
+            }),
         }
     }
 }

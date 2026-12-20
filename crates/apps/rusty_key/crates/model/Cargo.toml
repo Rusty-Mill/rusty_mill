@@ -1,0 +1,24 @@
+[package]
+name = "rk-model"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+
+[package.metadata.rusty_mill]
+layer = "apps"
+
+[dependencies]
+rp-core.workspace = true
+rp-providers.workspace = true
+rusty_stream.workspace = true
+async-trait.workspace = true
+serde_json.workspace = true
+thiserror = "2"
+
+[dev-dependencies]
+rusty_tokio.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
