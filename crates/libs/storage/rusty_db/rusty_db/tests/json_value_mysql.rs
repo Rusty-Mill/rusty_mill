@@ -35,7 +35,7 @@ struct Event {
     metadata: Option<Json>,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn json_field_round_trips_through_mysql_json_storage() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -79,7 +79,7 @@ async fn json_field_round_trips_through_mysql_json_storage() -> rusty_db::Result
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn null_json_field_round_trips_as_none() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

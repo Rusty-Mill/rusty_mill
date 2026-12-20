@@ -9656,7 +9656,18 @@ dependencies = [
  "rusty-db-mysql",
  "rusty-db-postgres",
  "rusty-db-sqlite",
+ "rusty_tokio",
  "serde_json",
+]
+
+[[package]]
+name = "rusty-db-bridge"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "rusty-db-core",
+ "rusty_stream",
+ "rusty_tokio",
  "tokio",
 ]
 
@@ -9672,7 +9683,6 @@ dependencies = [
  "rusty_tokio",
  "serde_json",
  "thiserror 2.0.20",
- "tokio",
  "uuid",
 ]
 
@@ -9692,6 +9702,7 @@ name = "rusty-db-mysql"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "rusty-db-bridge",
  "rusty-db-core",
  "rusty_stream",
  "sqlx",
@@ -9702,6 +9713,7 @@ name = "rusty-db-postgres"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "rusty-db-bridge",
  "rusty-db-core",
  "rusty_stream",
  "sqlx",
@@ -9712,6 +9724,7 @@ name = "rusty-db-sqlite"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "rusty-db-bridge",
  "rusty-db-core",
  "rusty_stream",
  "sqlx",

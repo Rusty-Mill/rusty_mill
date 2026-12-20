@@ -52,7 +52,7 @@ async fn seeded_engine() -> rusty_db::Result<Engine> {
     Ok(engine)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn distinct_dedupes_matching_rows() -> rusty_db::Result<()> {
     let engine = seeded_engine().await?;
     let orders = Table::new("orders");
@@ -79,7 +79,7 @@ async fn distinct_dedupes_matching_rows() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn between_includes_both_boundaries() -> rusty_db::Result<()> {
     let engine = seeded_engine().await?;
     let orders = Table::new("orders");
@@ -102,7 +102,7 @@ async fn between_includes_both_boundaries() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn ilike_matches_case_insensitively_via_its_portable_fallback() -> rusty_db::Result<()> {
     let engine = seeded_engine().await?;
     let orders = Table::new("orders");
@@ -128,7 +128,7 @@ async fn ilike_matches_case_insensitively_via_its_portable_fallback() -> rusty_d
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn table_alias_supports_a_real_self_join() -> rusty_db::Result<()> {
     let engine = SqliteDriver::engine("sqlite::memory:").await?;
     engine
@@ -180,7 +180,7 @@ async fn table_alias_supports_a_real_self_join() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn text_composes_a_raw_fragment_into_an_otherwise_builder_filter() -> rusty_db::Result<()> {
     let engine = seeded_engine().await?;
     let orders = Table::new("orders");
@@ -208,7 +208,7 @@ async fn text_composes_a_raw_fragment_into_an_otherwise_builder_filter() -> rust
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn aggregate_functions_execute_and_decode_correctly() -> rusty_db::Result<()> {
     let engine = seeded_engine().await?;
     let orders = Table::new("orders");
@@ -232,7 +232,7 @@ async fn aggregate_functions_execute_and_decode_correctly() -> rusty_db::Result<
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn plain_and_aggregate_columns_compose_and_an_expression_column_is_aliased(
 ) -> rusty_db::Result<()> {
     let engine = seeded_engine().await?;
@@ -266,7 +266,7 @@ async fn plain_and_aggregate_columns_compose_and_an_expression_column_is_aliased
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn group_by_and_having_execute_and_decode_correctly() -> rusty_db::Result<()> {
     let engine = seeded_engine().await?;
     let orders = Table::new("orders");
@@ -311,7 +311,7 @@ async fn group_by_and_having_execute_and_decode_correctly() -> rusty_db::Result<
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn set_operations_execute_and_decode_correctly() -> rusty_db::Result<()> {
     let engine = seeded_engine().await?;
     let orders = Table::new("orders");
@@ -375,7 +375,7 @@ async fn set_operations_execute_and_decode_correctly() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn set_operations_chain_to_combine_more_than_two_selects() -> rusty_db::Result<()> {
     let engine = seeded_engine().await?;
     let orders = Table::new("orders");
@@ -407,7 +407,7 @@ async fn set_operations_chain_to_combine_more_than_two_selects() -> rusty_db::Re
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn string_functions_and_arithmetic_execute_and_decode_correctly() -> rusty_db::Result<()> {
     let engine = seeded_engine().await?;
     let orders = Table::new("orders");
@@ -433,7 +433,7 @@ async fn string_functions_and_arithmetic_execute_and_decode_correctly() -> rusty
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn case_and_coalesce_execute_and_decode_correctly() -> rusty_db::Result<()> {
     let engine = SqliteDriver::engine("sqlite::memory:").await?;
     engine
@@ -545,7 +545,7 @@ async fn customers_and_orders_engine() -> rusty_db::Result<Engine> {
     Ok(engine)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn in_subquery_filters_rows_against_a_grouped_nested_select() -> rusty_db::Result<()> {
     let engine = seeded_engine().await?;
     let orders = Table::new("orders");
@@ -576,7 +576,7 @@ async fn in_subquery_filters_rows_against_a_grouped_nested_select() -> rusty_db:
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn exists_and_not_exists_correlate_against_the_outer_table() -> rusty_db::Result<()> {
     let engine = customers_and_orders_engine().await?;
     let customers = Table::new("customers");
@@ -616,7 +616,7 @@ async fn exists_and_not_exists_correlate_against_the_outer_table() -> rusty_db::
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn scalar_subquery_computes_a_per_row_aggregate_and_decodes_null_for_no_match(
 ) -> rusty_db::Result<()> {
     let engine = customers_and_orders_engine().await?;
@@ -652,7 +652,7 @@ async fn scalar_subquery_computes_a_per_row_aggregate_and_decodes_null_for_no_ma
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn with_filters_rows_through_a_named_cte() -> rusty_db::Result<()> {
     let engine = seeded_engine().await?;
     let orders = Table::new("orders");
@@ -684,7 +684,7 @@ async fn with_filters_rows_through_a_named_cte() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn with_recursive_walks_a_management_hierarchy() -> rusty_db::Result<()> {
     let engine = SqliteDriver::engine("sqlite::memory:").await?;
     engine
@@ -764,7 +764,7 @@ async fn with_recursive_walks_a_management_hierarchy() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn row_number_resets_per_partition_and_orders_within_it() -> rusty_db::Result<()> {
     let engine = seeded_engine().await?;
     let orders = Table::new("orders");
@@ -800,7 +800,7 @@ async fn row_number_resets_per_partition_and_orders_within_it() -> rusty_db::Res
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn rank_and_dense_rank_treat_ties_differently() -> rusty_db::Result<()> {
     let engine = seeded_engine().await?;
     let orders = Table::new("orders");
@@ -837,7 +837,7 @@ async fn rank_and_dense_rank_treat_ties_differently() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn sum_as_a_window_function_computes_a_running_total_per_partition() -> rusty_db::Result<()> {
     let engine = seeded_engine().await?;
     let orders = Table::new("orders");

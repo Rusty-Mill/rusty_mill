@@ -41,7 +41,7 @@ async fn reopen_engine(name: &str) -> rusty_db::Result<Engine> {
     SqliteDriver::engine(&url).await
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_missing_table_gets_a_single_create_table_statement() -> rusty_db::Result<()> {
     let engine = file_engine("missing_table").await?;
 
@@ -83,7 +83,7 @@ async fn a_missing_table_gets_a_single_create_table_statement() -> rusty_db::Res
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn an_up_to_date_table_generates_nothing() -> rusty_db::Result<()> {
     let engine = file_engine("up_to_date").await?;
     engine
@@ -107,7 +107,7 @@ async fn an_up_to_date_table_generates_nothing() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_field_added_to_the_struct_is_detected_and_can_be_applied() -> rusty_db::Result<()> {
     let engine = file_engine("added_field").await?;
     // Missing "nickname" compared to the Customer struct.
@@ -145,7 +145,7 @@ async fn a_field_added_to_the_struct_is_detected_and_can_be_applied() -> rusty_d
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_field_removed_from_the_struct_is_detected_and_can_be_applied() -> rusty_db::Result<()> {
     let engine = file_engine("removed_field").await?;
     // An extra "legacy_notes" column the Customer struct doesn't declare.
@@ -183,7 +183,7 @@ async fn a_field_removed_from_the_struct_is_detected_and_can_be_applied() -> rus
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn an_untracked_table_is_never_mentioned_in_the_generated_statements() -> rusty_db::Result<()>
 {
     let engine = file_engine("untracked_table").await?;
@@ -221,7 +221,7 @@ async fn an_untracked_table_is_never_mentioned_in_the_generated_statements() -> 
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_rename_hint_produces_a_data_preserving_rename_column() -> rusty_db::Result<()> {
     let engine = file_engine("rename_hint").await?;
     // "nickname" pre-dates the struct's own "display_name" field; a
@@ -294,7 +294,7 @@ async fn a_rename_hint_produces_a_data_preserving_rename_column() -> rusty_db::R
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn an_allow_listed_table_absent_from_expected_gets_dropped() -> rusty_db::Result<()> {
     let engine = file_engine("allow_listed_drop").await?;
     engine
@@ -324,7 +324,7 @@ async fn an_allow_listed_table_absent_from_expected_gets_dropped() -> rusty_db::
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_live_table_not_allow_listed_is_never_proposed_for_dropping() -> rusty_db::Result<()> {
     let engine = file_engine("not_allow_listed").await?;
     engine

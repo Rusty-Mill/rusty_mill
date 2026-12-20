@@ -86,7 +86,7 @@ async fn file_engine(name: &str) -> rusty_db::Result<Engine> {
     Ok(engine)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn before_insert_can_mutate_the_entity_before_it_is_queued() -> rusty_db::Result<()> {
     take_events();
     let engine = file_engine("before_insert_mutates").await?;
@@ -108,7 +108,7 @@ async fn before_insert_can_mutate_the_entity_before_it_is_queued() -> rusty_db::
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn validate_rejects_the_write_before_anything_is_queued() -> rusty_db::Result<()> {
     take_events();
     let engine = file_engine("validate_rejects").await?;
@@ -130,7 +130,7 @@ async fn validate_rejects_the_write_before_anything_is_queued() -> rusty_db::Res
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn after_insert_fires_only_once_the_write_actually_succeeds() -> rusty_db::Result<()> {
     take_events();
     let engine = file_engine("after_insert_timing").await?;
@@ -151,7 +151,7 @@ async fn after_insert_fires_only_once_the_write_actually_succeeds() -> rusty_db:
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn after_insert_never_fires_for_a_write_that_never_flushes() -> rusty_db::Result<()> {
     take_events();
     let engine = file_engine("after_insert_rollback").await?;
@@ -175,7 +175,7 @@ async fn after_insert_never_fires_for_a_write_that_never_flushes() -> rusty_db::
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn update_mut_runs_before_update_then_after_update_once_flushed() -> rusty_db::Result<()> {
     take_events();
     let engine = file_engine("update_mut_hooks").await?;
@@ -212,7 +212,7 @@ async fn update_mut_runs_before_update_then_after_update_once_flushed() -> rusty
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn update_mut_also_rejects_via_validate() -> rusty_db::Result<()> {
     take_events();
     let engine = file_engine("update_mut_validate").await?;
@@ -236,7 +236,7 @@ async fn update_mut_also_rejects_via_validate() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn delete_mut_runs_before_delete_and_after_delete_but_never_validate() -> rusty_db::Result<()>
 {
     take_events();
@@ -274,7 +274,7 @@ async fn delete_mut_runs_before_delete_and_after_delete_but_never_validate() -> 
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn add_stays_completely_unhooked() -> rusty_db::Result<()> {
     take_events();
     let engine = file_engine("add_unaffected").await?;
@@ -304,7 +304,7 @@ async fn add_stays_completely_unhooked() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn after_insert_never_fires_when_a_later_item_in_the_same_flush_fails() -> rusty_db::Result<()>
 {
     take_events();

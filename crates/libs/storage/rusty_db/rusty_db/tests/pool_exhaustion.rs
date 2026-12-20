@@ -8,8 +8,8 @@
 use std::time::Duration;
 
 use rusty_db::prelude::*;
-use tokio::task::{spawn_local, LocalSet};
-use tokio::time::timeout;
+use rusty_tokio::task::{spawn_local, LocalSet};
+use rusty_tokio::time::timeout;
 
 #[derive(Debug, Clone, PartialEq, Mapped)]
 #[table(name = "users")]
@@ -41,7 +41,7 @@ async fn file_engine_with(name: &str, config: PoolConfig) -> rusty_db::Result<En
     Ok(engine)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn acquiring_beyond_max_connections_blocks_then_succeeds_after_release(
 ) -> rusty_db::Result<()> {
     let engine = file_engine_with("blocks_then_succeeds", PoolConfig::new(1)).await?;
@@ -72,7 +72,7 @@ async fn acquiring_beyond_max_connections_blocks_then_succeeds_after_release(
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn pool_respects_a_higher_max_connections_before_blocking() -> rusty_db::Result<()> {
     let engine = file_engine_with("respects_max_two", PoolConfig::new(2)).await?;
 
@@ -98,7 +98,7 @@ async fn pool_respects_a_higher_max_connections_before_blocking() -> rusty_db::R
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn acquire_timeout_errors_instead_of_hanging_forever() -> rusty_db::Result<()> {
     // The acquire timeout also bounds opening the pool's first connection, so it is not set so low
     // that a loaded runner's file, WAL and schema setup can use it up before the test starts (that
@@ -141,32 +141,30 @@ async fn acquire_timeout_errors_instead_of_hanging_forever() -> rusty_db::Result
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn sessions_serialize_correctly_when_the_pool_is_exhausted() -> rusty_db::Result<()> {
     const COUNT: i64 = 5;
     let engine = file_engine_with("sessions_serialize", PoolConfig::new(1)).await?;
     let local = LocalSet::new();
 
-    local
-        .run_until(async {
-            let mut handles = Vec::with_capacity(COUNT as usize);
-            for id in 0..COUNT {
-                let engine = engine.clone();
-                handles.push(spawn_local(async move {
-                    let mut session = engine.session();
-                    session.add(&User {
-                        id,
-                        name: format!("user-{id}"),
-                    });
-                    session.commit().await
-                }));
-            }
-            for handle in handles {
-                handle.await.unwrap()?;
-            }
-            rusty_db::Result::Ok(())
-        })
-        .await?;
+    local.run_until(async {
+        let mut handles = Vec::with_capacity(COUNT as usize);
+        for id in 0..COUNT {
+            let engine = engine.clone();
+            handles.push(spawn_local(async move {
+                let mut session = engine.session();
+                session.add(&User {
+                    id,
+                    name: format!("user-{id}"),
+                });
+                session.commit().await
+            }));
+        }
+        for handle in handles {
+            handle.await.unwrap()?;
+        }
+        rusty_db::Result::Ok(())
+    })?;
 
     // Every session eventually got its turn on the single connection, none
     // were lost or corrupted by contending for it.

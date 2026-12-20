@@ -12,6 +12,7 @@ layer = "libs"
 
 [dependencies]
 rusty-db-core.workspace = true
+rusty-db-bridge.workspace = true
 async-trait.workspace = true
 rusty_stream = { workspace = true, features = ["futures-core"] }
 sqlx = { workspace = true, features = ["postgres", "chrono", "bigdecimal", "json", "uuid"] }

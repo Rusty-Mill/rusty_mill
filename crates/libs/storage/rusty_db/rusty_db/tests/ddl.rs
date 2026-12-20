@@ -35,7 +35,7 @@ async fn reopen_engine(name: &str) -> rusty_db::Result<Engine> {
     SqliteDriver::engine(&url).await
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn create_table_builds_a_table_usable_through_ordinary_inserts_and_selects(
 ) -> rusty_db::Result<()> {
     let engine = file_engine("basic_usage").await?;
@@ -71,7 +71,7 @@ async fn create_table_builds_a_table_usable_through_ordinary_inserts_and_selects
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn if_not_exists_is_idempotent() -> rusty_db::Result<()> {
     let engine = file_engine("if_not_exists").await?;
 
@@ -89,7 +89,7 @@ async fn if_not_exists_is_idempotent() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn unique_column_constraint_rejects_a_duplicate_value() -> rusty_db::Result<()> {
     let engine = file_engine("unique_column").await?;
 
@@ -125,7 +125,7 @@ async fn unique_column_constraint_rejects_a_duplicate_value() -> rusty_db::Resul
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn check_constraint_is_enforced() -> rusty_db::Result<()> {
     let engine = file_engine("check_constraint").await?;
 
@@ -161,7 +161,7 @@ async fn check_constraint_is_enforced() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn foreign_key_clause_is_accepted() -> rusty_db::Result<()> {
     let engine = file_engine("foreign_key_clause").await?;
 
@@ -191,7 +191,7 @@ async fn foreign_key_clause_is_accepted() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn autoincrement_primary_key_assigns_increasing_ids() -> rusty_db::Result<()> {
     let engine = file_engine("autoincrement").await?;
 
@@ -222,7 +222,7 @@ async fn autoincrement_primary_key_assigns_increasing_ids() -> rusty_db::Result<
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn default_raw_fills_in_when_a_column_is_omitted_from_the_insert() -> rusty_db::Result<()> {
     let engine = file_engine("default_raw").await?;
 
@@ -251,7 +251,7 @@ async fn default_raw_fills_in_when_a_column_is_omitted_from_the_insert() -> rust
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn drop_table_removes_it() -> rusty_db::Result<()> {
     let engine = file_engine("drop_table").await?;
 
@@ -277,7 +277,7 @@ async fn drop_table_removes_it() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn create_index_enforces_uniqueness_and_drop_index_lifts_it() -> rusty_db::Result<()> {
     let engine = file_engine("create_drop_index").await?;
 
@@ -329,7 +329,7 @@ async fn create_index_enforces_uniqueness_and_drop_index_lifts_it() -> rusty_db:
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn alter_table_add_column_is_usable_from_a_fresh_connection() -> rusty_db::Result<()> {
     let engine = file_engine("alter_add_column").await?;
 
@@ -383,7 +383,7 @@ async fn alter_table_add_column_is_usable_from_a_fresh_connection() -> rusty_db:
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn alter_table_drop_column_removes_it() -> rusty_db::Result<()> {
     let engine = file_engine("alter_drop_column").await?;
 

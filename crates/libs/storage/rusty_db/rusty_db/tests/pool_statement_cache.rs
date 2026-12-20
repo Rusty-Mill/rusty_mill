@@ -33,7 +33,7 @@ const DISTINCT_QUERIES: [&str; 5] = [
     "SELECT 4, 5, 6",
 ];
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn without_a_capacity_every_distinct_shape_stays_cached() -> rusty_db::Result<()> {
     let engine = file_engine("default_capacity", PoolConfig::new(1)).await?;
     let mut conn = engine.connect().await?;
@@ -49,7 +49,7 @@ async fn without_a_capacity_every_distinct_shape_stays_cached() -> rusty_db::Res
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn with_statement_cache_capacity_caps_the_cache_via_lru_eviction() -> rusty_db::Result<()> {
     let engine = file_engine(
         "small_capacity",
