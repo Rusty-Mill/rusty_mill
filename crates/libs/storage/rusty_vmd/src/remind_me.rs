@@ -1,0 +1,146 @@
+use crate::{DocStore, QueryState};
+use crate::{Error, Query, Report, ReportPath, ReportStore, Source, Ts, ViewDef, Vmd};
+use rusty_json::Value;
+use std::collections::BTreeMap;
+
+/// Where ADR reports live: `reports/adr/<project>/<file>`.
+pub const ADR_PREFIX: &str = "reports/adr/";
+
+/// The files of one project's remind-me `adr` export: the JSON list of
+/// `{name, text}` that `export --template adr` returns. Each `text` is a whole
+/// sealed file, so a report built from it is the export byte for byte.
+/// No I/O: the caller fetches the JSON.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdrBundle {
+    project: String,
+    files: Vec<(String, String)>,
+}
+
+impl AdrBundle {
+    /// # Errors
+    /// [`Error::Source`] when `json` is not a list of `{name, text}` strings.
+    pub fn parse(project: &str, json: &str) -> Result<Self, Error> {
+        let bad = || Error::Source("adr export is not a list of {name, text}".into());
+        let list = Value::parse(json).map_err(|_| bad())?;
+        let files = list
+            .as_array()
+            .ok_or_else(bad)?
+            .iter()
+            .map(|f| {
+                Some((
+                    f.get("name")?.as_str()?.to_owned(),
+                    f.get("text")?.as_str()?.to_owned(),
+                ))
+            })
+            .collect::<Option<_>>()
+            .ok_or_else(bad)?;
+        Ok(Self {
+            project: project.to_owned(),
+            files,
+        })
+    }
+
+    /// File names in export order (the index `README.md` last).
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.files.iter().map(|(n, _)| n.as_str())
+    }
+
+    fn query(&self, name: &str) -> Query {
+        let mut args = Value::object();
+        args.insert("project", self.project.as_str());
+        args.insert("name", name);
+        Query {
+            source: "remind_me".into(),
+            op: "adr_file".into(),
+            args,
+        }
+    }
+}
+
+/// Op `adr_file`, args `{project, name}`: one row `{text}`.
+impl Source for AdrBundle {
+    fn name(&self) -> &str {
+        "remind_me"
+    }
+
+    fn query(&self, op: &str, args: &Value) -> Result<Vec<Value>, Error> {
+        if op != "adr_file" {
+            return Err(Error::Source(format!("remind_me has no op {op:?}")));
+        }
+        let arg = |k: &str| args.get(k).and_then(Value::as_str);
+        if arg("project") != Some(&self.project) {
+            return Err(Error::Source("remind_me adr_file: wrong project".into()));
+        }
+        let name =
+            arg("name").ok_or_else(|| Error::Source("remind_me adr_file needs a name".into()))?;
+        let (_, text) = (self.files.iter().find(|(n, _)| n == name))
+            .ok_or_else(|| Error::NotFound(name.to_owned()))?;
+        let mut row = Value::object();
+        row.insert("text", text.as_str());
+        Ok(vec![row])
+    }
+}
+
+/// What a sync left behind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sync {
+    /// Every file of the export was snapshotted at the sync time.
+    Fresh { files: usize },
+    /// remind-me could not be read; the reports still serve the last snapshot.
+    Stale { observed_at: Ts, why: String },
+}
+
+/// Pulls the project's ADR export through `fetch` and refreshes `reports/adr/<project>/*`.
+/// When `fetch` or the parse fails and a snapshot exists, nothing changes and
+/// the result is [`Sync::Stale`]; with no snapshot the failure is returned.
+/// Files removed upstream keep their last snapshot (reports cannot be deleted).
+pub fn sync_adr<D: DocStore, R: ReportStore>(
+    vmd: &mut Vmd<D, R>,
+    project: &str,
+    fetch: impl FnOnce(&str) -> Result<String, Error>,
+    now: Ts,
+) -> Result<Sync, Error> {
+    let bundle = match fetch(project).and_then(|json| AdrBundle::parse(project, &json)) {
+        Ok(b) => b,
+        Err(e) => {
+            return cached(vmd, project)
+                .ok_or(e.clone())
+                .map(|observed_at| Sync::Stale {
+                    observed_at,
+                    why: e.to_string(),
+                })
+        }
+    };
+    for name in bundle.names() {
+        let path = ReportPath::parse(&format!("{ADR_PREFIX}{project}/{name}"))?;
+        let query = bundle.query(name);
+        let def = ViewDef {
+            template: "{{ file[0].text }}".into(),
+            vars: BTreeMap::new(),
+            queries: BTreeMap::from([("file".to_owned(), query.clone())]),
+        };
+        vmd.put_report(Report { path, def })?;
+        vmd.refresh(&bundle, &query, now)?;
+    }
+    Ok(Sync::Fresh {
+        files: bundle.files.len(),
+    })
+}
+
+/// When the project's ADR reports were last observed, if ever.
+fn cached<D: DocStore, R: ReportStore>(vmd: &Vmd<D, R>, project: &str) -> Option<Ts> {
+    let prefix = format!("{ADR_PREFIX}{project}/");
+    let entries = vmd.list().ok()?;
+    entries
+        .iter()
+        .filter(|e| e.path.starts_with(&prefix))
+        .find_map(|e| match vmd.describe(&e.path).ok()? {
+            crate::Described::Report { queries } => queries.values().find_map(|s| match s {
+                QueryState::Ready { observed_at } | QueryState::Empty { observed_at } => {
+                    Some(*observed_at)
+                }
+                QueryState::Missing => None,
+            }),
+            crate::Described::Document { .. } => None,
+        })
+}

@@ -1,0 +1,107 @@
+use rusty_vmd::{sync_adr, AdrBundle, DocPath, Error, MemStore, Sync, Vmd};
+
+const A: &str = "# ADR-0001: One\n\nStatus: Accepted\n\n## Decision\n\n{{ not }} <b>&amp;\n<!-- remind-me sha256:abc -->\n";
+const INDEX: &str = "# ADRs\n\n| [ADR-0001](0001-one.md) |\n";
+
+fn json(a: &str) -> String {
+    let file = |n: &str, t: &str| {
+        let mut o = rusty_json::Value::object();
+        o.insert("name", n);
+        o.insert("text", t);
+        o
+    };
+    let mut list = rusty_json::Value::array();
+    list.push(file("0001-one.md", a));
+    list.push(file("README.md", INDEX));
+    list.to_json_string()
+}
+
+fn vmd() -> Vmd<MemStore, MemStore> {
+    Vmd::new(MemStore::new(), MemStore::new())
+}
+
+#[test]
+fn reports_are_the_export_byte_for_byte() {
+    let mut v = vmd();
+    let out = sync_adr(&mut v, "p", |_| Ok(json(A)), 5).unwrap();
+    assert_eq!(out, Sync::Fresh { files: 2 });
+    assert_eq!(v.open("reports/adr/p/0001-one.md").unwrap(), A);
+    assert_eq!(v.open("reports/adr/p/README.md").unwrap(), INDEX);
+    let listed: Vec<_> = v
+        .list()
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.path, e.read_only))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("reports/adr/p/0001-one.md".into(), true),
+            ("reports/adr/p/README.md".into(), true)
+        ]
+    );
+}
+
+#[test]
+fn unreachable_serves_the_last_snapshot_marked_stale() {
+    let mut v = vmd();
+    sync_adr(&mut v, "p", |_| Ok(json(A)), 5).unwrap();
+    let down = |_: &str| Err(Error::Io("connection refused".into()));
+    let out = sync_adr(&mut v, "p", down, 9).unwrap();
+    assert!(matches!(out, Sync::Stale { observed_at: 5, .. }));
+    assert_eq!(v.open("reports/adr/p/0001-one.md").unwrap(), A);
+}
+
+#[test]
+fn a_bad_export_is_stale_too_and_never_replaces_a_snapshot() {
+    let mut v = vmd();
+    sync_adr(&mut v, "p", |_| Ok(json(A)), 5).unwrap();
+    let out = sync_adr(&mut v, "p", |_| Ok("{}".into()), 9).unwrap();
+    assert!(matches!(out, Sync::Stale { observed_at: 5, .. }));
+    assert_eq!(v.open("reports/adr/p/0001-one.md").unwrap(), A);
+}
+
+#[test]
+fn unreachable_with_no_snapshot_is_the_error() {
+    let mut v = vmd();
+    let err = sync_adr(&mut v, "p", |_| Err(Error::Io("down".into())), 1).unwrap_err();
+    assert_eq!(err, Error::Io("down".into()));
+    assert!(v.list().unwrap().is_empty());
+}
+
+#[test]
+fn a_new_export_replaces_the_text() {
+    let mut v = vmd();
+    sync_adr(&mut v, "p", |_| Ok(json(A)), 5).unwrap();
+    sync_adr(&mut v, "p", |_| Ok(json("new\n")), 6).unwrap();
+    assert_eq!(v.open("reports/adr/p/0001-one.md").unwrap(), "new\n");
+}
+
+#[test]
+fn writes_under_reports_are_refused() {
+    let mut v = vmd();
+    sync_adr(&mut v, "p", |_| Ok(json(A)), 5).unwrap();
+    assert!(matches!(
+        DocPath::parse("reports/adr/p/0001-one.md"),
+        Err(Error::Reserved(_))
+    ));
+}
+
+#[test]
+fn projects_do_not_share_snapshots() {
+    let mut v = vmd();
+    sync_adr(&mut v, "p", |_| Ok(json(A)), 5).unwrap();
+    sync_adr(&mut v, "q", |_| Ok(json("q\n")), 6).unwrap();
+    assert_eq!(v.open("reports/adr/p/0001-one.md").unwrap(), A);
+    assert_eq!(v.open("reports/adr/q/0001-one.md").unwrap(), "q\n");
+}
+
+#[test]
+fn rejects_a_malformed_bundle() {
+    for bad in ["[1]", "{}", "[{\"name\":\"a\"}]", "nope"] {
+        assert!(
+            matches!(AdrBundle::parse("p", bad), Err(Error::Source(_))),
+            "{bad}"
+        );
+    }
+}
