@@ -703,7 +703,9 @@ fn migrating_an_older_file_re_points_the_folded_projects_cards_and_saves_version
             Ok(())
         }));
     let human = actor(&b, "nano", "human", None);
-    let twin = b.add_in(&human, "rusty_nexus", "twin", "", vec![]).expect("add");
+    let twin = b
+        .add_in(&human, "rusty_nexus", "twin", "", vec![])
+        .expect("add");
     let kept = b.add_in(&human, "nexus", "kept", "", vec![]).expect("add");
     assert_eq!(b.finish_projects_migration(&folds), Ok(1));
     assert_eq!(b.get(twin.id).expect("card").project, "nexus");
