@@ -202,6 +202,12 @@ async fn read_capped(url: &str) -> Result<Vec<u8>, ToolError> {
 /// directly against a local server without going through the public-IP SSRF
 /// guard.
 async fn fetch_and_strip(url: &str) -> Result<String, ToolError> {
+    // rusty_request's sockets and timers need a rusty_tokio runtime. Callers
+    // on another executor (rk-app's CLI without `mcp-server`, the desktop
+    // shell on Tauri) have none, so make sure the fallback runtime exists.
+    // Idempotent, and a no-op for a thread already on rusty_tokio.
+    rusty_tokio::runtime::install_fallback()
+        .map_err(|e| ToolError::Other(format!("starting the rusty_tokio fallback runtime: {e}")))?;
     // The 30s deadline covers headers *and* body, as reqwest's total timeout did
     // (rusty_request's own timeout stops at the response head).
     let buf = rusty_tokio::time::timeout(FETCH_TIMEOUT, read_capped(url))
@@ -404,5 +410,14 @@ mod tests {
             result.is_err(),
             "chunked response over the receive budget must error even without Content-Length"
         );
+    }
+
+    /// A caller on a plain tokio runtime (the CLI and desktop shell today) has
+    /// no rusty_tokio runtime of its own: the fetch must still work.
+    #[tokio::test]
+    async fn fetch_works_from_a_plain_tokio_runtime() {
+        let url = spawn_raw_http_server(http_response_with_length(b"<p>hi</p>"));
+        let text = fetch_and_strip(&url).await.expect("fetch should not error");
+        assert_eq!(text, "hi");
     }
 }
