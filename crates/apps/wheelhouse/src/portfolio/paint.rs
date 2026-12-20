@@ -8,6 +8,8 @@ use rusty_term::gui::{Node, Pixmap, Rect, Skin, UiText, Weight, compose};
 /// The strip above the view and the view's inset from it and the sides.
 pub(super) const STRIP_H: f32 = 52.0;
 pub(super) const INSET: f32 = 8.0;
+/// The status bar under the view, which the view must stop above.
+const RIBBON_H: f32 = 34.0;
 const MARGIN: f32 = Skin::MARGIN;
 const RADIUS: f32 = 9.0;
 const TITLE_PX: f32 = 16.0;
@@ -19,7 +21,7 @@ const HEAD_H: f32 = 40.0;
 /// The view's size in px for a window `view` px wide and high at `s`.
 pub(super) fn size(view: (f32, f32), s: f32) -> (usize, usize) {
     let w = (view.0 - 2.0 * INSET * s).max(1.0);
-    let h = (view.1 - (STRIP_H + INSET) * s).max(1.0);
+    let h = (view.1 - (STRIP_H + RIBBON_H + INSET) * s).max(1.0);
     (w.round() as usize, h.round() as usize)
 }
 
@@ -139,6 +141,11 @@ pub(super) fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_view_stops_above_the_status_bar() {
+        assert_eq!(size((900.0, 1000.0), 1.0), (884, 906));
+    }
 
     #[test]
     fn size_never_collapses_and_visible_is_at_least_one() {
