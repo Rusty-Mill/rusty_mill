@@ -154,3 +154,17 @@ fn duplicate_names_are_refused_before_any_write() {
     let err = sync_adr(&mut vmd(), "p", |_| Ok(dup), 9).unwrap_err();
     assert!(matches!(err, Error::Source(_)));
 }
+
+#[test]
+fn a_file_that_is_also_a_directory_changes_no_snapshot() {
+    let mut v = vmd();
+    sync_adr(&mut v, "p", |_| Ok(json(A)), 5).unwrap();
+    let before = snapshot_state(&v);
+    let nested = bundle(&[
+        ("0001-one.md", "changed\n"),
+        ("0001-one.md/child.md", "x\n"),
+    ]);
+    let out = sync_adr(&mut v, "p", |_| Ok(nested), 9).unwrap();
+    assert!(matches!(&out, Sync::Stale { observed_at: 5, .. }));
+    assert_eq!(snapshot_state(&v), before);
+}

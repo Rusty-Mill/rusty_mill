@@ -1,5 +1,5 @@
+use crate::{conflicts, Error, Query, Report, ReportPath, ReportStore, Source, Ts, ViewDef, Vmd};
 use crate::{DocStore, QueryState};
-use crate::{Error, Query, Report, ReportPath, ReportStore, Source, Ts, ViewDef, Vmd};
 use rusty_json::Value;
 use std::collections::BTreeMap;
 
@@ -123,7 +123,8 @@ pub fn sync_adr<D: DocStore, R: ReportStore>(
 }
 
 /// Every report of the bundle, checked as a whole before anything is written:
-/// each path must be valid and no name may appear twice.
+/// each path must be valid, no name may appear twice, and no name may be a
+/// directory of another (the file/directory rule).
 fn reports(bundle: &AdrBundle, project: &str) -> Result<Vec<Report>, Error> {
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
@@ -132,6 +133,16 @@ fn reports(bundle: &AdrBundle, project: &str) -> Result<Vec<Report>, Error> {
             return Err(Error::Source(format!("adr export names {name:?} twice")));
         }
         let path = ReportPath::parse(&format!("{ADR_PREFIX}{project}/{name}"))?;
+        if let Some(other) = out
+            .iter()
+            .find(|r: &&Report| conflicts(r.path.as_str(), path.as_str()))
+        {
+            let with = other.path.to_string();
+            return Err(Error::PathConflict {
+                path: path.to_string(),
+                with,
+            });
+        }
         let queries = BTreeMap::from([("file".to_owned(), bundle.query(name))]);
         let def = ViewDef {
             template: "{{ file[0].text }}".into(),
