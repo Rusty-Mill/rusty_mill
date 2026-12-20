@@ -1025,6 +1025,24 @@ author-reported with no exact capture-build provenance established. This is not 
   but is still over its max bound 6.9). So the sequential order carries a real one-sided
   fit (all the golden wall and air captures are right-handed) that a symmetric form does
   not yet reproduce, and the left wall shows the price: 28.0 against 17.2 uu.
+- **Card #1329 re-run (2026-12-20, on `main` ac92b931)**: rest-pose test
+  (`a_car_at_rest_on_flat_ground_has_no_roll`, 2 s, roll < 1e-4 rad; main 2.94e-3)
+  and the golden gate, three order-independent forms, mean / max uu on
+  `probe_wall_ride_45` against the 0.7 / 1.9 bound:
+
+  | Formulation | Rest roll (rad) | `probe_wall_ride_45` | Other golden failures |
+  |---|---|---|---|
+  | main (0123 in turn) | 2.94e-3 | 0.7 (ok) | none |
+  | all four read pre-step, impulses applied together | < 1e-4 (pass) | 8.87 / 22.86 | 9 more (`bumpag_1000_45`, `jumpgap_H3_R4`, `probe_air_roll`, `probe_boost_air_pitchup`, `bumph_500`, `bumpo_900`, `wob_0_500`, `probe_nose_hit_glancing`) |
+  | mean of the 0123 and 3210 results | 1.39e-4 (just over) | 8.25 / 20.74 | 6 more |
+  | order 0123 and 3210 alternating tick by tick | not measured | 10.61 / 29.42 | 4 more |
+
+  No form tried keeps the 45 degree climb: the same conclusion as the 2026-10-08
+  entry, now with the alternating form. Not adopted; the test is `#[ignore]`d until
+  one passes. **Next**: the game's mechanism is not wheel order. Compare the
+  per-wheel suspension force on the first ticks of `probe_wall_ride_45` against the
+  wheel-trace instrument (ADR-0073) for a source of the one-sided 6 uu/s dip other
+  than the read order (e.g. the pushback or `inv_contact_dot` at a steep normal).
 - **Why the symmetric forms fail the golden wall ride (2026-10-08, scratch)**:
   Bullet's order starts `probe_wall_ride_45` 9.9 uu off on the very first tick after
   the state-set (vel error 4.5 uu/s against 0.3 for the current order), long before
