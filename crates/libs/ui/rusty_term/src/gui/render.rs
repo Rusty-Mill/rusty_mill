@@ -293,6 +293,12 @@ pub(crate) trait Renderer {
     /// this — see `GpuRenderer`'s impl and `GpuCore::alpha_mode`.
     fn set_opacity(&mut self, _opacity: f32) {}
 
+    /// What draws the window: `GPU`, `CPU (software)` for a software adapter
+    /// (lavapipe, WARP), `CPU` otherwise. The strip shows it.
+    fn backend(&self) -> &'static str {
+        "CPU"
+    }
+
     /// Whether [`set_opacity`](Self::set_opacity) actually does anything.
     /// The settings page uses this to render the opacity row as disabled
     /// (instead of silently inert) when the CPU renderer is presenting.

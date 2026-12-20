@@ -1986,6 +1986,7 @@ impl WindowState<'_> {
             // An ended session takes no new window either.
             offline: self.offline() || self.body.ended().is_some(),
             glass: Some(super::glass_flags::flags(&self.config)),
+            backend: self.renderer.as_ref().map(|r| r.backend()),
         };
         self.strip.repaint(look, width);
     }

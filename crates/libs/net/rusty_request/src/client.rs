@@ -16,6 +16,7 @@ use rusty_http::url::percent_encode;
 use rusty_http::{HeaderMap, Method, StatusCode, Url, Version};
 use rusty_tls::TrustPolicy;
 use rusty_tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use std::collections::HashMap;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -57,6 +58,14 @@ enum RedirectPolicy {
 /// clone shares the same underlying cookie jar and pool (both
 /// `Arc`-backed), matching Python `requests.Session` semantics: it's
 /// the same logical session, not an independent copy.
+/// How a hop reaches its host: the TLS trust policy, and hosts whose
+/// addresses were fixed by the caller instead of resolved.
+#[derive(Debug, Clone, Default)]
+struct Dial {
+    trust_policy: TrustPolicy,
+    pins: Arc<HashMap<String, Vec<SocketAddr>>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Client {
     default_headers: HeaderMap,
@@ -67,7 +76,7 @@ pub struct Client {
     retry_policy: Option<RetryPolicy>,
     proxy: Proxies,
     proxy_bypass: NoProxyRules,
-    trust_policy: TrustPolicy,
+    dial: Dial,
     max_body_len: u64,
 }
 
@@ -94,7 +103,7 @@ impl Client {
             retry_policy: self.retry_policy.clone(),
             proxy: self.proxy.clone(),
             proxy_bypass: self.proxy_bypass.clone(),
-            trust_policy: self.trust_policy.clone(),
+            dial: self.dial.clone(),
             max_body_len: self.max_body_len,
         })
     }
@@ -141,7 +150,7 @@ pub struct ClientBuilder {
     retry_policy: Option<RetryPolicy>,
     proxy: Proxies,
     proxy_bypass: NoProxyRules,
-    trust_policy: TrustPolicy,
+    dial: Dial,
     max_body_len: u64,
 }
 
@@ -162,7 +171,7 @@ impl ClientBuilder {
             retry_policy: None,
             proxy: Proxies::default(),
             proxy_bypass: NoProxyRules::default(),
-            trust_policy: TrustPolicy::default(),
+            dial: Dial::default(),
             max_body_len: body::DEFAULT_MAX_BODY_LEN,
         }
     }
@@ -379,7 +388,17 @@ impl ClientBuilder {
     /// entirely (never for production use -- no protection against an
     /// active man-in-the-middle). Ignored for `http://` requests.
     pub fn trust_policy(mut self, policy: TrustPolicy) -> Self {
-        self.trust_policy = policy;
+        self.dial.trust_policy = policy;
+        self
+    }
+
+    /// Connects to `host` only at `addrs` (their ports are replaced by
+    /// the URL's), skipping DNS for it. A caller that validated the
+    /// addresses a name resolves to uses this so the connection cannot
+    /// land on a different (rebound) one. `host` is matched
+    /// case-insensitively; the TLS name and `Host` header are unchanged.
+    pub fn resolve_to_addrs(mut self, host: &str, addrs: &[SocketAddr]) -> Self {
+        Arc::make_mut(&mut self.dial.pins).insert(host.to_ascii_lowercase(), addrs.to_vec());
         self
     }
 
@@ -398,7 +417,7 @@ impl ClientBuilder {
             retry_policy: self.retry_policy,
             proxy: self.proxy,
             proxy_bypass: self.proxy_bypass,
-            trust_policy: self.trust_policy,
+            dial: self.dial,
             max_body_len: self.max_body_len,
         }
     }
@@ -422,7 +441,7 @@ pub struct RequestBuilder {
     retry_policy: Option<RetryPolicy>,
     proxy: Proxies,
     proxy_bypass: NoProxyRules,
-    trust_policy: TrustPolicy,
+    dial: Dial,
     max_body_len: u64,
 }
 
@@ -589,7 +608,7 @@ impl RequestBuilder {
     /// server it connects to, overriding the `Client`'s default. See
     /// [`ClientBuilder::trust_policy`].
     pub fn trust_policy(mut self, policy: TrustPolicy) -> Self {
-        self.trust_policy = policy;
+        self.dial.trust_policy = policy;
         self
     }
 
@@ -606,7 +625,7 @@ impl RequestBuilder {
             retry_policy,
             proxy,
             proxy_bypass,
-            trust_policy,
+            dial,
             max_body_len,
         } = self;
 
@@ -621,7 +640,7 @@ impl RequestBuilder {
             retry_policy,
             proxy,
             proxy_bypass,
-            trust_policy,
+            dial,
             max_body_len,
         );
         match request_timeout {
@@ -668,7 +687,7 @@ impl RequestBuilder {
             retry_policy: _,
             proxy,
             proxy_bypass,
-            trust_policy,
+            dial,
             max_body_len: _,
         } = self;
 
@@ -682,7 +701,7 @@ impl RequestBuilder {
             pool,
             proxy,
             proxy_bypass,
-            trust_policy,
+            dial,
         );
         match request_timeout {
             Some(d) => match rusty_tokio::time::timeout(d, fut).await {
@@ -711,7 +730,7 @@ async fn send_with_retries(
     retry_policy: Option<RetryPolicy>,
     proxy: Proxies,
     proxy_bypass: NoProxyRules,
-    trust_policy: TrustPolicy,
+    dial: Dial,
     max_body_len: u64,
 ) -> Result<Response> {
     let Some(policy) = retry_policy else {
@@ -725,7 +744,7 @@ async fn send_with_retries(
             pool,
             proxy,
             proxy_bypass,
-            trust_policy,
+            dial,
             max_body_len,
         )
         .await;
@@ -745,7 +764,7 @@ async fn send_with_retries(
             pool.clone(),
             proxy.clone(),
             proxy_bypass.clone(),
-            trust_policy.clone(),
+            dial.clone(),
             max_body_len,
         )
         .await;
@@ -782,7 +801,7 @@ async fn send_with_redirects(
     pool: Option<Arc<ConnectionPool>>,
     proxy: Proxies,
     proxy_bypass: NoProxyRules,
-    trust_policy: TrustPolicy,
+    dial: Dial,
     max_body_len: u64,
 ) -> Result<Response> {
     let mut hop_headers = headers;
@@ -805,7 +824,7 @@ async fn send_with_redirects(
             timeout: None,
             max_body_len,
         };
-        let response = send_one_hop(pool.as_deref(), &request, proxy_for_hop, &trust_policy)
+        let response = send_one_hop(pool.as_deref(), &request, proxy_for_hop, &dial)
             .await
             .map_err(|e| e.once_delivered(hop > 0))?;
 
@@ -941,7 +960,7 @@ async fn send_with_redirects_streaming(
     pool: Option<Arc<ConnectionPool>>,
     proxy: Proxies,
     proxy_bypass: NoProxyRules,
-    trust_policy: TrustPolicy,
+    dial: Dial,
 ) -> Result<StreamingResponse> {
     let mut hop_headers = headers;
     let mut hop = 0usize;
@@ -963,10 +982,9 @@ async fn send_with_redirects_streaming(
             timeout: None,
             max_body_len: body::DEFAULT_MAX_BODY_LEN,
         };
-        let (answer, reuse) =
-            send_one_hop_streaming(pool.as_ref(), &request, proxy_for_hop, &trust_policy)
-                .await
-                .map_err(|e| e.once_delivered(hop > 0))?;
+        let (answer, reuse) = send_one_hop_streaming(pool.as_ref(), &request, proxy_for_hop, &dial)
+            .await
+            .map_err(|e| e.once_delivered(hop > 0))?;
         let StreamingHop {
             status,
             headers: resp_headers,
@@ -1464,10 +1482,10 @@ async fn send_one_hop(
     pool: Option<&ConnectionPool>,
     request: &Request,
     proxy: Option<&Proxy>,
-    trust_policy: &TrustPolicy,
+    dial: &Dial,
 ) -> Result<Response> {
     let target = hop_target(&request.url, proxy);
-    let stream = take_or_dial(pool, &target, trust_policy).await?;
+    let stream = take_or_dial(pool, &target, dial).await?;
     let raw = attempt(stream, request, &target).await?;
     if raw.keep_alive {
         if let Some(pool) = pool {
@@ -1492,10 +1510,10 @@ async fn send_one_hop_streaming(
     pool: Option<&Arc<ConnectionPool>>,
     request: &Request,
     proxy: Option<&Proxy>,
-    trust_policy: &TrustPolicy,
+    dial: &Dial,
 ) -> Result<(StreamingHop<Conn>, Option<Reuse>)> {
     let target = hop_target(&request.url, proxy);
-    let stream = take_or_dial(pool.map(Arc::as_ref), &target, trust_policy).await?;
+    let stream = take_or_dial(pool.map(Arc::as_ref), &target, dial).await?;
     let hop = attempt_streaming(stream, request, &target).await?;
     let reuse = pool.filter(|_| hop.keep_alive).map(|pool| Reuse {
         pool: pool.clone(),
@@ -1510,16 +1528,22 @@ async fn send_one_hop_streaming(
 async fn take_or_dial(
     pool: Option<&ConnectionPool>,
     target: &HopTarget,
-    trust_policy: &TrustPolicy,
+    dial: &Dial,
 ) -> Result<Conn> {
     if let Some(stream) = pool.and_then(|p| p.take(&target.pool_key)) {
         return Ok(stream);
     }
-    let addrs = resolve(target.connect_host.clone(), target.connect_port)
-        .await
-        .map_err(Error::connecting)?;
+    let addrs = match dial.pins.get(&target.connect_host.to_ascii_lowercase()) {
+        Some(pinned) => pinned
+            .iter()
+            .map(|a| SocketAddr::new(a.ip(), target.connect_port))
+            .collect(),
+        None => resolve(target.connect_host.clone(), target.connect_port)
+            .await
+            .map_err(Error::connecting)?,
+    };
     let raw = connect(&addrs).await.map_err(Error::connecting)?;
-    establish(raw, target, trust_policy)
+    establish(raw, target, &dial.trust_policy)
         .await
         .map_err(Error::connecting)
 }
