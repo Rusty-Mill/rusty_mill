@@ -5,6 +5,7 @@ Format: Added / Changed / Deprecated / Removed / Fixed / Security, newest first.
 
 ## [Unreleased]
 ### Changed
+- The ball's velocity and spin are rounded toward zero every tick, as the game does, and its floor friction is RocketSim's 0.35 again: rolling-ball error `probe_ball_rest_80` 2.1 / 6.4 -> 0.0 / 0.1 uu; `probe_ball_goal`, `ballfuzz_218` and `probe_ball_roll`'s max got worse (RB-PHYSICS-001-FR-163, board #195).
 - The ball's floor friction is the game's 228.0 uu/s^2, 0.2% over RocketSim's 0.35 x 650: `probe_ball_fast_6500` ball error 5.68 / 56.84 -> 0.08 / 0.62 uu (RB-PHYSICS-001-FR-162, board #624).
 - `docs/roadmap/PARITY-PLAN.md`: the plan to parity with Rocket League (measures, ranked gaps, workstreams A to G, order, owner decisions).
 - Scoreboard: random drives on fresh seeds 501 to 524, before FR-144 against now: 354 -> 239 uu
