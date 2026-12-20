@@ -370,12 +370,10 @@ impl Projects {
                 ));
             }
         }
-        if legacy {
-            for name in projects.keys().filter(|n| repos.contains_key(*n)) {
-                return Err(format!(
-                    "projects: {name:?} is repository {name:?}'s own project: it owns every path no other project does"
-                ));
-            }
+        if legacy && let Some(name) = projects.keys().find(|n| repos.contains_key(*n)) {
+            return Err(format!(
+                "projects: {name:?} is repository {name:?}'s own project: it owns every path no other project does"
+            ));
         }
         if legacy
             && let Some((name, _)) = projects
