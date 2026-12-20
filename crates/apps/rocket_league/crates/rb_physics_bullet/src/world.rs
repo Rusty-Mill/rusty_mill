@@ -1324,6 +1324,7 @@ impl PhysicsWorld {
         // (`probe_ball_fast_6500`). The end-of-tick cap below still bounds a hit.
         clamp_ball_velocity(&mut self.ball);
         Self::apply_forces_and_integrate_velocities(&mut self.ball, self.gravity, dt);
+        self.ball.gravity_dv = self.gravity * dt;
         for (((((car, input), wheels), wall_normal), drive_state), gone) in self
             .cars
             .iter_mut()
