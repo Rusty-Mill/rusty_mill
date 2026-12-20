@@ -11,11 +11,15 @@ layer = "libs"
 
 [features]
 default = []
-# The winit window shell (slice H, D1184). Presentation is the app's: a CPU
-# (softbuffer) or wgpu presenter plugs into `App::present` in later slices.
+# The winit window shell (slice H, D1184). Presentation is the app's: a
+# presenter plugs into `App::present`.
 winit = ["dep:winit"]
+# The CPU presenter: a `Frame` rasterized and shown through softbuffer.
+softbuffer = ["winit", "dep:softbuffer"]
 
 [dependencies]
 rusty_render = { workspace = true }
 # D1184: the one third-party dependency, and the version rusty_term already uses.
 winit = { version = "0.30", optional = true }
+# The CPU presenter's surface; the version rusty_term already uses.
+softbuffer = { version = "0.4", optional = true }
