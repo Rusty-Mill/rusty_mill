@@ -35,8 +35,8 @@ use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use futures_core::Stream;
-use futures_util::StreamExt;
+use rusty_stream::Stream;
+use rusty_stream::StreamExt;
 use rusty_axum::extract::Rejection;
 use rusty_axum::response::sse::{Event, KeepAlive, Sse};
 use rusty_axum::routing::{get, post};
