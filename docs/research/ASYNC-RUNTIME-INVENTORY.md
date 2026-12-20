@@ -22,7 +22,7 @@ gone: the PR that removes a dependency deletes its entry.
   crates still name a tokio-family or tokio-bound dependency (section 4), down
   from 86 on 2026-10-22 and 41 on 2026-11-09. The three remaining reasons are:
   a third-party SDK that needs a tokio runtime (`aisdk`, `sqlx`,
-  `tokio-postgres`, `meilisearch-sdk`; M4, owner ADR #1237), a server still on
+  `tokio-postgres`, `meilisearch-sdk`; M4, ADR-0015), a server still on
   `axum` or a `TokioBridge` layer (M5), and dev-dependency test oracles
   (`tokio`, `rmcp`, `h2`, `tonic`, `wiremock`; M6).
 - **`futures` / `async-stream`: G7 is closed.** `rusty_stream` has its own
@@ -31,9 +31,8 @@ gone: the PR that removes a dependency deletes its entry.
   `server`/`grpc` features (M2, M5).
 - **`reqwest`: 3 crates left**, `rk-feed` (M4), `rp-server` (dev, #1284 moved
   the JWKS fetch) and `rusty_a2a` (optional server, #1323).
-- **Test oracles (owner, 2026-12-14, card #1239):** replace every oracle
-  except `rusty_tokio`'s own tokio parity tests, which stay as a named
-  exception. Section 4 lists each oracle with the M6 card that replaces it.
+- **Test oracles:** the policy is card #1239 (mem_6c0a157ce7df4aa482677f2af49948cb),
+  not restated here. Section 4 lists each oracle with its M6 card.
 - The `dependency policy` job (`TOKIO_FAMILY_ALLOWLIST`, see Ratchet) holds the
   edge list: 39 crates with `tokio`-family entries, each naming its card.
 
@@ -225,7 +224,7 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 
 | Crate | Direct deps | Blocker | Card |
 |---|---|---|---|
-| `rusty_tokio` | tokio (dev) | Own parity oracle; accepted exception (#1239 decision) | #1239 |
+| `rusty_tokio` | tokio (dev) | Own parity oracle; named exception in card #1239 | #1239 |
 | `rusty_stream` | futures-core (opt) | Optional interop feature for third-party `futures_core::Stream` callers | #1201 |
 
 ### Servers (9)
@@ -301,6 +300,6 @@ crates outside the tokio family.
 
 ### Open owner decisions
 
-- #1237 SDK ADR (keep or replace `sqlx`, `tokio-postgres`, `redis`,
-  `meilisearch-sdk`, `aisdk`) gates M4 (#414).
+- None on the SDKs: ADR-0015 (`docs/adr/0015-keep-or-replace-tokio-bound-sdks.md`,
+  D1098) is accepted; M4 cards (#414) wait on implementation, not approval.
 - #412 changes `AdkAgent::new` public API; ask Nano before starting.
