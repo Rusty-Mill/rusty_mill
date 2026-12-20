@@ -2338,3 +2338,31 @@ fn the_limit_survives_a_retry() {
         assert_eq!(resp.bytes().len(), MIB + 1);
     });
 }
+
+#[test]
+fn resolve_to_addrs_connects_to_the_pinned_address_without_dns() {
+    run(async {
+        let server = start_test_server(|_| http_response(200, "OK", &[], b"pinned"));
+        let url = server.url("/");
+        let port: u16 = url
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        // `.invalid` never resolves, so only the pin can make this connect.
+        let client = Client::builder()
+            .resolve_to_addrs("Pinned.Invalid", &["127.0.0.1:0".parse().unwrap()])
+            .build();
+        let resp = client
+            .get(&format!("http://pinned.invalid:{port}/"))
+            .unwrap()
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.text().unwrap(), "pinned");
+    });
+}
