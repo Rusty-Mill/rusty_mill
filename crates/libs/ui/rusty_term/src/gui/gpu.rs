@@ -388,6 +388,8 @@ struct PaneRows {
 
 /// Target-agnostic GPU compositor: device, pipelines, and glyph atlas.
 pub(crate) struct GpuCore {
+    /// The adapter is a software rasteriser: the CPU still draws.
+    software: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
     base_pipeline: wgpu::RenderPipeline,
@@ -671,6 +673,7 @@ impl GpuCore {
         });
 
         let mut core = GpuCore {
+            software: adapter.get_info().device_type == wgpu::DeviceType::Cpu,
             device,
             queue,
             base_pipeline,
@@ -1999,6 +2002,14 @@ impl GpuRenderer {
 }
 
 impl Renderer for GpuRenderer {
+    fn backend(&self) -> &'static str {
+        if self.core.software {
+            "CPU (software)"
+        } else {
+            "GPU"
+        }
+    }
+
     fn render(
         &mut self,
         panes: &[super::render::PaneFrame],
