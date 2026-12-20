@@ -92,7 +92,8 @@ pub enum Sync {
 
 /// Pulls the project's ADR export through `fetch` and refreshes `reports/adr/<project>/*`.
 /// When `fetch` or the parse fails and a snapshot exists, nothing changes and
-/// the result is [`Sync::Stale`]; with no snapshot the failure is returned.
+/// the result is [`Sync::Stale`]; with no snapshot the failure is returned. The
+/// whole export is validated (paths, duplicate names) before any report or snapshot is written.
 /// Files removed upstream keep their last snapshot (reports cannot be deleted).
 pub fn sync_adr<D: DocStore, R: ReportStore>(
     vmd: &mut Vmd<D, R>,
@@ -100,31 +101,46 @@ pub fn sync_adr<D: DocStore, R: ReportStore>(
     fetch: impl FnOnce(&str) -> Result<String, Error>,
     now: Ts,
 ) -> Result<Sync, Error> {
-    let bundle = match fetch(project).and_then(|json| AdrBundle::parse(project, &json)) {
-        Ok(b) => b,
+    let ready = fetch(project)
+        .and_then(|json| AdrBundle::parse(project, &json))
+        .and_then(|bundle| Ok((reports(&bundle, project)?, bundle)));
+    let (reports, bundle) = match ready {
+        Ok(ok) => ok,
         Err(e) => {
-            return cached(vmd, project)
-                .ok_or(e.clone())
-                .map(|observed_at| Sync::Stale {
-                    observed_at,
-                    why: e.to_string(),
-                })
+            let why = e.to_string();
+            let observed_at = cached(vmd, project).ok_or(e)?;
+            return Ok(Sync::Stale { observed_at, why });
         }
     };
-    for name in bundle.names() {
-        let path = ReportPath::parse(&format!("{ADR_PREFIX}{project}/{name}"))?;
-        let query = bundle.query(name);
-        let def = ViewDef {
-            template: "{{ file[0].text }}".into(),
-            vars: BTreeMap::new(),
-            queries: BTreeMap::from([("file".to_owned(), query.clone())]),
-        };
-        vmd.put_report(Report { path, def })?;
+    for report in reports {
+        let query = report.def.queries["file"].clone();
+        vmd.put_report(report)?;
         vmd.refresh(&bundle, &query, now)?;
     }
     Ok(Sync::Fresh {
         files: bundle.files.len(),
     })
+}
+
+/// Every report of the bundle, checked as a whole before anything is written:
+/// each path must be valid and no name may appear twice.
+fn reports(bundle: &AdrBundle, project: &str) -> Result<Vec<Report>, Error> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for name in bundle.names() {
+        if !seen.insert(name) {
+            return Err(Error::Source(format!("adr export names {name:?} twice")));
+        }
+        let path = ReportPath::parse(&format!("{ADR_PREFIX}{project}/{name}"))?;
+        let queries = BTreeMap::from([("file".to_owned(), bundle.query(name))]);
+        let def = ViewDef {
+            template: "{{ file[0].text }}".into(),
+            vars: BTreeMap::new(),
+            queries,
+        };
+        out.push(Report { path, def });
+    }
+    Ok(out)
 }
 
 /// When the project's ADR reports were last observed, if ever.

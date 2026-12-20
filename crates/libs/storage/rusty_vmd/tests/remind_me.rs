@@ -105,3 +105,52 @@ fn rejects_a_malformed_bundle() {
         );
     }
 }
+
+fn bundle(files: &[(&str, &str)]) -> String {
+    let mut list = rusty_json::Value::array();
+    for (n, t) in files {
+        let mut o = rusty_json::Value::object();
+        o.insert("name", *n);
+        o.insert("text", *t);
+        list.push(o);
+    }
+    list.to_json_string()
+}
+
+fn snapshot_state(v: &Vmd<MemStore, MemStore>) -> Vec<(String, String, rusty_vmd::Described)> {
+    v.list()
+        .unwrap()
+        .into_iter()
+        .map(|e| {
+            (
+                e.path.clone(),
+                v.open(&e.path).unwrap(),
+                v.describe(&e.path).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn an_invalid_later_name_changes_no_earlier_snapshot() {
+    let mut v = vmd();
+    sync_adr(&mut v, "p", |_| Ok(json(A)), 5).unwrap();
+    let before = snapshot_state(&v);
+    let bad = bundle(&[("0001-one.md", "changed\n"), ("../x.md", "x\n")]);
+    let out = sync_adr(&mut v, "p", |_| Ok(bad), 9).unwrap();
+    assert!(matches!(out, Sync::Stale { observed_at: 5, .. }));
+    assert_eq!(snapshot_state(&v), before);
+}
+
+#[test]
+fn duplicate_names_are_refused_before_any_write() {
+    let mut v = vmd();
+    sync_adr(&mut v, "p", |_| Ok(json(A)), 5).unwrap();
+    let before = snapshot_state(&v);
+    let dup = bundle(&[("0001-one.md", "changed\n"), ("0001-one.md", "other\n")]);
+    let out = sync_adr(&mut v, "p", |_| Ok(dup.clone()), 9).unwrap();
+    assert!(matches!(&out, Sync::Stale { why, .. } if why.contains("twice")));
+    assert_eq!(snapshot_state(&v), before);
+    let err = sync_adr(&mut vmd(), "p", |_| Ok(dup), 9).unwrap_err();
+    assert!(matches!(err, Error::Source(_)));
+}
