@@ -286,7 +286,7 @@ through `Cargo.lock`. The counts are not a vetted audit.
 | `rusty_http` | `libs/net/rusty_http` | t | 1 | t::test×24, t::io::AsyncRead×1, t::io::AsyncReadExt×1, t::io::AsyncWrite×1, t::io::AsyncWriteExt×1, t::io::ReadBuf×1, +2 | — | — | — | A |
 | `rusty_hyper` | `libs/net/rusty_hyper` | t(dev) | 1 | t::spawn×3, t::runtime::Runtime×2, t::net::TcpListener::bind×1, t::runtime::Builder::new_multi_thread×1, t::net::TcpStream::connect×1 | — | rusty_h2, rusty_http | G1 | A |
 | `rusty_request` | `libs/net/rusty_request` | t(dev) | 1 | t::test×4 | — | rusty_http | — | done (tokio is the oracle for `tests/foreign_executor.rs`) |
-| `rusty_a2a` | `libs/protocol/rusty_a2a` | as fc fu t ts tu | 44 | t::test×139, t::time::sleep×64, t::spawn×52, t::net::TcpListener::bind×41, fu::StreamExt×14, fc::Stream×9, +14 | axum, reqwest, tonic (`client` feature: none, #1285) | — | G1 G7 G8 G9 | C |
+| `rusty_a2a` | `libs/protocol/rusty_a2a` | t(grpc client bridge only) t(dev) | 20 | server, `client` and push delivery run on `rusty_tokio`, `rusty_stream` and `rusty_request` (#1323); tests still use t::test, t::spawn, t::time::sleep | reqwest, tonic (dev oracles) | — | G1 G7 G8 G9 | B |
 | `rusty-acp` | `libs/protocol/rusty_acp` | fu t tu | 49 | t::test×219, t::spawn×51, t::net::TcpListener::bind×46, t::time::sleep×40, fu::StreamExt×15, t::time::timeout×7, +30 | axum, redis, reqwest, sqlx | — | G1 G3 G4 G6 G7 G8 G9 | C |
 | `rusty_lsp` | `libs/protocol/rusty_lsp` | t | 12 | t::test×103, t::time::timeout×25, t::spawn×9, t::io::duplex×6, t::time::sleep×5, t::io::AsyncWriteExt×3, +35 | — | — | G1 G4 | B |
 | `rusty_mcp_middleware` | `libs/protocol/rusty_mcp_middleware` | — | 0 | — (moved to `rusty_tokio`, #906) | — | rusty_http, rusty_request | — | done |
