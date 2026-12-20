@@ -54,6 +54,8 @@ rusty_codec = { workspace = true }
 rusty_libc = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+# The real-gateway e2e writes orch's public key as a JWKS (#1382 stage A).
+serde_json = { workspace = true }
 # Reads a minted token's payload in the #1382 slice 2 tests.
 rusty_base64 = { workspace = true }
 orch-dispatch = { workspace = true, features = ["fake"] }
