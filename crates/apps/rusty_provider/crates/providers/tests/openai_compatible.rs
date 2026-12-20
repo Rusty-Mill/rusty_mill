@@ -1343,7 +1343,7 @@ impl wiremock::Match for LacksField {
     }
 }
 
-async fn stream_once(provider: OpenAiCompatibleProvider, server: &MockServer) {
+async fn stream_once(provider: OpenAiCompatibleProvider) {
     let mut req = common::simple_request("gpt-4o-mini");
     req.stream = Some(true);
     let mut stream = provider
@@ -1351,7 +1351,6 @@ async fn stream_once(provider: OpenAiCompatibleProvider, server: &MockServer) {
         .await
         .expect("chat_stream should succeed");
     while stream.next().await.is_some() {}
-    drop(server);
 }
 
 #[tokio::test]
@@ -1389,9 +1388,6 @@ async fn chat_stream_requests_usage_only_when_opted_in() {
         .expect(1)
         .mount(&server)
         .await;
-    stream_once(
-        OpenAiCompatibleProvider::new("openai", server.uri(), "k").with_stream_usage(),
-        &server,
-    )
-    .await;
+    stream_once(OpenAiCompatibleProvider::new("openai", server.uri(), "k").with_stream_usage())
+        .await;
 }
