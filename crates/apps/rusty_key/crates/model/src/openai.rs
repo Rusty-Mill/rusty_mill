@@ -174,6 +174,7 @@ struct StreamAcc {
     text: String,
     calls: Vec<PartialCall>,
     usage: Option<WireUsage>,
+    finished: bool,
 }
 
 impl StreamAcc {
@@ -184,6 +185,7 @@ impl StreamAcc {
             self.usage = chunk.usage;
         }
         for choice in chunk.choices {
+            self.finished |= choice.finish_reason.is_some();
             if let Some(delta) = choice.delta.content.filter(|d| !d.is_empty()) {
                 added.push_str(&delta);
                 self.text.push_str(&delta);
@@ -207,6 +209,11 @@ impl StreamAcc {
     }
 
     fn finish(self) -> Result<Step, ModelError> {
+        if !self.finished {
+            return Err(ModelError::Protocol(
+                "stream ended without a finish_reason".into(),
+            ));
+        }
         let tool_calls = self
             .calls
             .into_iter()

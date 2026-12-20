@@ -166,6 +166,7 @@ async fn streaming_forwards_deltas_assembles_tool_calls_and_reports_usage() {
             "function": {"name": "grep", "arguments": "{\"pattern\":"}}]}),
         ),
         chunk(json!({"tool_calls": [{"index": 0, "function": {"arguments": "\"x\"}"}}]})),
+        json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
         json!({"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}}),
     ]);
     let (base, sent) = serve("text/event-stream", body);
@@ -191,6 +192,20 @@ async fn streaming_forwards_deltas_assembles_tool_calls_and_reports_usage() {
     let sent = sent.recv().expect("request body");
     assert_eq!(sent["stream"], true);
     assert_eq!(sent["stream_options"], json!({"include_usage": true}));
+}
+
+#[rusty_tokio::test]
+async fn truncated_stream_is_a_protocol_error() {
+    let chunk =
+        |delta: Value| json!({"choices": [{"index": 0, "delta": delta, "finish_reason": null}]});
+    let body = sse(&[chunk(json!({"tool_calls": [{"index": 0, "id": "c1",
+        "function": {"name": "grep", "arguments": "{\"pattern\":"}}]}))]);
+    let (base, _sent) = serve("text/event-stream", body);
+    let err = OpenAiCompatible::new(base, "k", "m")
+        .step_streaming(&request(), &mut |_| {})
+        .await
+        .expect_err("truncated");
+    assert!(matches!(err, rk_model::ModelError::Protocol(m) if m.contains("finish_reason")));
 }
 
 #[rusty_tokio::test]
