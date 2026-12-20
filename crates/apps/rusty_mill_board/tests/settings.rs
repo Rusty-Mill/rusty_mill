@@ -775,7 +775,7 @@ fn repositories_and_projects_are_edited_live_and_written_to_their_file() {
     );
     let (status, _, text) = f.admin(
         "card_assign",
-        &json!({"id": card["card"]["id"], "project": "rusty_mill"}),
+        &json!({"id": card["card"]["id"], "project": "skills"}),
     );
     assert_eq!(status, 200, "{text}");
     let (status, _, text) = f.admin(
@@ -808,7 +808,7 @@ fn a_registry_with_a_spanning_project_is_saved_read_back_and_kept_while_cards_us
     let (status, _, text) = f.admin("settings_projects_set", &json!({"registry": registry}));
     assert_eq!(status, 200, "{text}");
     let on_disk = std::fs::read_to_string(f.file("projects.json")).expect("file");
-    assert!(on_disk.contains("\"version\": 2") && on_disk.contains("rusty-mill/rusty_mill"));
+    assert!(on_disk.contains("\"version\": 3") && on_disk.contains("rusty-mill/rusty_mill"));
     let (status, got, text) = f.admin("settings_get", &json!({}));
     assert_eq!(status, 200, "{text}");
     assert_eq!(
@@ -871,7 +871,7 @@ fn a_project_is_linked_to_a_repository_and_unlinked_again() {
     assert_eq!(status, 200, "{text}");
     let on_disk = std::fs::read_to_string(f.file("projects.json")).expect("file");
     assert!(
-        on_disk.contains("\"version\": 2") && on_disk.contains("\"ci\""),
+        on_disk.contains("\"version\": 3") && on_disk.contains("\"ci\""),
         "{on_disk}"
     );
     let (_, got, _) = f.admin("settings_get", &json!({}));
@@ -1957,4 +1957,69 @@ fn a_repository_project_is_given_a_location_and_keeps_its_cards() {
         &json!({"project": "mill", "repo": "meshed", "paths": ["x"]}),
     );
     assert_eq!(status, 422, "{text}");
+}
+
+#[test]
+fn a_repository_is_added_without_a_project_and_a_project_links_the_whole_of_it() {
+    let f = start("whole");
+    let registry = json!({
+        "version": 3,
+        "repos": {"mill": {}},
+        "projects": {"board": {"repos": {"mill": ["crates/board"]}}, "term": {"repos": {"mill": ["crates/term"]}}},
+    });
+    assert_eq!(
+        f.admin("settings_projects_set", &json!({"registry": registry}))
+            .0,
+        200
+    );
+    // Adding a repository makes no project.
+    let (status, _, text) = f.admin(
+        "settings_repo_set",
+        &json!({"repo": "rusty_nexus", "github": "o/rusty_nexus"}),
+    );
+    assert_eq!(status, 200, "{text}");
+    let (_, got, _) = f.admin("settings_get", &json!({}));
+    assert_eq!(
+        got["registry"]["repos"]["rusty_nexus"]["github"],
+        "o/rusty_nexus"
+    );
+    assert!(
+        got["registry"]["projects"].get("rusty_nexus").is_none(),
+        "{got}"
+    );
+    // A project links all of it with no folders.
+    let (status, _, text) = f.admin(
+        "settings_project_link",
+        &json!({"project": "board", "repo": "rusty_nexus"}),
+    );
+    assert_eq!(status, 200, "{text}");
+    let (_, got, _) = f.admin("settings_get", &json!({}));
+    assert_eq!(
+        got["registry"]["projects"]["board"]["repos"]["rusty_nexus"],
+        json!([])
+    );
+    // Catch-all: marked in Settings, moved by marking another, refused when not linked.
+    for (project, on, ok) in [
+        ("board", true, true),
+        ("term", true, true),
+        ("term", false, true),
+    ] {
+        let (status, _, text) = f.admin(
+            "settings_project_link",
+            &json!({"project": project, "repo": "mill", "catch_all": on}),
+        );
+        assert_eq!((status, ok), (200, true), "{text}");
+    }
+    let (status, _, _) = f.admin(
+        "settings_project_link",
+        &json!({"project": "term", "repo": "rusty_nexus", "catch_all": true}),
+    );
+    assert_eq!(status, 422);
+    let on_disk = Projects::load(&f.file("projects.json")).expect("file");
+    assert_eq!(
+        on_disk.catch_all_of("mill"),
+        None,
+        "the last call removed term's mark"
+    );
+    assert_eq!(on_disk.catch_all_of("rusty_nexus"), Some("board"));
 }

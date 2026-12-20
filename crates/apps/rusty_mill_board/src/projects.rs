@@ -21,12 +21,18 @@
 //! ```
 //! A file only becomes version 2 when it must (see [`Projects::file_json`]), so an older
 //! binary can still read every file that does not use the new features.
-//! Every repository also has a project named like itself that owns the paths no other
-//! project of that repository does (the flat form's repository is called `default`). Project
-//! names are unique across repositories, so a card needs only its project to be placed; a
-//! project that spans repositories has a `default_repo` for what needs a single one.
+//! Version 3 (card #1873) is what the board writes. A repository is only a repository: it
+//! has no project of its own. A project links to a repository as a whole (no paths) or by
+//! named folders; a whole-repository link makes it that repository's catch-all, and a project
+//! with folders may be marked `catch_all` there. The catch-all owns the paths no project
+//! claims; a repository with one linked project needs no mark. Older files (flat, `repos`,
+//! version 2) still load: each repository's implicit project becomes an ordinary project of
+//! the same name linked to the whole repository, and [`Projects::legacy_twins`] names the
+//! repository projects that duplicate a project of the same repository, to be folded.
+//! Project names are unique across repositories, so a card needs only its project to be
+//! placed; a project that spans repositories has a `default_repo` for what needs a single one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -114,16 +120,19 @@ struct Project {
     aliases: Vec<String>,
     /// How far it has got, if known.
     stage: Option<Stage>,
-    /// repository -> paths (empty for a repository's own project).
+    /// repository -> paths (empty: the whole repository).
     edges: Paths,
     /// The repository to use when only one can be named; always one of `edges`.
     default_repo: String,
+    /// Repositories where this project owns the paths no project claims, though it names
+    /// folders there (a whole-repository link is a catch-all without being listed).
+    catch_all: BTreeSet<String>,
 }
 
 /// What `board_projects` reports of one project: its paths in every repository it touches.
 #[derive(Debug, Serialize)]
 pub struct ProjectInfo<'a> {
-    /// repository -> the paths the project owns there (none for a repository's own project).
+    /// repository -> the paths the project owns there (none: the whole repository).
     pub repos: &'a BTreeMap<String, Vec<String>>,
     /// The repository to use when only one can be named.
     pub default_repo: &'a str,
@@ -146,9 +155,11 @@ struct ProjectFile {
     aliases: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stage: Option<Stage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    catch_all: Vec<String>,
 }
 
-/// A version 2 file.
+/// A version 2 or 3 file.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct FileV2 {
@@ -174,17 +185,19 @@ impl Serialize for Projects {
 }
 
 impl Default for Projects {
-    /// One repository, `default`, with only the `default` project.
+    /// Only the `default` project (the Inbox), linked to a pseudo-repository of that name.
     fn default() -> Self {
-        let own = Project {
-            edges: Paths::from([(DEFAULT_PROJECT.to_owned(), Vec::new())]),
-            default_repo: DEFAULT_PROJECT.to_owned(),
-            ..Project::default()
-        };
-        Self {
-            repos: BTreeMap::from([(DEFAULT_PROJECT.to_owned(), RepoInfo::default())]),
-            projects: BTreeMap::from([(DEFAULT_PROJECT.to_owned(), own)]),
-        }
+        Self::build(BTreeMap::new(), BTreeMap::new(), false)
+            .unwrap_or_else(|_| unreachable!("the empty registry is valid"))
+    }
+}
+
+/// A project linked to the whole of `repo`.
+fn whole(repo: &str) -> Project {
+    Project {
+        edges: Paths::from([(repo.to_owned(), Vec::new())]),
+        default_repo: repo.to_owned(),
+        ..Project::default()
     }
 }
 
@@ -228,9 +241,18 @@ impl Projects {
     /// Parse and validate a projects file's JSON (any form above).
     ///
     /// # Errors
-    /// On malformed JSON, a bad or duplicated name, a bad or duplicated path, or paths given
-    /// for a repository's own default project (it owns whatever the others do not).
+    /// On malformed JSON, a bad or duplicated name, a bad or duplicated path, two catch-alls
+    /// for one repository, or (in an older file) a project named like a repository.
     pub fn parse(json: &str) -> Result<Self, String> {
+        Self::parse_versioned(json).map(|(projects, _)| projects)
+    }
+
+    /// [`Projects::parse`], and whether the file is older than version 3 (so it needs
+    /// migrating: see [`Projects::legacy_twins`]).
+    ///
+    /// # Errors
+    /// See [`Projects::parse`].
+    pub fn parse_versioned(json: &str) -> Result<(Self, bool), String> {
         let value: serde_json::Value =
             serde_json::from_str(json).map_err(|e| format!("projects: {e}"))?;
         let has = |key: &str| value.as_object().is_some_and(|o| o.contains_key(key));
@@ -241,7 +263,8 @@ impl Projects {
             .is_some_and(serde_json::Value::is_number)
         {
             let file: FileV2 = serde_json::from_value(value).map_err(bad)?;
-            return Self::from_file(file);
+            let legacy = file.version == 2;
+            return Self::from_file(file).map(|p| (p, legacy));
         }
         if has(REPOS_KEY) {
             let mut object = value;
@@ -251,16 +274,19 @@ impl Projects {
                     "projects: with \"{REPOS_KEY}\" there is nothing else at the top level"
                 ));
             }
-            return Self::from_repos(serde_json::from_value(repos).map_err(bad)?);
+            return Self::from_repos(serde_json::from_value(repos).map_err(bad)?)
+                .map(|p| (p, true));
         }
         let flat: Paths = serde_json::from_value(value).map_err(bad)?;
-        Self::from_repos(BTreeMap::from([(DEFAULT_PROJECT.to_owned(), flat)]))
+        Self::from_repos(BTreeMap::from([(DEFAULT_PROJECT.to_owned(), flat)])).map(|p| (p, true))
     }
 
     fn from_file(file: FileV2) -> Result<Self, String> {
-        if file.version != 2 {
-            return Err(format!("projects: unknown version {}", file.version));
-        }
+        let legacy = match file.version {
+            2 => true,
+            3 => false,
+            v => return Err(format!("projects: unknown version {v}")),
+        };
         let mut projects = BTreeMap::new();
         for (name, p) in file.projects {
             let edges = p.repos;
@@ -286,13 +312,15 @@ impl Projects {
                     default_repo,
                     aliases: p.aliases,
                     stage: p.stage,
+                    catch_all: p.catch_all.into_iter().collect(),
                 },
             );
         }
-        Self::build(file.repos, projects)
+        Self::build(file.repos, projects, legacy)
     }
 
-    /// Build from repository -> projects, with the validation of [`Projects::parse`].
+    /// Build from repository -> projects (the older forms), with the validation of
+    /// [`Projects::parse`].
     ///
     /// # Errors
     /// See [`Projects::parse`].
@@ -318,14 +346,16 @@ impl Projects {
             }
             repos.insert(repo, RepoInfo::default());
         }
-        Self::build(repos, projects)
+        Self::build(repos, projects, true)
     }
 
-    /// Validate `repos` and `projects` (without the implicit project of each repository) and add
-    /// the implicit projects and the `default` repository.
+    /// Validate `repos` and `projects`. `legacy` (a file older than version 3) adds the
+    /// project each repository used to have implicitly, and refuses a project named like a
+    /// repository. The `default` project (the Inbox) always exists.
     fn build(
         mut repos: BTreeMap<String, RepoInfo>,
         mut projects: BTreeMap<String, Project>,
+        legacy: bool,
     ) -> Result<Self, String> {
         repos.entry(DEFAULT_PROJECT.to_owned()).or_default();
         for (repo, info) in &repos {
@@ -340,13 +370,28 @@ impl Projects {
                 ));
             }
         }
-        let mut owner: BTreeMap<(String, String), String> = BTreeMap::new(); // (repo, path) -> project
-        for (name, project) in &mut projects {
-            if repos.contains_key(name) {
+        if legacy {
+            for name in projects.keys().filter(|n| repos.contains_key(*n)) {
                 return Err(format!(
                     "projects: {name:?} is repository {name:?}'s own project: it owns every path no other project does"
                 ));
             }
+        }
+        if legacy
+            && let Some((name, _)) = projects
+                .iter()
+                .find(|(_, p)| p.edges.values().any(Vec::is_empty))
+        {
+            return Err(format!("projects: {name:?} needs at least one path"));
+        }
+        for repo in repos.keys() {
+            if (legacy || repo == DEFAULT_PROJECT) && !projects.contains_key(repo) {
+                projects.insert(repo.clone(), whole(repo));
+            }
+        }
+        let mut owner: BTreeMap<(String, String), String> = BTreeMap::new(); // (repo, path) -> project
+        let mut catch: BTreeMap<String, String> = BTreeMap::new(); // repo -> its catch-all
+        for (name, project) in &mut projects {
             if !valid_name(name) || name == REPOS_KEY {
                 return Err(format!(
                     "projects: name {name:?} must be 1-{MAX_NAME} of a-z 0-9 _ - (and not {REPOS_KEY:?})"
@@ -356,9 +401,6 @@ impl Projects {
                 if !repos.contains_key(repo) {
                     return Err(format!("projects: {name:?}: unknown repository {repo:?}"));
                 }
-                if paths.is_empty() {
-                    return Err(format!("projects: {name:?} needs at least one path"));
-                }
                 for p in paths.iter_mut() {
                     *p = clean_path(p).map_err(|e| format!("projects: {name:?}: {e}"))?;
                     if let Some(other) = owner.insert((repo.clone(), p.clone()), name.clone()) {
@@ -367,11 +409,25 @@ impl Projects {
                         ));
                     }
                 }
+                let marked = paths.is_empty() || project.catch_all.contains(repo);
+                if marked && let Some(other) = catch.insert(repo.clone(), name.clone()) {
+                    return Err(format!(
+                        "projects: {repo:?} has two catch-all projects, {other:?} and {name:?}"
+                    ));
+                }
+            }
+            if let Some(stray) = project
+                .catch_all
+                .iter()
+                .find(|r| !project.edges.contains_key(*r))
+            {
+                return Err(format!(
+                    "projects: {name:?} is catch-all in {stray:?}, which it is not linked to"
+                ));
             }
         }
         let mut taken: BTreeMap<String, &str> = projects
             .keys()
-            .chain(repos.keys())
             .map(|n| (n.to_ascii_lowercase(), n.as_str()))
             .collect();
         for (name, project) in &projects {
@@ -388,22 +444,13 @@ impl Projects {
                 }
             }
         }
-        for repo in repos.keys() {
-            projects.insert(
-                repo.clone(),
-                Project {
-                    edges: Paths::from([(repo.clone(), Vec::new())]),
-                    default_repo: repo.clone(),
-                    ..Project::default()
-                },
-            );
-        }
         Ok(Self { repos, projects })
     }
 
     /// This registry plus project `name` owning `paths` in repository `repo` (a new repository
-    /// if `repo` is not one yet). Purely additive: it takes no path any project already names,
-    /// so it never changes what an existing project owns beyond its repository's own project.
+    /// if `repo` is not one yet; no `paths` links the whole repository). Purely additive: it
+    /// takes no path any project already names, so it never changes what an existing project
+    /// owns beyond what the repository's catch-all had.
     ///
     /// # Errors
     /// If `name` exists, a path overlaps (equals, contains or sits inside) another project's
@@ -418,7 +465,7 @@ impl Projects {
         }
         let mut repos = self.repos.clone();
         repos.entry(repo.to_owned()).or_default();
-        let mut projects = self.explicit();
+        let mut projects = self.projects.clone();
         projects.insert(
             name.to_owned(),
             Project {
@@ -427,7 +474,7 @@ impl Projects {
                 ..Project::default()
             },
         );
-        Self::build(repos, projects)
+        Self::build(repos, projects, false)
     }
 
     /// Refuse path `p` in `repo` if a project other than `me` owns it, or a path containing
@@ -447,8 +494,9 @@ impl Projects {
         }
     }
 
-    /// This registry with `project` owning `paths` in `repo` too (a spanning project), or with
-    /// its paths there replaced if it already touches `repo`. Its default repository is kept.
+    /// This registry with `project` owning `paths` in `repo` too (a spanning project; none:
+    /// the whole repository), or with its paths there replaced if it already touches `repo`.
+    /// Its default repository is kept.
     ///
     /// # Errors
     /// If `project` is not an explicit project, `repo` is not a repository, a path is bad, or
@@ -457,7 +505,7 @@ impl Projects {
         if !self.repos.contains_key(repo) {
             return Err(format!("projects: no repository {repo:?}"));
         }
-        let mut projects = self.explicit();
+        let mut projects = self.projects.clone();
         let Some(p) = projects.get_mut(project) else {
             return Err(format!("projects: no project {project:?} to link"));
         };
@@ -469,7 +517,7 @@ impl Projects {
             self.refuse_overlap(path, repo, project)?;
         }
         p.edges.insert(repo.to_owned(), clean);
-        Self::build(self.repos.clone(), projects)
+        Self::build(self.repos.clone(), projects, false)
     }
 
     /// This registry with `project` no longer touching `repo`; if that was its default
@@ -479,7 +527,7 @@ impl Projects {
     /// If `project` does not touch `repo`, or `repo` is its only repository (remove the project
     /// instead).
     pub fn without_link(&self, project: &str, repo: &str) -> Result<Self, String> {
-        let mut projects = self.explicit();
+        let mut projects = self.projects.clone();
         let Some(p) = projects.get_mut(project) else {
             return Err(format!("projects: no project {project:?} to unlink"));
         };
@@ -492,18 +540,19 @@ impl Projects {
             ));
         }
         p.edges.remove(repo);
+        p.catch_all.remove(repo);
         if p.default_repo == repo {
             p.default_repo = p.edges.keys().next().cloned().unwrap_or_default();
         }
-        Self::build(self.repos.clone(), projects)
+        Self::build(self.repos.clone(), projects, false)
     }
 
     /// This registry with `repo` the default repository of `project`.
     ///
     /// # Errors
-    /// If `project` is not an explicit project or does not touch `repo`.
+    /// If `project` is unknown or does not touch `repo`.
     pub fn with_default_repo(&self, project: &str, repo: &str) -> Result<Self, String> {
-        let mut projects = self.explicit();
+        let mut projects = self.projects.clone();
         let Some(p) = projects.get_mut(project) else {
             return Err(format!("projects: no project {project:?} to edit"));
         };
@@ -511,7 +560,7 @@ impl Projects {
             return Err(format!("projects: {project:?} is not linked to {repo:?}"));
         }
         p.default_repo = repo.to_owned();
-        Self::build(self.repos.clone(), projects)
+        Self::build(self.repos.clone(), projects, false)
     }
 
     /// This registry with repository `repo`'s GitHub slug set to `github`, or cleared if `None`.
@@ -524,17 +573,127 @@ impl Projects {
             return Err(format!("projects: no repository {repo:?}"));
         };
         info.github = github.map(str::to_owned);
-        Self::build(repos, self.explicit())
+        Self::build(repos, self.projects.clone(), false)
     }
 
-    /// This registry with repository `project`'s own project turned into an ordinary project of
-    /// the same name owning `paths` in `repo`, and the repository named `project` removed. For a
-    /// repository whose code now lives inside another one. Cards keep their project.
+    /// This registry plus repository `repo` with GitHub slug `github`. It creates no project:
+    /// a repository is only a repository until a project links to it.
     ///
     /// # Errors
-    /// If `project` is not a repository (or is `default`), still has a GitHub slug (clear it
-    /// first) or another project linked to it, `repo` is not another repository, or the paths
-    /// are bad or overlap another project's in `repo`.
+    /// If `repo` exists, or the name or slug is bad.
+    pub fn with_repo(&self, repo: &str, github: &str) -> Result<Self, String> {
+        if self.repos.contains_key(repo) {
+            return Err(format!("projects: repository {repo:?} already exists"));
+        }
+        let mut repos = self.repos.clone();
+        repos.insert(
+            repo.to_owned(),
+            RepoInfo {
+                github: Some(github.to_owned()),
+            },
+        );
+        Self::build(repos, self.projects.clone(), false)
+    }
+
+    /// This registry with `project` the catch-all of `repo` (or no longer, if `on` is false):
+    /// it owns the paths there that no project claims. Marking moves the mark from another
+    /// project that carries one; a whole-repository link is a catch-all already.
+    ///
+    /// # Errors
+    /// If `project` is not linked to `repo`, another project links all of `repo`, or turning
+    /// the mark off would leave a whole-repository link unmarked.
+    pub fn with_catch_all(&self, project: &str, repo: &str, on: bool) -> Result<Self, String> {
+        let mut projects = self.projects.clone();
+        let linked = projects.get(project).and_then(|p| p.edges.get(repo));
+        let Some(paths) = linked else {
+            return Err(format!("projects: {project:?} is not linked to {repo:?}"));
+        };
+        if !on && paths.is_empty() {
+            return Err(format!(
+                "projects: {project:?} links all of {repo:?}, so it is its catch-all; link folders instead"
+            ));
+        }
+        if on {
+            for (name, other) in &mut projects {
+                if name != project {
+                    other.catch_all.remove(repo);
+                }
+            }
+        }
+        if let Some(p) = projects.get_mut(project) {
+            if on {
+                p.catch_all.insert(repo.to_owned());
+            } else {
+                p.catch_all.remove(repo);
+            }
+        }
+        Self::build(self.repos.clone(), projects, false)
+    }
+
+    /// Project `twin` was a repository's implicit project; `keep` is the project of that
+    /// repository that duplicates it. This registry without `twin`: `keep` takes its name as an
+    /// alias and becomes the catch-all wherever `twin` was. (Re-point `twin`'s cards first.)
+    ///
+    /// # Errors
+    /// If either is unknown, or `keep` is not linked to every repository `twin` is.
+    pub fn with_folded(&self, twin: &str, keep: &str) -> Result<Self, String> {
+        let mut projects = self.projects.clone();
+        let (Some(gone), true) = (projects.remove(twin), projects.contains_key(keep)) else {
+            return Err(format!("projects: cannot fold {twin:?} into {keep:?}"));
+        };
+        let Some(p) = projects.get_mut(keep) else {
+            return Err(format!("projects: no project {keep:?}"));
+        };
+        for (repo, paths) in &gone.edges {
+            let Some(mine) = p.edges.get(repo) else {
+                return Err(format!(
+                    "projects: {keep:?} is not linked to {repo:?}, so {twin:?} cannot fold into it"
+                ));
+            };
+            if paths.is_empty() && !mine.is_empty() {
+                p.catch_all.insert(repo.clone());
+            }
+        }
+        p.aliases.push(twin.to_owned());
+        p.aliases.extend(gone.aliases);
+        Self::build(self.repos.clone(), projects, false)
+    }
+
+    /// The repository projects of a registry just read from an older file that duplicate
+    /// another project of their repository: `(twin, keep)` where `twin` is linked to the whole
+    /// of its repository and `keep` is the only other project that is linked only there.
+    pub fn legacy_twins(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for repo in self.repos.keys().filter(|r| *r != DEFAULT_PROJECT) {
+            let whole_twin = self.projects.get(repo).is_some_and(|p| {
+                p.edges.len() == 1 && p.edges.get(repo).is_some_and(Vec::is_empty)
+            });
+            let mut only_here = self
+                .projects
+                .iter()
+                .filter(|(n, p)| *n != repo && p.edges.len() == 1 && p.edges.contains_key(repo));
+            let others = self
+                .projects
+                .iter()
+                .filter(|(n, p)| *n != repo && p.edges.contains_key(repo))
+                .count();
+            if let (true, Some((keep, _)), 1, None) =
+                (whole_twin, only_here.next(), others, only_here.next())
+            {
+                out.push((repo.clone(), keep.clone()));
+            }
+        }
+        out
+    }
+
+    /// This registry with repository `project` (whose only link is the project of the same
+    /// name, linked to all of it) removed, and that project owning `paths` in `repo` instead.
+    /// For a repository whose code now lives inside another one. Cards keep their project.
+    ///
+    /// # Errors
+    /// If `project` is not such a repository, still has a GitHub slug (clear it first) or
+    /// another project linked to it, `repo` is not another repository, or the paths are bad,
+    /// empty or overlap another project's in `repo`.
     pub fn with_adopted(
         &self,
         project: &str,
@@ -546,10 +705,14 @@ impl Projects {
             .get(project)
             .filter(|_| project != DEFAULT_PROJECT)
         else {
+            return Err(format!("projects: {project:?} is not a repository"));
+        };
+        let own = self.projects.get(project).filter(|p| p.edges.len() == 1);
+        if own.is_none_or(|p| p.edges.get(project).is_none_or(|ps| !ps.is_empty())) {
             return Err(format!(
                 "projects: {project:?} is not a repository's own project"
             ));
-        };
+        }
         if info.github.is_some() {
             return Err(format!(
                 "projects: clear repository {project:?}'s GitHub slug first"
@@ -567,22 +730,21 @@ impl Projects {
         if repo == project || !self.repos.contains_key(repo) {
             return Err(format!("projects: no other repository {repo:?}"));
         }
+        if paths.is_empty() {
+            return Err(format!("projects: {project:?} needs at least one path"));
+        }
         for raw in paths {
             let p = clean_path(raw).map_err(|e| format!("projects: {project:?}: {e}"))?;
             self.refuse_overlap(&p, repo, project)?;
         }
         let mut repos = self.repos.clone();
         repos.remove(project);
-        let mut projects = self.explicit();
-        projects.insert(
-            project.to_owned(),
-            Project {
-                edges: Paths::from([(repo.to_owned(), paths.to_vec())]),
-                default_repo: repo.to_owned(),
-                ..Project::default()
-            },
-        );
-        Self::build(repos, projects)
+        let mut projects = self.projects.clone();
+        let moved = projects.entry(project.to_owned()).or_default();
+        moved.edges = Paths::from([(repo.to_owned(), paths.to_vec())]);
+        moved.default_repo = repo.to_owned();
+        moved.catch_all.clear();
+        Self::build(repos, projects, false)
     }
 
     /// Read a projects file.
@@ -594,16 +756,49 @@ impl Projects {
         Self::parse(&json)
     }
 
-    /// Rebuild from what `board_projects` reports (which lists each repository's own project
-    /// with no paths). A project listed under two repositories is refused.
+    /// Read a projects file and migrate it: `Some(folds)` if it was older than version 3, with
+    /// each `(twin, keep)` of [`Projects::legacy_twins`] already folded into the registry (the
+    /// caller re-points the twin's cards and saves the registry); `None` if it is current.
+    ///
+    /// # Errors
+    /// If it cannot be read or does not validate.
+    #[allow(clippy::type_complexity)]
+    pub fn load_migrating(path: &Path) -> Result<(Self, Option<Vec<(String, String)>>), String> {
+        let json = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let (mut projects, legacy) = Self::parse_versioned(&json)?;
+        if !legacy {
+            return Ok((projects, None));
+        }
+        let folds = projects.legacy_twins();
+        for (twin, keep) in &folds {
+            projects = projects.with_folded(twin, keep)?;
+        }
+        Ok((projects, Some(folds)))
+    }
+
+    /// Rebuild from what `board_projects` reports. A project listed under two repositories is
+    /// refused. A listing has no catch-all marks (`keeping_facts_of` restores them).
     ///
     /// # Errors
     /// See [`Projects::parse`].
-    pub fn from_listing(mut listed: BTreeMap<String, Paths>) -> Result<Self, String> {
-        for (repo, projects) in &mut listed {
-            projects.remove(repo);
+    pub fn from_listing(listed: BTreeMap<String, Paths>) -> Result<Self, String> {
+        let mut repos = BTreeMap::new();
+        let mut projects: BTreeMap<String, Project> = BTreeMap::new();
+        for (repo, listed) in listed {
+            for (name, paths) in listed {
+                if let Some(other) = projects.get(&name) {
+                    return Err(format!(
+                        "projects: name {name:?} is used in repositories {:?} and {repo:?}; project names are unique across repositories",
+                        other.default_repo
+                    ));
+                }
+                let mut p = whole(&repo);
+                p.edges = Paths::from([(repo.clone(), paths)]);
+                projects.insert(name, p);
+            }
+            repos.insert(repo, RepoInfo::default());
         }
-        Self::from_repos(listed)
+        Self::build(repos, projects, false)
     }
 
     /// This registry with the facts (GitHub slugs) of `old`'s repositories that it still has,
@@ -627,6 +822,12 @@ impl Projects {
                 continue;
             };
             project.stage = kept.stage;
+            project.catch_all = kept
+                .catch_all
+                .iter()
+                .filter(|r| project.edges.contains_key(*r))
+                .cloned()
+                .collect();
             project.aliases = kept
                 .aliases
                 .iter()
@@ -637,16 +838,7 @@ impl Projects {
         self
     }
 
-    /// The projects that are not a repository's own.
-    fn explicit(&self) -> BTreeMap<String, Project> {
-        self.projects
-            .iter()
-            .filter(|(name, _)| !self.repos.contains_key(*name))
-            .map(|(name, p)| (name.clone(), p.clone()))
-            .collect()
-    }
-
-    /// Repository -> project -> the paths it owns there (a repository's own project: none).
+    /// Repository -> project -> the paths it owns there (none: the whole repository).
     fn listing(&self) -> BTreeMap<&str, Paths> {
         let mut out: BTreeMap<&str, Paths> = self
             .repos
@@ -663,58 +855,43 @@ impl Projects {
         out
     }
 
-    /// The JSON a projects file holds for this registry. The older form (a repository's own
-    /// project left out) when it can say everything, so a binary that predates version 2 still
-    /// reads the file; version 2 only once a project spans repositories or a repository has facts.
+    /// The JSON a projects file holds for this registry: the version 3 form.
     ///
     /// # Errors
     /// If serialisation fails.
     pub fn file_json(&self) -> Result<String, String> {
-        let explicit = self.explicit();
-        let older = explicit
-            .values()
-            .all(|p| p.edges.len() == 1 && p.aliases.is_empty() && p.stage.is_none())
-            && self.repos.values().all(|r| r.github.is_none());
-        let value = if older {
-            let mut repos: BTreeMap<&str, BTreeMap<&str, &Vec<String>>> = self
-                .repos
-                .keys()
-                .map(|r| (r.as_str(), BTreeMap::new()))
-                .collect();
-            for (name, p) in &explicit {
-                for (repo, paths) in &p.edges {
-                    repos.entry(repo).or_default().insert(name, paths);
-                }
-            }
-            serde_json::json!({ REPOS_KEY: repos })
-        } else {
-            self.registry_value()?
-        };
+        let value = self.registry_value()?;
         serde_json::to_string_pretty(&value).map_err(|e| e.to_string())
     }
 
-    /// The registry in the version 2 form, whatever it holds: what a settings editor reads and
-    /// writes back (see [`Projects::parse`]).
+    /// The registry in the version 3 form: what a settings editor reads and writes back (see
+    /// [`Projects::parse`]).
     ///
     /// # Errors
     /// If serialisation fails.
     pub fn registry_value(&self) -> Result<serde_json::Value, String> {
-        let projects = self.explicit().into_iter().map(|(name, p)| {
+        let projects = self.projects.iter().map(|(name, p)| {
             let multi = p.edges.len() > 1;
             let file = ProjectFile {
-                repos: p.edges,
-                default_repo: multi.then_some(p.default_repo),
-                aliases: p.aliases,
+                repos: p.edges.clone(),
+                default_repo: multi.then(|| p.default_repo.clone()),
+                aliases: p.aliases.clone(),
                 stage: p.stage,
+                catch_all: p.catch_all.iter().cloned().collect(),
             };
-            (name, file)
+            (name.clone(), file)
         });
         serde_json::to_value(FileV2 {
-            version: 2,
+            version: 3,
             repos: self.repos.clone(),
             projects: projects.collect(),
         })
         .map_err(|e| e.to_string())
+    }
+
+    /// Whether `name` is a repository.
+    pub fn contains_repo(&self, name: &str) -> bool {
+        self.repos.contains_key(name)
     }
 
     /// Whether `name` is a project.
@@ -785,7 +962,7 @@ impl Projects {
             .map(|(canonical, _)| canonical.as_str())
     }
 
-    /// The project's own paths in its default repository (empty for a repository's own project,
+    /// The project's own paths in its default repository (empty for a whole-repository link,
     /// or an unknown name).
     pub fn paths(&self, project: &str) -> &[String] {
         self.projects
@@ -803,7 +980,7 @@ impl Projects {
     }
 
     /// The `files` (repository paths) that `project` does not own: those of another project
-    /// of its repository. Empty for an unknown project.
+    /// of its repository (a file no project owns is nobody's). Empty for an unknown project.
     pub fn not_owned_by(&self, project: &str, files: &[String]) -> Vec<String> {
         let Some(repo) = self.repo_of(project) else {
             return Vec::new();
@@ -817,13 +994,14 @@ impl Projects {
         if !self.repos_of(project).any(|r| r == repo) {
             return Vec::new();
         }
-        let foreign = |f: &&String| self.owner_of(repo, f) != project;
+        let foreign = |f: &&String| self.owner_of(repo, f).is_some_and(|o| o != project);
         files.iter().filter(foreign).cloned().collect()
     }
 
     /// The project of `repo` that owns the repository file `file` (a `/`-separated path from
-    /// the root): the one whose path contains it, else the repository's own project.
-    pub fn owner_of<'a>(&'a self, repo: &'a str, file: &str) -> &'a str {
+    /// the root): the one whose path contains it, else the repository's catch-all. `None` when
+    /// no project claims it and the repository has no catch-all (several projects, none marked).
+    pub fn owner_of<'a>(&'a self, repo: &'a str, file: &str) -> Option<&'a str> {
         let inside = |p: &String| {
             file == p
                 || file
@@ -838,7 +1016,24 @@ impl Projects {
                     .get(repo)
                     .is_some_and(|ps| ps.iter().any(inside))
             })
-            .map_or(repo, |(name, _)| name.as_str())
+            .map(|(name, _)| name.as_str())
+            .or_else(|| self.catch_all_of(repo))
+    }
+
+    /// The project that owns the paths of `repo` no project claims: the one linking all of it
+    /// or marked catch-all, else the only project linked to `repo`.
+    pub fn catch_all_of(&self, repo: &str) -> Option<&str> {
+        let marked = self.projects.iter().find(|(_, p)| {
+            p.edges
+                .get(repo)
+                .is_some_and(|ps| ps.is_empty() || p.catch_all.contains(repo))
+        });
+        let mut linked = self
+            .projects
+            .iter()
+            .filter(|(_, p)| p.edges.contains_key(repo));
+        let sole = linked.next().filter(|_| linked.next().is_none());
+        marked.or(sole).map(|(name, _)| name.as_str())
     }
 }
 
@@ -874,7 +1069,7 @@ mod tests {
         assert_eq!(names(&p), [DEFAULT_PROJECT]);
         assert_eq!(
             p.owner_of(DEFAULT_PROJECT, "anything/at/all.rs"),
-            DEFAULT_PROJECT
+            Some(DEFAULT_PROJECT)
         );
         assert_eq!(p.repo_of(DEFAULT_PROJECT), Some(DEFAULT_PROJECT));
     }
@@ -887,16 +1082,19 @@ mod tests {
         assert_eq!(p.repo_of("rl"), Some("default"));
         assert_eq!(
             p.owner_of("default", "crates/apps/rocket_league/src/lib.rs"),
-            "rl"
+            Some("rl")
         );
-        assert_eq!(p.owner_of("default", "docs/orch/adr.md"), "orch");
-        assert_eq!(p.owner_of("default", "crates/apps/rusty_orch"), "orch");
+        assert_eq!(p.owner_of("default", "docs/orch/adr.md"), Some("orch"));
+        assert_eq!(
+            p.owner_of("default", "crates/apps/rusty_orch"),
+            Some("orch")
+        );
         // A sibling that merely shares a prefix is not inside.
         assert_eq!(
             p.owner_of("default", "crates/apps/rocket_league_old/x.rs"),
-            DEFAULT_PROJECT
+            Some(DEFAULT_PROJECT)
         );
-        assert_eq!(p.owner_of("default", "Cargo.toml"), DEFAULT_PROJECT);
+        assert_eq!(p.owner_of("default", "Cargo.toml"), Some(DEFAULT_PROJECT));
         assert_eq!(p.paths("rl"), ["crates/apps/rocket_league"]);
     }
 
@@ -926,11 +1124,11 @@ mod tests {
             "a repository's own project"
         );
         // Paths are per repository.
-        assert_eq!(p.owner_of("super_board", "skills/x.md"), "skills");
-        assert_eq!(p.owner_of("rusty_mill", "skills/x.md"), "rusty_mill");
+        assert_eq!(p.owner_of("super_board", "skills/x.md"), Some("skills"));
+        assert_eq!(p.owner_of("rusty_mill", "skills/x.md"), Some("rusty_mill"));
         assert_eq!(
             p.owner_of("rusty_mill", "crates/apps/rocket_league/a.rs"),
-            "rl"
+            Some("rl")
         );
         let listing: Vec<_> = p.repos().map(|(r, ps)| (r, ps.count())).collect();
         assert_eq!(
@@ -986,10 +1184,7 @@ mod tests {
         let p = Projects::parse(r#"{"repos": {"a": {"x": ["src"], "y": ["docs"]}, "b": {}}}"#)
             .expect("parse");
         let json = p.file_json().expect("json");
-        assert!(
-            !json.contains("\"a\": []"),
-            "a repository's own project is implied, not written: {json}"
-        );
+        assert!(json.contains("\"version\": 3"), "{json}");
         assert_eq!(Projects::parse(&json).expect("again"), p);
     }
 
@@ -1112,9 +1307,9 @@ mod tests {
         assert_eq!(p.repos_of("tooling").collect::<Vec<_>>(), ["mill", "py"]);
         assert_eq!(p.paths("tooling"), [".github"]);
         assert_eq!(p.paths_in("tooling", "py"), ["ci"]);
-        assert_eq!(p.owner_of("py", "ci/x.yml"), "tooling");
-        assert_eq!(p.owner_of("py", "other"), "py");
-        assert_eq!(p.owner_of("mill", ".github/w.yml"), "tooling");
+        assert_eq!(p.owner_of("py", "ci/x.yml"), Some("tooling"));
+        assert_eq!(p.owner_of("py", "other"), Some("py"));
+        assert_eq!(p.owner_of("mill", ".github/w.yml"), Some("tooling"));
         let listing: Vec<_> = p.repos().map(|(r, ps)| (r, ps.count())).collect();
         assert_eq!(listing, [("default", 1), ("mill", 3), ("py", 2)]);
     }
@@ -1197,8 +1392,8 @@ mod tests {
         let err = |r: Result<Projects, String>| r.expect_err("refused");
         assert!(err(p.with_link("term", "nope", &[])).contains("no repository"));
         assert!(err(p.with_link("nope", "py", &[])).contains("no project"));
-        // A repository's own project cannot be linked elsewhere.
-        assert!(err(p.with_link("mill", "py", &[])).contains("no project"));
+        // A repository is not a project: nothing to link.
+        assert!(err(p.with_link("nope", "py", &[])).contains("no project"));
         // Paths another project owns in that repository, and unsafe paths.
         assert!(err(p.with_link("term", "py", &one("ci/sub"))).contains("overlaps"));
         assert!(err(p.with_link("term", "py", &one("../x"))).contains("relative"));
@@ -1208,18 +1403,18 @@ mod tests {
     }
 
     #[test]
-    fn version_two_round_trips_and_older_files_stay_older() {
+    fn what_the_board_writes_is_version_three_and_reads_back_the_same() {
         let p = Projects::parse(SPAN).expect("parse");
         let json = p.file_json().expect("json");
-        assert!(json.contains("\"version\": 2"), "{json}");
-        assert_eq!(Projects::parse(&json).expect("again"), p);
+        assert!(json.contains("\"version\": 3"), "{json}");
+        let (again, legacy) = Projects::parse_versioned(&json).expect("again");
+        assert!(!legacy, "a version 3 file is not migrated again");
+        assert_eq!(again, p);
         let plain = Projects::parse(r#"{"repos": {"a": {"x": ["src"]}}}"#).expect("parse");
-        let json = plain.file_json().expect("json");
-        assert!(
-            !json.contains("version"),
-            "an older binary must read it: {json}"
+        assert_eq!(
+            Projects::parse(&plain.file_json().expect("json")).expect("again"),
+            plain
         );
-        assert_eq!(Projects::parse(&json).expect("again"), plain);
     }
 
     #[test]
@@ -1249,8 +1444,8 @@ mod tests {
             assert!(e.contains(why), "{project}: {e}");
         }
         assert!(
-            Projects::parse(r#"{"version": 3}"#)
-                .expect_err("v3")
+            Projects::parse(r#"{"version": 4}"#)
+                .expect_err("v4")
                 .contains("version")
         );
         let bad = r#"{"version": 2, "repos": {"a": {"github": "not a slug"}}}"#;
@@ -1299,5 +1494,225 @@ mod tests {
                 .map(|j| j.contains("rusty-mill/rusty_mill")),
             Ok(true)
         );
+    }
+
+    /// A version 3 registry: `rusty_mill` is shared, `nexus` has its own repository.
+    const V3: &str = r#"{"version": 3,
+        "repos": {"rusty_mill": {"github": "o/rusty_mill"}, "rusty_nexus": {"github": "o/rusty_nexus"}, "idle": {}},
+        "projects": {"board": {"repos": {"rusty_mill": ["crates/board"]}},
+                     "term": {"repos": {"rusty_mill": ["crates/term"]}},
+                     "nexus": {"repos": {"rusty_nexus": []}}}}"#;
+
+    fn paths(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_repository_has_no_project_until_one_links_it() {
+        let p = Projects::parse(V3).expect("parse");
+        assert!(!p.contains("rusty_mill") && !p.contains("idle"));
+        assert!(p.contains_repo("idle"));
+        let added = p.with_repo("rusty_x", "o/rusty_x").expect("add repo");
+        assert_eq!(added.github_of("rusty_x"), Some("o/rusty_x"));
+        assert!(
+            !added.contains("rusty_x"),
+            "adding a repository adds no project"
+        );
+        assert!(p.with_repo("idle", "o/idle").is_err(), "it exists");
+        assert!(p.with_repo("bad name", "o/x").is_err());
+        assert!(p.with_repo("x", "not a slug").is_err());
+    }
+
+    #[test]
+    fn a_project_can_link_a_whole_repository_without_folders() {
+        let p = Projects::parse(V3).expect("parse");
+        assert_eq!(p.paths_in("nexus", "rusty_nexus"), [] as [&str; 0]);
+        assert_eq!(p.owner_of("rusty_nexus", "any/file.rs"), Some("nexus"));
+        let linked = p.with_link("board", "idle", &[]).expect("whole repo");
+        assert_eq!(linked.owner_of("idle", "x"), Some("board"));
+        let added = p.with_project("idle", "fresh", &[]).expect("add whole");
+        assert_eq!(added.owner_of("idle", "x"), Some("fresh"));
+        assert_eq!(added.repo_of("fresh"), Some("idle"));
+        // The repository's file form keeps it.
+        let again = Projects::parse(&added.file_json().expect("json")).expect("again");
+        assert_eq!(again, added);
+    }
+
+    #[test]
+    fn overlapping_claims_stay_refused() {
+        let p = Projects::parse(V3).expect("parse");
+        let e = p
+            .with_link("term", "rusty_mill", &paths(&["crates/board/ui"]))
+            .expect_err("nested in board's folder");
+        assert!(e.contains("overlaps"), "{e}");
+        assert!(
+            p.with_project("rusty_mill", "dup", &paths(&["crates/term"]))
+                .is_err()
+        );
+        let e = p
+            .with_link("board", "rusty_nexus", &[])
+            .expect_err("two whole-repo links");
+        assert!(e.contains("two catch-all"), "{e}");
+    }
+
+    #[test]
+    fn a_shared_repositorys_unclaimed_folders_go_to_its_catch_all() {
+        let p = Projects::parse(V3).expect("parse");
+        // Two projects, none marked: unclaimed paths are nobody's, and nobody is blocked.
+        assert_eq!(p.owner_of("rusty_mill", "crates/board/a.rs"), Some("board"));
+        assert_eq!(p.owner_of("rusty_mill", "Cargo.toml"), None);
+        assert_eq!(p.catch_all_of("rusty_mill"), None);
+        let files = paths(&["Cargo.toml", "crates/term/x.rs"]);
+        assert_eq!(
+            p.not_owned_by("board", &files),
+            paths(&["crates/term/x.rs"])
+        );
+        // Marked: the rest is the catch-all's, and foreign to the others.
+        let marked = p.with_catch_all("board", "rusty_mill", true).expect("mark");
+        assert_eq!(marked.owner_of("rusty_mill", "Cargo.toml"), Some("board"));
+        assert_eq!(
+            marked.not_owned_by("board", &files),
+            paths(&["crates/term/x.rs"])
+        );
+        assert_eq!(marked.not_owned_by("term", &files), paths(&["Cargo.toml"]));
+        // Marking another moves the mark; unmarking removes it.
+        let moved = marked
+            .with_catch_all("term", "rusty_mill", true)
+            .expect("move");
+        assert_eq!(moved.catch_all_of("rusty_mill"), Some("term"));
+        let off = moved
+            .with_catch_all("term", "rusty_mill", false)
+            .expect("off");
+        assert_eq!(off.catch_all_of("rusty_mill"), None);
+        // The mark survives a save, a rebuild from a listing and an unlink of another repo.
+        let saved = Projects::parse(&moved.file_json().expect("json")).expect("reload");
+        assert_eq!(saved, moved);
+        let listed: BTreeMap<String, Paths> =
+            serde_json::from_value(serde_json::to_value(&moved).expect("json")).expect("map");
+        let rebuilt = Projects::from_listing(listed)
+            .expect("rebuild")
+            .keeping_facts_of(&moved);
+        assert_eq!(rebuilt.catch_all_of("rusty_mill"), Some("term"));
+        // A repository with one linked project needs no mark.
+        assert_eq!(p.catch_all_of("rusty_nexus"), Some("nexus"));
+        let sole = Projects::parse(
+            r#"{"version": 3, "repos": {"r": {}}, "projects": {"only": {"repos": {"r": ["src"]}}}}"#,
+        )
+        .expect("parse");
+        assert_eq!(sole.owner_of("r", "README.md"), Some("only"));
+    }
+
+    #[test]
+    fn catch_all_marks_are_checked() {
+        let p = Projects::parse(V3).expect("parse");
+        let err = |r: Result<Projects, String>| r.expect_err("refused");
+        assert!(err(p.with_catch_all("term", "idle", true)).contains("not linked"));
+        assert!(err(p.with_catch_all("nexus", "rusty_nexus", false)).contains("catch-all"));
+        let two = V3.replace(
+            r#""board": {"repos": {"rusty_mill": ["crates/board"]}}"#,
+            r#""board": {"repos": {"rusty_mill": ["crates/board"]}, "catch_all": ["rusty_mill"]}"#,
+        );
+        let two = two.replace(
+            r#""term": {"repos": {"rusty_mill": ["crates/term"]}"#,
+            r#""term": {"repos": {"rusty_mill": ["crates/term"]}, "catch_all": ["rusty_mill"]"#,
+        );
+        assert!(err(Projects::parse(&two)).contains("two catch-all"));
+        let stray = V3.replace(
+            r#""nexus": {"repos": {"rusty_nexus": []}}"#,
+            r#""nexus": {"repos": {"rusty_nexus": []}, "catch_all": ["idle"]}"#,
+        );
+        assert!(err(Projects::parse(&stray)).contains("not linked"));
+    }
+
+    /// What the board kept in a version 2 file in December: `nexus` (folders of `rusty_nexus`)
+    /// beside the implicit `rusty_nexus`, a shared `rusty_mill`, and a lone repository.
+    const OLD: &str = r#"{"version": 2,
+        "repos": {"rusty_mill": {"github": "o/rusty_mill"}, "rusty_nexus": {"github": "o/rusty_nexus"}, "rusty_rag": {}},
+        "projects": {"mill_board": {"repos": {"rusty_mill": ["crates/board"]}},
+                     "ci": {"repos": {"rusty_mill": [".github"]}},
+                     "nexus": {"repos": {"rusty_nexus": ["crates", "docs"]}}}}"#;
+
+    #[test]
+    fn an_older_file_loads_with_every_repository_project_kept() {
+        let (p, legacy) = Projects::parse_versioned(OLD).expect("old");
+        assert!(legacy);
+        for name in [
+            "rusty_mill",
+            "rusty_nexus",
+            "rusty_rag",
+            "default",
+            "nexus",
+            "mill_board",
+        ] {
+            assert!(p.contains(name), "{name}");
+        }
+        // The repository's old catch-all behaviour is unchanged.
+        assert_eq!(p.owner_of("rusty_mill", "Cargo.toml"), Some("rusty_mill"));
+        assert_eq!(
+            p.owner_of("rusty_mill", "crates/board/a"),
+            Some("mill_board")
+        );
+        // The flat form and the `repos` form too, and the old refusals still apply.
+        assert!(
+            Projects::parse_versioned(r#"{"a": ["x"]}"#)
+                .expect("flat")
+                .1
+        );
+        assert!(Projects::parse(r#"{"repos": {"a": {"b": ["p"]}, "b": {}}}"#).is_err());
+        assert!(
+            Projects::parse(r#"{"x": []}"#).is_err(),
+            "old files need paths"
+        );
+    }
+
+    #[test]
+    fn migration_folds_the_doubled_project_under_the_project_name() {
+        let (p, _) = Projects::parse_versioned(OLD).expect("old");
+        let twins = p.legacy_twins();
+        assert_eq!(twins, [("rusty_nexus".to_owned(), "nexus".to_owned())]);
+        let folded = p.with_folded("rusty_nexus", "nexus").expect("fold");
+        assert!(!folded.contains("rusty_nexus"));
+        assert_eq!(
+            folded.resolve("rusty_nexus"),
+            Some("nexus"),
+            "the repo name is an alias"
+        );
+        assert_eq!(folded.repo_of("nexus"), Some("rusty_nexus"));
+        assert_eq!(folded.catch_all_of("rusty_nexus"), Some("nexus"));
+        assert_eq!(folded.owner_of("rusty_nexus", "README.md"), Some("nexus"));
+        assert!(folded.contains_repo("rusty_nexus"), "the repository stays");
+        // Repositories shared by several projects, or with none, are not twins.
+        assert!(
+            p.legacy_twins()
+                .iter()
+                .all(|(r, _)| r != "rusty_mill" && r != "rusty_rag")
+        );
+        // The result is a version 3 file that reads back as it is.
+        let (back, legacy) =
+            Projects::parse_versioned(&folded.file_json().expect("json")).expect("v3");
+        assert!(!legacy);
+        assert_eq!(back, folded);
+        // A twin cannot fold into a project that is elsewhere.
+        assert!(p.with_folded("rusty_nexus", "mill_board").is_err());
+        assert!(p.with_folded("rusty_nexus", "nope").is_err());
+    }
+
+    #[test]
+    fn loading_an_older_file_migrates_it_once() {
+        let dir = std::env::temp_dir().join(format!("projects-migrate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("projects.json");
+        std::fs::write(&file, OLD).expect("write");
+        let (p, folds) = Projects::load_migrating(&file).expect("load");
+        assert_eq!(
+            folds,
+            Some(vec![("rusty_nexus".to_owned(), "nexus".to_owned())])
+        );
+        assert!(!p.contains("rusty_nexus"));
+        std::fs::write(&file, p.file_json().expect("json")).expect("save");
+        let (again, folds) = Projects::load_migrating(&file).expect("reload");
+        assert_eq!(folds, None, "a saved version 3 file needs no migration");
+        assert_eq!(again, p);
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

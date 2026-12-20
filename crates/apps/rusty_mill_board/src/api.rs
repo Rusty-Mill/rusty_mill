@@ -533,8 +533,8 @@ struct ProjectAddArgs {
     repo: String,
     /// Project name: 1-40 of a-z 0-9 _ -, unique across repositories.
     name: String,
-    /// Repository paths the project's cards may change, e.g. `crates/libs/ui/rusty_term`. None
-    /// may overlap another project's path in that repository.
+    /// Repository paths the project's cards may change, e.g. `crates/libs/ui/rusty_term`; none
+    /// (an empty list) links the whole repository. None may overlap another project's path.
     paths: Vec<String>,
 }
 
@@ -1174,7 +1174,7 @@ pub fn ops() -> Vec<Op> {
         ),
         op(
             "board_project_spellings",
-            "Project names that differ only in spelling (`-`, `.`, space or case), such as `portfolio-intelligence` beside `portfolio_intelligence`: {groups: [{canonical, spellings: [{name, open, done, archived, status, repos, repo_project}]}]}. `repo_project` means the name is a repository's own project, which cannot be removed, only emptied of cards. A dry run over the whole board; nothing is merged or changed, and merging waits for a person's go.",
+            "Project names that differ only in spelling (`-`, `.`, space or case), such as `portfolio-intelligence` beside `portfolio_intelligence`: {groups: [{canonical, spellings: [{name, open, done, archived, status, repos, repo_project}]}]}. `repo_project` is always false since card #1873: a repository has no project of its own, so every project can be removed or folded. A dry run over the whole board; nothing is merged or changed, and merging waits for a person's go.",
             |b, _, _: Nothing| to_json(json!({ "groups": b.project_spellings()? })),
         ),
         op(
@@ -1515,7 +1515,7 @@ pub fn ops() -> Vec<Op> {
         ),
         op(
             "project_add",
-            "Add a project to a repository (needs `project`). Additive only: existing projects are never changed or removed, and a new project's paths may not overlap another's. Returns the projects as `board_projects` does.",
+            "Add a project to a repository (needs `project`). No paths links the whole repository (then no other project may do so). Additive only: existing projects are never changed or removed, and a new project's paths may not overlap another's. Returns the projects as `board_projects` does.",
             |b, i, a: ProjectAddArgs| {
                 let who = acting(b, i, &a.who)?;
                 let projects = b.add_project(&who, &a.repo, &a.name, &a.paths)?;

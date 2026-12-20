@@ -694,9 +694,9 @@ fn run(cli: Cli) -> Result<(), String> {
         Some(path) if path.exists() => load_roles(path)?,
         _ => Roles::default(),
     };
-    let projects = match &files.projects {
-        Some(path) if path.exists() => Projects::load(path)?,
-        _ => Projects::default(),
+    let (projects, migration) = match &files.projects {
+        Some(path) if path.exists() => Projects::load_migrating(path)?,
+        _ => (Projects::default(), None),
     };
     let rules = files
         .rules
@@ -730,6 +730,17 @@ fn run(cli: Cli) -> Result<(), String> {
         .with_homes(homes);
     if let Some(path) = &files.projects {
         board = board.with_projects_sink(projects_sink(path.clone()));
+    }
+    if let Some(folds) = migration {
+        // An older projects file: its repositories' implicit projects are ordinary projects now.
+        match board.finish_projects_migration(&folds) {
+            Ok(moved) => rusty_log::info!(
+                folds = folds.len(),
+                moved,
+                "projects file migrated to version 3"
+            ),
+            Err(e) => return Err(format!("projects file migration: {e}").into()),
+        }
     }
     if let Some(path) = &cli.approval_key {
         let key = rusty_mill_board::receipts::load_or_create(path)?;

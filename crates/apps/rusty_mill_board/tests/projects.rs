@@ -528,8 +528,8 @@ fn a_builder_adds_a_project_but_never_changes_an_existing_one() {
         .expect("add");
     assert_eq!(added.paths("term"), ["crates/libs/ui/rusty_term"]);
     assert!(
-        b.projects().contains("rusty_mill"),
-        "a new repository has its own project"
+        b.projects().contains_repo("rusty_mill") && !b.projects().contains("rusty_mill"),
+        "a new repository is only a repository"
     );
     assert_eq!(saved.lock().expect("lock").len(), 1);
     b.add_in(&dev, "term", "a", "", vec![])
@@ -683,4 +683,35 @@ fn a_project_add_keeps_an_administrators_concurrent_change() {
         projects.contains("admins") && projects.contains("mine"),
         "{projects:?}"
     );
+}
+
+#[test]
+fn migrating_an_older_file_re_points_the_folded_projects_cards_and_saves_version_three() {
+    let old = r#"{"version": 2, "repos": {"rusty_nexus": {}},
+        "projects": {"nexus": {"repos": {"rusty_nexus": ["crates"]}}}}"#;
+    let (loaded, legacy) = Projects::parse_versioned(old).expect("old file");
+    assert!(legacy);
+    let folds = loaded.legacy_twins();
+    assert_eq!(folds, [("rusty_nexus".to_owned(), "nexus".to_owned())]);
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&saved);
+    // The cards were filed under the implicit project before the migration.
+    let b = Board::new(MemStore::default(), Roles::default())
+        .with_projects(loaded)
+        .with_projects_sink(Box::new(move |p: &Projects| {
+            sink.lock().expect("lock").push(p.file_json()?);
+            Ok(())
+        }));
+    let human = actor(&b, "nano", "human", None);
+    let twin = b.add_in(&human, "rusty_nexus", "twin", "", vec![]).expect("add");
+    let kept = b.add_in(&human, "nexus", "kept", "", vec![]).expect("add");
+    assert_eq!(b.finish_projects_migration(&folds), Ok(1));
+    assert_eq!(b.get(twin.id).expect("card").project, "nexus");
+    assert_eq!(b.get(kept.id).expect("card").project, "nexus");
+    let written = saved.lock().expect("lock");
+    assert_eq!(written.len(), 1);
+    assert!(written[0].contains("\"version\": 3"), "{}", written[0]);
+    // Run again (a crash before the file was saved): nothing left to move.
+    drop(written);
+    assert_eq!(b.finish_projects_migration(&folds), Ok(0));
 }
