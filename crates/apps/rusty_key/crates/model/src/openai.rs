@@ -26,7 +26,8 @@ impl OpenAiCompatible {
         model: impl Into<String>,
     ) -> Self {
         Self {
-            provider: OpenAiCompatibleProvider::new("openai", base_url, api_key),
+            provider: OpenAiCompatibleProvider::new("openai", base_url, api_key)
+                .with_stream_usage(),
             model: model.into(),
         }
     }
