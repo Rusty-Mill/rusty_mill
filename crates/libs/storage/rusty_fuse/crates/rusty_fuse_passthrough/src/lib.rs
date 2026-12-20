@@ -176,6 +176,26 @@ impl PassthroughFs {
         }
     }
 
+    /// Whether `to` only changes the letter case of `from` in the same folder:
+    /// no entry is spelled exactly like `to`, so a destination the host reports
+    /// there is the source itself. A case-sensitive host never reports one.
+    fn is_recase(&self, from: &Path, to: &Path) -> bool {
+        let lower = |p: &Path| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_lowercase)
+        };
+        if from.parent() != to.parent() || lower(from) != lower(to) {
+            return false;
+        }
+        let (Some(parent), Some(wanted)) = (to.parent(), to.file_name()) else {
+            return false;
+        };
+        fs::read_dir(self.root.join(parent)).is_ok_and(|mut entries| {
+            entries.all(|entry| entry.is_ok_and(|e| e.file_name() != wanted))
+        })
+    }
+
     fn add_handle(&self, id: NodeId, file: File, write: bool) -> Result<Handle, Errno> {
         let fh = self.next_handle.fetch_add(1, Ordering::Relaxed);
         let file = Arc::new(file);
@@ -431,6 +451,8 @@ impl Writable for PassthroughFs {
         if from == to {
             return Ok(());
         }
+        // On a case-insensitive host a re-cased name "exists": it is the source.
+        let existing = existing.filter(|_| !self.is_recase(&from, &to));
         if kind == NodeKind::Dir && to.starts_with(&from) {
             return Err(Errno::Inval);
         }

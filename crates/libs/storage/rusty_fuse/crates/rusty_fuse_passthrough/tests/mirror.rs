@@ -481,3 +481,58 @@ fn write_handles_are_checked() {
     );
     assert_eq!(fs.open(a.id, OpenFlags::WRITE), Err(Errno::IsDir));
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_case_only_rename_needs_no_replace() {
+    let (_tmp, root) = fixture_dir();
+    let fs = writable(&root);
+    let hello = fs
+        .lookup(NodeId::ROOT, name("hello.txt"))
+        .expect("lookup hello");
+    fs.rename(
+        NodeId::ROOT,
+        name("hello.txt"),
+        NodeId::ROOT,
+        name("Hello.txt"),
+        false,
+    )
+    .expect("a case-only rename replaces nothing");
+    let on_disk: Vec<_> = fs::read_dir(&root)
+        .expect("list root")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert!(on_disk.iter().any(|n| n == "Hello.txt"), "{on_disk:?}");
+    let renamed = fs
+        .lookup(NodeId::ROOT, name("Hello.txt"))
+        .expect("lookup new case");
+    assert_eq!(renamed.id, hello.id);
+}
+
+/// Junctions need no privilege, unlike Windows symlinks.
+#[cfg(windows)]
+#[test]
+fn windows_unlink_removes_a_junction_and_leaves_its_target() {
+    let (tmp, root) = fixture_dir();
+    let outside = tmp.path().join("outside");
+    fs::create_dir(&outside).expect("create outside dir");
+    fs::write(outside.join("keep.txt"), b"keep").expect("write target file");
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(root.join("junction"))
+        .arg(&outside)
+        .output()
+        .expect("run mklink");
+    assert!(made.status.success(), "{made:?}");
+
+    let fs = writable(&root);
+    let junction = fs
+        .lookup(NodeId::ROOT, name("junction"))
+        .expect("lookup junction");
+    assert_eq!(junction.attr.kind, NodeKind::Symlink);
+    assert_eq!(fs.rmdir(NodeId::ROOT, name("junction")), Err(Errno::NotDir));
+    fs.unlink(NodeId::ROOT, name("junction"))
+        .expect("unlink junction");
+    assert!(!root.join("junction").exists());
+    assert!(outside.join("keep.txt").exists(), "the target is untouched");
+}
