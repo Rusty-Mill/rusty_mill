@@ -7,8 +7,11 @@
 //!
 //! With the `winit` feature, [`shell`] is that window shell: it turns winit
 //! events into [`HostEvent`]s, drives [`Frames`] with the event loop's control
-//! flow, and hands each frame to the app to present.
+//! flow, and hands each frame to the app to present. With `softbuffer`,
+//! [`cpu::CpuPresenter`] is the CPU presenter an app calls from `present`.
 
+#[cfg(feature = "softbuffer")]
+pub mod cpu;
 mod event;
 mod frames;
 mod host;

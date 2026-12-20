@@ -11208,6 +11208,7 @@ name = "rusty_render_host"
 version = "0.1.0"
 dependencies = [
  "rusty_render",
+ "softbuffer",
  "winit",
 ]
 
