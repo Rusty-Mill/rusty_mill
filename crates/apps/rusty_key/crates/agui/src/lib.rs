@@ -15,7 +15,7 @@
 //!
 //! let runtime = tokio::runtime::Runtime::new()?;
 //! let config = rk_config::Config::resolve(|key| std::env::var(key).ok())?;
-//! let model = rk_kernel::fake::FakeLanguageModel::new(vec![]); // any aisdk model
+//! let model = rk_kernel::fake::FakeLanguageModel::new(vec![]); // any `ChatModel`
 //! let agent = KeyAgent::new(runtime.handle().clone(), config, model)
 //!     .with_approval(vec![ApprovalTrigger::NewFilePath, ApprovalTrigger::BashFirstUse]);
 //! rusty_serve::Server::bind("127.0.0.1:8080".parse()?, AgentHandler::new(agent))?.run()?;

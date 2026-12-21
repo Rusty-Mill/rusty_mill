@@ -28,7 +28,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", 
 rusty_mcp_server = { workspace = true, optional = true }
 # The gateway's HTTP/SSE surface (#879 pilot): `rusty_axum` served on a
 # `rusty_tokio` runtime; `rusty_axum_tokio` lets its handlers keep calling
-# the tokio-based session (aisdk/reqwest, tokio::spawn) until rk-app leaves
+# the tokio-based session (`tokio::spawn`) until rk-app leaves
 # tokio.
 rusty_axum = { workspace = true, optional = true }
 rusty_axum_tokio = { workspace = true, optional = true }
