@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use rb_capture_ingest::CaptureFileSource;
 use rb_domain::PhysicsStateSource;
 use rb_scenario::Scenario;
-use rb_verify_cli::{compare_scenario_recorded, ScenarioComparison};
+use rb_verify_cli::{compare_scenario, compare_scenario_recorded, ScenarioComparison};
 
 /// One recording, its scenario and the most error the port may show on it
 /// (mean, max; uu).
@@ -31,6 +31,15 @@ struct Case {
 }
 
 const CASES: &[Case] = &[
+    // A car with an empty tank drives 240 ticks through the small pad at (0, -1024) and takes
+    // it (+12, FR-149, board #205). Fed the game's own input the port stays inside 1 uu.
+    Case {
+        scenario: "experiments/padpass_0.json",
+        fixture: "padpass_0.jsonl",
+        car: (0.5, 1.0),
+        ball: None,
+        other: None,
+    },
     // A level car with its wheels off the ground hits a stopped grounded one (FR-153): the
     // victim leaves at 1.25 times its speed and up. `other` is the victim.
     Case {
@@ -940,5 +949,28 @@ fn a_sliding_ball_loses_speed_as_the_games_does() -> Result<(), Box<dyn Error>> 
     }
     let mean = gap / TICKS as f64;
     assert!(mean.abs() < 0.001, "mean speed gap {mean:.5} uu/s a tick");
+    Ok(())
+}
+
+/// Board #205: the 10.8 uu "divergence at tick 241" on the `padpass_*` tapes is the game
+/// applying the tape's throttle one tick after the port does (a 12.6 uu/s speed gap on the
+/// tick the throttle starts), which builds up to 10 uu over the 240-tick drive. It is no
+/// event at tick 241, and the pad is not involved. Fed the game's own input, the same
+/// recording stays under 1 uu (`padpass_0` in `CASES`); fed the tape, it crosses 10 uu at
+/// tick 241 and stays under 11.
+#[test]
+fn the_padpass_drift_is_the_tapes_one_tick_input_latency() -> Result<(), Box<dyn Error>> {
+    let bot = bot_dir();
+    let scenario = Scenario::from_json(&std::fs::read_to_string(
+        bot.join("experiments/padpass_0.json"),
+    )?)?;
+    let frames = CaptureFileSource::new(bot.join("fixtures/padpass_0.jsonl")).frames()?;
+    let tape = compare_scenario(&scenario, &frames)?;
+    assert_eq!(tape.first_position_error_over(10.0), Some(241));
+    assert!(
+        tape.max_position_error() < 11.0,
+        "{}",
+        tape.max_position_error()
+    );
     Ok(())
 }
