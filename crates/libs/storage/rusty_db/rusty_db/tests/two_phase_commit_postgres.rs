@@ -37,7 +37,7 @@ fn is_prepared_transactions_disabled(err: &rusty_db::Error) -> bool {
         .contains("prepared transaction")
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn commit_prepared_makes_a_two_phase_committed_write_visible() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -95,7 +95,7 @@ async fn commit_prepared_makes_a_two_phase_committed_write_visible() -> rusty_db
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn rollback_prepared_discards_a_two_phase_prepared_write() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

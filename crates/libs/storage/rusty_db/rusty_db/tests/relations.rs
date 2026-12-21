@@ -143,7 +143,7 @@ async fn engine_with_schema() -> rusty_db::Result<Engine> {
     Ok(engine)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn has_many_batches_children_for_a_batch_of_parents() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -229,7 +229,7 @@ async fn has_many_batches_children_for_a_batch_of_parents() -> rusty_db::Result<
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn belongs_to_batches_distinct_parents_for_a_batch_of_children() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -275,7 +275,7 @@ async fn belongs_to_batches_distinct_parents_for_a_batch_of_children() -> rusty_
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn eager_load_helpers_return_empty_maps_for_empty_input() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -295,7 +295,7 @@ async fn eager_load_helpers_return_empty_maps_for_empty_input() -> rusty_db::Res
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn has_one_batches_at_most_one_child_per_parent() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -334,7 +334,7 @@ async fn has_one_batches_at_most_one_child_per_parent() -> rusty_db::Result<()> 
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn has_one_reports_a_conflict_when_a_parent_has_more_than_one_matching_row(
 ) -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
@@ -385,7 +385,7 @@ async fn insert_post_tag(engine: &Engine, post_id: i64, tag_id: i64) -> rusty_db
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn many_to_many_batches_targets_joined_through_a_join_table() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -443,7 +443,7 @@ async fn many_to_many_batches_targets_joined_through_a_join_table() -> rusty_db:
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn many_to_many_returns_empty_map_for_empty_input() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -454,7 +454,7 @@ async fn many_to_many_returns_empty_map_for_empty_input() -> rusty_db::Result<()
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn has_many_via_subquery_matches_the_select_in_result_for_a_filtered_parent_batch(
 ) -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
@@ -558,7 +558,7 @@ async fn has_many_via_subquery_matches_the_select_in_result_for_a_filtered_paren
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn has_one_via_subquery_matches_the_select_in_result() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -594,7 +594,7 @@ async fn has_one_via_subquery_matches_the_select_in_result() -> rusty_db::Result
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn has_one_via_subquery_reports_the_same_conflict_as_the_select_in_version(
 ) -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
@@ -635,7 +635,7 @@ async fn has_one_via_subquery_reports_the_same_conflict_as_the_select_in_version
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn belongs_to_via_subquery_matches_the_select_in_result() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -685,7 +685,7 @@ async fn belongs_to_via_subquery_matches_the_select_in_result() -> rusty_db::Res
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn many_to_many_via_subquery_matches_the_select_in_result() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -746,7 +746,7 @@ async fn many_to_many_via_subquery_matches_the_select_in_result() -> rusty_db::R
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn derive_generated_via_subquery_methods_work_end_to_end() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -835,7 +835,7 @@ async fn derive_generated_via_subquery_methods_work_end_to_end() -> rusty_db::Re
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn derive_generated_joined_methods_work_end_to_end() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -922,7 +922,7 @@ async fn derive_generated_joined_methods_work_end_to_end() -> rusty_db::Result<(
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn has_many_joined_from_query_accepts_an_arbitrary_caller_built_select(
 ) -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
@@ -992,7 +992,7 @@ async fn has_many_joined_from_query_accepts_an_arbitrary_caller_built_select(
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn derive_generated_joined_from_query_methods_work_end_to_end() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -1091,7 +1091,7 @@ async fn derive_generated_joined_from_query_methods_work_end_to_end() -> rusty_d
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn has_many_joined_matches_the_select_in_result_despite_colliding_id_columns(
 ) -> rusty_db::Result<()> {
     // User and Order both map their own "id" column — proving the joined
@@ -1178,7 +1178,7 @@ async fn has_many_joined_matches_the_select_in_result_despite_colliding_id_colum
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn has_many_joined_with_a_filter_narrows_the_parent_batch() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -1226,7 +1226,7 @@ async fn has_many_joined_with_a_filter_narrows_the_parent_batch() -> rusty_db::R
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn has_one_joined_matches_the_select_in_result_despite_colliding_id_columns(
 ) -> rusty_db::Result<()> {
     // User and Profile both map their own "id" column too.
@@ -1271,7 +1271,7 @@ async fn has_one_joined_matches_the_select_in_result_despite_colliding_id_column
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn has_one_joined_reports_a_conflict_when_a_parent_has_more_than_one_matching_row(
 ) -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
@@ -1311,7 +1311,7 @@ async fn has_one_joined_reports_a_conflict_when_a_parent_has_more_than_one_match
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn belongs_to_joined_matches_the_select_in_result_despite_colliding_id_columns(
 ) -> rusty_db::Result<()> {
     // Order and User both map their own "id" column too.
@@ -1365,7 +1365,7 @@ async fn belongs_to_joined_matches_the_select_in_result_despite_colliding_id_col
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn belongs_to_joined_with_a_filter_narrows_the_child_batch() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -1407,7 +1407,7 @@ async fn belongs_to_joined_with_a_filter_narrows_the_child_batch() -> rusty_db::
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn many_to_many_joined_matches_the_select_in_result_despite_colliding_id_columns(
 ) -> rusty_db::Result<()> {
     // Post and Tag both map their own "id" column too.
@@ -1484,7 +1484,7 @@ async fn many_to_many_joined_matches_the_select_in_result_despite_colliding_id_c
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn many_to_many_joined_with_a_filter_narrows_the_parent_batch() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -1528,7 +1528,7 @@ async fn many_to_many_joined_with_a_filter_narrows_the_parent_batch() -> rusty_d
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn delete_cascading_deletes_cascade_delete_children_and_the_parent() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -1588,7 +1588,7 @@ async fn delete_cascading_deletes_cascade_delete_children_and_the_parent() -> ru
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn delete_cascading_does_not_touch_a_different_users_children() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -1623,7 +1623,7 @@ async fn delete_cascading_does_not_touch_a_different_users_children() -> rusty_d
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn delete_cascading_orphans_instead_of_deleting_in_orphan_mode() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -1680,7 +1680,7 @@ async fn delete_cascading_orphans_instead_of_deleting_in_orphan_mode() -> rusty_
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn delete_cascading_many_to_many_deletes_join_rows_but_not_the_targets(
 ) -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;

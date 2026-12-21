@@ -27,7 +27,7 @@ async fn test_engine(config: PoolConfig) -> Option<Engine> {
     }
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn on_connect_runs_once_per_new_physical_connection() -> rusty_db::Result<()> {
     let config = PoolConfig::new(1).with_on_connect("SET @rusty_db_hook_marker := 'ran'");
     let Some(engine) = test_engine(config).await else {

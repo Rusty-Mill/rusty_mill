@@ -37,7 +37,7 @@ async fn file_engine(name: &str) -> rusty_db::Result<Engine> {
     Ok(engine)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn before_flush_fires_only_when_something_is_pending() -> rusty_db::Result<()> {
     let engine = file_engine("before_flush_only_when_pending").await?;
     let mut session = engine.session();
@@ -59,7 +59,7 @@ async fn before_flush_fires_only_when_something_is_pending() -> rusty_db::Result
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn after_flush_fires_after_a_successful_flush_not_before() -> rusty_db::Result<()> {
     let engine = file_engine("after_flush_fires_after").await?;
     let mut session = engine.session();
@@ -81,7 +81,7 @@ async fn after_flush_fires_after_a_successful_flush_not_before() -> rusty_db::Re
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn after_flush_does_not_fire_on_a_failing_flush() -> rusty_db::Result<()> {
     let engine = file_engine("after_flush_skips_on_failure").await?;
     let mut session = engine.session();
@@ -112,7 +112,7 @@ async fn after_flush_does_not_fire_on_a_failing_flush() -> rusty_db::Result<()> 
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn before_commit_fires_every_time_even_with_nothing_pending() -> rusty_db::Result<()> {
     let engine = file_engine("before_commit_always_fires").await?;
     let mut session = engine.session();
@@ -132,7 +132,7 @@ async fn before_commit_fires_every_time_even_with_nothing_pending() -> rusty_db:
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn after_commit_fires_only_when_a_transaction_was_actually_committed() -> rusty_db::Result<()>
 {
     let engine = file_engine("after_commit_only_with_real_txn").await?;
@@ -160,7 +160,7 @@ async fn after_commit_fires_only_when_a_transaction_was_actually_committed() -> 
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn after_rollback_fires_only_when_a_transaction_was_actually_rolled_back(
 ) -> rusty_db::Result<()> {
     let engine = file_engine("after_rollback_only_with_real_txn").await?;
@@ -187,7 +187,7 @@ async fn after_rollback_fires_only_when_a_transaction_was_actually_rolled_back(
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn hooks_run_in_registration_order() -> rusty_db::Result<()> {
     let engine = file_engine("hooks_run_in_order").await?;
     let mut session = engine.session();

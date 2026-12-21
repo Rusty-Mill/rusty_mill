@@ -25,7 +25,7 @@ async fn test_engine(config: PoolConfig) -> Option<Engine> {
     }
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn on_connect_runs_once_per_new_physical_connection() -> rusty_db::Result<()> {
     let config = PoolConfig::new(1).with_on_connect("SET application_name = 'rusty_db_hook_test'");
     let Some(engine) = test_engine(config).await else {
@@ -46,7 +46,7 @@ async fn on_connect_runs_once_per_new_physical_connection() -> rusty_db::Result<
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn before_acquire_and_after_release_both_run_on_the_same_physical_connection(
 ) -> rusty_db::Result<()> {
     // A pool of size 1 guarantees the same physical connection is reused
@@ -77,7 +77,7 @@ async fn before_acquire_and_after_release_both_run_on_the_same_physical_connecti
     // Give the pool a brief moment to actually run `after_release` and put
     // the connection back to idle before the next acquire (releasing back
     // to the pool isn't synchronous inside `drop`).
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    rusty_tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
     let mut second = engine.connect().await?;
     let row = second

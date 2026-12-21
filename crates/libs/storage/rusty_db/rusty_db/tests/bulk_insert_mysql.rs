@@ -50,7 +50,7 @@ struct RoundTripUser {
     name: String,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn session_add_all_inserts_every_row_in_one_round_trip() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -99,7 +99,7 @@ struct ConflictUser {
     name: String,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_failing_bulk_insert_rolls_back_the_whole_batch() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

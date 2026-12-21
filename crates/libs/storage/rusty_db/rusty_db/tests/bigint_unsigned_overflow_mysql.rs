@@ -25,7 +25,7 @@ async fn test_engine() -> Option<Engine> {
     }
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn bigint_unsigned_value_above_i64_max_errors_instead_of_wrapping_negative(
 ) -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {

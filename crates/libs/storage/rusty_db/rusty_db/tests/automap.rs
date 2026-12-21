@@ -5,7 +5,7 @@
 
 use rusty_db::prelude::*;
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn automap_table_generates_source_matching_the_reflected_schema() -> rusty_db::Result<()> {
     let engine = SqliteDriver::engine("sqlite::memory:").await?;
     engine
@@ -31,7 +31,7 @@ async fn automap_table_generates_source_matching_the_reflected_schema() -> rusty
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn automap_all_concatenates_every_table_and_lists_foreign_keys() -> rusty_db::Result<()> {
     let engine = SqliteDriver::engine("sqlite::memory:").await?;
     engine
@@ -60,7 +60,7 @@ async fn automap_all_concatenates_every_table_and_lists_foreign_keys() -> rusty_
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn automap_table_errors_for_a_table_that_does_not_exist() -> rusty_db::Result<()> {
     let engine = SqliteDriver::engine("sqlite::memory:").await?;
     let result = engine.automap_table("nonexistent").await;
@@ -90,7 +90,7 @@ struct Users {
     active: bool,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn the_generated_shape_actually_round_trips_through_the_real_derive_macro(
 ) -> rusty_db::Result<()> {
     let engine = SqliteDriver::engine("sqlite::memory:").await?;

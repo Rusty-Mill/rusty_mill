@@ -54,7 +54,7 @@ async fn all_users(engine: &Engine) -> rusty_db::Result<Vec<User>> {
     Ok(rows)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn bulk_insert_combines_rows_into_one_statement() -> rusty_db::Result<()> {
     let users = [
         User {
@@ -84,14 +84,14 @@ async fn bulk_insert_combines_rows_into_one_statement() -> rusty_db::Result<()> 
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn combining_zero_inserts_yields_none() -> rusty_db::Result<()> {
     let inserts: Vec<Insert> = Vec::new();
     assert!(BulkInsert::combine(inserts)?.is_none());
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn combining_inserts_from_different_tables_errors() {
     let user = User {
         id: 1,
@@ -107,7 +107,7 @@ async fn combining_inserts_from_different_tables_errors() {
     );
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn session_add_all_inserts_every_row_in_one_round_trip() -> rusty_db::Result<()> {
     let engine = file_engine("session_add_all").await?;
     let mut session = engine.session();
@@ -140,7 +140,7 @@ async fn session_add_all_inserts_every_row_in_one_round_trip() -> rusty_db::Resu
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn session_add_all_with_an_empty_slice_is_a_no_op() -> rusty_db::Result<()> {
     let engine = file_engine("empty_add_all").await?;
     let mut session = engine.session();
@@ -154,7 +154,7 @@ async fn session_add_all_with_an_empty_slice_is_a_no_op() -> rusty_db::Result<()
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_failing_bulk_insert_rolls_back_the_whole_batch() -> rusty_db::Result<()> {
     let engine = file_engine("bulk_insert_conflict").await?;
     let mut session = engine.session();
@@ -192,7 +192,7 @@ async fn a_failing_bulk_insert_rolls_back_the_whole_batch() -> rusty_db::Result<
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn bulk_inserted_rows_are_visible_through_the_query_builder() -> rusty_db::Result<()> {
     let engine = file_engine("visible_via_query_builder").await?;
     let bulk = BulkInsert::combine(

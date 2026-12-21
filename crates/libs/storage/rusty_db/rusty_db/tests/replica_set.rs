@@ -129,7 +129,7 @@ fn label_of(rows: Vec<Node>) -> String {
     rows.into_iter().next().unwrap().label
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn reads_round_robin_across_healthy_replicas() -> rusty_db::Result<()> {
     let primary = node_engine("round_robin_primary", "primary").await?;
     let replica_a = node_engine("round_robin_a", "replica-a").await?;
@@ -154,7 +154,7 @@ async fn reads_round_robin_across_healthy_replicas() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_down_replica_fails_over_to_the_next_healthy_one() -> rusty_db::Result<()> {
     let primary = node_engine("failover_primary", "primary").await?;
     let healthy_replica = node_engine("failover_healthy", "replica-healthy").await?;
@@ -172,7 +172,7 @@ async fn a_down_replica_fails_over_to_the_next_healthy_one() -> rusty_db::Result
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_replica_that_fails_mid_query_fails_over_to_the_next_healthy_one() -> rusty_db::Result<()>
 {
     // Unlike `a_down_replica_fails_over_to_the_next_healthy_one` above,
@@ -192,7 +192,7 @@ async fn a_replica_that_fails_mid_query_fails_over_to_the_next_healthy_one() -> 
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn all_replicas_down_falls_back_to_the_primary() -> rusty_db::Result<()> {
     let primary = node_engine("all_down_primary", "primary").await?;
 
@@ -204,7 +204,7 @@ async fn all_replicas_down_falls_back_to_the_primary() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_replica_set_with_no_replicas_always_uses_the_primary() -> rusty_db::Result<()> {
     let primary = node_engine("no_replicas_primary", "primary").await?;
     let set = ReplicaSet::new(primary);
@@ -216,7 +216,7 @@ async fn a_replica_set_with_no_replicas_always_uses_the_primary() -> rusty_db::R
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn writes_always_go_to_the_primary_never_a_replica() -> rusty_db::Result<()> {
     let primary = node_engine("writes_primary", "primary").await?;
     let replica = node_engine("writes_replica", "replica").await?;

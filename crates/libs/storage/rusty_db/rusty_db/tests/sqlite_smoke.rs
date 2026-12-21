@@ -2,7 +2,7 @@
 
 use rusty_db::prelude::*;
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn crud_roundtrip_against_sqlite() -> rusty_db::Result<()> {
     let engine = SqliteDriver::engine("sqlite::memory:").await?;
 

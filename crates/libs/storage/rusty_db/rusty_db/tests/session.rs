@@ -24,7 +24,7 @@ async fn engine_with_users_table() -> rusty_db::Result<Engine> {
     Ok(engine)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn session_batches_writes_into_one_transaction() -> rusty_db::Result<()> {
     let engine = engine_with_users_table().await?;
     let mut session = engine.session();
@@ -68,7 +68,7 @@ async fn session_batches_writes_into_one_transaction() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn session_rollback_discards_pending_writes() -> rusty_db::Result<()> {
     let engine = engine_with_users_table().await?;
     let mut session = engine.session();
@@ -87,7 +87,7 @@ async fn session_rollback_discards_pending_writes() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn session_commit_failure_rolls_back_and_keeps_the_queue() -> rusty_db::Result<()> {
     let engine = engine_with_users_table().await?;
     let mut session = engine.session();

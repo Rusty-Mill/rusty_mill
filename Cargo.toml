@@ -196,6 +196,7 @@ members = [
     "crates/foundation/rusty_crypto_key",
     "crates/libs/storage/rusty_db/crates/rusty-db-core",
     "crates/libs/storage/rusty_db/crates/rusty-db-derive",
+    "crates/libs/storage/rusty_db/crates/rusty-db-bridge",
     "crates/libs/storage/rusty_db/crates/rusty-db-sqlite",
     "crates/libs/storage/rusty_db/crates/rusty-db-postgres",
     "crates/libs/storage/rusty_db/crates/rusty-db-mysql",
@@ -548,6 +549,7 @@ tantivy = "0.27"
 # rusty_db's own five crates (path deps, mirroring rusty-search-* above).
 rusty-db-core = { path = "crates/libs/storage/rusty_db/crates/rusty-db-core", version = "0.1.0" }
 rusty-db-derive = { path = "crates/libs/storage/rusty_db/crates/rusty-db-derive", version = "0.1.0" }
+rusty-db-bridge = { path = "crates/libs/storage/rusty_db/crates/rusty-db-bridge", version = "0.1.0" }
 rusty-db-sqlite = { path = "crates/libs/storage/rusty_db/crates/rusty-db-sqlite", version = "0.1.0" }
 rusty-db-postgres = { path = "crates/libs/storage/rusty_db/crates/rusty-db-postgres", version = "0.1.0" }
 rusty-db-mysql = { path = "crates/libs/storage/rusty_db/crates/rusty-db-mysql", version = "0.1.0" }
