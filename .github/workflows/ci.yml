@@ -2338,6 +2338,8 @@ jobs:
         run: |
           cargo build --locked -p rusty_orch -p rusty_bbp_host -p rusty_mill_board -p rusty_erosion
           cargo build --locked -p rusty_mux_server -p rusty_mux_ctl -p orch-jail
+          # #1382 stage A: the real gateway for the builder witness cases.
+          cargo build --locked -p agentgateway
           cargo test --locked -p orch-bbp --lib --no-run
           cargo test --locked -p rusty_orch --lib --no-run
           cargo test --locked -p orch-jail --test jail --no-run
@@ -2358,6 +2360,8 @@ jobs:
           export MUX_SERVER_TEST_BIN="$PWD/target/debug/rusty-mux-server"
           export MUX_CTL_TEST_BIN="$PWD/target/debug/rusty-mux-ctl"
           export JAIL_TEST_BIN="$PWD/target/debug/lel-jail"
+          export GATEWAY_TEST_BIN="$PWD/target/debug/agentgateway"
+          export MOCK_MCP_TEST_BIN="$PWD/target/debug/examples/lel_mock_mcp_server"
           # #1318 S6: a cgroup2 subtree this user owns, with this shell (and so
           # every test) inside it, so a builder's lel-jail can move itself into
           # its session cgroup (cgroup v2 needs the common ancestor writable).

@@ -69,6 +69,8 @@ pub struct Stats {
 
 /// A scene renderer on one device.
 pub struct Gpu {
+    /// The adapter is a software rasteriser (lavapipe, WARP): the CPU draws.
+    pub(crate) software: bool,
     stats: Stats,
     allocs: u32,
     pub(crate) device: wgpu::Device,
@@ -444,6 +446,7 @@ impl Gpu {
         let (down, blit) = (full("fs_down"), full("fs_blit"));
         let instances = instance_buffer(&device, 64 * STRIDE);
         Ok(Self {
+            software: false,
             device,
             queue,
             format,

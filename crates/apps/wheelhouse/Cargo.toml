@@ -30,7 +30,8 @@ rusty_json = { workspace = true }
 rusty_uuid = { workspace = true }
 
 [features]
-gpu = ["dep:rusty_render_wgpu"]
+# The board's wgpu path and the window's (rusty_term `gui-gpu`, picked with `--gpu`).
+gpu = ["dep:rusty_render_wgpu", "rusty_term/gui-gpu"]
 
 [target.'cfg(unix)'.dependencies]
 # The board feed waits on its client's pipe with poll(2).

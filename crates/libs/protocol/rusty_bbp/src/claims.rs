@@ -959,6 +959,10 @@ pub struct ClaimView {
     pub sole_candidate: bool,
     /// The candidate stored last naming this claim, if the viewer may read it.
     pub current: Option<ArtId>,
+    /// The latest final report of the current candidate, if the viewer may
+    /// read it: the candidate has been built and run (#1848).
+    #[rusty_serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<ArtId>,
     /// `failing(c)`, each with the report that set it (Failing runs block).
     pub failing: Vec<FailingView>,
     /// The test-path changes of the current candidate's latest report.
@@ -1068,6 +1072,7 @@ pub fn card(st: &crate::state::TaskState, c: &ClaimRecord, sight: &Sight) -> Cla
             .collect(),
         sole_candidate: c.sole_candidate,
         current,
+        report,
         failing: c
             .failing
             .iter()

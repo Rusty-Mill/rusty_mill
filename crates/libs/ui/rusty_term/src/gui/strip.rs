@@ -102,6 +102,9 @@ pub(crate) struct Look {
     /// Paint the band as glass over an accent wash under these flags
     /// (D1132, D1186); `None`: the plain opaque band.
     pub glass: Option<Flags>,
+    /// What draws the window (`GPU`, `CPU`, `CPU (software)`), said before
+    /// the clients line; `None`: not said.
+    pub backend: Option<&'static str>,
 }
 
 /// A painted strip: its pixels and the spots on them. A click anywhere
@@ -235,7 +238,7 @@ pub(crate) fn paint(
     // The right group first: what the tabs must leave room for.
     let caption_x = width as f32 - 3.0 * CAPTION_W * s;
     caption(&mut p, &mut spots, look, caption_x);
-    let clients = clients_label(session.clients);
+    let clients = with_backend(clients_label(session.clients), look.backend);
     let clients_w = font.width(&clients, Weight::Regular, SMALL_PX * s);
     let text_x = caption_x - CAPTION_SPACE * s - clients_w;
     let icon_x = text_x - (GAP + ICON) * s;
@@ -826,6 +829,14 @@ fn inbox_chip(p: &mut Pixmap, look: &Look, font: &mut UiText, label: &str, right
     r
 }
 
+/// `label`, led by what draws the window when it is said.
+fn with_backend(label: String, backend: Option<&str>) -> String {
+    match backend {
+        Some(b) => format!("{b}  ·  {label}"),
+        None => label,
+    }
+}
+
 /// "{n} clients attached", singular for one.
 fn clients_label(n: usize) -> String {
     match n {
@@ -1026,6 +1037,7 @@ mod tests {
             badge: None,
             offline: false,
             glass: None,
+            backend: None,
         }
     }
 
@@ -1228,6 +1240,29 @@ mod tests {
             .map(|&p| ratio(c.muted, p))
             .fold(f32::MAX, f32::min);
         assert!(worst >= 4.5, "muted on the band: {worst}");
+    }
+
+    #[test]
+    fn the_strip_names_what_draws_the_window_before_the_clients_line() {
+        use super::with_backend;
+        assert_eq!(
+            with_backend("1 client attached".into(), Some("GPU")),
+            "GPU  ·  1 client attached"
+        );
+        assert_eq!(
+            with_backend("2 clients attached".into(), None),
+            "2 clients attached"
+        );
+        let mut f = font();
+        let plain = paint(&session(1), &[], &look(1.0), 1400, &mut f);
+        let said = Look {
+            backend: Some("CPU (software)"),
+            ..look(1.0)
+        };
+        let named = paint(&session(1), &[], &said, 1400, &mut f);
+        assert_ne!(plain.pixmap.pixels(), named.pixmap.pixels());
+        // Only the pixels change: the same controls take the same clicks.
+        assert_eq!(plain.spots.len(), named.spots.len());
     }
 
     #[test]

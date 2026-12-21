@@ -8346,7 +8346,28 @@ See [docs/traceability/TRACEABILITY.md](../../traceability/TRACEABILITY.md).
     golden test `a_sliding_ball_spins_up_as_the_games_does` (spin within 0.02 rad/s for 100 ticks from
     the game's state; 0.0041 now, 0.1019 before).
 
-- `RB-PHYSICS-001-FR-162` (the ball's floor friction is the game's, 0.2% over RocketSim's; implemented and
+- `RB-PHYSICS-001-FR-163` (the ball's velocity is rounded toward zero every tick; implemented and
+  verified on the seven `probe_ball_rest_*` captures, board #195; replaces FR-162): at the end of each
+  tick every component of the ball's velocity and angular velocity is rounded toward zero to steps of
+  0.01 uu/s and 0.0001 rad/s, plus a tenth of a step (`world::quantize_ball_velocity`). An exact zero
+  stays zero. The ball's floor friction is RocketSim's 0.35 again.
+  - Why: every recorded ball velocity and angular velocity component is `n + 0.1` steps in magnitude.
+    Over 1979 free-flight ticks in the fixtures, one tick of drag and gravity then this rounding lands
+    within 0.0015 uu/s of the game in 98% or more of them on each axis; without it, 25 to 28%. Drag
+    and rolling friction alone slow a rolling ball 2.15%/s at every speed; the game loses 2.4 uu/s^2
+    at 100 uu/s and 7.2 at 300. FR-162's 0.2% over RocketSim's friction was this rounding.
+  - The tenth of a step is measured, not explained. Cars are not rounded: not examined.
+  - Golden captures (ball mean / max, uu): rest_80 2.1 / 6.4 -> 0.0 / 0.1; ceiling 2.8 / 6.4 ->
+    2.5 / 4.6; wall 1.4 / 4.3 -> 0.9 / 3.2; ballfuzz_203 7.7 / 23.0 -> 4.6 / 13.7. Worse, with the
+    bounds raised to the new error plus a quarter: `probe_ball_goal` 2.3 / 6.5 -> 5.7 / 16.8,
+    `ballfuzz_218` 4.7 / 13.4 -> 7.0 / 44.5, `probe_ball_roll` 0.1 / 0.4 -> 0.0 / 1.0. Why those
+    three diverge further is not established.
+  - **Verification**: `world` test `ball_velocity_is_rounded_toward_zero_to_the_games_steps`;
+    `rb_verify_cli` golden tests `a_rolling_ball_loses_speed_as_the_games_does` (speed within
+    0.05 uu/s for 1.9 s from the game's state at 10 to 300 uu/s; 0.92 out at 10 uu/s before) and
+    `a_sliding_ball_loses_speed_as_the_games_does`.
+
+- `RB-PHYSICS-001-FR-162` (superseded by FR-163: the ball's floor friction is the game's, 0.2% over RocketSim's; implemented and
   verified on `probe_ball_fast_6500`, board #624): the ball's friction against the arena is
   `0.35 x 228.0 / 227.5` (`world::GAME_BALL_FRICTION_SCALE`), not 0.35.
   - Why: the port's solver already gives RocketSim's number to the digit (a sliding ball's friction

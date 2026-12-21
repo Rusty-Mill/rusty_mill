@@ -191,9 +191,10 @@ pub fn asks(config: &LensConfig, cards: &[Card], state: &State, asked: &[Asked])
         *count.entry((a.lens.as_str(), a.gap)).or_default() += 1;
     }
     let by_id: BTreeMap<MsgId, &Card> = cards.iter().map(|c| (c.id, c)).collect();
+    let ordinary = crate::schedule::ordinary_slots(config);
     cards
         .iter()
-        .filter(|card| review_ready(card, &by_id, state))
+        .filter(|card| review_ready(card, &by_id, state, ordinary))
         .filter_map(|card| {
             let g = gap(card)?;
             // A lens with no provider cleared for the card can't serve the
@@ -218,6 +219,7 @@ pub fn asks(config: &LensConfig, cards: &[Card], state: &State, asked: &[Asked])
                 foreign_seen: foreign(card, &lens.id),
                 epoch: card.epoch,
                 tools: lens.tools,
+                on_paper: card.answers.is_some() && !card.built,
             })
         })
         .collect()
@@ -542,6 +544,7 @@ mod tests {
             let mut c = open(vec![]);
             c.id = MsgId(n);
             c.answers = Some(MsgId(3));
+            c.built = true;
             c
         };
         let mut state = reviewed();

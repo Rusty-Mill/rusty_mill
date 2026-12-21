@@ -320,6 +320,8 @@ mod tests {
             evidence: vec![],
             candidates: vec![],
             current: None,
+            built: false,
+            exhausted: false,
             class,
         }
     }

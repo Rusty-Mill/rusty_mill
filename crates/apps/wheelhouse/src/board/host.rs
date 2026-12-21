@@ -56,8 +56,23 @@ impl Cover {
     }
 }
 
+/// The status bar under the page, which the page must stop above.
+const RIBBON_H: f32 = 34.0;
+
 /// What a painting was made for: colours, DPI scale, window size, scroll and content.
 type Look = (Chrome, f32, usize, usize, usize, Shown);
+
+/// `look` drawn by `raster`.
+fn draw(
+    raster: &mut Raster,
+    text: &mut UiText,
+    chrome: &Chrome,
+    scale: f32,
+    view: (f32, f32),
+    look: &Look,
+) -> Pixmap {
+    raster.paint(&look.5, look.4, Skin::new(chrome, scale), text, view)
+}
 
 pub struct BoardHost {
     tab: Tab,
@@ -280,7 +295,10 @@ impl ExternalTab for BoardHost {
         if !self.open {
             return;
         }
-        let what = self.tab.shown();
+        // The page stops above the status bar, as the "let em loose" page does.
+        let view = (view.0, (view.1 - RIBBON_H * scale).max(1.0));
+        let mut what = self.tab.shown();
+        what.backend = Some(self.raster.backend());
         let (w, h) = size(view, scale);
         let picked = what.lines.iter().position(|l| l.picked).unwrap_or(0);
         self.skip = scroll(self.skip, picked, visible(h, scale, extra(&what)));
@@ -289,13 +307,28 @@ impl ExternalTab for BoardHost {
             return;
         }
         self.scale = scale;
-        let pixmap = self.raster.paint(
-            &look.5,
-            look.4,
-            Skin::new(&chrome, scale),
+        let mut look = look;
+        let mut pixmap = draw(
+            &mut self.raster,
             &mut self.text,
+            &chrome,
+            scale,
             view,
+            &look,
         );
+        // A GPU that failed mid-painting left the CPU's frame: say CPU.
+        let after = self.raster.backend();
+        if look.5.backend != Some(after) {
+            look.5.backend = Some(after);
+            pixmap = draw(
+                &mut self.raster,
+                &mut self.text,
+                &chrome,
+                scale,
+                view,
+                &look,
+            );
+        }
         self.painted = Some((look, pixmap));
     }
 
@@ -312,6 +345,17 @@ impl ExternalTab for BoardHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusty_term::core::Theme;
+
+    #[test]
+    fn the_page_stops_above_the_status_bar() {
+        let mut host = BoardHost::new(None, rusty_board_ui::Flags::default()).expect("font");
+        host.open = true;
+        host.repaint(Chrome::from_theme(&Theme::default()), 1.0, (900.0, 1000.0));
+        let (pixmap, at) = host.painted().expect("painted");
+        // It ends where the 34 px status bar begins.
+        assert_eq!(at.1 + pixmap.height, 1000 - 34);
+    }
 
     #[test]
     fn a_read_that_comes_due_under_a_cover_waits_for_it_to_lift() {

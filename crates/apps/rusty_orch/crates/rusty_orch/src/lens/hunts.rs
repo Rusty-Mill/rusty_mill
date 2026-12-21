@@ -11,7 +11,6 @@
 //! made its first call is recorded whatever happened next, so its calls
 //! are never spent twice.
 
-use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -27,14 +26,13 @@ use orch_lens::hunt::{hunt, Hunted, Probes, Seat as Asking, Target, Unrecorded};
 use orch_lens::meter::Stop;
 use orch_lens::schedule::{reviews_settled, State};
 use orch_lens::LensConfig;
-use orch_store::Store;
 use rusty_bbp::{ArtId, MsgId};
 use rusty_sandbox::Executor;
 use rusty_worktree::Repo;
 
 use super::bbp::{Child, Diffs, Session};
 use super::probes::{Candidate, Dirs, NoNet, SandboxProbes, Toolchain};
-use super::run::{Metering, Options, Seat};
+use super::run::{Metering, Options, Seat, Shared};
 
 /// The trigger (D75 Q1): irreversible claims, and reversible ones whose
 /// #596 value is at least Phase A's p80 of 800, frozen when Phase A closed
@@ -338,7 +336,7 @@ impl Kit {
     pub fn sweep(
         &mut self,
         ordinary: Ordinary<'_>,
-        store: &RefCell<Store>,
+        store: &Shared,
         metering: Metering<'_>,
         models: &mut dyn Models,
         log: &mut String,
@@ -425,7 +423,7 @@ fn one_component(task: &str) -> bool {
 
 /// The real [`Hunter`]: orch-store and the sandbox.
 struct Shelf<'a, E> {
-    store: &'a RefCell<Store>,
+    store: &'a Shared,
     task: &'a str,
     exec: &'a E,
     repo: &'a Repo,
@@ -440,9 +438,7 @@ where
     fn hunted(&self, claim: MsgId, candidate: ArtId) -> Result<bool, String> {
         let hunts = self
             .store
-            .borrow()
-            .hunts(Some(self.task))
-            .map_err(|e| e.to_string())?;
+            .with(|s| s.hunts(Some(self.task)).map_err(|e| e.to_string()))?;
         Ok(hunts
             .iter()
             .any(|h| h.claim == claim.0 && h.candidate == candidate.0))
@@ -469,15 +465,16 @@ where
     }
 
     fn record(&mut self, hunted: &Hunted) -> Result<(), String> {
-        let mut store = self.store.borrow_mut();
-        for row in &hunted.probes {
+        self.store.with(|store| {
+            for row in &hunted.probes {
+                store
+                    .save_probe(row)
+                    .map_err(|e| format!("probe row not saved: {e}"))?;
+            }
             store
-                .save_probe(row)
-                .map_err(|e| format!("probe row not saved: {e}"))?;
-        }
-        store
-            .save_hunt(&hunted.hunt)
-            .map_err(|e| format!("hunt row not saved: {e}"))
+                .save_hunt(&hunted.hunt)
+                .map_err(|e| format!("hunt row not saved: {e}"))
+        })
     }
 }
 
@@ -539,6 +536,8 @@ mod tests {
             evidence: vec![],
             candidates: vec![],
             current: Some(ArtId(50 + id)),
+            built: false,
+            exhausted: false,
             class: DataClass::Internal,
         }
     }
@@ -994,6 +993,7 @@ mod tests {
             repo: "/nonexistent/repo".into(),
             max_passes: 1,
             alien: true,
+            builder_flags: None,
             policy: orch_lens::PolicySpec::Event,
             shadow: None,
         };

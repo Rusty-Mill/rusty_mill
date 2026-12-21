@@ -341,6 +341,35 @@ fn live<'a>(sessions: impl Iterator<Item = &'a Session>) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+/// Sessions that end with no candidate before a claim counts as given up
+/// on: the first try and one retry (design §7, "orch retries once").
+pub const MAX_ATTEMPTS: usize = 2;
+
+/// Has `card`'s claim's builder given up? It is an open candidate with no
+/// build and no live session, and either its attempts ended with no
+/// candidate [`MAX_ATTEMPTS`] times or its budget is spent (1320-followup §1:
+/// then it is reviewed on paper). Read from the session rows, so the
+/// scheduler keeps no memory of it.
+pub fn exhausted(card: &Card, sessions: &[Session]) -> bool {
+    if card.answers.is_none() || card.status != ClaimStatus::Open || card.built {
+        return false;
+    }
+    let mine: Vec<&Session> = sessions.iter().filter(|s| s.claim == card.id).collect();
+    if card.current.is_some() || mine.iter().any(|s| s.live() || s.candidate().is_some()) {
+        return false;
+    }
+    mine.len() >= MAX_ATTEMPTS || card.spent >= card.budget
+}
+
+/// Should orch start a builder on `card` now: a candidate claim that can be
+/// admitted and has not given up.
+pub fn wants_build(limits: &Builders, card: &Card, sessions: &[Session], now: u64) -> bool {
+    card.answers.is_some()
+        && !exhausted(card, sessions)
+        && admit(limits, card, sessions, now).is_ok()
+        && !card.built
+}
+
 /// After a restart nothing is still running: every live session ends as
 /// aborted at `now` (ms). Its own row debits nothing, but BBP may have
 /// stored and debited its candidate just before the crash; [`admit`] reads
@@ -718,5 +747,51 @@ mod tests {
             ..ended(7, 1, End::Failed)
         };
         assert!(check(&[backwards]).is_err(), "ends before it starts");
+    }
+
+    fn candidate_claim(spent: u64, budget: u64) -> Card {
+        claim(spent, budget)
+    }
+
+    #[test]
+    fn a_claim_that_failed_twice_is_exhausted_and_wants_no_builder() {
+        let c = candidate_claim(0, 16);
+        let one = [ended(7, 1, End::Failed)];
+        assert!(!exhausted(&c, &one));
+        assert!(wants_build(&Builders::default(), &c, &one, 9));
+        let two = [ended(7, 1, End::Failed), ended(7, 2, End::Aborted)];
+        assert!(exhausted(&c, &two));
+        assert!(!wants_build(&Builders::default(), &c, &two, 9));
+    }
+
+    #[test]
+    fn a_stored_live_or_built_claim_is_never_exhausted() {
+        let c = candidate_claim(16, 16);
+        assert!(exhausted(&c, &[]), "spent budget, no build");
+        assert!(!exhausted(&c, &[stored(7, 1, 3, None)]));
+        assert!(!exhausted(&c, &[session(7, 1, Phase::Running)]));
+        let built = Card {
+            built: true,
+            ..c.clone()
+        };
+        assert!(!exhausted(&built, &[]));
+        let current = Card {
+            current: Some(ArtId(3)),
+            ..c
+        };
+        assert!(!exhausted(&current, &[]));
+    }
+
+    #[test]
+    fn only_candidates_of_a_question_are_built() {
+        let plain = Card {
+            answers: None,
+            ..claim(0, 16)
+        };
+        assert!(!wants_build(&Builders::default(), &plain, &[], 9));
+        assert!(!exhausted(
+            &plain,
+            &[ended(7, 1, End::Failed), ended(7, 2, End::Failed)]
+        ));
     }
 }
