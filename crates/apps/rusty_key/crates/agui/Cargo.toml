@@ -15,7 +15,7 @@ rk-app.workspace = true
 rk-config.workspace = true
 rk-constrain.workspace = true
 rk-observe.workspace = true
-aisdk.workspace = true
+rk-model.workspace = true
 anyhow = { workspace = true }
 # The protocol: the `Agent` trait this crate implements, the event types,
 # and the `serve` feature's handler a consumer mounts on `rusty_serve`.

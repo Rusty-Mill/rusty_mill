@@ -1,5 +1,7 @@
 //! [`ChatModel`] over an OpenAI-compatible endpoint, via `rp-providers`.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use rp_core::{
     ChatChunk, ChatMessage, ChatRequest, ChatResponse, EmbeddingsInput, EmbeddingsRequest,
@@ -13,8 +15,9 @@ use serde_json::{json, Value};
 use crate::{ChatModel, Message, ModelError, Request, Step, ToolCall, Usage};
 
 /// An OpenAI-compatible chat + embeddings client for one model name.
+#[derive(Clone)]
 pub struct OpenAiCompatible {
-    provider: OpenAiCompatibleProvider,
+    provider: Arc<OpenAiCompatibleProvider>,
     model: String,
 }
 
@@ -26,8 +29,9 @@ impl OpenAiCompatible {
         model: impl Into<String>,
     ) -> Self {
         Self {
-            provider: OpenAiCompatibleProvider::new("openai", base_url, api_key)
-                .with_stream_usage(),
+            provider: Arc::new(
+                OpenAiCompatibleProvider::new("openai", base_url, api_key).with_stream_usage(),
+            ),
             model: model.into(),
         }
     }

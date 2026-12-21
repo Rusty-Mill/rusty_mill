@@ -11,9 +11,8 @@
 
 use std::sync::Arc;
 
-use aisdk::core::capabilities::{TextInputSupport, ToolCallSupport};
-use aisdk::core::language_model::LanguageModel;
 use anyhow::Context;
+use rk_model::ChatModel;
 use rusty_mcp_server::json::Value;
 use rusty_mcp_server::proto::{CallToolResult, ContentBlock, Tool};
 use rusty_mcp_server::Server;
@@ -43,7 +42,7 @@ fn text_result(text: String, is_error: bool) -> CallToolResult {
 /// result with `isError`, not a protocol error. Turns are driven on `rt`.
 pub fn build_server<M>(session: Arc<Session<M>>, rt: Handle) -> anyhow::Result<Server>
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone + Send + Sync + 'static,
+    M: ChatModel + Clone + Send + Sync + 'static,
 {
     let schema = Value::from_json_str(CHAT_SCHEMA).context("the chat tool's schema")?;
     let mut chat = Tool::new("chat", schema);
@@ -99,7 +98,7 @@ async fn shutdown_signal() {
 /// bypassed).
 pub async fn serve<M>(session: Session<M>) -> anyhow::Result<()>
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone + Send + Sync + 'static,
+    M: ChatModel + Clone + Send + Sync + 'static,
 {
     let server = Arc::new(build_server(Arc::new(session), Handle::current())?);
     // A plain thread, not `spawn_blocking`: reading stdin cannot be

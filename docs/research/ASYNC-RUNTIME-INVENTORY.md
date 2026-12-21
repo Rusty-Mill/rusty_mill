@@ -27,7 +27,7 @@ gone: the PR that removes a dependency deletes its entry.
   (`tokio`, `rmcp`, `h2`, `tonic`, `wiremock`; M6).
 - **`futures` / `async-stream`: G7 is closed.** `rusty_stream` has its own
   `Stream` trait, combinators, macros and SSE decoder. `futures`/`futures-util`
-  remain only in `rk-kernel`, `rk-app` (optional) and `rusty_a2a`'s optional
+  remain only in `rk-app` (optional) and `rusty_a2a`'s optional
   `server`/`grpc` features (M2, M5).
 - **`reqwest`: 2 crates left**, `rp-server` (dev, #1284 moved the JWKS
   fetch) and `rusty_a2a` (optional server, #1323). `rk-feed` left it for
@@ -54,7 +54,7 @@ dependents on main. The 2026-11-09 count was 41.
 | `tokio` | 29 | 13 | 2 | `rusty_tokio` (oracle: stays in `rusty_tokio` only) |
 | `wiremock` | 9 | 9 | 0 | in-house mock HTTP server (#1372) |
 | `rmcp` | 5 | 5 | 0 | oracle removal (#1369) |
-| `aisdk` | 3 | 0 | 0 | replace per SDK ADR (#1312) |
+| `aisdk` | 0 | 0 | 0 | replaced by `rk-model` (#1312, ADR-0015) |
 | `sqlx` | 4 | 1 | 0 | per SDK ADR (#413, #1387) |
 | `reqwest` | 2 | 1 | 1 | `rusty_request` (#1312, #1323; dev client #1372) |
 | `futures-core` | 3 | 1 | 2 | `rusty_stream` (#1323, #1370, #1201) |
@@ -235,7 +235,7 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | `rusty_axum_tokio` | tokio (`rt`, normal+dev) | Bridge crate to a foreign tokio `Handle`; deleted when its last consumers go | #1330 |
 | `rusty_a2a` | futures-core, futures-util, tokio (optional `grpc`); reqwest, tokio, tonic (dev) | `server` feature is clean (#1323); the `grpc` client bridge and the tests still use tokio | #1370, #1372 |
 | `rp-server` | tokio; reqwest, rmcp, wiremock (dev) | `TokioBridge` layer, dev test client and mock | #1326, #1372 |
-| `rk-app` | aisdk, tokio; futures (opt) | `TokioBridge` layer and optional gateway bridge; aisdk | #1328, #1312 |
+| `rk-app` | tokio; futures (opt) | `TokioBridge` layer and optional gateway bridge | #1328 |
 | `a2a-agent-server` | tokio | Example server runtime on axum | #1325 |
 | `adk-a2a` | tokio (dev) | Tests serve `rusty_a2a` over axum | #1325 |
 | `adk-agui` | tokio (normal, dev) | `AdkAgent::new` takes a tokio `Handle` (public API change, needs Nano) | #412 |
@@ -246,9 +246,8 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 
 | Crate | Direct deps | Blocker | Card |
 |---|---|---|---|
-| `rk-agui` | aisdk, tokio (normal, dev) | aisdk bridge runtime | #1312 |
+| `rk-agui` | tokio (normal, dev) | Session runtime and tests | #1314 |
 | `rk-feed` | tokio (normal, dev) | fs, process, sync and tests | #1314 |
-| `rk-kernel` | aisdk, futures, tokio (normal, dev) | aisdk streams and runtime | #1312 |
 | `rk-compose` | tokio (normal, dev) | Runs inside `rk-app`'s tokio runtime | #1314 |
 | `rp-router` | tokio (normal, dev); tokio-postgres; wiremock (dev) | tokio-postgres connection task | #1305, #1372 |
 | `rusty-db-core` | tokio | `with_timeout` runs sqlx on tokio | #413 |
@@ -284,7 +283,7 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 
 Moved off the tokio family and checked against `cargo metadata`:
 `agentgateway`, `agentgateway-agui`, `-auth`, `-llm`, `-mcp`, `-proxy`, `-tls`;
-`rk-constrain`, `rk-mcp`, `rk-model`, `rusty_mill_board`, `rp-core`, `rp-mcp`;
+`rk-constrain`, `rk-kernel`, `rk-mcp`, `rk-model`, `rusty_mill_board`, `rp-core`, `rp-mcp`;
 `remind_me_core`, `remind_me_remote`, `skillopt-core`, `-model`, `-cli`;
 all `ts-*` Tailscale crates; `rusty_fedora`, `rusty_opnsense`, `rusty_proxmox`;
 `rusty_lsp`, `rusty_mcp_middleware`, `rusty-mcp-client`, `rusty_mcp_axum`

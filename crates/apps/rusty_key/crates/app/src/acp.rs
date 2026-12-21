@@ -18,13 +18,12 @@
 
 use std::collections::HashMap;
 
-use aisdk::core::capabilities::{TextInputSupport, ToolCallSupport};
-use aisdk::core::language_model::LanguageModel;
 use rk_config::Config;
 use rk_constrain::{
     approval_channel, AcpPolicy, ApprovalGate, ApprovalResponder, ApprovalResponse,
     ApprovalTrigger, PolicyChain,
 };
+use rk_model::ChatModel;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
@@ -62,7 +61,7 @@ fn error_line(id: &Value, code: i64, message: &str) -> String {
 /// agent's responses, requests, and `session/update` notifications.
 pub async fn run<M, R, W>(config: Config, model: M, reader: R, mut writer: W) -> anyhow::Result<()>
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone + Send + Sync + 'static,
+    M: ChatModel + Clone + Send + Sync + 'static,
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
