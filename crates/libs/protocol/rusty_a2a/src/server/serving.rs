@@ -1,8 +1,8 @@
 //! Runs a transport on a `rusty_tokio` runtime of its own, for callers on `tokio`.
 //!
 //! Both HTTP transports run there: the JSON-RPC and REST bindings on `rusty_axum`, and gRPC on
-//! `rusty_tonic` over `rusty_hyper`. Their futures are awaited from the application's `tokio`
-//! runtime, which never blocks on them.
+//! `rusty_tonic` over `rusty_hyper`. The serve futures can be awaited from any executor; they
+//! only park, and the server runs on the runtime started here.
 
 use std::future::Future;
 use std::pin::Pin;

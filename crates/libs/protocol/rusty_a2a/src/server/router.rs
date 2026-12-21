@@ -11,11 +11,11 @@
 use std::pin::Pin;
 use std::sync::Arc;
 
-use futures_core::Stream;
-use futures_util::StreamExt;
 use rusty_axum::response::sse::{Event, KeepAlive, Sse};
 use rusty_axum::routing::{get, post};
 use rusty_axum::{HeaderMap, IntoResponse, Json, Response, Router, State, StatusCode};
+use rusty_stream::Stream;
+use rusty_stream::StreamExt;
 use serde_json::{json, Value};
 
 use crate::error::A2aError;
@@ -229,7 +229,7 @@ fn sse_response(id: RequestId, stream: Pin<Box<dyn Stream<Item = StreamResponse>
         let payload = JsonRpcResponse::success(id.clone(), result);
         Event::default().json_data(&payload)
     });
-    Sse::new(rusty_stream::Compat::new(sse_stream))
+    Sse::new(sse_stream)
         .keep_alive(KeepAlive::default())
         .into_response()
 }
@@ -256,7 +256,7 @@ fn sse_subscribe_response(
         let payload = JsonRpcResponse::success(id.clone(), result);
         Event::default().id(seq.to_string()).json_data(&payload)
     });
-    Sse::new(rusty_stream::Compat::new(sse_stream))
+    Sse::new(sse_stream)
         .keep_alive(KeepAlive::default())
         .into_response()
 }

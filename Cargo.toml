@@ -580,7 +580,6 @@ futures-core = "0.3"
 # `sink` is nexus-collab's (WebSocket relay writes); `futures-util`'s
 # default set does not include it.
 futures-util = { version = "0.3", features = ["sink"] }
-async-stream = "0.3"
 # SQLx 0.9 retains the existing API/features. Its published sqlite driver
 # caps libsqlite3-sys below 0.38; the manifest-only vendor patch below
 # backports upstream's <0.40 ceiling so all SQLite consumers share patched
@@ -857,8 +856,6 @@ agentgateway-proxy = { path = "crates/apps/rusty_agent_gateway/crates/agentgatew
 agentgateway-tls = { path = "crates/apps/rusty_agent_gateway/crates/agentgateway-tls", version = "0.1.0" }
 # Another merged sibling, retiring agentgateway-tls' pinned git dependency.
 rusty_tls = { path = "crates/libs/net/rusty_tls" }
-# `rt` is nexus-kernel's (CancellationToken-based cooperative IPC cancellation).
-tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
 http-body = "1"
 cel = "0.14"
 tonic = { version = "0.14", default-features = false, features = ["codegen", "channel", "transport"] }
