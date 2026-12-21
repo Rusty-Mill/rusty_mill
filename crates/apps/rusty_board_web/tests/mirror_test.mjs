@@ -4,13 +4,27 @@ import assert from "node:assert/strict";
 import { makeMirror } from "../www/mirror.js";
 
 class Node {
-  constructor(tag) { this.tag = tag; this.attrs = {}; this.kids = []; this.textContent = ""; }
-  setAttribute(k, v) { this.attrs[k] = v; }
-  appendChild(k) { this.kids.push(k); }
-  replaceChildren(...k) { this.kids = k; }
-  // The text a reader would get, in order.
-  text() { return [this.textContent, ...this.kids.map((k) => k.text())].filter(Boolean).join("\n"); }
-  all(tag) { return [...(this.tag === tag ? [this] : []), ...this.kids.flatMap((k) => k.all(tag))]; }
+  constructor(tag) { this.tag = tag; this.attrs = {}; this.children = []; this.parent = null; this.textContent = ""; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  appendChild(k) { k.remove(); k.parent = this; this.children.push(k); }
+  insertBefore(k, ref) {
+    k.remove();
+    k.parent = this;
+    const i = ref ? this.children.indexOf(ref) : this.children.length;
+    this.children.splice(i, 0, k);
+  }
+  remove() { if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; }
+  replaceChildren(...k) { for (const c of [...this.children]) c.remove(); k.forEach((c) => this.appendChild(c)); }
+  // Whether this is still part of `top`'s tree.
+  connected(top) { return this === top || (this.parent ? this.parent.connected(top) : false); }
+  // The text a reader would get, in order, skipping what is `hidden`.
+  text() {
+    if ("hidden" in this.attrs) return "";
+    return [this.textContent, ...this.children.map((k) => k.text())].filter(Boolean).join("\n");
+  }
+  all(tag) { return [...(this.tag === tag ? [this] : []), ...this.children.flatMap((k) => k.all(tag))]; }
 }
 const doc = { createElement: (t) => new Node(t) };
 
@@ -43,5 +57,37 @@ assert.ok(root.text().includes("Second"));
 m.update(JSON.stringify({ ...shown, detail: ["First card", "Ready"], status: "failed", why: "no token" }));
 const open = root.text();
 assert.ok(open.includes("First card") && open.includes("no token"), open);
-assert.ok(!open.includes("Second"), "the lists are gone while a card is open");
+assert.ok(!open.includes("Second"), "the lists are hidden while a card is open");
 console.log("mirror ok");
+
+// Continuity (review of #2533): an unrelated update leaves the nodes a reader
+// may be on where they are. Keep a reference to an unchanged card row, then
+// change only the toast, another row, and the status.
+{
+  const root = new Node("div");
+  const m = makeMirror(doc, root);
+  m.update(JSON.stringify(shown));
+  const cards = root.all("section")[3];
+  const [first, second] = cards.children[1].children;
+  const [statusLine, toastLine] = root.all("p");
+  const list = root.all("ul").map((u) => u);
+  const next = {
+    ...shown, toast: "Moved", status: "loading",
+    lines: [shown.lines[0], { title: "Second", detail: "#2 changed", picked: false }],
+  };
+  assert.equal(m.update(JSON.stringify(next)), true);
+  assert.ok(first.connected(root) && cards.children[1].children[0] === first, "the unchanged row is the same element");
+  assert.ok(second.connected(root) && cards.children[1].children[1] === second, "a changed row keeps its element");
+  assert.equal(second.textContent, "Second (#2 changed)");
+  assert.ok(statusLine.connected(root) && toastLine.connected(root), "status and toast stay put");
+  assert.equal(toastLine.textContent, "Moved");
+  assert.deepEqual(root.all("ul"), list, "no list was rebuilt");
+  // A new card at the front moves the old rows; it does not replace them.
+  m.update(JSON.stringify({ ...next, lines: [{ title: "New", detail: "", picked: false }, ...next.lines] }));
+  assert.ok(first.connected(root) && second.connected(root));
+  assert.deepEqual(cards.children[1].children.map((n) => n.textContent.split(" ")[0]), ["New", "<img", "Second"]);
+  // A card that left the board is removed.
+  m.update(JSON.stringify({ ...next, lines: [next.lines[0]] }));
+  assert.ok(!second.connected(root));
+  console.log("mirror continuity ok");
+}
