@@ -10042,6 +10042,8 @@ version = "0.1.0"
 dependencies = [
  "rusty_json",
  "rusty_render",
+ "rusty_render_host",
+ "winit",
 ]
 
 [[package]]

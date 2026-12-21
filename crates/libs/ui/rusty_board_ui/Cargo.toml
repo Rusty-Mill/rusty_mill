@@ -12,3 +12,8 @@ layer = "libs"
 [dependencies]
 rusty_json = { workspace = true }
 rusty_render = { workspace = true }
+
+[dev-dependencies]
+# The `host` example: the board on the native host (card #1863).
+rusty_render_host = { path = "../rusty_render_host", features = ["softbuffer"] }
+winit = "0.30"
