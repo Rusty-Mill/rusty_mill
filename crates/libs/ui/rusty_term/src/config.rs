@@ -714,9 +714,12 @@ fn upsert(text: &str, edits: &[SettingEdit]) -> String {
         }
     }
 
-    let mut out = lines.join("\n");
+    // Keep the file's own line ending: `lines()` strips `\r\n`, so rejoin with
+    // CRLF when the input used it, instead of rewriting every line to LF.
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = lines.join(eol);
     if !out.is_empty() {
-        out.push('\n');
+        out.push_str(eol);
     }
     out
 }
@@ -2295,6 +2298,22 @@ color15 = "ffffff"
             r#""C:\\PowerShell\\pwsh.exe""#
         );
         assert_eq!(toml_string("a\"b"), r#""a\"b""#);
+    }
+
+    #[test]
+    fn upsert_preserves_crlf_line_endings() {
+        let edits = [SettingEdit {
+            section: "window",
+            key: "font_size",
+            value: Some("20".into()),
+            insert: true,
+        }];
+        let out = upsert("# c\r\n[window]\r\nfont_size = 18\r\n", &edits);
+        assert_eq!(out, "# c\r\n[window]\r\nfont_size = 20\r\n");
+        let out = upsert("# c\r\n", &edits);
+        assert!(!out.replace("\r\n", "").contains('\n'), "{out:?}");
+        let lf = upsert("[window]\nfont_size = 18\n", &edits);
+        assert!(!lf.contains('\r'));
     }
 
     #[test]
