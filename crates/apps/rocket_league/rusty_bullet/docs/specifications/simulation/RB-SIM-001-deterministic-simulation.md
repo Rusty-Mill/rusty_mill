@@ -1,7 +1,7 @@
 # RB-SIM-001 — Deterministic Simulation
 
-- Version: 0.2.0
-- Status: Draft (full spec; nothing implemented beyond `RB-SIM-001-FR-003`'s in-process half)
+- Version: 0.3.0
+- Status: Draft (card #1345 implements FR-001 to FR-007, FR-009 (inputs 1 to 4), FR-010 to FR-012 and FR-015; FR-008 and input 5 are open)
 - Owners: baileyrd
 - Depends on: RB-PHYSICS-001
 - Supersedes: none
@@ -71,6 +71,17 @@ gate Phase 3 netcode against a heterogeneous fleet and are tracked, not enforced
   positions and velocities, boost pad timers and pickup flags, the match `Flow` phase and tick
   counters, `kickoffs`, and the respawn picks. A frame hash alone is insufficient: a flip timer
   that differs by one tick leaves the frame equal until the flip fires.
+  Confirmed against the structs by card #1345: the list is complete but for fields it left
+  unnamed, now covered: each car's input as the world holds it (`car_inputs`), `tick_count` and
+  the ball-hit and bump cooldown ticks, the car team, demolished, respawn timer and settling
+  flags, kickoff spots, supersonic flags, `car_static_manifolds` and `ball_mesh_manifolds` (the
+  persistent contact manifolds), each body's accumulated force and torque, and the gravity, boost
+  rate and car-ball tuning (constant, hashed anyway). `Env::hash_sections` and
+  `PhysicsWorld::hidden_sections` destructure `Env` and `PhysicsWorld` without `..`, so a new field
+  fails to compile until it is hashed or listed as constant. The hidden groups are hashed as FNV-1a
+  over the types' `Debug` text, which prints every field, private ones included, and an `f32` in
+  its shortest exact form; it is exact for every float but a NaN payload (FR-012 rules NaN out).
+  Only `frame_hash` has the frozen byte layout.
   Proof: a unit test per hidden field group: perturb it on a cloned `Env`, `state_hash` changes
   while `frame_hash` of the observation is unchanged. A review-time checklist item: adding a
   field to `PhysicsWorld`, `Env` or `Flow` must add it to `state_hash`; the test
@@ -129,7 +140,8 @@ gate Phase 3 netcode against a heterogeneous fleet and are tracked, not enforced
   file and line.
 - `RB-SIM-001-FR-009` (open, **now**): the inputs below all run in every **now** FR.
 - `RB-SIM-001-FR-010` (open, **now**): the checks can fail. A perturbed run (one car's `steer`
-  changed by one ulp at one tick) must produce a different state hash at that tick and every
+  changed by one input quantisation step, 1/127, at one tick; one ulp is erased by
+  `drive::quantize_input`, which turns every analog axis into a byte, found by card #1345) must produce a different state hash at that tick and every
   tick after the effect reaches the state; a perturbed start frame (one ulp on the ball's `z`)
   must differ from tick 0. The separate-process test also runs once with the parent flipping
   one input bit in the child's argument and asserts the child's stream differs.
@@ -278,6 +290,10 @@ See [docs/traceability/TRACEABILITY.md](../../traceability/TRACEABILITY.md).
   FR-013 is scheduled (needs a Windows runner minute budget decision).
 
 ## Change history
+
+- 0.3.0 (2026-12-21): card #1345: harness and CI built. FR-010 perturbs by one quantisation
+  step (an ulp does not survive input quantisation). FR-002's hidden set confirmed and extended.
+  Release and debug streams equal on the PR profile. Open: FR-008, input 5 (RLBot lockstep).
 
 - 0.2.0 (2026-12-20): full spec: bitwise definition, the hash, axes with now/later, inputs,
   FR-001 to FR-015, CI. Withdraws the "close enough per the divergence metric" fallback.

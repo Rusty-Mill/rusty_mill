@@ -409,11 +409,11 @@ class CiQualificationTests(unittest.TestCase):
         self.assertGreater(count, len(ci_plan.required_job_keys(workflow)))
         stripped = stripped.replace("  # Source-only qualification switch; never sourced from vars, inputs or events.\n  RUSTY_MILL_QUALIFICATION: 'false'\n", '')
         stripped = stripped.replace('      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        if: env.RUSTY_MILL_QUALIFICATION == \'true\'\n', '')
-        # SHA256 of ci.yml with the qualification hooks stripped; re-pinned when ci.yml changes (last: the taiki-e/install-action bump to 2.91.3; before that: the builder witness real-gateway steps, #1382 stage A; before that the board page's fonts shipped beside the wasm, card #1834; before that the WebGPU rung steps of the web wasm32 job, card #1834; before that the UI SDK consumer steps, card #1861; before that the #1320 stage-1 lib test step, #1806; before that the render budget job, card #1844; before that the
+        # SHA256 of ci.yml with the qualification hooks stripped; re-pinned when ci.yml changes (last: the rb_env determinism steps in the replay-viewer job, card #1345; the taiki-e/install-action bump to 2.91.3; before that: before that the builder witness real-gateway steps, #1382 stage A; before that the board page's fonts shipped beside the wasm, card #1834; before that the WebGPU rung steps of the web wasm32 job, card #1834; before that the UI SDK consumer steps, card #1861; before that the #1320 stage-1 lib test step, #1806; before that the render budget job, card #1844; before that the
         # rusty_render wasm test step, card #1841; before that pristine base 3e8cff462dc439a1acb8df9f45d003a483c7c137). Works in the
         # ordinary shallow plan-tests checkout without a fetch or remote read.
         self.assertEqual(hashlib.sha256(stripped.encode()).hexdigest(),
-                         '8b9a036776ad65d452f3c68d885591d2e8b7d7938fe5e66cae07c560d8eb7e3c')
+                         'd0fdd3f7f2e7c6ec3590096d41f8e893cb3a891053545bd8f2045d571bcfd0b8')
         self.assertFalse(ci.ENABLED)
         with tempfile.TemporaryDirectory() as directory:
             for phase in ['capture', 'aggregate']:
