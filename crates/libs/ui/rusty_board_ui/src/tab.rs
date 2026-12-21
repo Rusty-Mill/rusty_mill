@@ -328,6 +328,36 @@ impl Tab {
         None
     }
 
+    /// Whether the cards are listed: no card is open or loading and no comment is being
+    /// written. The pointer picks only then; an open card keeps the keys.
+    fn listing(&self) -> bool {
+        self.compose.is_none() && self.open.is_none() && !self.busy()
+    }
+
+    /// A click on column `col` of the strip: pick it. Only picks; nothing
+    /// is read, opened or written.
+    pub fn pick_column(&mut self, col: usize) {
+        if self.listing() && col < self.columns.len() {
+            self.go(col);
+        }
+    }
+
+    /// A click on card row `row` of the picked column: pick it. Only picks;
+    /// opening it stays Enter's.
+    pub fn pick_row(&mut self, row: usize) {
+        if self.listing() && row < self.in_column() {
+            self.row = row;
+        }
+    }
+
+    /// The wheel: move the pick `rows` down (negative: up), within the column.
+    pub fn wheel(&mut self, rows: isize) {
+        if self.listing() {
+            let last = self.in_column().saturating_sub(1);
+            self.row = self.row.saturating_add_signed(rows).min(last);
+        }
+    }
+
     /// Keys while a card is open: Left or Enter go back, Refresh reads all
     /// again, a new project closes it; the rest do nothing.
     fn key_in_detail(&mut self, key: Key) -> Option<Read> {
@@ -1360,6 +1390,63 @@ mod tests {
         );
         tail(&mut t);
         t
+    }
+
+    fn picked_row(t: &Tab) -> Option<usize> {
+        t.shown().lines.iter().position(|l| l.picked)
+    }
+
+    #[test]
+    fn a_click_picks_a_column_or_a_card_within_range_and_nothing_else() {
+        let mut t = loaded();
+        t.pick_row(1);
+        assert_eq!(picked_row(&t), Some(1));
+        t.pick_row(2);
+        assert_eq!(picked_row(&t), Some(1), "past the last card: ignored");
+        t.pick_column(1);
+        assert!(t.shown().heads[1].picked);
+        assert_eq!(
+            picked_row(&t),
+            Some(0),
+            "a new column starts at its first card"
+        );
+        t.pick_column(9);
+        assert!(t.shown().heads[1].picked, "past the last column: ignored");
+        assert!(t.shown().detail.is_none(), "a click never opens a card");
+    }
+
+    #[test]
+    fn the_wheel_moves_the_pick_within_the_column() {
+        let mut t = loaded();
+        t.wheel(1);
+        assert_eq!(picked_row(&t), Some(1));
+        t.wheel(5);
+        assert_eq!(picked_row(&t), Some(1), "stops at the last card");
+        t.wheel(-5);
+        assert_eq!(picked_row(&t), Some(0), "stops at the first card");
+        t.wheel(0);
+        assert_eq!(picked_row(&t), Some(0));
+    }
+
+    #[test]
+    fn the_pointer_leaves_an_open_card_and_a_comment_to_the_keys() {
+        let mut t = loaded();
+        let read = t.key(Key::Enter);
+        assert!(read.is_some(), "Enter opens the picked card");
+        let before = (
+            picked_row(&t),
+            t.shown().heads.iter().position(|h| h.picked),
+        );
+        t.pick_row(1);
+        t.pick_column(1);
+        t.wheel(1);
+        assert_eq!(
+            (
+                picked_row(&t),
+                t.shown().heads.iter().position(|h| h.picked)
+            ),
+            before
+        );
     }
 
     #[test]
