@@ -97,7 +97,7 @@ async fn session_cipher(engine: &Engine) -> rusty_db::Result<String> {
     row.get_by_name::<String>("Value")
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn connections_use_tls_by_default_when_the_server_supports_it() -> rusty_db::Result<()> {
     let Some(engine) = test_engine("").await else {
         return Ok(());
@@ -110,7 +110,7 @@ async fn connections_use_tls_by_default_when_the_server_supports_it() -> rusty_d
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn ssl_mode_disabled_forces_a_plain_unencrypted_connection() -> rusty_db::Result<()> {
     let Some(engine) = test_engine("ssl-mode=DISABLED").await else {
         return Ok(());
@@ -122,7 +122,7 @@ async fn ssl_mode_disabled_forces_a_plain_unencrypted_connection() -> rusty_db::
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn ssl_mode_required_succeeds_and_encrypts_without_verifying_the_certificate(
 ) -> rusty_db::Result<()> {
     let Some(engine) = test_engine("ssl-mode=REQUIRED").await else {
@@ -132,7 +132,7 @@ async fn ssl_mode_required_succeeds_and_encrypts_without_verifying_the_certifica
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn verify_ca_succeeds_with_the_servers_actual_ca_certificate() -> rusty_db::Result<()> {
     let query = format!("ssl-mode=VERIFY_CA&ssl-ca={}", ca_cert_path());
     let Some(engine) = test_engine(&query).await else {
@@ -142,7 +142,7 @@ async fn verify_ca_succeeds_with_the_servers_actual_ca_certificate() -> rusty_db
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn verify_ca_fails_when_the_root_cert_does_not_match_the_servers_certificate(
 ) -> rusty_db::Result<()> {
     // Only run this assertion once we know a *plain* connection to this

@@ -32,7 +32,7 @@ async fn test_engine() -> Option<Engine> {
     }
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn ilike_uses_the_native_keyword_and_matches_case_insensitively() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -84,7 +84,7 @@ async fn ilike_uses_the_native_keyword_and_matches_case_insensitively() -> rusty
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn returning_is_honored_on_update_and_delete() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -143,7 +143,7 @@ async fn returning_is_honored_on_update_and_delete() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn set_operation_bind_parameters_are_numbered_correctly_across_both_arms(
 ) -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
@@ -207,7 +207,7 @@ async fn set_operation_bind_parameters_are_numbered_correctly_across_both_arms(
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn in_subquery_bind_parameters_are_numbered_correctly_across_the_outer_and_nested_query(
 ) -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
@@ -274,7 +274,7 @@ async fn in_subquery_bind_parameters_are_numbered_correctly_across_the_outer_and
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn with_bind_parameters_are_numbered_correctly_across_the_cte_and_the_outer_query(
 ) -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {

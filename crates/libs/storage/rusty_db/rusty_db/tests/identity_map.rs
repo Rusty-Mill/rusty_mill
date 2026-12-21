@@ -46,7 +46,7 @@ async fn engine_with_users() -> rusty_db::Result<Engine> {
     Ok(engine)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn get_returns_the_same_instance_on_repeat_lookups() -> rusty_db::Result<()> {
     let engine = engine_with_users().await?;
     let mut session = engine.session();
@@ -66,7 +66,7 @@ async fn get_returns_the_same_instance_on_repeat_lookups() -> rusty_db::Result<(
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn get_of_a_missing_row_returns_none_and_caches_nothing() -> rusty_db::Result<()> {
     let engine = engine_with_users().await?;
     let mut session = engine.session();
@@ -77,7 +77,7 @@ async fn get_of_a_missing_row_returns_none_and_caches_nothing() -> rusty_db::Res
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn mutations_through_one_handle_are_visible_through_another() -> rusty_db::Result<()> {
     let engine = engine_with_users().await?;
     let mut session = engine.session();
@@ -100,7 +100,7 @@ async fn mutations_through_one_handle_are_visible_through_another() -> rusty_db:
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn load_all_reuses_cached_handles_for_already_loaded_rows() -> rusty_db::Result<()> {
     let engine = engine_with_users().await?;
     let mut session = engine.session();
@@ -123,7 +123,7 @@ async fn load_all_reuses_cached_handles_for_already_loaded_rows() -> rusty_db::R
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn clear_identity_map_forces_a_fresh_decode_next_time() -> rusty_db::Result<()> {
     let engine = engine_with_users().await?;
     let mut session = engine.session();
@@ -141,7 +141,7 @@ async fn clear_identity_map_forces_a_fresh_decode_next_time() -> rusty_db::Resul
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn delete_evicts_from_the_identity_map_immediately() -> rusty_db::Result<()> {
     let engine = engine_with_users().await?;
     let mut session = engine.session();
@@ -160,7 +160,7 @@ async fn delete_evicts_from_the_identity_map_immediately() -> rusty_db::Result<(
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn delete_of_an_uncached_entity_is_a_harmless_no_op_eviction() -> rusty_db::Result<()> {
     let engine = engine_with_users().await?;
     let mut session = engine.session();
@@ -182,7 +182,7 @@ async fn delete_of_an_uncached_entity_is_a_harmless_no_op_eviction() -> rusty_db
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn load_all_reflects_a_deletion_and_does_not_recache_the_stale_row() -> rusty_db::Result<()> {
     let engine = engine_with_users().await?;
     let mut session = engine.session();

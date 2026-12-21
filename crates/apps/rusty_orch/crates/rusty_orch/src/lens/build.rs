@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 
 use orch_lens::builder::{exhausted, wants_build, Builders, Session};
 use orch_lens::card::Card;
+use orch_lens::meter::Meter;
 use rusty_bbp::MsgId;
 
 /// What a run needs to build: the limits, the stored rows and a launcher.
@@ -20,6 +21,9 @@ pub struct Builds<'a> {
     pub sessions: &'a mut dyn FnMut() -> Result<Vec<Session>, String>,
     /// Run one session on a claim to its end; the row it prints.
     pub launch: &'a mut dyn FnMut(MsgId) -> Result<String, String>,
+    /// The shared meter as the store holds it now: a session may charge it
+    /// (`--call-meter-experiment`), so the run takes it back after a round.
+    pub meter: &'a mut dyn FnMut() -> Result<Meter, String>,
     /// Unix milliseconds.
     pub now: fn() -> u64,
 }
@@ -70,6 +74,7 @@ mod tests {
     use std::cell::RefCell;
 
     use orch_lens::builder::{End, Phase};
+    use orch_lens::meter::Ceilings;
     use orch_lens::DataClass;
     use rusty_bbp::{ClaimStatus, PrincipalId, Stakes};
 
@@ -86,6 +91,12 @@ mod tests {
             run: None,
         }
     }
+
+    const CEILINGS: Ceilings = Ceilings {
+        experiment: 1,
+        task: 1,
+        task_calls: 1,
+    };
 
     fn card() -> Card {
         Card {
@@ -134,6 +145,7 @@ mod tests {
             limits: Builders::default(),
             sessions: &mut read,
             launch: &mut launch,
+            meter: &mut || Ok(Meter::new(CEILINGS, 0)),
             now: || 9,
         };
         let cards = vec![card()];
@@ -152,6 +164,7 @@ mod tests {
             limits: Builders::default(),
             sessions: &mut read,
             launch: &mut launch,
+            meter: &mut || Ok(Meter::new(CEILINGS, 0)),
             now: || 9,
         };
         let mut log = String::new();

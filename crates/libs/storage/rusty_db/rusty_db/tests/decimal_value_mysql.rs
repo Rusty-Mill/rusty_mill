@@ -36,7 +36,7 @@ struct Invoice {
     discount: Option<BigDecimal>,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn decimal_field_round_trips_through_mysql_decimal_storage() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -78,7 +78,7 @@ async fn decimal_field_round_trips_through_mysql_decimal_storage() -> rusty_db::
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn null_decimal_field_round_trips_as_none() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

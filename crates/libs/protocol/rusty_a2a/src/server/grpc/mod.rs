@@ -2,9 +2,7 @@
 //! RPCs of `A2AService`, with the messages of [`crate::pb`] (hand-written from the vendored
 //! `spec/a2a.proto`; building this crate with the `grpc` feature needs no `protoc`).
 //!
-//! The router runs on `rusty_tokio`, the transport's runtime, while the engine runs on the
-//! application's `tokio`: every handler hands its engine call across with `grpc_bridge`, and the
-//! call stops when the client leaves. Runs as its own server rather than being merged into the
+//! The router and the engine run on `rusty_tokio`; a call stops when the client leaves. Runs as its own server rather than being merged into the
 //! `rusty_axum::Router` the other bindings share - see [`AgentServices`](super::AgentServices) for
 //! running it alongside them against the same agent state.
 
@@ -13,15 +11,13 @@ pub use crate::pb;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use futures_core::Stream;
-use futures_util::StreamExt;
+use rusty_stream::{Stream, StreamExt};
 use rusty_tonic::client::{Request, Response};
 use rusty_tonic::server::{Router, Sink};
 use rusty_tonic::Status;
 
 use super::auth::{extract_credentials, AuthContext, Credentials};
 use super::engine::{check_version, parse_extensions_header, Engine};
-use crate::grpc_bridge::server::{feed, on_app};
 use crate::grpc_convert::*;
 use crate::pb::path;
 
@@ -239,34 +235,28 @@ impl GrpcService {
         Ok(pb::Empty)
     }
 
-    /// The router for the eleven RPCs. Handlers run on the transport's runtime; each hands its
-    /// engine call to `app`, the application's `tokio` runtime.
-    pub(crate) fn router(self: Arc<Self>, app: tokio::runtime::Handle) -> Router {
-        // One unary RPC: the engine call runs on `app`, and is aborted if the client leaves.
+    /// The router for the eleven RPCs. Each handler calls the engine directly, on the
+    /// transport's runtime, and stops when the client leaves.
+    pub(crate) fn router(self: Arc<Self>) -> Router {
+        // One unary RPC.
         macro_rules! unary {
             ($router:expr, $path:expr, $method:ident) => {{
-                let (svc, app) = (self.clone(), app.clone());
+                let svc = self.clone();
                 $router.unary($path, move |request| {
-                    let (svc, app) = (svc.clone(), app.clone());
-                    async move {
-                        on_app(&app, async move { svc.$method(request).await })
-                            .await
-                            .map(Response::new)
-                    }
+                    let svc = svc.clone();
+                    async move { svc.$method(request).await.map(Response::new) }
                 })
             }};
         }
-        // One server-streaming RPC: the engine call and then the stream it returns both run on
-        // `app`; replies cross a channel, and dropping the call stops them.
+        // One server-streaming RPC: the engine call, then the stream it returns.
         macro_rules! streaming {
             ($router:expr, $path:expr, $method:ident) => {{
-                let (svc, app) = (self.clone(), app.clone());
+                let svc = self.clone();
                 $router.server_streaming($path, move |request, mut out: Sink<pb::StreamResponse>| {
-                    let (svc, app) = (svc.clone(), app.clone());
+                    let svc = svc.clone();
                     async move {
-                        let events = on_app(&app, async move { svc.$method(request).await }).await?;
-                        let mut replies = feed(&app, events);
-                        while let Some(reply) = replies.next().await? {
+                        let mut replies = svc.$method(request).await?;
+                        while let Some(reply) = replies.next().await {
                             out.send(&reply?).await?;
                         }
                         Ok(())

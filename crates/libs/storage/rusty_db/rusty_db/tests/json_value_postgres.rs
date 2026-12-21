@@ -34,7 +34,7 @@ struct Event {
     metadata: Option<Json>,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn json_field_round_trips_through_a_native_jsonb_column() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -88,7 +88,7 @@ async fn json_field_round_trips_through_a_native_jsonb_column() -> rusty_db::Res
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn null_json_field_round_trips_as_none() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

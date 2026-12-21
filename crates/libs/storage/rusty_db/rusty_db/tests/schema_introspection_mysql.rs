@@ -22,7 +22,7 @@ async fn test_engine() -> Option<Engine> {
     }
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn list_tables_reports_created_tables() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -56,7 +56,7 @@ async fn list_tables_reports_created_tables() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn table_schema_reports_columns_nullability_and_primary_key() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -121,7 +121,7 @@ async fn table_schema_reports_columns_nullability_and_primary_key() -> rusty_db:
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn table_schema_returns_none_for_a_table_that_does_not_exist() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -135,7 +135,7 @@ async fn table_schema_returns_none_for_a_table_that_does_not_exist() -> rusty_db
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn table_schema_reports_defaults_unique_and_check_constraints() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -224,7 +224,7 @@ async fn table_schema_reports_defaults_unique_and_check_constraints() -> rusty_d
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn table_schema_reports_single_column_and_composite_foreign_keys() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -313,7 +313,7 @@ async fn table_schema_reports_single_column_and_composite_foreign_keys() -> rust
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn table_schema_reports_indexes_excluding_the_primary_keys_own() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

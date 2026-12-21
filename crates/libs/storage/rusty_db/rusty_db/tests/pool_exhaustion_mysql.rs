@@ -9,8 +9,8 @@
 use std::time::Duration;
 
 use rusty_db::prelude::*;
-use tokio::task::{spawn_local, LocalSet};
-use tokio::time::timeout;
+use rusty_tokio::task::{spawn_local, LocalSet};
+use rusty_tokio::time::timeout;
 
 /// Connects to a real MySQL/MariaDB server for this test. There's no way to
 /// spin one up portably in every environment this test suite runs in, so
@@ -54,7 +54,7 @@ struct User {
     name: String,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn acquiring_beyond_max_connections_blocks_then_succeeds_after_release(
 ) -> rusty_db::Result<()> {
     let Some(engine) = test_engine(PoolConfig::new(1)).await else {
@@ -88,7 +88,7 @@ async fn acquiring_beyond_max_connections_blocks_then_succeeds_after_release(
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn acquire_timeout_errors_instead_of_hanging_forever() -> rusty_db::Result<()> {
     let config = PoolConfig::new(1).with_acquire_timeout(Duration::from_millis(200));
     let Some(engine) = test_engine(config).await else {
@@ -123,7 +123,7 @@ async fn acquire_timeout_errors_instead_of_hanging_forever() -> rusty_db::Result
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn sessions_serialize_correctly_when_the_pool_is_exhausted() -> rusty_db::Result<()> {
     const COUNT: i64 = 5;
     let Some(engine) = test_engine(PoolConfig::new(1)).await else {
@@ -132,26 +132,24 @@ async fn sessions_serialize_correctly_when_the_pool_is_exhausted() -> rusty_db::
     recreate_table(&engine, "pool_exhaustion_users_serialize").await?;
     let local = LocalSet::new();
 
-    local
-        .run_until(async {
-            let mut handles = Vec::with_capacity(COUNT as usize);
-            for id in 0..COUNT {
-                let engine = engine.clone();
-                handles.push(spawn_local(async move {
-                    let mut session = engine.session();
-                    session.add(&User {
-                        id,
-                        name: format!("user-{id}"),
-                    });
-                    session.commit().await
-                }));
-            }
-            for handle in handles {
-                handle.await.unwrap()?;
-            }
-            rusty_db::Result::Ok(())
-        })
-        .await?;
+    local.run_until(async {
+        let mut handles = Vec::with_capacity(COUNT as usize);
+        for id in 0..COUNT {
+            let engine = engine.clone();
+            handles.push(spawn_local(async move {
+                let mut session = engine.session();
+                session.add(&User {
+                    id,
+                    name: format!("user-{id}"),
+                });
+                session.commit().await
+            }));
+        }
+        for handle in handles {
+            handle.await.unwrap()?;
+        }
+        rusty_db::Result::Ok(())
+    })?;
 
     let rows: Vec<User> = engine.fetch_all_as(&Select::from(&User::table())).await?;
     assert_eq!(rows.len(), COUNT as usize);

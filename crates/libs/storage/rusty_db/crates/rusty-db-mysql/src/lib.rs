@@ -11,6 +11,7 @@ use sqlx::{
     AssertSqlSafe, Column as _, Connection as _, MySql, MySqlPool, Row as _, TypeInfo as _,
 };
 
+use rusty_db_bridge::Bridge;
 use rusty_db_core::dialect::MySqlDialect;
 use rusty_db_core::error::ColumnRef;
 use rusty_db_core::value::array_to_json;
@@ -23,14 +24,54 @@ use rusty_db_core::{
 static DIALECT: MySqlDialect = MySqlDialect;
 
 /// A `Driver` backed by a pooled MySQL/MariaDB connection (via `sqlx::MySqlPool`).
-pub struct MySqlDriver {
+///
+/// sqlx runs on a private runtime owned by `rusty-db-bridge`, so callers
+/// need no tokio runtime (ADR-0015).
+pub struct MySqlDriver(Bridge<Raw>);
+
+impl MySqlDriver {
+    /// Connect using an sqlx-style URL.
+    pub async fn connect(url: &str) -> Result<Self> {
+        let url = url.to_owned();
+        Bridge::build(async move { Raw::connect(&url).await })
+            .await
+            .map(Self)
+    }
+
+    /// Connect with explicit pool tuning (e.g. a constrained
+    /// `max_connections` and/or `acquire_timeout`) instead of the
+    /// underlying driver's defaults.
+    pub async fn connect_with(url: &str, config: PoolConfig) -> Result<Self> {
+        let url = url.to_owned();
+        Bridge::build(async move { Raw::connect_with(&url, config).await })
+            .await
+            .map(Self)
+    }
+
+    /// Convenience: connect and wrap directly in an `Engine`.
+    pub async fn engine(url: &str) -> Result<Engine> {
+        Ok(Engine::new(Arc::new(Self::connect(url).await?)))
+    }
+
+    /// Convenience: `connect_with` and wrap directly in an `Engine`.
+    pub async fn engine_with(url: &str, config: PoolConfig) -> Result<Engine> {
+        Ok(Engine::new(Arc::new(
+            Self::connect_with(url, config).await?,
+        )))
+    }
+}
+
+rusty_db_bridge::delegate_driver!(MySqlDriver);
+
+/// The sqlx-backed driver; runs only inside the bridge runtime.
+struct Raw {
     pool: MySqlPool,
     metrics: Arc<PoolMetrics>,
 }
 
-impl MySqlDriver {
+impl Raw {
     /// Connect using a `mysql://user:pass@host/db` URL.
-    pub async fn connect(url: &str) -> Result<Self> {
+    async fn connect(url: &str) -> Result<Self> {
         let pool = MySqlPoolOptions::new()
             .connect(url)
             .await
@@ -44,7 +85,7 @@ impl MySqlDriver {
     /// Connect with explicit pool tuning (e.g. a constrained
     /// `max_connections` and/or `acquire_timeout`) instead of the
     /// underlying driver's defaults.
-    pub async fn connect_with(url: &str, config: PoolConfig) -> Result<Self> {
+    async fn connect_with(url: &str, config: PoolConfig) -> Result<Self> {
         let mut options = MySqlPoolOptions::new().max_connections(config.max_connections);
         if let Some(timeout) = config.acquire_timeout {
             options = options.acquire_timeout(timeout);
@@ -93,22 +134,10 @@ impl MySqlDriver {
             metrics: Arc::new(PoolMetrics::new()),
         })
     }
-
-    /// Convenience: connect and wrap directly in an `Engine`.
-    pub async fn engine(url: &str) -> Result<Engine> {
-        Ok(Engine::new(Arc::new(Self::connect(url).await?)))
-    }
-
-    /// Convenience: `connect_with` and wrap directly in an `Engine`.
-    pub async fn engine_with(url: &str, config: PoolConfig) -> Result<Engine> {
-        Ok(Engine::new(Arc::new(
-            Self::connect_with(url, config).await?,
-        )))
-    }
 }
 
 #[async_trait]
-impl Driver for MySqlDriver {
+impl Driver for Raw {
     async fn connect(&self) -> Result<Box<dyn Connection>> {
         let guard = self.metrics.track_acquire();
         let conn = self

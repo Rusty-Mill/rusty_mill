@@ -82,7 +82,7 @@ fn seed_users() -> Vec<User> {
     ]
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn bulk_update_changes_every_matching_row_in_one_statement() -> rusty_db::Result<()> {
     let engine = file_engine("bulk_update_basic").await?;
     let mut session = engine.session();
@@ -111,7 +111,7 @@ async fn bulk_update_changes_every_matching_row_in_one_statement() -> rusty_db::
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn bulk_delete_removes_every_matching_row_in_one_statement() -> rusty_db::Result<()> {
     let engine = file_engine("bulk_delete_basic").await?;
     let mut session = engine.session();
@@ -137,7 +137,7 @@ async fn bulk_delete_removes_every_matching_row_in_one_statement() -> rusty_db::
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn bulk_update_bypasses_the_identity_map() -> rusty_db::Result<()> {
     let engine = file_engine("bulk_update_identity_map").await?;
     let mut session = engine.session();
@@ -173,7 +173,7 @@ async fn bulk_update_bypasses_the_identity_map() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn bulk_delete_is_a_real_hard_delete_even_for_a_soft_deletable_type() -> rusty_db::Result<()>
 {
     let engine = file_engine("bulk_delete_soft_delete_bypass").await?;
@@ -203,7 +203,7 @@ async fn bulk_delete_is_a_real_hard_delete_even_for_a_soft_deletable_type() -> r
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn bulk_writes_are_audit_logged_when_enabled() -> rusty_db::Result<()> {
     let engine = file_engine("bulk_audit_log").await?;
     let mut session = engine.session().with_audit_log();
@@ -232,7 +232,7 @@ async fn bulk_writes_are_audit_logged_when_enabled() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_failing_bulk_write_rolls_back_the_whole_transaction() -> rusty_db::Result<()> {
     let engine = file_engine("bulk_update_rollback").await?;
     let mut session = engine.session();

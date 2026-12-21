@@ -447,6 +447,8 @@ pub enum InboxError {
     Unsupported(&'static str),
     /// Running or reading `bbp` failed.
     Host(String),
+    /// The host has no such task (`bbp: UnknownTask`), e.g. one that ran on another host.
+    UnknownTask,
 }
 
 impl fmt::Display for InboxError {
@@ -455,6 +457,7 @@ impl fmt::Display for InboxError {
             Self::Invalid(why) => write!(f, "invalid inbox action: {why}"),
             Self::Unsupported(why) => write!(f, "not supported yet: {why}"),
             Self::Host(why) => write!(f, "bbp host: {why}"),
+            Self::UnknownTask => f.write_str("bbp host: UnknownTask"),
         }
     }
 }
@@ -467,6 +470,7 @@ pub trait Escalations: Send + Sync {
     /// the order given, oldest first within a task (BBP's order).
     ///
     /// # Errors
+    /// [`InboxError::UnknownTask`] if the host lacks one of `tasks`, else
     /// [`InboxError::Host`] if the host cannot be read.
     fn open(&self, tasks: &[String]) -> Result<Vec<Escalation>, InboxError>;
 

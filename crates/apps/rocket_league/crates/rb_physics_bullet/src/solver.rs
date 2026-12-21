@@ -422,7 +422,12 @@ fn setup_rows_with_erp(
 
     let relative_velocity = body.velocity_at_point(&rel_pos);
     let rel_vel = contact.normal.dot(&relative_velocity);
-    let restitution = restitution_curve(rel_vel, body.restitution, RESTITUTION_VELOCITY_THRESHOLD);
+    let rel_vel_before_gravity = rel_vel - contact.normal.dot(&body.gravity_dv);
+    let restitution = restitution_curve(
+        rel_vel_before_gravity,
+        body.restitution,
+        RESTITUTION_VELOCITY_THRESHOLD,
+    );
 
     let gap_with_slop = -contact.penetration_depth + LINEAR_SLOP;
     // RocketSim's Bullet drops vanilla Bullet's speculative

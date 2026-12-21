@@ -11,7 +11,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use reqwest::Client;
+use rusty_request::{Client, RequestBuilder, StatusCode, Url};
 use rusty_retry::Backoff;
 
 use crate::types::{AuthenticationInfo, StreamResponse, Task, TaskPushNotificationConfig};
@@ -50,10 +50,7 @@ pub(crate) struct PushNotifier {
 impl PushNotifier {
     pub(crate) fn new() -> Self {
         PushNotifier {
-            client: Client::builder()
-                .timeout(REQUEST_TIMEOUT)
-                .build()
-                .expect("building the push-notification HTTP client should never fail"),
+            client: Client::builder().timeout(REQUEST_TIMEOUT).build(),
             ssrf_protection: false,
         }
     }
@@ -78,7 +75,7 @@ impl PushNotifier {
 
     pub(crate) async fn notify(&self, config: &TaskPushNotificationConfig, task: &Task) {
         // Pinned once per delivery (covering every retry below) to the
-        // exact addresses just validated, rather than trusting `reqwest`
+        // exact addresses just validated, rather than trusting the HTTP client
         // to resolve `config.url`'s host again independently for the
         // real connection - see [`pinned_client`].
         let client = if self.ssrf_protection {
@@ -143,7 +140,7 @@ impl PushNotifier {
                         );
                         return;
                     }
-                    tokio::time::sleep(RETRY_BACKOFF.delay_for(attempt - 1)).await;
+                    rusty_tokio::time::sleep(RETRY_BACKOFF.delay_for(attempt - 1)).await;
                 }
             }
         }
@@ -155,13 +152,8 @@ impl PushNotifier {
         config: &TaskPushNotificationConfig,
         payload: &StreamResponse,
     ) -> std::result::Result<(), DeliveryFailure> {
-        let mut request = client.post(&config.url).json(payload);
-        if let Some(token) = &config.token {
-            request = request.header("X-A2A-Notification-Token", token);
-        }
-        if let Some(auth) = &config.authentication {
-            request = apply_authentication(request, auth);
-        }
+        let request = build_request(client, config, payload)
+            .map_err(|e| DeliveryFailure::Permanent(format!("cannot build the request: {e}")))?;
 
         match request.send().await {
             Ok(response) if response.status().is_success() => Ok(()),
@@ -170,7 +162,7 @@ impl PushNotifier {
                 // 5xx and 429 are the receiver's own way of saying "try
                 // again later"; anything else (4xx, notably) won't
                 // succeed just by resending the identical request.
-                if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
                     Err(DeliveryFailure::Retryable(format!("non-2xx status {status}")))
                 } else {
                     Err(DeliveryFailure::Permanent(format!("non-2xx status {status}")))
@@ -189,13 +181,32 @@ enum DeliveryFailure {
     Permanent(String),
 }
 
+fn build_request(
+    client: &Client,
+    config: &TaskPushNotificationConfig,
+    payload: &StreamResponse,
+) -> rusty_request::Result<RequestBuilder> {
+    let body = serde_json::to_vec(payload).map_err(|e| rusty_request::Error::Io(std::io::Error::other(e)))?;
+    let mut request = client
+        .post(&config.url)?
+        .header("Content-Type", "application/json")?
+        .body(body);
+    if let Some(token) = &config.token {
+        request = request.header("X-A2A-Notification-Token", token)?;
+    }
+    if let Some(auth) = &config.authentication {
+        request = apply_authentication(request, auth)?;
+    }
+    Ok(request)
+}
+
 fn apply_authentication(
-    request: reqwest::RequestBuilder,
+    request: RequestBuilder,
     auth: &AuthenticationInfo,
-) -> reqwest::RequestBuilder {
+) -> rusty_request::Result<RequestBuilder> {
     match &auth.credentials {
-        Some(credentials) => request.header("Authorization", format!("{} {credentials}", auth.scheme)),
-        None => request,
+        Some(credentials) => request.header("Authorization", &format!("{} {credentials}", auth.scheme)),
+        None => Ok(request),
     }
 }
 
@@ -223,8 +234,8 @@ fn apply_authentication(
 /// independently-resolved real connection) to slip straight past this
 /// check.
 pub(crate) async fn validate_webhook_url(url: &str) -> std::result::Result<Vec<SocketAddr>, String> {
-    let parsed = reqwest::Url::parse(url).map_err(|e| format!("invalid webhook URL: {e}"))?;
-    match parsed.scheme() {
+    let parsed = Url::parse(url).map_err(|e| format!("invalid webhook URL: {e}"))?;
+    match parsed.scheme.as_str() {
         "https" => {}
         other => {
             return Err(format!(
@@ -233,12 +244,10 @@ pub(crate) async fn validate_webhook_url(url: &str) -> std::result::Result<Vec<S
             ))
         }
     }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| "webhook URL has no host".to_string())?;
-    let port = parsed.port_or_known_default().unwrap_or(0);
+    let host = parsed.host.as_str();
+    let port = parsed.port;
 
-    if let Ok(ip) = host.parse::<IpAddr>() {
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
         return if is_disallowed(ip) {
             Err(format!(
                 "webhook URL host {host} is a private/loopback/link-local address, which is not allowed"
@@ -248,7 +257,7 @@ pub(crate) async fn validate_webhook_url(url: &str) -> std::result::Result<Vec<S
         };
     }
 
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+    let addrs: Vec<SocketAddr> = rusty_tokio::net::lookup_host((host, port))
         .await
         .map_err(|e| format!("failed to resolve webhook URL host {host:?}: {e}"))?
         .collect();
@@ -301,24 +310,21 @@ fn is_disallowed(ip: IpAddr) -> bool {
 /// webhook's host is `addrs` - the exact addresses
 /// [`validate_webhook_url`] already resolved and approved - so every
 /// attempt one [`PushNotifier::notify`] call makes (including retries)
-/// connects to one of them instead of letting `reqwest` perform its own,
+/// connects to one of them instead of letting the HTTP client perform its own,
 /// independent DNS resolution and possibly land on a different (rebound)
 /// address than the one that was actually validated.
 fn pinned_client(url: &str, addrs: &[SocketAddr]) -> std::result::Result<Client, String> {
-    let parsed = reqwest::Url::parse(url).map_err(|e| format!("invalid webhook URL: {e}"))?;
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| "webhook URL has no host".to_string())?;
+    let parsed = Url::parse(url).map_err(|e| format!("invalid webhook URL: {e}"))?;
+    let host = parsed.host.as_str();
     // No redirects (design review 3.6): a 3xx would send the delivery to a
     // host none of this validation ever saw -- `resolve_to_addrs` pins
     // only the original host. A webhook that redirects is a failed
     // delivery, retried like any other non-2xx.
-    Client::builder()
+    Ok(Client::builder()
         .timeout(REQUEST_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .resolve_to_addrs(host, addrs)
-        .build()
-        .map_err(|e| format!("failed to build a DNS-pinned HTTP client for {host:?}: {e}"))
+        .build())
 }
 
 #[cfg(test)]
@@ -339,7 +345,7 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn validate_webhook_url_reports_the_exact_address_it_checked() {
         let addrs = validate_webhook_url("https://203.0.113.5/hook")
             .await
@@ -359,18 +365,17 @@ mod tests {
     /// back to resolving it for real (the bug this guards against), the
     /// request would fail with a resolution error and the local listener
     /// below would never see a connection.
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn pinned_client_connects_to_the_validated_address_not_a_fresh_dns_lookup() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = rusty_tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let url = format!("https://webhook.invalid:{port}/hook");
         let addrs = vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)];
 
         let client = pinned_client(&url, &addrs).expect("building a pinned client should succeed");
-        let accept =
-            tokio::spawn(
-                async move { tokio::time::timeout(Duration::from_secs(5), listener.accept()).await },
-            );
+        let accept = rusty_tokio::spawn(async move {
+            rusty_tokio::time::timeout(Duration::from_secs(5), listener.accept()).await
+        });
 
         // The request itself will still fail (there's no real TLS server
         // behind `listener`), which is fine - what's under test is
@@ -378,7 +383,7 @@ mod tests {
         // pinned address, which only happens if DNS resolution was
         // actually overridden rather than performed fresh against the
         // unresolvable `webhook.invalid` host.
-        let _ = client.get(&url).send().await;
+        let _ = client.get(&url).unwrap().send().await;
 
         let accepted = accept.await.expect("accept task panicked");
         assert!(
@@ -422,18 +427,17 @@ mod tests {
         }
     }
 
-    /// Design review 3.6: the pinned delivery client used reqwest's
+    /// Design review 3.6: the pinned delivery client used the
     /// default redirect policy, so a 3xx sent the webhook payload to a
     /// host the SSRF check never saw. Redirects are not followed now.
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn the_pinned_client_does_not_follow_redirects() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let internal = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let internal = rusty_tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let internal_port = internal.local_addr().unwrap().port();
-        let hook = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hook = rusty_tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = hook.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            let (mut sock, _) = hook.accept().await.unwrap();
+        rusty_tokio::spawn(async move {
+            let (sock, _) = hook.accept().await.unwrap();
             let mut buf = [0u8; 1024];
             let _ = sock.read(&mut buf).await;
             let reply = format!(
@@ -444,9 +448,9 @@ mod tests {
         let url = format!("http://webhook.invalid:{port}/hook");
         let addrs = vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)];
         let client = pinned_client(&url, &addrs).unwrap();
-        let resp = client.post(&url).send().await.unwrap();
+        let resp = client.post(&url).unwrap().send().await.unwrap();
         assert_eq!(resp.status().as_u16(), 302);
-        let followed = tokio::time::timeout(Duration::from_millis(300), internal.accept()).await;
+        let followed = rusty_tokio::time::timeout(Duration::from_millis(300), internal.accept()).await;
         assert!(followed.is_err(), "the redirect target must not be contacted");
     }
 }

@@ -1018,28 +1018,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "async-stream"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b5a71a6f37880a80d1d7f19efd781e4b5de42c88f0722cc13bcb6cc2cfe8476"
-dependencies = [
- "async-stream-impl",
- "futures-core",
- "pin-project-lite",
-]
-
-[[package]]
-name = "async-stream-impl"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7c24de15d275a1ecfd47a380fb4d5ec9bfe0933f309ed5e705b775596a3574d"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "async-task"
 version = "4.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9105,15 +9083,15 @@ dependencies = [
 name = "rk-feed"
 version = "0.0.0"
 dependencies = [
- "aisdk",
  "async-trait",
  "glob",
  "regex",
- "reqwest 0.12.28",
  "rk-config",
  "rk-constrain",
  "rk-observe",
+ "rusty_request",
  "rusty_sqlite",
+ "rusty_tokio",
  "rusty_url",
  "serde",
  "serde_json",
@@ -9151,6 +9129,19 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.20",
  "toml 0.8.2",
+]
+
+[[package]]
+name = "rk-model"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "rp-core",
+ "rp-providers",
+ "rusty_stream",
+ "rusty_tokio",
+ "serde_json",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -9656,7 +9647,18 @@ dependencies = [
  "rusty-db-mysql",
  "rusty-db-postgres",
  "rusty-db-sqlite",
+ "rusty_tokio",
  "serde_json",
+]
+
+[[package]]
+name = "rusty-db-bridge"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "rusty-db-core",
+ "rusty_stream",
+ "rusty_tokio",
  "tokio",
 ]
 
@@ -9672,7 +9674,6 @@ dependencies = [
  "rusty_tokio",
  "serde_json",
  "thiserror 2.0.20",
- "tokio",
  "uuid",
 ]
 
@@ -9692,6 +9693,7 @@ name = "rusty-db-mysql"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "rusty-db-bridge",
  "rusty-db-core",
  "rusty_stream",
  "sqlx",
@@ -9702,6 +9704,7 @@ name = "rusty-db-postgres"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "rusty-db-bridge",
  "rusty-db-core",
  "rusty_stream",
  "sqlx",
@@ -9712,6 +9715,7 @@ name = "rusty-db-sqlite"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "rusty-db-bridge",
  "rusty-db-core",
  "rusty_stream",
  "sqlx",
@@ -10115,7 +10119,6 @@ dependencies = [
 name = "rusty_a2a"
 version = "0.1.0"
 dependencies = [
- "async-stream",
  "async-trait",
  "chrono",
  "ed25519-dalek",
@@ -10127,7 +10130,6 @@ dependencies = [
  "reqwest 0.13.4",
  "rustls",
  "rusty_axum",
- "rusty_axum_tokio",
  "rusty_base64",
  "rusty_h2",
  "rusty_hyper",
@@ -10146,8 +10148,6 @@ dependencies = [
  "signature 3.0.0",
  "thiserror 2.0.20",
  "tokio",
- "tokio-stream",
- "tokio-util",
  "tonic",
 ]
 
@@ -13989,7 +13989,6 @@ dependencies = [
  "futures-core",
  "pin-project-lite",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]

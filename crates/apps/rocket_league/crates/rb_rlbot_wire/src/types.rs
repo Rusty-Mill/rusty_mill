@@ -431,3 +431,34 @@ pub struct ControllableTeamInfo {
     pub team: u32,
     pub controllables: Vec<ControllableInfo>,
 }
+
+/// One step of the ball path core predicts: where the ball is at `game_seconds`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PredictionSlice {
+    /// Game time of the slice (the clock of `MatchInfo.seconds_elapsed`).
+    pub game_seconds: f32,
+    pub physics: Physics,
+}
+
+impl Struct for PredictionSlice {
+    const SIZE: usize = 52;
+    const ALIGN: usize = 4;
+    fn write(&self, out: &mut Vec<u8>) {
+        put_f32(out, self.game_seconds);
+        self.physics.write(out);
+    }
+    fn read(b: &[u8]) -> Option<PredictionSlice> {
+        Some(PredictionSlice {
+            game_seconds: f32_at(b, 0)?,
+            physics: Physics::read(b.get(4..52)?)?,
+        })
+    }
+}
+
+/// The ball's predicted path, assuming no car touches it: 720 slices at 120 Hz, the first
+/// "now" and the last six seconds ahead. Core sends it before each `GamePacket` to a client
+/// that set `wants_ball_predictions`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BallPrediction {
+    pub slices: Vec<PredictionSlice>,
+}

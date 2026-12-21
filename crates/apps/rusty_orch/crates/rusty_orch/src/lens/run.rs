@@ -645,7 +645,11 @@ pub fn passes(
             prefixes
                 .update(&lens.id, seat.as_mut(), prompts)
                 .map_err(|e| format!("{}: {e}", lens.id))?;
-            let cards = mark(seat.cards(config), &rows);
+            let cards = seat.cards(config);
+            let cards = match scheduling.builds {
+                Some(_) => mark(cards, &rows),
+                None => cards,
+            };
             let composed = prefixes
                 .composed(&lens.id, &cards, prompts, log)
                 .map_err(|e| format!("{}: {e}", lens.id))?;
@@ -772,7 +776,14 @@ pub fn passes(
             // Nothing to review or propose: build what waits for a build,
             // and look again (#1848).
             let built = match scheduling.builds.as_mut() {
-                Some(b) => b.round(&task_cards(seats, config), log)?,
+                Some(b) => {
+                    let n = b.round(&task_cards(seats, config), log)?;
+                    if n > 0 {
+                        // Sessions may have charged the shared meter.
+                        *metering.meter = (b.meter)()?;
+                    }
+                    n
+                }
                 None => 0,
             };
             if built == 0 {
@@ -1055,11 +1066,19 @@ pub fn run(o: &Options) -> Result<String, String> {
         store.release();
         crate::builder::run(&builder_options(o, claim, &builder_args)?)
     };
+    let mut reload_meter = || {
+        let saved = store.with(|s| s.load_meter(&o.experiment).map_err(|e| e.to_string()))?;
+        Ok(match saved {
+            Some(snap) => Meter::restore(config.ceilings, &snap),
+            None => Meter::new(config.ceilings, 0),
+        })
+    };
     let builds = match o.builder_flags {
         Some(_) => Some(Builds {
             limits: config.builders,
             sessions: &mut read_rows,
             launch: &mut launch,
+            meter: &mut reload_meter,
             now: now_ms,
         }),
         None => None,
@@ -1553,6 +1572,252 @@ mod tests {
             lenses, state, keep, records, metering, guard, echo, scheduling, max, &mut log,
         );
         (ended, log)
+    }
+
+    /// `passes` over `seats` with the given meter, its save and builds.
+    fn go_building(
+        state: &mut State,
+        seats: Vec<(&str, FakeSeat)>,
+        echo: &mut Echo,
+        meter: &mut Meter,
+        save: &mut dyn FnMut(&Meter) -> Result<(), String>,
+        scheduling: Scheduling<'_>,
+    ) -> Result<Ended, String> {
+        let cfg = config();
+        let mut boxed: BTreeMap<String, Box<dyn Seat>> = seats
+            .into_iter()
+            .map(|(l, s)| (l.to_owned(), Box::new(s) as Box<dyn Seat>))
+            .collect();
+        let prompts = Prompts {
+            rules: String::new(),
+            lens: cfg
+                .lenses
+                .iter()
+                .map(|l| (l.id.clone(), l.id.clone()))
+                .collect(),
+            catalog: None,
+        };
+        let mut save_review = |_: &Review| Ok(());
+        let mut read_records = || Ok(BTreeMap::new());
+        let mut pause = |_: &Pause| Ok(());
+        let mut taints = Taints::default();
+        let mut save_taints = |_: &Taints| Ok(());
+        passes(
+            Lenses {
+                config: &cfg,
+                seats: &mut boxed,
+                prompts: &prompts,
+            },
+            state,
+            &mut |_| Ok(()),
+            Records {
+                save: &mut save_review,
+                read: &mut read_records,
+            },
+            Metering {
+                task: "t",
+                meter,
+                save,
+            },
+            Guard {
+                breaker: orch_lens::breaker::Breaker::default(),
+                run: "r",
+                pause: &mut pause,
+                taints: &mut taints,
+                save_taints: &mut save_taints,
+            },
+            echo,
+            scheduling,
+            20,
+            &mut String::new(),
+        )
+    }
+
+    /// An event-policy [`Scheduling`] over the two sinks, with `builds`.
+    fn event_scheduling<'a>(
+        save: &'a mut dyn FnMut(&ShadowRow) -> Result<(), String>,
+        save_question: &'a mut dyn FnMut(&QuestionRow) -> Result<(), String>,
+        builds: Option<Builds<'a>>,
+    ) -> Scheduling<'a> {
+        Scheduling {
+            policy: PolicySpec::Event,
+            shadow: None,
+            board: "b",
+            run: "r",
+            save,
+            asked: Vec::new(),
+            save_question,
+            builds,
+        }
+    }
+
+    /// An unbuilt candidate of question 3, with `spent` of its 16 units.
+    fn unbuilt_candidate(spent: u64) -> Card {
+        Card {
+            id: MsgId(10),
+            answers: Some(MsgId(3)),
+            spent,
+            budget: 16,
+            ..card(10)
+        }
+    }
+
+    fn failed_session(n: u32) -> orch_lens::builder::Session {
+        use orch_lens::builder::{End, Phase, Session};
+        Session {
+            claim: MsgId(10),
+            n,
+            started: 1,
+            phase: Phase::Ended {
+                end: End::Failed,
+                at: 2,
+            },
+            tokens_in: 0,
+            tokens_out: 0,
+            run: None,
+        }
+    }
+
+    /// A fake builder that charges the shared meter in `store` on each
+    /// session, as `--call-meter-experiment` does, and ends it with no
+    /// candidate.
+    #[test]
+    fn a_charge_made_during_a_builder_round_survives_the_lens_saves() {
+        use orch_lens::meter::{Ceilings, Snapshot};
+        let ceilings = Ceilings {
+            experiment: 1_000_000,
+            task: 1_000_000,
+            task_calls: 100,
+        };
+        let mut meter = Meter::new(ceilings, 0);
+        let t = meter.reserve("t", 0).expect("reserve");
+        meter.settle(t, 0);
+        let store = RefCell::new(meter.snapshot());
+        let rows = RefCell::new(Vec::new());
+        let mut save = |m: &Meter| {
+            *store.borrow_mut() = m.snapshot();
+            Ok(())
+        };
+        let (mut sh, mut sq) = (|_: &ShadowRow| Ok(()), |_: &QuestionRow| Ok(()));
+        let mut read = || Ok(rows.borrow().clone());
+        let mut launch = |_: MsgId| {
+            let snap: Snapshot = store.borrow().clone();
+            let mut m = Meter::restore(ceilings, &snap);
+            let t = m.reserve("t", 0).expect("reserve");
+            m.settle(t, 0);
+            *store.borrow_mut() = m.snapshot();
+            let n = u32::try_from(rows.borrow().len()).expect("rows") + 1;
+            rows.borrow_mut().push(failed_session(n));
+            Ok("row".to_owned())
+        };
+        let mut reload = || Ok(Meter::restore(ceilings, &store.borrow()));
+        let builds = Builds {
+            limits: orch_lens::builder::Builders::default(),
+            sessions: &mut read,
+            launch: &mut launch,
+            meter: &mut reload,
+            now: || 9,
+        };
+        let seats = vec![
+            (
+                "adversary",
+                FakeSeat::new(vec![card(7), unbuilt_candidate(0)]),
+            ),
+            ("operator", FakeSeat::new(vec![card(7)])),
+        ];
+        let mut echo = echo(Ok(vec![counter()]));
+        let ended = go_building(
+            &mut State::default(),
+            seats,
+            &mut echo,
+            &mut meter,
+            &mut save,
+            event_scheduling(&mut sh, &mut sq, Some(builds)),
+        );
+        assert_eq!(ended, Ok(Ended::Quiet));
+        let lens_calls = echo.1;
+        assert!(lens_calls > 0);
+        // One call before the run, the lens calls, and two builder sessions.
+        let want = 1 + lens_calls + 2;
+        assert_eq!(meter.calls("t"), want, "the run took the charge back");
+        // The next lens save would write both.
+        save(&meter).expect("save");
+        assert_eq!(Meter::restore(ceilings, &store.borrow()).calls("t"), want);
+    }
+
+    /// Without builders an unbuilt candidate with a spent budget stays
+    /// gated; with the builder's rows saying it gave up, it is reviewed on
+    /// paper.
+    #[test]
+    fn exhaustion_is_marked_only_when_builders_are_on() {
+        let seats = || {
+            let q = Card {
+                id: MsgId(3),
+                domains: vec![orch_lens::schedule::QUESTION_DOMAIN.to_owned()],
+                candidates: vec![MsgId(10), MsgId(11)],
+                ..card(3)
+            };
+            vec![
+                (
+                    "adversary",
+                    FakeSeat::new(vec![q.clone(), unbuilt_candidate(16)]),
+                ),
+                ("operator", FakeSeat::new(vec![q, unbuilt_candidate(16)])),
+            ]
+        };
+        let state = || {
+            let mut st = State::default();
+            st.questions.insert(
+                MsgId(3),
+                orch_lens::schedule::Proposals {
+                    settled: [0, 1, 2].into(),
+                    rebel_landed: true,
+                    ..Default::default()
+                },
+            );
+            st
+        };
+        let ceilings = config().ceilings;
+        let mut save = |_: &Meter| Ok(());
+        let (mut sh, mut sq) = (|_: &ShadowRow| Ok(()), |_: &QuestionRow| Ok(()));
+
+        let mut echo_off = echo(Ok(vec![counter()]));
+        let mut meter = Meter::new(ceilings, 0);
+        go_building(
+            &mut state(),
+            seats(),
+            &mut echo_off,
+            &mut meter,
+            &mut save,
+            event_scheduling(&mut sh, &mut sq, None),
+        )
+        .expect("off");
+        assert_eq!(echo_off.1, 0, "no builders: the candidate stays gated");
+
+        let rows = vec![failed_session(1), failed_session(2)];
+        let mut read = || Ok(rows.clone());
+        let mut launch = |_: MsgId| Err("no launch".to_owned());
+        let mut reload = || Ok(Meter::new(ceilings, 0));
+        let builds = Builds {
+            limits: orch_lens::builder::Builders::default(),
+            sessions: &mut read,
+            launch: &mut launch,
+            meter: &mut reload,
+            now: || 9,
+        };
+        let (mut sh2, mut sq2) = (|_: &ShadowRow| Ok(()), |_: &QuestionRow| Ok(()));
+        let mut echo_on = echo(Ok(vec![counter()]));
+        let mut meter = Meter::new(ceilings, 0);
+        go_building(
+            &mut state(),
+            seats(),
+            &mut echo_on,
+            &mut meter,
+            &mut save,
+            event_scheduling(&mut sh2, &mut sq2, Some(builds)),
+        )
+        .expect("on");
+        assert!(echo_on.1 > 0, "given up on: reviewed on paper");
     }
 
     /// What a guarded run asked for and saved.

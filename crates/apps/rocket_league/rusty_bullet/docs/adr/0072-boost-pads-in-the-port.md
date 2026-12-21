@@ -78,3 +78,14 @@ by a fraction of a tick because it matched events to rows of the capture.
 - `rb-verify --scenario ... --against ... --recorded-inputs` on `padp_*` and fuzz batches.
 - Revisit when pads in the air, the cap, or two cars on one pad are measured, or
   if the 1-tick lag matters to a policy.
+
+Addendum (2026-12-20, board #205): re-checked on the 2026-10-24 batch (34 `padp_*`, 9 `padpass_*`,
+49 runs, 106 pad events) with the game's own input (`--recorded-inputs`). The constants hold
+(176 / 208 / 160, 0.6): every tank ends where the game's does (to 0.1), car error 0.1 / 0.7 uu
+(`padp_*`) and 0.4 / 0.8 uu (`padpass_*`). Where the tank differs it is by one tick (the port's pickup
+one tick before the capture's) or in the first ticks (pads swept by the state set). `pad_fit.py`'s rigid
+tests (origin, a fixed row) find the small radius contradicted by 2 to 4 uu on this batch, which is the
+fractional-tick position the port uses and `pad_fit.py` does not. Test points 0.4 to 0.6 of a tick give
+6 to 8 mismatching ticks on the 34 tapes, 0.7 to 0.8 give 12 to 13, so 0.6 stays. The "divergence at tick
+241" of `padpass_*` is not the pads and not an event at 241: see `golden_captures.rs`
+(`the_padpass_drift_is_the_tapes_one_tick_input_latency`).

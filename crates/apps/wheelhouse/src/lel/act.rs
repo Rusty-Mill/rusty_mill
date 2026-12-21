@@ -6,7 +6,6 @@
 //! re-read, never retried: the escalation may have moved, so the human looks
 //! again. Nothing here launches a build: "Try both builds" only lays the
 //! candidates side by side (Q43 interim, D222).
-#![expect(dead_code)] // wired by the tab in a later slice (#1416)
 
 use rusty_json::Value;
 
@@ -81,7 +80,13 @@ impl Request {
         }
     }
 
+    /// What this call decides.
+    pub(crate) fn act(&self) -> &Act {
+        &self.act
+    }
+
     /// Whether this call writes nothing.
+    #[cfg_attr(not(test), expect(dead_code))] // kept for the view (#1416); the popover has the text
     pub(crate) fn is_dry_run(&self) -> bool {
         self.dry_run
     }
@@ -202,6 +207,10 @@ pub(crate) enum Button {
     Reject,
     /// Primary: accepts the claim as shown.
     Accept,
+    /// Primary of the confirm for a claim that can be undone.
+    Approve,
+    /// Keeps this candidate (claim id) and drops the others.
+    Choose(u64),
 }
 
 /// The D58 confirm for an irreversible claim.
@@ -230,14 +239,109 @@ impl Confirm {
         })
     }
 
+    #[cfg_attr(not(test), expect(dead_code))] // kept for the view (#1416); the popover has the text
     /// The button that has focus first: always Cancel (D58).
     pub(crate) fn focus(&self) -> Button {
         self.buttons[0]
     }
 }
 
+/// A popover the tab asks the window to show: the D58 confirm, and the same
+/// shape for a reversible Approve and a Choose (card #1869). The first
+/// button cancels and has focus; `lead` is the primary one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Panel {
+    pub title: String,
+    pub body: &'static str,
+    /// Left to right, each with its label.
+    pub buttons: Vec<(Button, String)>,
+    pub lead: usize,
+}
+
+const ACCEPTS: &str =
+    "Approving accepts the claim as shown. It adds no budget and does not run the action.";
+
+impl Panel {
+    /// The D58 confirm of an irreversible claim, as a panel.
+    pub(crate) fn of(c: &Confirm) -> Self {
+        let label = |b: &Button| match b {
+            Button::Cancel => "Cancel",
+            Button::Reject => "Reject",
+            Button::Accept => "Accept claim",
+            Button::Approve => "Approve",
+            Button::Choose(_) => "Choose",
+        };
+        let buttons: Vec<_> = c
+            .buttons
+            .iter()
+            .map(|b| (*b, label(b).to_owned()))
+            .collect();
+        let lead = buttons
+            .iter()
+            .position(|(b, _)| *b == Button::Accept)
+            .unwrap_or(1);
+        Self {
+            title: c.title.clone(),
+            body: c.body,
+            buttons,
+            lead,
+        }
+    }
+
+    /// The same confirm for a claim that can be undone: no irreversibility wording.
+    pub(crate) fn reversible(row: &Row) -> Self {
+        let claim = row.claim.as_ref().map_or("this", |c| c.text.as_str());
+        Self {
+            title: format!("Approve the {claim} claim?"),
+            body: ACCEPTS,
+            buttons: vec![
+                (Button::Cancel, "Cancel".to_owned()),
+                (Button::Reject, "Reject".to_owned()),
+                (Button::Approve, "Approve".to_owned()),
+            ],
+            lead: 2,
+        }
+    }
+
+    /// Which candidate to keep: Cancel first, then one button per candidate, then Reject.
+    pub(crate) fn choice(row: &Row) -> Self {
+        let mut buttons = vec![(Button::Cancel, "Cancel".to_owned())];
+        buttons.extend(
+            row.candidates
+                .iter()
+                .map(|c| (Button::Choose(c.id), format!("Choose {}", c.text))),
+        );
+        buttons.push((Button::Reject, "Reject".to_owned()));
+        Self {
+            title: "Two candidates are about equally good".to_owned(),
+            body: "Pick the one to keep. The others are dropped and nothing runs.",
+            buttons,
+            lead: 1,
+        }
+    }
+
+    /// The confirm of a previewed Choose.
+    pub(crate) fn chosen(row: &Row, id: u64) -> Self {
+        let text = row
+            .candidates
+            .iter()
+            .find(|c| c.id == id)
+            .map_or("this", |c| c.text.as_str());
+        Self {
+            title: format!("Keep {text}?"),
+            body: "Choosing keeps this claim and drops the others. It does not run anything.",
+            buttons: vec![
+                (Button::Cancel, "Cancel".to_owned()),
+                (Button::Choose(id), "Keep it".to_owned()),
+            ],
+            lead: 1,
+        }
+    }
+}
+
 /// "Try both builds": the candidates side by side. Pure display; launching
 /// anything is not part of v0 (Q43).
+#[cfg_attr(not(test), expect(dead_code))] // kept for the view (#1416); the popover has the text
 pub(crate) fn side_by_side(row: &Row) -> Vec<&Claim> {
     row.candidates.iter().collect()
 }

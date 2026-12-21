@@ -8346,6 +8346,29 @@ See [docs/traceability/TRACEABILITY.md](../../traceability/TRACEABILITY.md).
     golden test `a_sliding_ball_spins_up_as_the_games_does` (spin within 0.02 rad/s for 100 ticks from
     the game's state; 0.0041 now, 0.1019 before).
 
+- `RB-PHYSICS-001-FR-164` (a bounce reads the speed before the tick's gravity; implemented and
+  verified on `ballfuzz_218`, `probe_ball_goal`, `probe_ball_roll`, board #195): the restitution of a
+  ball contact is `restitution * -rel_vel`, where `rel_vel` is the contact's normal speed before this
+  tick's gravity (`RigidBody::gravity_dv`, `solver::setup_rows_with_erp`). The solver still starts from
+  the speed with gravity, so gravity drops out of the normal speed on a bounce tick.
+  - Why: at the floor a ball arriving at 1602.73 uu/s leaves at 961.39 (0.6 times itself, less drag);
+    adding gravity first gave 964.64. The same 0.6 x 5.42 uu/s gap showed on every ceiling, floor and
+    ramp bounce in the captures (3.25 uu/s a bounce), and a free run turned it into a different
+    trajectory. This was what made `probe_ball_goal`, `ballfuzz_218` and `probe_ball_roll` look worse
+    under FR-163: FR-163 removed the error that was hiding it.
+  - Golden captures (ball mean / max, uu): `probe_ball_goal` 5.7 / 16.8 -> 0.05 / 0.11;
+    `ballfuzz_218` 7.0 / 44.5 -> 0.17 / 0.33; `probe_ball_roll` max 1.0 -> 0.03; `ballfuzz_203`
+    4.6 / 13.7 -> 0.12 / 0.25; ceiling 2.5 / 4.6 -> 0.01 / 0.05; wall 0.9 / 3.2 -> 0.02 / 0.06. Their
+    bounds came down with them.
+  - One human capture got worse: `goal-shot-net-entry` ball 7.6 / 26.2 -> 25.4 / 113.9 (bound raised to
+    31.8 / 142.5). From each recorded frame its ball velocity is within 0.5 uu/s on every tick but the
+    two hit ticks, net included; the free run reaches the back net 3.5 uu off (the hit-tick error) and
+    the net turns that into a different rebound. Fixing the hit tick is the way to bring it down.
+  - Cars are not changed (their ground contact is not a bounce; not examined). Left: the net hit of
+    `probe_ball_goal` (tick 108, 99 uu/s off in one tick) and `probe_ball_roll` tick 473 (29 uu/s).
+  - **Verification**: `rb_verify_cli` golden test `a_ball_bounces_off_its_speed_before_gravity`
+    (one-tick ball velocity within 0.2 uu/s over all of `ballfuzz_218`; 3.25 before).
+
 - `RB-PHYSICS-001-FR-163` (the ball's velocity is rounded toward zero every tick; implemented and
   verified on the seven `probe_ball_rest_*` captures, board #195; replaces FR-162): at the end of each
   tick every component of the ball's velocity and angular velocity is rounded toward zero to steps of
@@ -8360,8 +8383,8 @@ See [docs/traceability/TRACEABILITY.md](../../traceability/TRACEABILITY.md).
   - Golden captures (ball mean / max, uu): rest_80 2.1 / 6.4 -> 0.0 / 0.1; ceiling 2.8 / 6.4 ->
     2.5 / 4.6; wall 1.4 / 4.3 -> 0.9 / 3.2; ballfuzz_203 7.7 / 23.0 -> 4.6 / 13.7. Worse, with the
     bounds raised to the new error plus a quarter: `probe_ball_goal` 2.3 / 6.5 -> 5.7 / 16.8,
-    `ballfuzz_218` 4.7 / 13.4 -> 7.0 / 44.5, `probe_ball_roll` 0.1 / 0.4 -> 0.0 / 1.0. Why those
-    three diverge further is not established.
+    `ballfuzz_218` 4.7 / 13.4 -> 7.0 / 44.5, `probe_ball_roll` 0.1 / 0.4 -> 0.0 / 1.0. FR-164 found
+    why (a bounce one tick of gravity off) and brought all three well below where they began.
   - **Verification**: `world` test `ball_velocity_is_rounded_toward_zero_to_the_games_steps`;
     `rb_verify_cli` golden tests `a_rolling_ball_loses_speed_as_the_games_does` (speed within
     0.05 uu/s for 1.9 s from the game's state at 10 to 300 uu/s; 0.92 out at 10 uu/s before) and

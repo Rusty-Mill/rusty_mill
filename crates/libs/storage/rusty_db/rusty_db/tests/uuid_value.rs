@@ -30,7 +30,7 @@ async fn engine_with_schema() -> rusty_db::Result<Engine> {
     Ok(engine)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn uuid_field_round_trips_through_text_storage() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -52,7 +52,7 @@ async fn uuid_field_round_trips_through_text_storage() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn null_uuid_field_round_trips_as_none() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -73,7 +73,7 @@ async fn null_uuid_field_round_trips_as_none() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn raw_value_round_trips_uuid_through_text() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 

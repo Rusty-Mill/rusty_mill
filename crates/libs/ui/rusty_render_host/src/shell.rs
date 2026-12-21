@@ -66,6 +66,18 @@ pub enum Error {
     Window(winit::error::OsError),
 }
 
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Fonts => write!(f, "the embedded fonts did not parse"),
+            Error::Loop(e) => write!(f, "event loop: {e}"),
+            Error::Window(e) => write!(f, "window: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
 /// Open a window and run `app` until it closes.
 pub fn run(config: Config, app: impl App) -> Result<(), Error> {
     let font = UiText::embedded().ok_or(Error::Fonts)?;

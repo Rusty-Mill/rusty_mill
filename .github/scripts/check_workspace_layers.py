@@ -26,6 +26,10 @@ APP_SHELLS = frozenset({"wheelhouse"})
 # 2026-12-07, Ai Env Manager D56).
 APPROVED_APP_EDGES = frozenset({
     ("rusty_orch", "ai_env_manifest"),
+    # rk-model is the ChatModel adapter over the provider crates (rp-core
+    # types, rp-providers wire client). Approved by Nano, 2026-12-21.
+    ("rk-model", "rp-core"),
+    ("rk-model", "rp-providers"),
 })
 
 LIBS_THEMES = frozenset({"ai", "async", "homelab", "net", "protocol", "storage", "ui"})

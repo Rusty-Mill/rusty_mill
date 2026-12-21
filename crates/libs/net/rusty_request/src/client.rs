@@ -1536,7 +1536,12 @@ async fn take_or_dial(
     let addrs = match dial.pins.get(&target.connect_host.to_ascii_lowercase()) {
         Some(pinned) => pinned
             .iter()
-            .map(|a| SocketAddr::new(a.ip(), target.connect_port))
+            .map(|a| {
+                // Keep the rest of the address (an IPv6 scope id); change the port.
+                let mut a = *a;
+                a.set_port(target.connect_port);
+                a
+            })
             .collect(),
         None => resolve(target.connect_host.clone(), target.connect_port)
             .await
