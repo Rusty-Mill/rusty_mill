@@ -3486,6 +3486,22 @@ mod tests {
         );
     }
 
+    /// O019: the game's car settles flat; the port's wheel order left 0.003 rad of roll.
+    #[test]
+    #[ignore = "O019: red until a rest-pose-neutral wheel order keeps the 45 degree climbs"]
+    fn a_car_at_rest_on_flat_ground_has_no_roll() {
+        let ball = RigidBody::sphere(1.0, 1.0, Vec3::new(1000.0, 0.0, 93.0));
+        let car = RigidBody::standard_car(Vec3::new(0.0, 0.0, CAR_HALF_EXTENTS.z + 5.0));
+        let mut world = PhysicsWorld::new(ball, flat_ground()).with_car(car);
+        let dt = 1.0 / 120.0;
+        for _ in 0..(2.0 / dt) as u32 {
+            world.step(dt);
+        }
+        let up = drive::up_axis(&world.cars[0]);
+        let roll = up.y.atan2(up.z).abs();
+        assert!(roll < 1e-4, "rest roll {roll} rad");
+    }
+
     #[test]
     fn a_car_with_no_input_set_drives_exactly_like_before_driven_input_existed() {
         // Regression guard: with_car's default (neutral) input must not
