@@ -72,6 +72,7 @@ pub mod syncer;
 pub mod tick;
 pub mod trace;
 pub mod web;
+pub mod webdir;
 pub mod weekly;
 pub mod workflow;
 

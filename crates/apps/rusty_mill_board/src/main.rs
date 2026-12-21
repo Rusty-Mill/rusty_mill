@@ -226,6 +226,10 @@ struct Cli {
     /// port can act as any role, including human. Almost never what you want.
     #[arg(long)]
     accept_unauthenticated_public: bool,
+    /// Serve the folder of the Rust board page (`rusty_board_web`: index.html, scripts, wasm,
+    /// fonts) under /board/. Off by default; the page calls the board's own /api.
+    #[arg(long, env = "MILL_BOARD_WEB_DIR")]
+    web_dir: Option<PathBuf>,
     /// Serve OAuth sign-in for /mcp under this public origin (an https URL, e.g.
     /// `https://board.example.com`), so a claude.ai connector can "Sign in now". The consent
     /// page takes one of the board's own tokens. Its host is accepted as a Host name.
@@ -932,6 +936,10 @@ fn run(cli: Cli) -> Result<(), String> {
     )
     .with_settings(settings.clone())
     .with_in_flight(in_flight.clone());
+    if let Some(dir) = cli.web_dir {
+        rusty_log::info!(dir = %dir.display(), "serving the board page under /board/");
+        web = web.with_page_dir(dir);
+    }
     if let Some((issuer, state)) = oauth {
         rusty_log::info!(%issuer, state = %state.display(), "OAuth sign-in on");
         web = web.with_oauth(issuer, state)?;

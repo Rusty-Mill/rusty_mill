@@ -11217,6 +11217,7 @@ name = "rusty_render_wgpu"
 version = "0.1.0"
 dependencies = [
  "pollster 0.4.0",
+ "rusty_board_ui",
  "rusty_render",
  "wgpu 31.0.1",
 ]
