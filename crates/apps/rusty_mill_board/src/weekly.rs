@@ -66,6 +66,28 @@ pub fn delay_ms(last_ms: Option<i64>, now_ms: i64, period_ms: i64) -> i64 {
     last_ms.map_or(period_ms, |l| (l + period_ms - now_ms).clamp(0, period_ms))
 }
 
+/// The schedule's memory inside the process: the last pass it attempted. A pass counts as done
+/// when it is attempted, so a state file that cannot be written (leaving an old, overdue time)
+/// cannot make the next iteration due again at once.
+#[derive(Debug, Default)]
+pub struct Cadence {
+    attempted_ms: Option<i64>,
+}
+
+impl Cadence {
+    /// Milliseconds to sleep, given the last pass the state file shows (`recorded_ms`): the later
+    /// of that and this process's own last attempt counts.
+    #[must_use]
+    pub fn wait_ms(&self, recorded_ms: Option<i64>, now_ms: i64, period_ms: i64) -> i64 {
+        delay_ms(recorded_ms.max(self.attempted_ms), now_ms, period_ms)
+    }
+
+    /// Note that a pass was attempted at `now_ms`, whether or not it could be recorded.
+    pub fn attempted(&mut self, now_ms: i64) {
+        self.attempted_ms = Some(now_ms);
+    }
+}
+
 /// The time of the last pass, from the state file; `None` if it is absent or unreadable.
 #[must_use]
 pub fn last_pass(state: &Path) -> Option<i64> {
@@ -135,6 +157,28 @@ mod tests {
             WEEK,
             "clock set back: capped"
         );
+    }
+
+    #[test]
+    fn a_failed_state_write_cannot_make_the_next_pass_due_again_at_once() {
+        const WEEK: i64 = 7 * 24 * 3600 * 1000;
+        let mut cadence = Cadence::default();
+        let stale = Some(0); // the state file still shows the old pass
+        let due = 8 * 24 * 3600 * 1000;
+        assert_eq!(cadence.wait_ms(stale, due, WEEK), 0, "overdue: run now");
+        cadence.attempted(due); // the pass ran; record_pass failed, the file is unchanged
+        assert_eq!(
+            cadence.wait_ms(stale, due, WEEK),
+            WEEK,
+            "no spin: a full period"
+        );
+        assert_eq!(
+            cadence.wait_ms(stale, due + WEEK, WEEK),
+            0,
+            "next one is due on time"
+        );
+        // Persistence recovers: the file shows the pass again and the cadence is unchanged.
+        assert_eq!(cadence.wait_ms(Some(due + WEEK), due + WEEK, WEEK), WEEK);
     }
 
     #[test]

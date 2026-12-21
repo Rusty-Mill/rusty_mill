@@ -360,11 +360,13 @@ fn start_reconciler(board: &Arc<Shared>, cli: &Cli) -> Result<(), String> {
     std::thread::Builder::new()
         .name("reconciler".into())
         .spawn(move || {
+            let mut cadence = weekly::Cadence::default();
             loop {
                 let last = state.as_deref().and_then(weekly::last_pass);
-                let wait = weekly::delay_ms(last, system_ms(), period_ms);
+                let wait = cadence.wait_ms(last, system_ms(), period_ms);
                 std::thread::sleep(Duration::from_millis(u64::try_from(wait).unwrap_or(0)));
                 let pass = weekly::run(&board, report.as_deref(), notes);
+                cadence.attempted(system_ms());
                 match &pass.notes {
                     Some(Ok(n)) => rusty_log::info!(commented = *n, "reconciler: stale notes done"),
                     Some(Err(e)) => rusty_log::warn!(error = %e, "reconciler: stale notes failed"),
