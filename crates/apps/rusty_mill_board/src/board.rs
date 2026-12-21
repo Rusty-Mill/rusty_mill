@@ -376,17 +376,15 @@ impl<S: Store> Board<S> {
             .chain(statuses.names())
             .map(|n| {
                 let repos = projects.repos_of(n).map(str::to_owned).collect();
-                let own = projects.repos().any(|(r, _)| r == n);
                 (
                     n.to_owned(),
-                    Spelling::new(n, statuses.of(n).as_str(), repos).named_like_a_repository(own),
+                    Spelling::new(n, statuses.of(n).as_str(), repos),
                 )
             })
             .collect();
         for c in self.list(None)? {
             let s = seen.entry(c.project.clone()).or_insert_with(|| {
                 Spelling::new(&c.project, statuses.of(&c.project).as_str(), vec![])
-                    .named_like_a_repository(projects.repos().any(|(r, _)| r == c.project))
             });
             match (c.archived_ms.is_some(), c.done_ms.is_some()) {
                 (true, _) => s.archived += 1,
@@ -897,6 +895,44 @@ impl<S: Store> Board<S> {
             |p| sink(p),
         )?;
         added.ok_or_else(|| BoardError::Storage("project registry not derived".to_owned()))
+    }
+
+    /// Finish migrating an older projects file (card #1873): re-point the cards of each folded
+    /// twin project to the project it folded into, then save the registry in its current
+    /// form. Used by the offline move ([`crate::projects_v3`]), never at startup. Returns how
+    /// many cards moved.
+    ///
+    /// # Errors
+    /// On storage failure, or if the registry cannot be saved.
+    pub fn finish_projects_migration(
+        &self,
+        folds: &[(String, String)],
+    ) -> Result<usize, BoardError> {
+        let mover = Actor {
+            name: "migration".into(),
+            caps: BTreeSet::new(),
+            projects: None,
+            provider: None,
+        };
+        let registry = self.projects();
+        let mut moved = 0;
+        for card in self.store.list()? {
+            let Some((_, keep)) = folds.iter().find(|(twin, _)| *twin == card.project) else {
+                continue;
+            };
+            let repo = card
+                .repo
+                .clone()
+                .filter(|r| registry.repo_of(keep) != Some(r.as_str()));
+            self.apply(card.id, &mover, EventKind::Assigned, |c, now| {
+                Ok(c.assign(keep, repo.as_deref(), now))
+            })?;
+            moved += 1;
+        }
+        if let Some(sink) = &self.projects_sink {
+            sink(&registry).map_err(BoardError::Refused)?;
+        }
+        Ok(moved)
     }
 
     /// A snapshot of the project registry.

@@ -290,12 +290,40 @@ pub fn load_workflow(path: &Path) -> Result<Workflow, String> {
 
 /// Roles must be plainly named, and some role must hold `Admin`.
 /// Persist a project registry to the projects file at `path`, atomically.
+///
+/// Refuses while the file on disk is older than version 3, unreadable or invalid: saving would write version 3 and
+/// so consume the marker the offline migration ([`crate::projects_v3`]) looks for, before its
+/// folds and card moves have run (card #1873).
 pub fn projects_sink(path: PathBuf) -> ProjectsSink {
     Box::new(move |projects: &Projects| {
-        let json = projects.file_json()?;
-        rusty_atomic_file::write(&path, json.as_bytes())
-            .map_err(|e| format!("{}: {e}", path.display()))
+        // Only a missing file may be created; anything unread or unverified is not replaced.
+        match std::fs::read_to_string(&path) {
+            Ok(json) => {
+                let (_, legacy) = Projects::parse_versioned(&json)
+                    .map_err(|e| format!("{}: not replaced: {e}", path.display()))?;
+                if legacy {
+                    return Err(format!(
+                        "{} is older than version 3: stop the board and run --migrate-projects before changing the registry",
+                        path.display()
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: not replaced: {e}", path.display())),
+        }
+        write_projects(&path, projects)
     })
+}
+
+/// [`projects_sink`] without the guard: for the offline migration itself, which saves version 3
+/// after the snapshots are taken.
+pub fn migration_sink(path: PathBuf) -> ProjectsSink {
+    Box::new(move |projects: &Projects| write_projects(&path, projects))
+}
+
+fn write_projects(path: &Path, projects: &Projects) -> Result<(), String> {
+    let json = projects.file_json()?;
+    rusty_atomic_file::write(path, json.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn check_roles(roles: &Roles) -> Result<(), String> {
@@ -494,9 +522,13 @@ struct ProjectsSet {
 struct ProjectLink {
     project: String,
     repo: String,
-    /// Paths the project owns in `repo` (none: the share no other project of it claims).
+    /// Paths the project owns in `repo` (none: all of the repository).
     #[serde(default)]
     paths: Vec<String>,
+    /// Make (`true`) or stop making (`false`) the project `repo`'s catch-all: the owner of
+    /// the paths no project claims. The project must already be linked.
+    #[serde(default)]
+    catch_all: Option<bool>,
     /// Remove the link instead of making it.
     #[serde(default)]
     unlink: bool,
@@ -656,19 +688,19 @@ pub fn tools() -> Vec<SettingsTool> {
         ),
         tool(
             "settings_project_link",
-            "Link a project to a repository (needs admin): `{project, repo, paths?}` makes the project span `repo` too, owning `paths` there (none: what no other project of it claims); linking again replaces the paths. `unlink: true` removes the link; a project keeps at least one repository. `make_default: true` makes the (already linked) `repo` the project's default repository.",
-            json!({"project": text, "repo": text, "paths": {"type": "array", "items": text}, "unlink": {"type": "boolean"}, "make_default": {"type": "boolean"}}),
+            "Link a project to a repository (needs admin): `{project, repo, paths?}` makes the project span `repo` too, owning `paths` there (none: the whole repository, which makes it the repository's catch-all); linking again replaces the paths. `catch_all: true` makes the (already linked) project the owner of the paths in `repo` that no project claims (moving the mark from another project; `false` removes it). `unlink: true` removes the link; a project keeps at least one repository. `make_default: true` makes the (already linked) `repo` the project's default repository.",
+            json!({"project": text, "repo": text, "paths": {"type": "array", "items": text}, "catch_all": {"type": "boolean"}, "unlink": {"type": "boolean"}, "make_default": {"type": "boolean"}}),
             &["project", "repo"],
         ),
         tool(
             "settings_project_adopt",
-            "Give a repository's own project a location (needs admin): `{project, repo, paths}` turns the project named after a repository into an ordinary project owning `paths` in `repo`, and removes the repository it was named after (which must have no GitHub slug and no other linked project). Its cards stay.",
+            "Move a repository into another (needs admin): `{project, repo, paths}` makes the project that links all of repository `project` (and named like it) own `paths` in `repo` instead, and removes the repository (which must have no GitHub slug and no other linked project). Its cards stay.",
             json!({"project": text, "repo": text, "paths": {"type": "array", "items": text}}),
             &["project", "repo", "paths"],
         ),
         tool(
             "settings_repo_set",
-            "Edit a repository (needs admin): `{repo, github?}` sets its GitHub slug (`owner/name`); none or blank clears it.",
+            "Edit or add a repository (needs admin): `{repo, github?}` sets its GitHub slug (`owner/name`); none or blank clears it. A `repo` the registry lacks is added with that slug; adding a repository creates no project.",
             json!({"repo": text, "github": text}),
             &["repo"],
         ),
@@ -1586,7 +1618,9 @@ impl Settings {
     fn project_link(&self, a: &ProjectLink) -> Res {
         let path = self.file(&self.files.projects)?;
         let old = self.board.projects();
-        let new = if a.unlink {
+        let new = if let Some(on) = a.catch_all {
+            old.with_catch_all(&a.project, &a.repo, on)
+        } else if a.unlink {
             old.without_link(&a.project, &a.repo)
         } else if a.make_default {
             old.with_default_repo(&a.project, &a.repo)
@@ -1611,11 +1645,12 @@ impl Settings {
         let path = self.file(&self.files.projects)?;
         let github = a.github.as_deref().map(str::trim).filter(|g| !g.is_empty());
         // The slug is checked against GitHub's list in `apply_projects`.
-        let new = self
-            .board
-            .projects()
-            .with_github(&a.repo, github)
-            .map_err(refused)?;
+        let old = self.board.projects();
+        let new = match (old.contains_repo(&a.repo), github) {
+            (false, Some(slug)) => old.with_repo(&a.repo, slug),
+            _ => old.with_github(&a.repo, github),
+        }
+        .map_err(refused)?;
         self.apply_projects(path, new)
     }
 
