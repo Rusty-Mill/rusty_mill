@@ -1330,3 +1330,60 @@ async fn embeddings_rejects_oversized_response_instead_of_buffering_it() {
     );
     let _ = server.join();
 }
+
+/// Matches a request body that does not carry `key` at all (a strict
+/// compatible endpoint rejects unknown fields, so absence is the contract).
+struct LacksField(&'static str);
+
+impl wiremock::Match for LacksField {
+    fn matches(&self, request: &wiremock::Request) -> bool {
+        serde_json::from_slice::<serde_json::Value>(&request.body)
+            .map(|v| v.get(self.0).is_none())
+            .unwrap_or(false)
+    }
+}
+
+async fn stream_once(provider: OpenAiCompatibleProvider) {
+    let mut req = common::simple_request("gpt-4o-mini");
+    req.stream = Some(true);
+    let mut stream = provider
+        .chat_stream(&req, "gpt-4o-mini", None)
+        .await
+        .expect("chat_stream should succeed");
+    while stream.next().await.is_some() {}
+}
+
+#[tokio::test]
+async fn chat_stream_sends_no_stream_options_by_default() {
+    common::install_fallback();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(LacksField("stream_options"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw("data: [DONE]\n\n", "text/event-stream"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    stream_once(OpenAiCompatibleProvider::new("openai", server.uri(), "k")).await;
+}
+
+#[tokio::test]
+async fn chat_stream_requests_usage_only_when_opted_in() {
+    common::install_fallback();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(body_partial_json(
+            json!({"stream": true, "stream_options": {"include_usage": true}}),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw("data: [DONE]\n\n", "text/event-stream"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    stream_once(OpenAiCompatibleProvider::new("openai", server.uri(), "k").with_stream_usage())
+        .await;
+}

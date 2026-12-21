@@ -4,6 +4,11 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Witness acceptance against the real gateway
+**2026-12-20**
+
+- No operator action. CI's Orch BBP confined acceptance job now also runs `builder run --call-log` against the real gateway with a scripted agent, so the witness's count note and diff digest are checked end to end. No behaviour change in `rusty_orch`.
+
 ## Windows worktree supervision
 **2026-12-17**
 

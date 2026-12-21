@@ -40,7 +40,7 @@ async fn all_users(engine: &Engine) -> rusty_db::Result<Vec<User>> {
     Ok(rows)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn backup_captures_every_row_of_every_table() -> rusty_db::Result<()> {
     let engine = file_engine("captures_rows").await?;
     engine
@@ -71,7 +71,7 @@ async fn backup_captures_every_row_of_every_table() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn restore_returns_the_database_to_its_backed_up_state() -> rusty_db::Result<()> {
     let engine = file_engine("round_trip").await?;
     engine
@@ -142,7 +142,7 @@ async fn restore_returns_the_database_to_its_backed_up_state() -> rusty_db::Resu
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_dump_can_be_restored_into_a_different_engine() -> rusty_db::Result<()> {
     let source = file_engine("cross_engine_source").await?;
     source
@@ -169,7 +169,7 @@ async fn a_dump_can_be_restored_into_a_different_engine() -> rusty_db::Result<()
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_failing_restore_rolls_back_completely() -> rusty_db::Result<()> {
     let engine = file_engine("failed_restore").await?;
     engine
@@ -205,7 +205,7 @@ async fn a_failing_restore_rolls_back_completely() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn backing_up_an_empty_database_yields_an_empty_dump() -> rusty_db::Result<()> {
     let engine = file_engine("empty_table").await?;
     let dump = engine.backup().await?;

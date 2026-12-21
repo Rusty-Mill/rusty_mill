@@ -113,6 +113,8 @@ fn serve<A: Agent>(connection: &mut Connection, mut agents: Vec<A>, mut out: Out
             CoreMessage::ControllableTeamInfo(_)
             | CoreMessage::MatchConfiguration(_)
             | CoreMessage::FieldInfo(_)
+            | CoreMessage::BallPrediction(_)
+            | CoreMessage::RenderingStatus(_)
             | CoreMessage::Other(_) => {}
         }
         out.flush(connection)?;

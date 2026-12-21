@@ -8,10 +8,9 @@
 //! bindings at once, from a single [`AgentServer::serve`]/
 //! [`AgentServer::into_router`].
 //!
-//! The HTTP transport runs on a `rusty_tokio` runtime of its own; the
-//! agent (your [`AgentExecutor`], the task store, push delivery) runs on
-//! the application's `tokio` runtime. `serve` starts both sides for you;
-//! a router you mount yourself is told which `tokio` runtime to use. Add the `grpc` feature and call
+//! The transport and the agent (your [`AgentExecutor`], the task store, push
+//! delivery) run on `rusty_tokio`. `serve` starts a runtime for them and can be
+//! awaited from any executor; a router you mount yourself runs on yours. Add the `grpc` feature and call
 //! [`AgentServer::build`] to also serve the same agent state (task store
 //! included) over gRPC (spec Section 10) via the resulting
 //! [`AgentServices`] handle.
@@ -69,7 +68,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use rusty_axum::Router;
-use rusty_axum_tokio::TokioBridge;
 
 use crate::types::AgentCard;
 use engine::Engine;
@@ -192,14 +190,14 @@ impl AgentServer {
     /// (e.g. behind TLS termination, or with routes of your own merged into
     /// it - see [`AgentServices::router`]) or call [`AgentServer::serve`]
     /// for a zero-setup default. Shorthand for
-    /// `self.build().router(app)`; see [`AgentServices::router`] for `app`.
-    pub fn into_router(self, app: tokio::runtime::Handle) -> Router {
-        self.build().router(app)
+    /// `self.build().router()`.
+    pub fn into_router(self) -> Router {
+        self.build().router()
     }
 
     /// Binds `addr` and serves this agent until the returned future is
-    /// dropped. Must be awaited from a `tokio` runtime, which the agent
-    /// runs on.
+    /// dropped. The agent runs on a `rusty_tokio` runtime started here, so
+    /// this can be awaited from any executor.
     pub async fn serve(self, addr: impl Into<SocketAddr>) -> std::io::Result<()> {
         self.build().serve_http(addr).await
     }
@@ -228,28 +226,17 @@ impl AgentServices {
     /// 9, 11). Can be called more than once; each call builds an
     /// independent `Router` sharing this handle's state.
     ///
-    /// The router is served on `rusty_tokio`; `app` is the application's
-    /// multi-threaded `tokio` runtime, which the agent runs on and which
-    /// must keep running while the router serves. Every request is
-    /// handled with it entered.
-    ///
-    /// That bridge is a layer on the returned router, and
-    /// `rusty_axum::Router::merge` refuses a router with layers. So merge
-    /// your own routes *into* this one, `services.router(app).merge(mine)`,
-    /// not the other way round. Your routes then run with `app` entered
-    /// too, which lets them use `tokio` and costs them nothing otherwise.
-    pub fn router(&self, app: tokio::runtime::Handle) -> Router {
-        router::build_router(self.engine.clone())
-            .merge(rest::build_rest_router(self.engine.clone()))
-            .layer(TokioBridge::new(app))
+    /// Serve it on a `rusty_tokio` runtime (the engine spawns tasks there),
+    /// for example with `rusty_axum::serve`.
+    pub fn router(&self) -> Router {
+        router::build_router(self.engine.clone()).merge(rest::build_rest_router(self.engine.clone()))
     }
 
     /// Binds `addr` and serves the JSON-RPC + REST bindings until the
     /// returned future is dropped. It fails if the address cannot be
     /// bound, and otherwise does not return.
     ///
-    /// Must be awaited from a `tokio` runtime, which becomes the one the
-    /// agent runs on. The transport has a runtime of its own, started
+    /// The server and the agent run on a runtime of their own, started
     /// here and stopped when this is dropped.
     pub async fn serve_http(&self, addr: impl Into<SocketAddr>) -> std::io::Result<()> {
         self.serve_http_on(std::net::TcpListener::bind(addr.into())?)
@@ -260,7 +247,7 @@ impl AgentServices {
     /// already bound, until the returned future is dropped, as
     /// [`AgentServices::serve_http`] does.
     pub async fn serve_http_on(&self, listener: std::net::TcpListener) -> std::io::Result<()> {
-        let router = self.router(tokio::runtime::Handle::current());
+        let router = self.router();
         serving::serve_until_dropped(listener, |listener| {
             rusty_axum::serve(listener, None, rusty_axum::ServeOptions::default(), router)
                 .map(rusty_axum::Server::shutdown)
@@ -273,19 +260,17 @@ impl AgentServices {
     /// `rusty_tokio` listener, or serve directly with
     /// [`AgentServices::serve_grpc`].
     ///
-    /// The router runs on the transport's runtime; `app` is the application's `tokio` runtime,
-    /// where the agent's engine runs. Every call is handed across to it and is aborted if its
-    /// client leaves.
+    /// Serve it on a `rusty_tokio` runtime. A call is aborted if its client leaves.
     #[cfg(feature = "grpc")]
-    pub fn grpc_router(&self, app: tokio::runtime::Handle) -> rusty_tonic::server::Router {
-        Arc::new(grpc::GrpcService::new(self.engine.clone())).router(app)
+    pub fn grpc_router(&self) -> rusty_tonic::server::Router {
+        Arc::new(grpc::GrpcService::new(self.engine.clone())).router()
     }
 
     /// Binds `addr` and serves the gRPC binding until the returned future is dropped. It fails
     /// if the address cannot be bound, and otherwise does not return.
     ///
-    /// Must be awaited from a `tokio` runtime, which becomes the one the agent runs on. The
-    /// transport has a runtime of its own, started here and stopped when this is dropped.
+    /// The server and the agent run on a runtime of their own, started here and stopped when
+    /// this is dropped.
     #[cfg(feature = "grpc")]
     pub async fn serve_grpc(&self, addr: impl Into<SocketAddr>) -> std::io::Result<()> {
         self.serve_grpc_on(std::net::TcpListener::bind(addr.into())?)
@@ -297,7 +282,12 @@ impl AgentServices {
     /// gives the port before serving, with no window in which another process can take it.
     #[cfg(feature = "grpc")]
     pub async fn serve_grpc_on(&self, listener: std::net::TcpListener) -> std::io::Result<()> {
-        let router = self.grpc_router(tokio::runtime::Handle::current());
-        crate::grpc_bridge::server::serve(router, listener).await
+        let router = self.grpc_router();
+        serving::serve_until_dropped(listener, |listener| {
+            router
+                .serve(listener, None, rusty_hyper::ServeOptions::default())
+                .map(rusty_hyper::Server::shutdown)
+        })
+        .await
     }
 }

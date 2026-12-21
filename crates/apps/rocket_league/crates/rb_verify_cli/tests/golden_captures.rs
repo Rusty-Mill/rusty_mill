@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use rb_capture_ingest::CaptureFileSource;
 use rb_domain::PhysicsStateSource;
 use rb_scenario::Scenario;
-use rb_verify_cli::{compare_scenario_recorded, ScenarioComparison};
+use rb_verify_cli::{compare_scenario, compare_scenario_recorded, ScenarioComparison};
 
 /// One recording, its scenario and the most error the port may show on it
 /// (mean, max; uu).
@@ -31,6 +31,15 @@ struct Case {
 }
 
 const CASES: &[Case] = &[
+    // A car with an empty tank drives 240 ticks through the small pad at (0, -1024) and takes
+    // it (+12, FR-149, board #205). Fed the game's own input the port stays inside 1 uu.
+    Case {
+        scenario: "experiments/padpass_0.json",
+        fixture: "padpass_0.jsonl",
+        car: (0.5, 1.0),
+        ball: None,
+        other: None,
+    },
     // A level car with its wheels off the ground hits a stopped grounded one (FR-153): the
     // victim leaves at 1.25 times its speed and up. `other` is the victim.
     Case {
@@ -149,37 +158,37 @@ const CASES: &[Case] = &[
         scenario: "experiments/probe_ball_ceiling.json",
         fixture: "probe_ball_ceiling.jsonl",
         car: (0.5, 1.5),
-        ball: Some((3.2, 5.8)),
+        ball: Some((0.1, 0.1)),
         other: None,
     },
     Case {
         scenario: "experiments/probe_ball_goal.json",
         fixture: "probe_ball_goal.jsonl",
         car: (0.5, 1.5),
-        ball: Some((7.2, 21.0)),
+        ball: Some((0.1, 0.2)),
         other: None,
     },
     Case {
         scenario: "experiments/probe_ball_roll.json",
         fixture: "probe_ball_roll.jsonl",
         car: (0.5, 1.5),
-        ball: Some((0.2, 1.3)),
+        ball: Some((0.1, 0.1)),
         other: None,
     },
     Case {
         scenario: "experiments/probe_ball_wall.json",
         fixture: "probe_ball_wall.jsonl",
         car: (0.5, 1.5),
-        ball: Some((1.2, 4.0)),
+        ball: Some((0.1, 0.1)),
         other: None,
     },
     // A ball rolling without sliding below the sleep thresholds is frozen 2.0 s in
     // (FR-037, board b19); 80 uu/s and more rolls on. Rounding the ball's velocity
     // every tick (FR-163, card #195) took rest_10 to rest_300 to 0.1 uu mean or
-    // less (rest_80 was 2.1 / 6.4 uu). It also lowered ceiling, wall and ballfuzz_203,
-    // and raised probe_ball_goal (2.3 / 6.5 -> 5.7 / 16.8), ballfuzz_218
-    // (4.7 / 13.4 -> 7.0 / 44.5) and probe_ball_roll's max (0.4 -> 1.0); those
-    // three bounds went up to match, each error plus a quarter. A ball set at
+    // less (rest_80 was 2.1 / 6.4 uu). That raised probe_ball_goal, ballfuzz_218 and
+    // probe_ball_roll's max for a while: a bounce was off by one tick of gravity (FR-164),
+    // which a free run turns into a different trajectory. With FR-164 they and ceiling,
+    // wall and ballfuzz_203 are within 0.5 uu. A ball set at
     // 6500 uu/s is capped before its first tick moves it.
     Case {
         scenario: "experiments/probe_ball_rest_10.json",
@@ -394,14 +403,14 @@ const CASES: &[Case] = &[
         scenario: "experiments/ballfuzz_203.json",
         fixture: "ballfuzz_203.jsonl",
         car: (0.2, 0.2),
-        ball: Some((5.8, 17.2)),
+        ball: Some((0.2, 0.4)),
         other: None,
     },
     Case {
         scenario: "experiments/ballfuzz_218.json",
         fixture: "ballfuzz_218.jsonl",
         car: (0.2, 0.2),
-        ball: Some((8.8, 55.7)),
+        ball: Some((0.3, 0.5)),
         other: None,
     },
     Case {
@@ -669,6 +678,37 @@ fn a_sliding_ball_spins_up_as_the_games_does() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// The game bounces the ball off the speed it had before that tick's gravity
+/// (FR-164, card #195): at the floor 1602.73 uu/s leaves at 961.39, 0.6 times itself,
+/// where adding gravity first gave 964.64. From each recorded frame the port's next
+/// ball velocity stays within 0.2 uu/s of the game's, bounces included (3.25 before).
+#[test]
+fn a_ball_bounces_off_its_speed_before_gravity() -> Result<(), Box<dyn Error>> {
+    let frames = CaptureFileSource::new(bot_dir().join("fixtures/ballfuzz_218.jsonl")).frames()?;
+    let mut env = rb_env::Env::new();
+    let mut worst = 0.0f32;
+    for pair in frames.windows(2) {
+        let (before, recorded) = (&pair[0], &pair[1]);
+        let gap = recorded.timestamp_secs - before.timestamp_secs;
+        if (gap - rb_env::TICK_SECS).abs() > 1e-4 {
+            continue;
+        }
+        env.reset(before);
+        let inputs: Vec<_> = recorded
+            .cars
+            .iter()
+            .map(|car| car.input.unwrap_or_default())
+            .collect();
+        let predicted = env.step(&inputs);
+        worst = worst.max((predicted.ball.velocity - recorded.ball.velocity).length());
+    }
+    assert!(
+        worst < 0.2,
+        "worst one-tick ball velocity error {worst:.3} uu/s"
+    );
+    Ok(())
+}
+
 /// The game loses speed faster than drag and friction alone give, because it
 /// rounds the ball's velocity toward zero every tick (FR-163, card #195):
 /// 80 uu/s falls to 68.6 in five seconds where the unrounded port keeps 71.8.
@@ -909,5 +949,28 @@ fn a_sliding_ball_loses_speed_as_the_games_does() -> Result<(), Box<dyn Error>> 
     }
     let mean = gap / TICKS as f64;
     assert!(mean.abs() < 0.001, "mean speed gap {mean:.5} uu/s a tick");
+    Ok(())
+}
+
+/// Board #205: the 10.8 uu "divergence at tick 241" on the `padpass_*` tapes is the game
+/// applying the tape's throttle one tick after the port does (a 12.6 uu/s speed gap on the
+/// tick the throttle starts), which builds up to 10 uu over the 240-tick drive. It is no
+/// event at tick 241, and the pad is not involved. Fed the game's own input, the same
+/// recording stays under 1 uu (`padpass_0` in `CASES`); fed the tape, it crosses 10 uu at
+/// tick 241 and stays under 11.
+#[test]
+fn the_padpass_drift_is_the_tapes_one_tick_input_latency() -> Result<(), Box<dyn Error>> {
+    let bot = bot_dir();
+    let scenario = Scenario::from_json(&std::fs::read_to_string(
+        bot.join("experiments/padpass_0.json"),
+    )?)?;
+    let frames = CaptureFileSource::new(bot.join("fixtures/padpass_0.jsonl")).frames()?;
+    let tape = compare_scenario(&scenario, &frames)?;
+    assert_eq!(tape.first_position_error_over(10.0), Some(241));
+    assert!(
+        tape.max_position_error() < 11.0,
+        "{}",
+        tape.max_position_error()
+    );
     Ok(())
 }

@@ -35,7 +35,7 @@ struct RollbackUser {
     name: String,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn rollback_to_savepoint_undoes_a_sub_unit_of_work_without_aborting_the_transaction(
 ) -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
@@ -99,7 +99,7 @@ struct ReleaseUser {
     name: String,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn release_savepoint_keeps_its_effects_and_the_transaction_continues() -> rusty_db::Result<()>
 {
     let Some(engine) = test_engine().await else {

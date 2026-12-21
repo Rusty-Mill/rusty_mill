@@ -17,7 +17,7 @@ const MIGRATIONS: &[Migration] = &[
     },
 ];
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn up_applies_pending_migrations_in_order_and_is_idempotent() -> rusty_db::Result<()> {
     let engine = SqliteDriver::engine("sqlite::memory:").await?;
     let migrator = engine.migrator();
@@ -46,7 +46,7 @@ async fn up_applies_pending_migrations_in_order_and_is_idempotent() -> rusty_db:
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn up_resumes_from_where_a_previous_call_left_off() -> rusty_db::Result<()> {
     let engine = SqliteDriver::engine("sqlite::memory:").await?;
     let migrator = engine.migrator();
@@ -62,7 +62,7 @@ async fn up_resumes_from_where_a_previous_call_left_off() -> rusty_db::Result<()
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn down_reverts_the_last_applied_migration() -> rusty_db::Result<()> {
     let engine = SqliteDriver::engine("sqlite::memory:").await?;
     let migrator = engine.migrator();
@@ -82,7 +82,7 @@ async fn down_reverts_the_last_applied_migration() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn down_errors_when_the_migration_has_no_down_statements() -> rusty_db::Result<()> {
     let engine = SqliteDriver::engine("sqlite::memory:").await?;
     let migrator = engine.migrator();
@@ -94,7 +94,7 @@ async fn down_errors_when_the_migration_has_no_down_statements() -> rusty_db::Re
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn up_rejects_duplicate_versions() -> rusty_db::Result<()> {
     const DUPLICATES: &[Migration] = &[
         Migration {
@@ -118,7 +118,7 @@ async fn up_rejects_duplicate_versions() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn up_rolls_back_and_leaves_the_connection_clean_after_a_mid_migration_failure(
 ) -> rusty_db::Result<()> {
     // A single-connection pool: the next checkout below is then guaranteed

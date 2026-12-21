@@ -32,7 +32,7 @@ const DISTINCT_QUERIES: [&str; 5] = [
     "SELECT 4, 5, 6",
 ];
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn with_statement_cache_capacity_caps_the_cache_via_lru_eviction() -> rusty_db::Result<()> {
     let Some(engine) = test_engine(PoolConfig::new(1).with_statement_cache_capacity(2)).await
     else {

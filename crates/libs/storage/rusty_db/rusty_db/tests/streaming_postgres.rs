@@ -25,7 +25,7 @@ async fn test_engine(config: PoolConfig) -> Option<Engine> {
     }
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn fetch_stream_holds_the_connection_checked_out_across_partial_consumption(
 ) -> rusty_db::Result<()> {
     // A pool of size 1: a genuinely row-at-a-time stream must still show
@@ -83,7 +83,7 @@ async fn fetch_stream_holds_the_connection_checked_out_across_partial_consumptio
     );
 
     drop(stream);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    rusty_tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
         engine.pool_stats().in_use,
         0,

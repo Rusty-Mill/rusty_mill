@@ -1449,10 +1449,10 @@ async function refresh(){await catchUp();await loadPending();await reloadDates()
    inbox (a 403 or 422), which hides the button. Any other failure is a read failure: `pendingErr` says
    so, and the decisions last read stay shown, marked stale, so a host hiccup never hides one.
    Each action is dry-run first, and BBP's answer is shown before it is taken. */
-let pending=null,pendingAt=0,pendingRead=0,pendingErr=null;
+let pending=null,pendingAt=0,pendingRead=0,pendingErr=null,gaps=[];
 async function loadPending(){
   pendingAt=Date.now();
-  try{pending=await api("inbox_list",who());pendingRead=pendingAt;pendingErr=null}
+  try{pending=await api("inbox_list",who());gaps=await api("inbox_gaps",who()).catch(()=>[]);pendingRead=pendingAt;pendingErr=null}
   catch(e){
     if(e.status===403||e.status===422){pending=null;pendingErr=null}
     else pendingErr=e.message||"no answer";
@@ -1501,6 +1501,7 @@ function renderDecisions(){
   if(pendingErr)b.append(el("p","Could not read the inbox: "+pendingErr+(pending?". Showing what was read at "+new Date(pendingRead).toLocaleTimeString()+", which may be stale.":"."),"meta stale"));
   if(pending===null&&pendingErr){renderSide();return}
   if(pending===null){b.append(el("p","The inbox needs an admin token (sign in with one) and a board started with --bbp-bin and --bbp-root.","meta"));renderSide();return}
+  if(gaps.length)b.append(el("p","The BBP host does not know "+gaps.map(g=>g.task+(g.card?" (card "+(g.card.number?"#"+g.card.number:g.card.title)+")":"")).join(", ")+"; their decisions are not shown.","meta stale"));
   if(!pending.length){b.append(el("p","Nothing needs you.","meta"));renderSide();return}
   for(const it of pending){
     const s=el("section",null,"col"),c=it.claim;
@@ -1556,8 +1557,8 @@ async function openSettings(){
 /* Settings fill the page: sections down the left, the chosen one on the right with what it is for. */
 const SECTIONS=[
   ["agents","Agents","Who may use the board. Each agent signs in with its own token and acts with one role, in all projects or a chosen few. Agents on a shared connector register themselves and are listed below."],
-  ["repos","Repositories","The repositories this board serves, with an optional GitHub slug. Each repository's own project owns the paths no other project of it claims. Link projects to repositories under Projects."],
-  ["projects","Projects","Each project, its status, and the repositories it is linked to with the paths it owns there. Link a project to a second repository to make it span both."],
+  ["repos","Repositories","The repositories this board serves, with an optional GitHub slug. A repository is only a repository: adding one makes no project. Add them from GitHub below, then link projects to them under Projects."],
+  ["projects","Projects","Each project, its status, and the repositories it is linked to: the whole repository (no paths) or named folders. In a repository shared by several projects, mark one catch-all: it owns the folders no project claims."],
   ["roles","Roles","A role is a set of capabilities. Tick what each role may do; hover a capability for what it allows."],
   ["columns","Columns","The board's columns, their order and kind, and the moves between them with the capability each needs."],
   ["rules","Rules","Whether card moves follow the Columns moves and each role's capabilities."],
@@ -1702,17 +1703,22 @@ function githubListBox(err){
   box.append(el("p","The token is stored in repos.json, readable only by the account running the board, and is never shown again. Archived, renamed or vanished repositories are flagged, never removed; cards stay.","note"));
   return box;
 }
-/* GitHub repositories no registry repository carries: a count, and the names behind a filter, last on the tab. */
-function unassignedBox(){
-  const un=(cfg.repo_list?.states||[]).filter(x=>x.state==="unassigned").map(x=>x.slug);
-  if(!un.length)return null;
+/* Add from GitHub (#1839, #1873): the repositories GitHub lists that the registry lacks. Adding one makes a repository
+   and no project. A failed read says so rather than showing an empty list. */
+const repoName=slug=>slug.split("/")[1].toLowerCase().replace(/[^a-z0-9_-]/g,"_").slice(0,40);
+function unassignedBox(err){
+  const rl=cfg.repo_list||{},un=(rl.states||[]).filter(x=>x.state==="unassigned").map(x=>x.slug);
   const d=el("details",null,"unassigned"),filter=field("input",{placeholder:"filter",size:24}),count=el("p",null,"note"),list=el("ul");
   count.setAttribute("role","status");
-  d.append(el("summary",un.length+" on GitHub, not in this board"));
+  d.append(el("summary","Add from GitHub"+(un.length?" ("+un.length+")":"")));
+  if(!rl.configured){d.append(el("p","Not set up: name the owners and a read-only token above to list repositories from GitHub.","err"));return d}
+  if(rl.stale)d.append(el("p","The last read from GitHub failed, so this list may be out of date. Refresh it above.","err"));
   filter.setAttribute("aria-label","filter repositories on GitHub");
-  list.style.cssText="max-height:16em;overflow:auto;overflow-wrap:anywhere;margin:.4em 0;padding-left:1.2em";
+  list.style.cssText="max-height:16em;overflow:auto;overflow-wrap:anywhere;margin:.4em 0;padding-left:0;list-style:none";
   const show=()=>{const q=filter.value.trim().toLowerCase(),hit=un.filter(x=>x.toLowerCase().includes(q));
-    list.replaceChildren(...hit.map(x=>el("li",x)));count.textContent=q?hit.length+" of "+un.length+" match":""};
+    list.replaceChildren(...hit.map(x=>{const li=el("li"),add=el("button","Add"),n=repoName(x);add.type="button";add.title="Adds repository "+n+" ("+x+"); no project is made";
+      add.onclick=guard(err,()=>setting("settings_repo_set",{repo:n,github:x}));li.append(add," ",x);return li}));
+    count.textContent=un.length?(q?hit.length+" of "+un.length+" match":""):"Every repository GitHub lists is already here."};
   filter.oninput=show;show();d.append(filter,count,list);
   return d;
 }
@@ -1723,6 +1729,7 @@ function reposTab(){
   if(cfg.files.repos)t.append(githubListBox(err));
   const flags={};for(const x of (cfg.repo_list?.states||[]))if(x.repo&&x.state!=="linked")flags[x.repo]=x;
   for(const [r,info] of Object.entries(cfg.registry.repos)){
+    if(r===INBOX)continue;
     const fs=el("fieldset");fs.append(el("legend",r));
     const slug=field("input",{value:info.github||"",size:26,placeholder:"owner/name on GitHub (optional)"}),
           save=el("button","Save"),rm=el("button","Remove repository");
@@ -1730,18 +1737,15 @@ function reposTab(){
     const linked=Object.entries(cfg.registry.projects).filter(([,p])=>r in p.repos).map(([n])=>n);
     save.onclick=guard(err,()=>registryWith(x=>{const g=slug.value.trim();if(g)x.repos[r].github=g;else delete x.repos[r].github}));
     rm.onclick=guard(err,()=>registryWith(x=>{delete x.repos[r]}));
-    const row=el("div",null,"row");row.append(slug,save);if(r!=="default")row.append(" ",rm);
+    const row=el("div",null,"row");row.append(slug,save," ",rm);
     if(flags[r]){const f=REPO_FLAG[flags[r].state],n=el("p","GitHub: "+(typeof f==="function"?f(flags[r]):f),"note");n.style.fontWeight="600";fs.append(n)}
     fs.append(row,el("p",linked.length?"Linked projects: "+linked.join(", "):"No linked projects.","note"));t.append(fs);
   }
-  const newr=field("input",{placeholder:"new repository name",size:22}),addr=el("button","+ repository");addr.type="button";
-  addr.onclick=guard(err,()=>registryWith(x=>{const n=newr.value.trim();if(n&&!(n in x.repos))x.repos[n]={}}));
-  const row=el("div",null,"row");row.append(newr,addr);t.append(row,err);
-  const un=unassignedBox();if(un)t.append(un);
+  t.append(err,unassignedBox(err));
   return t;
 }
 function projectsTab(){
-  const t=el("div"),err=el("div",null,"err"),repos=Object.keys(cfg.registry.repos);
+  const t=el("div"),err=el("div",null,"err"),repos=Object.keys(cfg.registry.repos).filter(r=>r!==INBOX);
   if(!cfg.files.projects)t.append(unwritable("--projects FILE"));
   const statusSelect=name=>{
     const st=field("select",{});st.setAttribute("aria-label",name+" status");st.disabled=!cfg.files.project_status;
@@ -1750,34 +1754,31 @@ function projectsTab(){
     return st;
   };
   const lines=v=>v.split("\n").map(x=>x.trim()).filter(Boolean);
-  // A repository's own project is implied: it has a status, and no links to edit (not the Inbox's).
-  for(const r of repos)if(r!==INBOX&&!(r in cfg.registry.projects)){
-    const row=el("div",null,"row"),others=repos.filter(x=>x!==r),
-          to=field("select",{}),ps=field("input",{size:26,placeholder:"paths there, comma separated"}),mv=el("button","Move into repository");
-    to.setAttribute("aria-label",r+" new repository");ps.setAttribute("aria-label",r+" paths in the new repository");mv.type="button";
-    to.append(new Option("move to another repository…",""),...others.map(x=>new Option(x,x)));to.value="";mv.title="Makes "+r+" an ordinary project at these paths and removes the repository "+r;
-    mv.onclick=guard(err,()=>!to.value?Promise.reject(new Error("choose the repository to move "+r+" into")):setting("settings_project_adopt",{project:r,repo:to.value,paths:ps.value.split(",").map(x=>x.trim()).filter(Boolean)}));
-    row.append(el("span",r+" (repository project, in repository "+r+")"),statusSelect(r),to,ps,mv);t.append(row);
-  }
   for(const [name,p] of Object.entries(cfg.registry.projects)){
+    if(name===INBOX)continue;
     const fs=el("fieldset"),head=el("div",null,"row");fs.append(el("legend",name));head.append(statusSelect(name));
     const rm=el("button","Remove project");rm.type="button";
     rm.onclick=guard(err,()=>registryWith(x=>{delete x.projects[name]}));head.append(rm);fs.append(head);
     const links=Object.keys(p.repos);
     for(const r of links){
-      const row=el("div",null,"row"),paths=field("textarea",{value:p.repos[r].join("\n"),placeholder:"one repository path per line"});
+      const row=el("div",null,"row"),paths=field("textarea",{value:p.repos[r].join("\n"),placeholder:"one repository path per line; none links the whole repository"});
       paths.setAttribute("aria-label",name+" paths in "+r);
       const save=el("button","Save paths"),un=el("button","Unlink");save.type=un.type="button";un.disabled=links.length<2;
       un.title=links.length<2?"A project keeps at least one repository":"";
       save.onclick=guard(err,()=>setting("settings_project_link",{project:name,repo:r,paths:lines(paths.value)}));
       un.onclick=guard(err,()=>setting("settings_project_link",{project:name,repo:r,unlink:true}));
+      const whole=!p.repos[r].length,catchAll=field("input",{type:"checkbox",checked:whole||(p.catch_all||[]).includes(r)});
+      catchAll.disabled=whole;catchAll.setAttribute("aria-label",name+" is the catch-all of "+r);
+      catchAll.title=whole?"A project that links the whole repository owns what no other project claims":"Own the folders in "+r+" that no project claims";
+      catchAll.onchange=guard(err,()=>setting("settings_project_link",{project:name,repo:r,catch_all:catchAll.checked}));
+      const catchLabel=el("label");catchLabel.append(catchAll," catch-all");
       const mk=el("button","Make default");mk.type="button";mk.disabled=p.default_repo===r;
       mk.onclick=guard(err,()=>setting("settings_project_link",{project:name,repo:r,make_default:true}));
-      row.append(el("strong",r+(links.length>1&&p.default_repo===r?" (default)":"")),save," ",links.length>1?mk:"",links.length>1?" ":"",un);fs.append(row,paths);
+      row.append(el("strong",r+(whole?" (whole repository)":"")+(links.length>1&&p.default_repo===r?" (default)":"")),catchLabel," ",save," ",links.length>1?mk:"",links.length>1?" ":"",un);fs.append(row,paths);
     }
     const free=repos.filter(r=>!links.includes(r));
     if(free.length){
-      const pick=field("select",{}),paths=field("textarea",{placeholder:"paths there, one per line (none: what no other project claims)"}),
+      const pick=field("select",{}),paths=field("textarea",{placeholder:"paths there, one per line (none: the whole repository)"}),
             link=el("button","Link repository");pick.setAttribute("aria-label",name+" repository to link");link.type="button";
       pick.append(...free.map(r=>new Option(r,r)));
       link.onclick=guard(err,()=>setting("settings_project_link",{project:name,repo:pick.value,paths:lines(paths.value)}));
@@ -1786,7 +1787,7 @@ function projectsTab(){
     t.append(fs);
   }
   const nm=field("input",{placeholder:"new project name",size:22}),pick=field("select",{}),
-        paths=field("textarea",{placeholder:"paths in that repository, one per line"}),add=el("button","+ project");
+        paths=field("textarea",{placeholder:"paths in that repository, one per line (none: the whole repository)"}),add=el("button","+ project");
   pick.setAttribute("aria-label","repository of the new project");add.type="button";pick.append(...repos.map(r=>new Option(r,r)));
   add.onclick=guard(err,()=>registryWith(x=>{const n=nm.value.trim();if(n&&!(n in x.projects))x.projects[n]={repos:{[pick.value]:lines(paths.value)}}}));
   const row=el("div",null,"row");row.append(nm,pick,add);t.append(row,paths,err);

@@ -42,7 +42,7 @@ struct Event {
     canceled_on: Option<NaiveDate>,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn temporal_fields_round_trip_through_native_column_types() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -100,7 +100,7 @@ async fn temporal_fields_round_trip_through_native_column_types() -> rusty_db::R
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn null_temporal_field_round_trips_as_none() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

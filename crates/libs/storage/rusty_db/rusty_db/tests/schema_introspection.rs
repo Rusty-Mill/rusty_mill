@@ -16,7 +16,7 @@ async fn file_engine(name: &str) -> rusty_db::Result<Engine> {
     rusty_db::sqlite::SqliteDriver::engine(&url).await
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn list_tables_reports_created_tables_and_ignores_sqlite_internals() -> rusty_db::Result<()> {
     let engine = file_engine("list_tables").await?;
     engine
@@ -40,7 +40,7 @@ async fn list_tables_reports_created_tables_and_ignores_sqlite_internals() -> ru
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn table_schema_reports_columns_nullability_and_primary_key() -> rusty_db::Result<()> {
     let engine = file_engine("table_schema").await?;
     engine
@@ -95,7 +95,7 @@ async fn table_schema_reports_columns_nullability_and_primary_key() -> rusty_db:
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn table_schema_reports_defaults_unique_and_check_constraints() -> rusty_db::Result<()> {
     let engine = file_engine("constraints").await?;
     engine
@@ -149,7 +149,7 @@ async fn table_schema_reports_defaults_unique_and_check_constraints() -> rusty_d
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn table_schema_reports_single_column_and_composite_foreign_keys() -> rusty_db::Result<()> {
     let engine = file_engine("foreign_keys").await?;
     engine
@@ -211,7 +211,7 @@ async fn table_schema_reports_single_column_and_composite_foreign_keys() -> rust
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn table_schema_reports_indexes_excluding_the_primary_keys_own() -> rusty_db::Result<()> {
     let engine = file_engine("indexes").await?;
     engine
@@ -266,14 +266,14 @@ async fn table_schema_reports_indexes_excluding_the_primary_keys_own() -> rusty_
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn table_schema_returns_none_for_a_table_that_does_not_exist() -> rusty_db::Result<()> {
     let engine = file_engine("missing_table").await?;
     assert_eq!(engine.table_schema("does_not_exist").await?, None);
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn list_tables_is_empty_for_a_fresh_database() -> rusty_db::Result<()> {
     let engine = file_engine("empty").await?;
     assert_eq!(engine.list_tables().await?, Vec::<String>::new());

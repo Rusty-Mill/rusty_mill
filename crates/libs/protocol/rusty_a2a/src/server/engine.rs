@@ -7,12 +7,11 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use async_stream::stream;
 use chrono::Utc;
-use futures_core::Stream;
+use rusty_stream::stream;
+use rusty_stream::Stream;
+use rusty_tokio::sync::{broadcast, mpsc, CancellationToken, Mutex};
 use rusty_uuid::Uuid;
-use tokio::sync::{broadcast, mpsc, Mutex};
-use tokio_util::sync::CancellationToken;
 
 /// How many recent events [`subscribe_to_task`](Engine::subscribe_to_task)
 /// can replay per task on reconnect - matches the broadcast bus's own
@@ -457,8 +456,8 @@ impl Engine {
         let bg_context_id = context_id.clone();
         let bg_tenant = req.tenant.clone();
 
-        tokio::spawn(async move {
-            let exec_handle = tokio::spawn(async move { executor.execute(ctx, sink).await });
+        rusty_tokio::spawn(async move {
+            let exec_handle = rusty_tokio::spawn(async move { executor.execute(ctx, sink).await });
 
             // `saw_turn_outcome` tracks whether the executor ever
             // communicated a real outcome (terminal, interrupted, or a
@@ -641,8 +640,8 @@ impl Engine {
                         return finish(task);
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => {
+                Err(broadcast::RecvError::Lagged(_)) => continue,
+                Err(broadcast::RecvError::Closed) => {
                     return match self.store.get(started.tenant.as_deref(), &started.task_id).await {
                         Some(task) => finish(task),
                         None => Err(A2aError::InvalidAgentResponse(
@@ -731,7 +730,7 @@ impl Engine {
                 // Fresh subscribe to an idle task: the lead snapshot above
                 // already satisfies "current state at time of
                 // subscription" on its own - nothing else to add.
-                Ok(Box::pin(async_stream::stream! {
+                Ok(Box::pin(rusty_stream::stream! {
                     yield lead.expect("lead is Some in this branch");
                 }))
             }
@@ -741,7 +740,7 @@ impl Engine {
                 // so replay whatever's buffered, then a final
                 // current-state snapshot.
                 let snapshot_seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-                Ok(Box::pin(async_stream::stream! {
+                Ok(Box::pin(rusty_stream::stream! {
                     for item in replay {
                         yield item;
                     }
@@ -1349,7 +1348,7 @@ async fn notify_push_configs(
     for config in store.list_push_configs(tenant, &task.id).await {
         let push = push.clone();
         let task = task.clone();
-        tokio::spawn(async move { push.notify(&config, &task).await });
+        rusty_tokio::spawn(async move { push.notify(&config, &task).await });
     }
 }
 
@@ -1385,8 +1384,8 @@ fn stream_through_close(mut rx: broadcast::Receiver<SeqEvent>) -> impl Stream<It
                         break;
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => break,
+                Err(broadcast::RecvError::Lagged(_)) => continue,
+                Err(broadcast::RecvError::Closed) => break,
             }
         }
     }
@@ -1434,8 +1433,8 @@ fn replay_then_live(
                         break;
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => break,
+                Err(broadcast::RecvError::Lagged(_)) => continue,
+                Err(broadcast::RecvError::Closed) => break,
             }
         }
     }

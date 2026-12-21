@@ -31,7 +31,7 @@ async fn test_engine() -> Option<Engine> {
     }
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn concat_uses_the_concat_function_not_the_or_meaning_double_pipe() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -86,7 +86,7 @@ async fn concat_uses_the_concat_function_not_the_or_meaning_double_pipe() -> rus
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn window_functions_execute_correctly_on_a_real_server() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

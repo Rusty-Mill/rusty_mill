@@ -928,16 +928,21 @@ fn gateway_calls_beyond_the_acp_count_post_the_count_note() {
         ),
         "{text}"
     );
+    assert!(text.contains(" sealed, count 3, head "), "{text}");
     assert!(text.contains("candidate diff sha256 "), "{text}");
     println!("BBP_ACCEPTANCE PASS builder-witness-count-over");
 }
 
 /// No count note when the gateway forwarded no more calls than the ACP
-/// session reported; the sealed session head and the diff digest still post.
+/// session reported; the sealed session head (with the gateway's count) and
+/// the diff digest still post.
 fn quiet_turn(tag: &str, acp: u32, mcp: u32) {
     let text = witnessed_turn(tag, acp, mcp);
     assert!(!text.contains(UNDER_REPORTED), "{acp}/{mcp}: {text}");
-    assert!(text.contains("witness: call-log session"), "{text}");
+    // A verified, sealed head with the gateway's own count: an unsealed,
+    // broken or unreadable log would also suppress the count note.
+    let sealed = format!(" sealed, count {mcp}, head ");
+    assert!(text.contains(&sealed), "{mcp}: {text}");
     assert!(text.contains("candidate diff sha256 "), "{text}");
     println!("BBP_ACCEPTANCE PASS {tag}");
 }

@@ -62,7 +62,7 @@ async fn get_document(engine: &Engine, id: i64) -> rusty_db::Result<Document> {
         .await
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn updating_with_the_current_version_succeeds_and_increments_it() -> rusty_db::Result<()> {
     let engine = file_engine("update_succeeds").await?;
     let mut session = engine.session();
@@ -93,7 +93,7 @@ async fn updating_with_the_current_version_succeeds_and_increments_it() -> rusty
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn updating_with_a_stale_version_fails_with_conflict() -> rusty_db::Result<()> {
     let engine = file_engine("update_conflict").await?;
     let mut session = engine.session();
@@ -139,7 +139,7 @@ async fn updating_with_a_stale_version_fails_with_conflict() -> rusty_db::Result
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn updating_a_row_deleted_by_someone_else_fails_with_conflict() -> rusty_db::Result<()> {
     let engine = file_engine("update_after_delete").await?;
     let mut session = engine.session();
@@ -165,7 +165,7 @@ async fn updating_a_row_deleted_by_someone_else_fails_with_conflict() -> rusty_d
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn deleting_with_the_current_version_succeeds() -> rusty_db::Result<()> {
     let engine = file_engine("delete_succeeds").await?;
     let mut session = engine.session();
@@ -191,7 +191,7 @@ async fn deleting_with_the_current_version_succeeds() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn deleting_with_a_stale_version_fails_with_conflict() -> rusty_db::Result<()> {
     let engine = file_engine("delete_conflict").await?;
     let mut session = engine.session();
@@ -226,7 +226,7 @@ async fn deleting_with_a_stale_version_fails_with_conflict() -> rusty_db::Result
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_type_without_a_version_field_never_conflicts() -> rusty_db::Result<()> {
     let engine = file_engine("no_version_field").await?;
     let mut session = engine.session();

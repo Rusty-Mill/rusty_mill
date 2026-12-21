@@ -242,8 +242,8 @@ async fn streaming_message_is_sse_with_one_jsonrpc_envelope_per_data_frame() {
 }
 
 /// The documented way to mount the agent beside an application's own
-/// routes: merge them into the agent's router, which carries the tokio
-/// bridge as a layer. Both the agent and the merged route answer.
+/// routes: merge them into the agent's router. Both the agent and the
+/// merged route answer.
 #[tokio::test]
 async fn application_routes_merge_into_the_agent_router() {
     let card = AgentCard::new(
@@ -253,9 +253,7 @@ async fn application_routes_merge_into_the_agent_router() {
         AgentInterface::json_rpc("http://127.0.0.1"),
     );
     let mine = rusty_axum::Router::new().route("/ping", rusty_axum::routing::get(|| async { "pong" }));
-    let router = AgentServer::new(card, Arc::new(Echo))
-        .into_router(tokio::runtime::Handle::current())
-        .merge(mine);
+    let router = AgentServer::new(card, Arc::new(Echo)).into_router().merge(mine);
     let addr = stub_http::serve(router).to_string();
 
     let ping = send(&addr, "GET", "/ping", &[], b"").await;

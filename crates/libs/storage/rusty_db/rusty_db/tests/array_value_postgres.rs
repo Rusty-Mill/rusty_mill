@@ -37,7 +37,7 @@ struct Playlist {
     featured_ids: Option<Vec<i64>>,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn array_fields_round_trip_through_native_array_columns() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -95,7 +95,7 @@ async fn array_fields_round_trip_through_native_array_columns() -> rusty_db::Res
 // An empty (or all-Value::Null) Value::Array has no element to inspect,
 // so binding it picks TEXT[] by default (see Value::Array's own doc) —
 // this round-trips correctly when the target column really is TEXT[]...
-#[tokio::test]
+#[rusty_tokio::test]
 async fn empty_array_round_trips_into_a_text_column() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -143,7 +143,7 @@ async fn empty_array_round_trips_into_a_text_column() -> rusty_db::Result<()> {
 // ...but errors (rather than silently storing wrong data) against a
 // differently-typed column, since the default TEXT[] doesn't match —
 // pinning down the documented limitation as an explicit, expected error.
-#[tokio::test]
+#[rusty_tokio::test]
 async fn empty_array_into_a_non_text_column_is_a_clear_database_error() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -181,7 +181,7 @@ async fn empty_array_into_a_non_text_column_is_a_clear_database_error() -> rusty
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn array_with_a_null_element_decodes_via_vec_value_but_not_vec_i64() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

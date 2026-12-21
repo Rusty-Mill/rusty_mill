@@ -28,7 +28,7 @@ async fn file_engine(name: &str, config: PoolConfig) -> rusty_db::Result<Engine>
 /// first constructed, so a "fresh" pool already reports that connection
 /// as active/idle — `total_acquires` stays 0 either way, since that
 /// startup connection didn't go through `Driver::connect`/`Engine::connect`.
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_fresh_pool_reports_no_checkouts_yet() -> rusty_db::Result<()> {
     let engine = file_engine("fresh", PoolConfig::new(3)).await?;
 
@@ -41,7 +41,7 @@ async fn a_fresh_pool_reports_no_checkouts_yet() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn checking_out_and_releasing_a_connection_is_reflected_immediately() -> rusty_db::Result<()>
 {
     let engine = file_engine("checkout_release", PoolConfig::new(2)).await?;
@@ -56,7 +56,7 @@ async fn checking_out_and_releasing_a_connection_is_reflected_immediately() -> r
     // Returning a connection to the pool happens on the pool's own
     // background bookkeeping, not synchronously in `drop`, so give it a
     // moment before reading the snapshot back.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    rusty_tokio::time::sleep(Duration::from_millis(50)).await;
     let after_release = engine.pool_stats();
     assert_eq!(
         after_release.active, 1,
@@ -72,13 +72,13 @@ async fn checking_out_and_releasing_a_connection_is_reflected_immediately() -> r
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn total_acquires_counts_every_checkout_not_just_the_current_one() -> rusty_db::Result<()> {
     let engine = file_engine("total_acquires", PoolConfig::new(1)).await?;
 
     for _ in 0..3 {
         drop(engine.connect().await?);
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        rusty_tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
     let stats = engine.pool_stats();
@@ -91,7 +91,7 @@ async fn total_acquires_counts_every_checkout_not_just_the_current_one() -> rust
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn waiters_reflects_a_blocked_acquire_and_clears_once_unblocked() -> rusty_db::Result<()> {
     let engine = file_engine("waiters", PoolConfig::new(1)).await?;
 
@@ -99,9 +99,9 @@ async fn waiters_reflects_a_blocked_acquire_and_clears_once_unblocked() -> rusty
     assert_eq!(engine.pool_stats().waiters, 0);
 
     let mut blocked = Box::pin(engine.connect());
-    tokio::select! {
+    rusty_tokio::select! {
         _ = &mut blocked => panic!("connect() should still be blocked on the held connection"),
-        _ = tokio::time::sleep(Duration::from_millis(150)) => {}
+        _ = rusty_tokio::time::sleep(Duration::from_millis(150)) => {}
     }
 
     let stats_while_blocked = engine.pool_stats();
