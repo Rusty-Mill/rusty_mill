@@ -1968,11 +1968,11 @@ mod tests {
         let mut out = s.detail.expect("open");
         let o = s.over;
         out.extend(o.toast);
-        for p in o.popover {
+        if let Some(p) = o.popover {
             let to = p.rows.iter().find(|r| r.1).map(|r| r.0.as_str());
             out.push(format!("Move to: {}  ({})", to.unwrap_or(""), p.hint));
         }
-        for sh in o.sheet {
+        if let Some(sh) = o.sheet {
             out.extend([sh.title, sh.hint, sh.text]);
         }
         out
