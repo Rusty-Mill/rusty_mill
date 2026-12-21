@@ -1162,8 +1162,15 @@ impl<S: Store> Board<S> {
         rev: u64,
         action: &Action,
         dry_run: bool,
+        said: Option<&Said<'_>>,
     ) -> Result<InboxAnswer, BoardError> {
         let source = self.inbox_source(by)?;
+        // `admin` is the owner's own sign-in (the API drops it from a connector's agent). An
+        // agent acts only on the owner's recorded words, and never without `approve`.
+        let owner_acts = by.caps.contains(&Capability::Admin);
+        if !dry_run && !owner_acts {
+            check_said(by, said)?;
+        }
         let Some(InboxItem {
             escalation: e,
             card: owner,
@@ -1201,6 +1208,21 @@ impl<S: Store> Board<S> {
                 .map_err(inbox_error);
         }
         let dropped = e.dropped_acted(action).map_err(inbox_error)?;
+        if let Some(said) = said.filter(|_| !owner_acts) {
+            // Relayed words are an audit note, not proof the owner said them (review of
+            // #2515): an agent's decision is only ever filed, and the owner decides it
+            // himself. Sending on a verified owner receipt is a later change.
+            let card = owner.as_ref().ok_or_else(|| {
+                BoardError::Refused(
+                    "this escalation has no card to record the owner's words on".into(),
+                )
+            })?;
+            let text = filing(by, id, rev, action, said);
+            if !self.get(card.id)?.comments.iter().any(|c| c.text == text) {
+                self.comment(card.id, by, &text)?;
+            }
+            return Ok(InboxAnswer::Pending { card: card.clone() });
+        }
         if dropped.is_empty() {
             let outcome = source
                 .act(&e, action, &answerer(&by.name), None)
@@ -1502,8 +1524,11 @@ impl<S: Store> Board<S> {
     }
 
     fn inbox_source(&self, by: &Actor) -> Result<&Arc<dyn Escalations>, BoardError> {
-        if !by.caps.contains(&Capability::Admin) {
-            return Err(BoardError::Forbidden(Capability::Admin));
+        if !by.caps.contains(&Capability::Admin) && !by.caps.contains(&Capability::InboxRead) {
+            return Err(BoardError::ForbiddenAny(&[
+                Capability::Admin,
+                Capability::InboxRead,
+            ]));
         }
         self.escalations.as_ref().ok_or_else(|| {
             BoardError::Refused(
@@ -3305,6 +3330,12 @@ pub enum InboxAnswer {
         /// The Backlog card to undo or reconcile the work.
         card: InboxCard,
     },
+    /// An agent's decision on a relayed yes that the owner must confirm: it is recorded on the
+    /// card and nothing was sent to BBP. The owner confirms by making the same call himself.
+    Pending {
+        /// The card the owner's words were recorded on.
+        card: InboxCard,
+    },
     /// The escalation is closed and a decision sent from here had filed this Remediate
     /// card for it: the answer to a retry, without sending anything to BBP again.
     Recorded {
@@ -3373,6 +3404,52 @@ fn inbox_error(e: InboxError) -> BoardError {
 }
 
 /// The answerer label BBP records in the op id: 1 to 32 of `[A-Za-z0-9._-]`.
+/// The owner's words an agent relays for a real inbox decision (#1872).
+#[derive(Debug, Clone, Copy)]
+pub struct Said<'a> {
+    /// The readback and the owner's answer, verbatim.
+    pub verbatim: &'a str,
+    /// Where he said it: a message link or id.
+    pub source: &'a str,
+}
+
+/// Longest `verbatim` of an inbox decision: the comment that records it must fit
+/// [`crate::domain::MAX_COMMENT_BYTES`] with its frame.
+const SAID_MAX: usize = 1_200;
+
+/// `by` may take a real inbox decision only with `approve` and the owner's words.
+fn check_said(by: &Actor, said: Option<&Said<'_>>) -> Result<(), BoardError> {
+    if !by.caps.contains(&Capability::Approve) {
+        return Err(BoardError::Refused(
+            "acting on the inbox needs the owner's own signed-in credential, or `approve` with the owner's recorded words (verbatim and source); `inbox_read` only lists and dry-runs".into(),
+        ));
+    }
+    let Some(said) = said else {
+        return Err(BoardError::Invalid(
+            "a decision on a relayed yes needs verbatim and source",
+        ));
+    };
+    if said.verbatim.trim().is_empty() || said.source.trim().is_empty() {
+        return Err(BoardError::Invalid("verbatim and source must not be blank"));
+    }
+    if said.verbatim.len() > SAID_MAX || said.source.len() > 400 {
+        return Err(BoardError::Invalid(
+            "verbatim is at most 1200 bytes and source at most 400",
+        ));
+    }
+    Ok(())
+}
+
+/// The card comment that records a relayed decision, with the words it rests on.
+fn filing(by: &Actor, id: &str, rev: u64, action: &Action, said: &Said<'_>) -> String {
+    let what = serde_json::to_string(action).unwrap_or_default();
+    let what: String = what.chars().take(300).collect();
+    format!(
+        "Inbox decision {what} on {id} at rev {rev} by {}: filed PENDING, nothing sent to BBP; the owner decides it himself. Words relayed as the owner's, not verified (source {}): {}",
+        by.name, said.source, said.verbatim
+    )
+}
+
 fn answerer(actor: &str) -> String {
     let label: String = actor
         .chars()

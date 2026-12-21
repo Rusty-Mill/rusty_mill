@@ -243,6 +243,16 @@ fn acting_as(b: &Shared, identity: Option<&Identity>, who: &Who) -> Result<Actor
     }
 }
 
+/// [`bound_acting`] for the inbox ops: `admin` there means the owner's own signed-in
+/// credential, so a connector's agent never holds it, whatever its role says (#1872).
+fn inbox_acting(b: &Shared, identity: Option<&Identity>, who: &Who) -> Result<Actor, BoardError> {
+    let mut actor = bound_acting(b, identity, who)?;
+    if identity.is_some_and(|i| i.connector) {
+        actor.caps.remove(&crate::domain::Capability::Admin);
+    }
+    Ok(actor)
+}
+
 /// The actor for an op that only an authenticated admin may run: the inbox ops, which carry
 /// BBP's human authority (they lift its gates and budgets), and `board_number_cards`, which
 /// writes every project's cards. A caller-named actor and role are not enough: only an
@@ -308,6 +318,11 @@ struct InboxActArgs {
     /// Only show what the first command would write.
     #[serde(default)]
     dry_run: bool,
+    /// A real decision by an agent holding `approve`: the readback and the owner's answer,
+    /// verbatim (at most 1200 bytes).
+    verbatim: Option<String>,
+    /// Where the owner said it: a message link or id.
+    source: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1741,35 +1756,45 @@ pub fn ops() -> Vec<Op> {
         ),
         op(
             "inbox_list",
-            "The decisions waiting for the owner (needs an authenticated admin credential): open BBP escalations of the tasks linked from cards, irreversible first, then oldest. Each has an `id`, a `rev`, the `reason` (and `label` in plain words), the claim with its confidence and budget, the strongest evidence, and its card. Empty means nothing needs you.",
+            "The decisions waiting for the owner (needs `inbox_read`, or the owner's own signed-in admin credential): open BBP escalations of the tasks linked from cards, irreversible first, then oldest. Each has an `id`, a `rev`, the `reason` (and `label` in plain words), the claim with its confidence and budget, the strongest evidence, and its card. Empty means nothing needs you.",
             |b, i, a: WhoArgs| {
-                let who = bound_acting(b, i, &a.who)?;
+                let who = inbox_acting(b, i, &a.who)?;
                 Ok(json!(b.inbox(&who)?))
             },
         ),
         op(
             "inbox_act",
-            "Decide an escalation from `inbox_list` (needs an authenticated admin credential). `action`: `approve` (do it, keep it, or spend exactly one more allowance), `reject` (drop it; a task total needs `reason`), `choose` with `chosen` (a stuck question's candidate id), or `refine` with `note` (clarify the intent, then the lenses judge again). Pass the `rev` you read; `dry_run: true` shows what BBP would write and writes nothing.",
+            "Decide an escalation from `inbox_list` (needs `inbox_read`, or the owner's own signed-in admin credential). `action`: `approve` (do it, keep it, or spend exactly one more allowance), `reject` (drop it; a task total needs `reason`), `choose` with `chosen` (a stuck question's candidate id), or `refine` with `note` (clarify the intent, then the lenses judge again). Pass the `rev` you read; `dry_run: true` shows what BBP would write and writes nothing (`inbox_read` suffices). A real decision needs the owner's own signed-in credential. An agent holding `approve` can only file one (one item per call) with the owner's words as `verbatim` and `source`: it is recorded on the card and answered `pending`, nothing is sent, and the owner decides it himself.",
             |b, i, a: InboxActArgs| {
-                let who = bound_acting(b, i, &a.who)?;
-                Ok(json!(
-                    b.inbox_act(&who, &a.id, a.rev, &a.action, a.dry_run)?
-                ))
+                let who = inbox_acting(b, i, &a.who)?;
+                let said = a
+                    .verbatim
+                    .as_deref()
+                    .zip(a.source.as_deref())
+                    .map(|(verbatim, source)| crate::board::Said { verbatim, source });
+                Ok(json!(b.inbox_act(
+                    &who,
+                    &a.id,
+                    a.rev,
+                    &a.action,
+                    a.dry_run,
+                    said.as_ref(),
+                )?))
             },
         ),
         op(
             "lel_claims",
-            "The claims of one BBP task for the Let Em Loose tab (needs an authenticated admin credential; read-only): a list of claim views with `id`, `text`, `status`, `confidence`, `spent`, `budget`, `deps`, `domains` and `candidates`. `task` must be linked from a card you can work in.",
+            "The claims of one BBP task for the Let Em Loose tab (needs `inbox_read` or the owner's own signed-in admin credential; read-only): a list of claim views with `id`, `text`, `status`, `confidence`, `spent`, `budget`, `deps`, `domains` and `candidates`. `task` must be linked from a card you can work in.",
             |b, i, a: LelArgs| {
-                let who = bound_acting(b, i, &a.who)?;
+                let who = inbox_acting(b, i, &a.who)?;
                 b.lel_claims(&who, &a.task)
             },
         ),
         op(
             "lel_spend",
-            "Per-claim spend of one BBP task for the Let Em Loose tab (needs an authenticated admin credential; read-only): a list of `{id, spent, budget}`, from the same read as `lel_claims`.",
+            "Per-claim spend of one BBP task for the Let Em Loose tab (needs `inbox_read` or the owner's own signed-in admin credential; read-only): a list of `{id, spent, budget}`, from the same read as `lel_claims`.",
             |b, i, a: LelArgs| {
-                let who = bound_acting(b, i, &a.who)?;
+                let who = inbox_acting(b, i, &a.who)?;
                 Ok(spend_of(&b.lel_claims(&who, &a.task)?))
             },
         ),

@@ -1284,20 +1284,16 @@ impl Settings {
         let privileged = |c: &&Capability| {
             matches!(
                 c,
-                Capability::Admin | Capability::Enrol | Capability::Approve
+                Capability::Admin | Capability::Enrol | Capability::Approve | Capability::InboxRead
             )
         };
         if by.via_connector && caps.iter().any(|c| privileged(&c)) {
             return Err(refused(
-                "admin, enrol and approve are granted by a person in Settings with their own token, not through a shared connector",
+                "admin, enrol, approve and inbox_read are granted by a person in Settings with their own token, not through a shared connector",
             ));
         }
         for cap in caps {
-            if !matches!(
-                cap,
-                Capability::Admin | Capability::Enrol | Capability::Approve
-            ) && !by.actor.caps.contains(&cap)
-            {
+            if !privileged(&&cap) && !by.actor.caps.contains(&cap) {
                 return Err(refused(format!(
                     "you do not hold {cap:?}, so you cannot grant it"
                 )));
