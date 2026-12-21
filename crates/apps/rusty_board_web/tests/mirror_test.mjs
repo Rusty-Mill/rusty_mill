@@ -31,8 +31,8 @@ const doc = { createElement: (t) => new Node(t) };
 const shown = {
   project: "wheelhouse", status: "ready", why: "",
   heads: [{ label: "Ready", count: 2, picked: true }, { label: "Done", count: 0, picked: false }],
-  lines: [{ title: "<img src=x onerror=alert(1)>", detail: "#1", picked: true }, { title: "Second", detail: "", picked: false }],
-  needs: [{ title: "Pick one", detail: "", picked: false }], needs_total: 3,
+  lines: [{ id: "c1", title: "<img src=x onerror=alert(1)>", detail: "#1", picked: true }, { id: "c2", title: "Second", detail: "", picked: false }],
+  needs: [{ id: "c3", title: "Pick one", detail: "", picked: false }], needs_total: 3,
   stones: [{ title: "G6", done: 2, total: 5, blocked: 1 }],
   detail: null, toast: null,
 };
@@ -73,7 +73,7 @@ console.log("mirror ok");
   const list = root.all("ul").map((u) => u);
   const next = {
     ...shown, toast: "Moved", status: "loading",
-    lines: [shown.lines[0], { title: "Second", detail: "#2 changed", picked: false }],
+    lines: [shown.lines[0], { id: "c2", title: "Second", detail: "#2 changed", picked: false }],
   };
   assert.equal(m.update(JSON.stringify(next)), true);
   assert.ok(first.connected(root) && cards.children[1].children[0] === first, "the unchanged row is the same element");
@@ -83,11 +83,49 @@ console.log("mirror ok");
   assert.equal(toastLine.textContent, "Moved");
   assert.deepEqual(root.all("ul"), list, "no list was rebuilt");
   // A new card at the front moves the old rows; it does not replace them.
-  m.update(JSON.stringify({ ...next, lines: [{ title: "New", detail: "", picked: false }, ...next.lines] }));
+  m.update(JSON.stringify({ ...next, lines: [{ id: "c9", title: "New", detail: "", picked: false }, ...next.lines] }));
   assert.ok(first.connected(root) && second.connected(root));
   assert.deepEqual(cards.children[1].children.map((n) => n.textContent.split(" ")[0]), ["New", "<img", "Second"]);
   // A card that left the board is removed.
   m.update(JSON.stringify({ ...next, lines: [next.lines[0]] }));
   assert.ok(!second.connected(root));
   console.log("mirror continuity ok");
+}
+
+// Identity (second review of #2533): a card is its board id, not its title.
+{
+  const root = new Node("div");
+  const m = makeMirror(doc, root);
+  const card = (id, title, picked = false) => ({ id, title, detail: "", picked });
+  const rowsOf = () => root.all("section")[3].children[1].children;
+  const base = { ...shown, needs: [], needs_total: 0 };
+
+  // A rename, and a number assigned to a card that had none, keep the node.
+  m.update(JSON.stringify({ ...base, lines: [card("a", "Draft idea"), card("b", "Other")] }));
+  const [a, b] = rowsOf();
+  m.update(JSON.stringify({ ...base, lines: [card("a", "#7  Renamed idea"), card("b", "Other")] }));
+  assert.ok(rowsOf()[0] === a && rowsOf()[1] === b, "a rename or a new number keeps the card's element");
+  assert.equal(a.textContent, "#7  Renamed idea");
+
+  // Two cards with one title: when the earlier leaves, the later keeps its own node.
+  m.update(JSON.stringify({ ...base, lines: [card("x", "Same"), card("y", "Same")] }));
+  const [x, y] = rowsOf();
+  m.update(JSON.stringify({ ...base, lines: [card("y", "Same")] }));
+  assert.equal(rowsOf().length, 1);
+  assert.ok(rowsOf()[0] === y, "the surviving card keeps its own element");
+  assert.ok(y.connected(root) && !x.connected(root), "and the one that left is removed");
+
+  // The Waiting on Nano list keys the same way.
+  m.update(JSON.stringify({ ...base, needs: [card("n1", "Ask"), card("n2", "Ask")], needs_total: 2 }));
+  const needRows = () => root.all("section")[1].children[1].children;
+  const [n1, n2] = needRows();
+  m.update(JSON.stringify({ ...base, needs: [card("n2", "Ask")], needs_total: 1 }));
+  assert.ok(needRows()[0] === n2 && !n1.connected(root), "the same in Waiting on Nano");
+
+  // A reply with no ids falls back to the title.
+  m.update(JSON.stringify({ ...base, lines: [card("", "Plain")] }));
+  const [plain] = rowsOf();
+  m.update(JSON.stringify({ ...base, lines: [card("", "Plain", true)] }));
+  assert.ok(rowsOf()[0] === plain);
+  console.log("mirror identity ok");
 }

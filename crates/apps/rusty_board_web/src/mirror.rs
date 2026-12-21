@@ -51,7 +51,8 @@ fn head(h: &Head) -> String {
 
 fn line(l: &Line) -> String {
     format!(
-        "{{\"title\":{},\"detail\":{},\"picked\":{}}}",
+        "{{\"id\":{},\"title\":{},\"detail\":{},\"picked\":{}}}",
+        quote(&l.id),
         quote(&l.title),
         quote(&l.detail),
         l.picked
@@ -94,6 +95,7 @@ mod tests {
         Shown {
             project: "wheel\"house".to_owned(),
             needs: vec![Line {
+                id: "c-ask".to_owned(),
                 title: "Ask".to_owned(),
                 detail: String::new(),
                 picked: false,
@@ -111,6 +113,7 @@ mod tests {
                 picked: true,
             }],
             lines: vec![Line {
+                id: "c-1".to_owned(),
                 title: "<b>First</b>\nline".to_owned(),
                 detail: "#1".to_owned(),
                 picked: true,
@@ -131,7 +134,7 @@ mod tests {
             r#""status":"failed""#,
             r#""why":"no token""#,
             r#""label":"Ready","count":1,"picked":true"#,
-            r#""title":"<b>First</b>\nline""#,
+            r#""id":"c-1","title":"<b>First</b>\nline""#,
             r#""needs_total":4"#,
             r#""done":2,"total":5,"blocked":1"#,
             r#""detail":["a","b"]"#,

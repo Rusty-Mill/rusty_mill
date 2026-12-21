@@ -8,7 +8,8 @@
 // The DOM is built once and then updated in place: the status line, each
 // section and each row keep their elements while the board polls, and only a
 // row whose text changed is touched, so a reader positioned on one is not
-// pulled off it by an unrelated update. Rows are matched by key.
+// pulled off it by an unrelated update. Rows are matched by key: a card by its
+// board id, a column or milestone by its label.
 //
 // `doc` is the document (a test passes a stand-in); `root` is the container.
 export function makeMirror(doc, root) {
@@ -85,7 +86,10 @@ export function makeMirror(doc, root) {
       current(n, h.picked);
     }, cols.rows);
     text(needs.h2, `Waiting on Nano (${s.needs_total})`);
-    reconcile(needs.ul, "li", s.needs, (l) => l.title, cardRow, needs.rows);
+    // A card is its board id, so a rename or a new number keeps its row; a reply
+    // with no ids falls back to the title.
+    const cardKey = (l) => l.id || l.title;
+    reconcile(needs.ul, "li", s.needs, cardKey, cardRow, needs.rows);
     text(stones.h2, "Milestones");
     reconcile(stones.ul, "li", s.stones, (m) => m.title, (n, m) => {
       attr(n, "role", "progressbar");
@@ -96,7 +100,7 @@ export function makeMirror(doc, root) {
       text(n, `${m.title}: ${m.done} of ${m.total} done` + (m.blocked ? `, ${m.blocked} blocked` : ""));
     }, stones.rows);
     text(cards.h2, "Cards");
-    reconcile(cards.ul, "li", s.lines, (l) => l.title, cardRow, cards.rows);
+    reconcile(cards.ul, "li", s.lines, cardKey, cardRow, cards.rows);
   }
 
   return {
