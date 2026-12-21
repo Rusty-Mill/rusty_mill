@@ -268,6 +268,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | rusty_key | rk-feed |  |
 | apps | rusty_key | rk-kernel |  |
 | apps | rusty_key | rk-mcp |  |
+| apps | rusty_key | rk-model |  |
 | apps | rusty_key | rk-observe |  |
 | apps | rusty_meshed | rusty-meshed-cli | The meshed operator CLI (health/lineage/metrics/slo commands), ported from meshed.cli. |
 | apps | rusty_meshed | rusty-meshed-core | Shared platform config for rusty_meshed: env-prefixed settings loaded once, injected into every other rusty_meshed crate. |
