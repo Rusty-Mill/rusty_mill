@@ -165,6 +165,35 @@ pub struct Shown {
     /// What draws this board, `GPU` or `CPU`, as the host says; shown in the
     /// header so it is never a guess. `None`: not said.
     pub backend: Option<&'static str>,
+    /// What floats over the tab: the move choice, the comment draft, the
+    /// board's last word.
+    pub over: Over,
+}
+
+/// What floats over the open card (card #1885): glass in the glass look.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Over {
+    /// The board's last word on a write, or that one is out.
+    pub toast: Option<String>,
+    /// The columns the open card can move to.
+    pub popover: Option<Popover>,
+    /// The comment being written.
+    pub sheet: Option<Sheet>,
+}
+
+/// The move choice: every column but the card's own, the target marked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Popover {
+    pub rows: Vec<(String, bool)>,
+    pub hint: &'static str,
+}
+
+/// The comment draft: its heading, the keys, and the text typed so far.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sheet {
+    pub title: String,
+    pub hint: String,
+    pub text: String,
 }
 
 /// What is known of the board's event log.
@@ -718,31 +747,48 @@ impl Tab {
         }
     }
 
-    /// The notice and the move choice, for the open card.
-    fn move_lines(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.notice.iter().cloned().collect();
-        if matches!(self.step, Some(Step::Write)) {
-            out.push("Moving: waiting for the board.".into());
-        } else if let Some(c) = self.target() {
-            out.push(format!(
-                "Move to: {}  (Up and Down choose, Right moves)",
-                c.label
-            ));
+    /// The board's last word, or that a write is out.
+    fn toast(&self) -> Option<String> {
+        if let Some(n) = &self.notice {
+            return Some(n.clone());
         }
-        out
+        matches!(self.step, Some(Step::Write)).then(|| "Moving: waiting for the board.".into())
     }
 
-    /// The compose box, or the hint for it, shown with the notice.
-    fn compose_lines(&self, d: &Detail) -> Vec<String> {
-        let Some(c) = &self.compose else {
-            return match &self.access {
-                Some(a) if a.allows(super::write::Kind::Comment) => {
-                    vec!["Enter: write a comment".into()]
-                }
-                Some(_) => vec!["Read-only: this credential cannot comment.".into()],
-                None => Vec::new(),
-            };
-        };
+    /// The columns the open card can move to, while none is out.
+    fn popover(&self) -> Option<Popover> {
+        let (_, d) = self.open.as_ref()?;
+        if matches!(self.step, Some(Step::Write)) {
+            return None;
+        }
+        let to = self.target()?;
+        let rows = self
+            .columns
+            .iter()
+            .filter(|c| c.id != d.column)
+            .map(|c| (c.label.clone(), c.id == to.id))
+            .collect();
+        Some(Popover {
+            rows,
+            hint: "Up and Down choose, Right moves",
+        })
+    }
+
+    /// The hint for the compose box, shown in the card while none is open.
+    fn compose_hint(&self) -> Vec<String> {
+        match &self.access {
+            _ if self.compose.is_some() => Vec::new(),
+            Some(a) if a.allows(super::write::Kind::Comment) => {
+                vec!["Enter: write a comment".into()]
+            }
+            Some(_) => vec!["Read-only: this credential cannot comment.".into()],
+            None => Vec::new(),
+        }
+    }
+
+    /// The comment being written, as a sheet over the card.
+    fn compose_sheet(&self, d: &Detail) -> Option<Sheet> {
+        let c = self.compose.as_ref()?;
         let kind = CommentKind::WRITTEN[c.kind].name();
         let asks = d.open_asks();
         let answers = match c
@@ -763,12 +809,12 @@ impl Tab {
         } else {
             ""
         };
-        vec![
-            format!("Comment: {kind}, {answers}{wait}"),
-            "Up and Down: kind  ·  Left and Right: what it resolves  ·  Enter: send  ·  Esc: discard"
+        Some(Sheet {
+            title: format!("Comment: {kind}, {answers}{wait}"),
+            hint: "Up and Down: kind  ·  Left and Right: what it resolves  ·  Enter: send  ·  Esc: discard"
                 .into(),
-            format!("> {}_", c.text),
-        ]
+            text: format!("> {}_", c.text),
+        })
     }
 
     /// Go back to the list. A reread of the card still out is dropped, so its
@@ -1160,12 +1206,15 @@ impl Tab {
                 let at = 2.min(lines.len());
                 // The composer sits at the top with the notice: the card is
                 // not scrolled, so a foot line could fall off the window.
-                let mut top = self.move_lines();
-                top.extend(self.compose_lines(d));
-                lines.splice(at..at, top);
+                lines.splice(at..at, self.compose_hint());
                 lines
             }),
             backend: None,
+            over: Over {
+                toast: self.open.as_ref().and(self.toast()),
+                popover: self.popover(),
+                sheet: self.open.as_ref().and_then(|(_, d)| self.compose_sheet(d)),
+            },
         }
     }
 }
@@ -1913,8 +1962,20 @@ mod tests {
         t
     }
 
+    /// The open card's lines and what floats over it, as text.
     fn lines(t: &Tab) -> Vec<String> {
-        t.shown().detail.expect("open")
+        let s = t.shown();
+        let mut out = s.detail.expect("open");
+        let o = s.over;
+        out.extend(o.toast);
+        for p in o.popover {
+            let to = p.rows.iter().find(|r| r.1).map(|r| r.0.as_str());
+            out.push(format!("Move to: {}  ({})", to.unwrap_or(""), p.hint));
+        }
+        for sh in o.sheet {
+            out.extend([sh.title, sh.hint, sh.text]);
+        }
+        out
     }
 
     fn moved(if_rev: u64) -> Write {
@@ -2305,16 +2366,34 @@ mod tests {
     }
 
     #[test]
-    fn the_composer_is_shown_above_the_facts_and_comments() {
+    fn the_draft_floats_as_a_sheet_over_the_card_not_in_its_lines() {
         let mut t = composing(ASK_CARD);
         typed(&mut t, "draft");
-        let l = lines(&t);
-        let at = |s: &str| l.iter().position(|x| x.starts_with(s)).expect(s);
-        assert!(
-            at("> draft") < at("Recent comments"),
-            "not below the history"
+        let s = t.shown();
+        let sheet = s.over.sheet.expect("a sheet while composing");
+        assert_eq!(sheet.text, "> draft_");
+        assert!(sheet.title.starts_with("Comment: "));
+        let card = s.detail.expect("the card stays");
+        assert!(card.iter().any(|l| l.starts_with("Recent comments")));
+        assert!(!card.iter().any(|l| l.contains("draft")));
+    }
+
+    #[test]
+    fn the_move_choice_is_a_popover_and_the_board_s_word_a_toast() {
+        let mut t = opened();
+        let s = t.shown();
+        let p = s.over.popover.expect("a choice");
+        assert_eq!(p.rows.iter().filter(|r| r.1).count(), 1, "one target");
+        assert!(p.rows.iter().all(|r| r.0 != "Ready"), "not its own column");
+        assert_eq!(s.over.toast, None);
+        t.key(Key::Right);
+        t.pick(0);
+        t.key(Key::Left);
+        assert_eq!(
+            t.shown().over,
+            Over::default(),
+            "closed card, nothing floats"
         );
-        assert!(at("Comment: ") < at("Recent comments"));
     }
 
     const GATED: &str = r#"{"columns":[{"id":"ready","label":"Ready","kind":"queue"},
