@@ -4,6 +4,7 @@
 //! messages and presents the composed frame (a CPU or wgpu presenter, a later
 //! slice), so nothing here draws and no GPU is needed to build it.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rusty_render::{Flags, Frame, Id, Msg, Node, Rect, UiText, compose};
@@ -42,7 +43,7 @@ pub trait App {
     /// A routed message: change state. The shell draws again afterwards.
     fn update(&mut self, msg: Msg, cx: &mut Cx);
     /// Draw `frame` (already resolved against the host's flags) into `window`.
-    fn present(&mut self, window: &Window, frame: &Frame, font: &mut UiText);
+    fn present(&mut self, window: &Arc<Window>, frame: &Frame, font: &mut UiText);
 }
 
 /// How to open the window.
@@ -90,7 +91,7 @@ struct Shell<A: App> {
     app: A,
     font: UiText,
     start: Instant,
-    window: Option<Window>,
+    window: Option<Arc<Window>>,
     host: Host,
     /// The last composed frame: what input is routed against.
     frame: Frame,
@@ -181,7 +182,7 @@ impl<A: App> ApplicationHandler for Shell<A> {
             self.config.flags,
         );
         window.request_redraw();
-        self.window = Some(window);
+        self.window = Some(Arc::new(window));
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -343,7 +344,7 @@ mod tests {
             Node::row().id(1).focusable().height(10.0)
         }
         fn update(&mut self, _: Msg, _: &mut Cx) {}
-        fn present(&mut self, _: &Window, _: &Frame, _: &mut UiText) {}
+        fn present(&mut self, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
     }
 
     fn timed(wake: Option<Duration>, animate: bool) -> Timed {

@@ -56,6 +56,9 @@ impl Cover {
     }
 }
 
+/// The status bar under the page, which the page must stop above.
+const RIBBON_H: f32 = 34.0;
+
 /// What a painting was made for: colours, DPI scale, window size, scroll and content.
 type Look = (Chrome, f32, usize, usize, usize, Shown);
 
@@ -292,6 +295,8 @@ impl ExternalTab for BoardHost {
         if !self.open {
             return;
         }
+        // The page stops above the status bar, as the "let em loose" page does.
+        let view = (view.0, (view.1 - RIBBON_H * scale).max(1.0));
         let mut what = self.tab.shown();
         what.backend = Some(self.raster.backend());
         let (w, h) = size(view, scale);
@@ -340,6 +345,17 @@ impl ExternalTab for BoardHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusty_term::core::Theme;
+
+    #[test]
+    fn the_page_stops_above_the_status_bar() {
+        let mut host = BoardHost::new(None, rusty_board_ui::Flags::default()).expect("font");
+        host.open = true;
+        host.repaint(Chrome::from_theme(&Theme::default()), 1.0, (900.0, 1000.0));
+        let (pixmap, at) = host.painted().expect("painted");
+        // It ends where the 34 px status bar begins.
+        assert_eq!(at.1 + pixmap.height, 1000 - 34);
+    }
 
     #[test]
     fn a_read_that_comes_due_under_a_cover_waits_for_it_to_lift() {

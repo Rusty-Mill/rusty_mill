@@ -49,22 +49,14 @@ const CAR_WORLD_MATERIAL: solver::StaticMaterial = solver::StaticMaterial::Pair 
 const ARENA_RESTITUTION: f32 = 0.3;
 const ARENA_FRICTION: f32 = 0.6;
 
-/// The game's ball friction against the arena over RocketSim's 0.35
-/// (`RB-PHYSICS-001-FR-162`): a ball sliding on the floor loses 228.0 uu/s^2
-/// in the game (`probe_ball_fast_6500`, `probe_ball_roll`, 228.0 with drag
-/// removed over 415 frames) and 0.35 x 650 = 227.5 in RocketSim, whose
-/// solver the port reproduces to the digit (1.8958 uu/s a tick).
-const GAME_BALL_FRICTION_SCALE: f32 = 228.0 / 227.5;
-
 /// The ball's material against the arena (`RB-PHYSICS-001-FR-108`):
 /// RocketSim's Bullet combines a body with a static object by the larger
 /// restitution and the smaller friction (`calculateCombinedRestitution`/
-/// `Friction`), so 0.6 and 0.35 for the standard ball; the friction is
-/// scaled to the game's (`GAME_BALL_FRICTION_SCALE`).
+/// `Friction`), so 0.6 and 0.35 for the standard ball.
 fn ball_world_material(ball: &RigidBody) -> solver::StaticMaterial {
     solver::StaticMaterial::Pair {
         restitution: ball.restitution.max(ARENA_RESTITUTION),
-        friction: (ball.friction * GAME_BALL_FRICTION_SCALE).min(ARENA_FRICTION),
+        friction: ball.friction.min(ARENA_FRICTION),
     }
 }
 
@@ -306,6 +298,42 @@ fn clamp_ball_velocity(ball: &mut RigidBody) {
     if angular_speed > BALL_MAX_ANG_SPEED {
         ball.angular_velocity *= BALL_MAX_ANG_SPEED / angular_speed;
     }
+}
+
+/// The steps the game holds the ball's velocity (uu/s) and angular velocity
+/// (rad/s) to (`RB-PHYSICS-001-FR-163`).
+const BALL_VELOCITY_STEP: f32 = 0.01;
+const BALL_ANG_VELOCITY_STEP: f32 = 0.0001;
+
+/// How far above a whole step a recorded value sits, as a fraction of one:
+/// the captures read 9.971 and -0.10941, never 9.97 or -0.1094.
+const BALL_STEP_OFFSET: f32 = 0.1;
+
+/// Rounds the ball's velocity and angular velocity toward zero to the game's
+/// steps, as the game does every tick (`RB-PHYSICS-001-FR-163`): every
+/// component in every capture is `n + 0.1` steps in magnitude. Without it a
+/// rolling ball loses 2.15% of its speed a second at every speed; the game
+/// loses 2.4 uu/s a second at 100 uu/s and 7.2 at 300. An exact zero stays
+/// zero, so a ball at rest does not creep.
+fn quantize_ball_velocity(ball: &mut RigidBody) {
+    let round = |value: f32, step: f32| {
+        if value == 0.0 {
+            return 0.0;
+        }
+        (((value.abs() / step).floor() + BALL_STEP_OFFSET) * step).copysign(value)
+    };
+    let linear = ball.linear_velocity;
+    ball.linear_velocity = Vec3::new(
+        round(linear.x, BALL_VELOCITY_STEP),
+        round(linear.y, BALL_VELOCITY_STEP),
+        round(linear.z, BALL_VELOCITY_STEP),
+    );
+    let angular = ball.angular_velocity;
+    ball.angular_velocity = Vec3::new(
+        round(angular.x, BALL_ANG_VELOCITY_STEP),
+        round(angular.y, BALL_ANG_VELOCITY_STEP),
+        round(angular.z, BALL_ANG_VELOCITY_STEP),
+    );
 }
 
 /// The whole simulated scene: one ball-like sphere, zero or more car-like
@@ -1548,6 +1576,7 @@ impl PhysicsWorld {
         // then applies the speed caps.
         self.ball.linear_velocity += ball_hit_velocity;
         clamp_ball_velocity(&mut self.ball);
+        quantize_ball_velocity(&mut self.ball);
         for ((car, bump), gone) in self
             .cars
             .iter_mut()
@@ -6003,6 +6032,21 @@ mod tests {
     }
 
     #[test]
+    fn ball_velocity_is_rounded_toward_zero_to_the_games_steps() {
+        let mut ball = RigidBody::sphere(93.15, 1.0, Vec3::ZERO);
+        ball.linear_velocity = Vec3::new(99.9819, -99.9819, 0.0);
+        ball.angular_velocity = Vec3::new(-1.095_63, 1.095_63, 0.0);
+        quantize_ball_velocity(&mut ball);
+        assert!((ball.linear_velocity - Vec3::new(99.981, -99.981, 0.0)).length() < 1e-4);
+        assert!((ball.angular_velocity - Vec3::new(-1.095_61, 1.095_61, 0.0)).length() < 1e-6);
+        assert_eq!(ball.linear_velocity.z, 0.0, "an exact zero stays zero");
+        let once = ball;
+        quantize_ball_velocity(&mut ball);
+        assert!((ball.linear_velocity - once.linear_velocity).length() < 1e-4);
+        assert!((ball.angular_velocity - once.angular_velocity).length() < 1e-6);
+    }
+
+    #[test]
     fn ball_world_material_takes_the_bouncier_restitution_and_the_lower_friction() {
         let mut ball = RigidBody::sphere(93.15, 1.0, Vec3::ZERO);
         ball.restitution = 0.6;
@@ -6011,7 +6055,7 @@ mod tests {
             ball_world_material(&ball),
             solver::StaticMaterial::Pair {
                 restitution: 0.6,
-                friction: 0.35 * GAME_BALL_FRICTION_SCALE
+                friction: 0.35
             }
         );
         ball.restitution = 0.1;
@@ -6321,11 +6365,13 @@ mod tests {
         let spin = world.ball.angular_velocity.y;
         let expected = 2.5 * friction / crate::body::BALL_COLLISION_RADIUS;
         assert!(
-            (friction - 0.35 * 650.0 * dt).abs() < 0.01,
+            // Within the two steps the rounding can take off (FR-163).
+            (friction - 0.35 * 650.0 * dt).abs() < 0.02,
             "friction {friction} uu/s"
         );
         assert!(
-            (spin - expected).abs() < 0.001 * expected,
+            // Half the 0.001 rad/s the 93.15 uu sphere would be out by.
+            (spin - expected).abs() < 0.0005,
             "spin {spin} rad/s, expected {expected}"
         );
     }

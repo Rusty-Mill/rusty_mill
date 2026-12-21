@@ -3,7 +3,7 @@
 //! scrolled by whole rows. App tabs are drawn in pixels (Nano, 2026-12-07);
 //! colours are the chrome's, none is new. Status is words, never colour alone.
 
-use super::tab::{Line, Shown, Status};
+use super::tab::{Line, Over, Popover, Sheet, Shown, Status};
 use rusty_render::paint::mix;
 use rusty_render::{Flags, Material, Node, Pixmap, Rect, Scene, Skin, UiText, Weight, compose};
 
@@ -132,10 +132,106 @@ pub fn view_with(
             .child(gap_h(8.0 * s))
             .children(cards(what, skip, Skin::new(c, s), font, (w, h))),
     };
+    let look = Skin::new(c, s);
     Node::stack()
         .fill(c.base, RADIUS * s)
         .border(s, c.line)
         .child(body)
+        .children(floating(
+            &what.over,
+            look,
+            glass,
+            font,
+            (w as f32, h as f32),
+        ))
+}
+
+const TOAST_H: f32 = 32.0;
+const POP_W: f32 = 240.0;
+
+/// `node` as a floating surface: chrome glass when there is a material
+/// (opaque when the flags say so), else a raised opaque panel with an edge.
+/// It sits over content, so it blurs the card passing beneath it.
+fn float(
+    node: Node,
+    glass: Option<Material>,
+    Skin {
+        chrome: c,
+        scale: s,
+    }: Skin,
+) -> Node {
+    match glass {
+        Some(m) => node.glass(m, 8.0 * s),
+        None => node.fill(c.raised, 8.0 * s).border(s, c.line),
+    }
+}
+
+/// The overlays over the open card (card #1885), in painting order: the move
+/// popover under the header at the right, the comment sheet and the toast at
+/// the foot. Text on them is the primary colour, as on the bars.
+fn floating(
+    over: &Over,
+    look: Skin,
+    glass: Option<Material>,
+    font: &UiText,
+    (w, h): (f32, f32),
+) -> Vec<Node> {
+    let Skin {
+        chrome: c,
+        scale: s,
+    } = look;
+    let (m, inner) = (MARGIN * s, w - 2.0 * MARGIN * s);
+    let row = |text: &str, weight: Weight, px: f32, room: f32| {
+        let text = font.fit(text, weight, px, room - 2.0 * m);
+        padded(
+            PANEL_ROW_H * s,
+            m,
+            label(&text, weight, px, c.text, PANEL_ROW_H * s),
+        )
+    };
+    let mut out = Vec::new();
+    if let Some(Popover { rows, hint }) = &over.popover {
+        let pw = (POP_W * s).min(inner);
+        let ph = (rows.len() as f32 + 2.0) * PANEL_ROW_H * s;
+        let mut col =
+            Node::column()
+                .height(ph)
+                .child(row("Move to", Weight::Medium, NAME_PX * s, pw));
+        for (name, target) in rows {
+            let (mark, weight) = if *target {
+                ("› ", Weight::Medium)
+            } else {
+                ("   ", Weight::Regular)
+            };
+            col = col.child(row(&format!("{mark}{name}"), weight, SMALL_PX * s, pw));
+        }
+        col = col.child(row(hint, Weight::Regular, SMALL_PX * s, pw));
+        let top = (MARGIN + HEAD_H + 8.0) * s + m;
+        out.push(float(col, glass, look).inset(w - m - pw, top, m, h - top - ph));
+    }
+    let foot = m + if over.toast.is_some() {
+        (TOAST_H * s) + m
+    } else {
+        0.0
+    };
+    if let Some(Sheet { title, hint, text }) = &over.sheet {
+        let sh = 3.0 * PANEL_ROW_H * s;
+        let col = Node::column()
+            .height(sh)
+            .child(row(title, Weight::Medium, SMALL_PX * s, inner))
+            .child(row(hint, Weight::Regular, SMALL_PX * s, inner))
+            .child(row(text, Weight::Regular, NAME_PX * s, inner));
+        out.push(float(col, glass, look).inset(m, h - foot - sh, m, foot));
+    }
+    if let Some(said) = &over.toast {
+        let t = float(
+            row(said, Weight::Regular, SMALL_PX * s, inner).height(TOAST_H * s),
+            glass,
+            look,
+        );
+        out.push(t.inset(m, h - m - TOAST_H * s, m, m));
+    }
+    out
 }
 
 /// Title at the left, the status note fitted into what is left at the right.
@@ -655,6 +751,7 @@ mod tests {
             status,
             detail: None,
             backend: None,
+            over: Over::default(),
         }
     }
 
@@ -1151,4 +1248,90 @@ detail 250@1: (234, 940, 13427878264941597504)
 detail 160@1: (144, 940, 10316700654747025372)
 detail 330@2: (298, 880, 2818108641570986715)
 ";
+
+    /// The open card with everything that can float over it.
+    fn floating_card() -> Shown {
+        let mut what = busy();
+        what.detail = Some(vec!["#1885 Glass chrome".into(), "column: ready".into()]);
+        what.over = Over {
+            toast: Some("Moved to Done.".into()),
+            popover: Some(Popover {
+                rows: vec![("Review".into(), false), ("Done".into(), true)],
+                hint: "Up and Down choose, Right moves",
+            }),
+            sheet: Some(Sheet {
+                title: "Comment: note, resolves nothing".into(),
+                hint: "Enter: send  ·  Esc: discard".into(),
+                text: "> draft_".into(),
+            }),
+        };
+        what
+    }
+
+    /// Sheets, popovers and toasts are chrome: each is one glass surface, and
+    /// none is drawn when nothing floats (card #1885).
+    #[test]
+    fn the_sheet_popover_and_toast_are_glass_over_the_open_card() {
+        let bars = glass_items(
+            &{
+                let mut w = floating_card();
+                w.over = Over::default();
+                w
+            },
+            Some(Flags::default()),
+        )
+        .len();
+        let all = glass_items(&floating_card(), Some(Flags::default()));
+        assert_eq!(all.len(), bars + 3, "a sheet, a popover and a toast");
+        assert!(
+            glass_items(&floating_card(), None).is_empty(),
+            "plain stays opaque"
+        );
+        let mut quiet = floating_card();
+        quiet.over = Over::default();
+        assert_eq!(glass_items(&quiet, Some(Flags::default())).len(), bars);
+    }
+
+    /// Reduced transparency or increased contrast make every overlay opaque,
+    /// and on glass the text is the primary colour (4.5:1 floor).
+    #[test]
+    fn overlays_are_opaque_under_the_flags_and_their_text_is_primary() {
+        let c = Chrome::from_theme(&rusty_render::Theme::default());
+        for f in [
+            Flags {
+                reduce_transparency: true,
+                ..Flags::default()
+            },
+            Flags {
+                high_contrast: true,
+                ..Flags::default()
+            },
+        ] {
+            for g in glass_items(&floating_card(), Some(f)) {
+                let rusty_render::Item::Glass { material, .. } = g else {
+                    panic!()
+                };
+                assert!(material.opacity >= 1.0, "{f:?}");
+            }
+        }
+        let mut font = UiText::embedded().expect("fonts");
+        let (scene, _) = scene_with(
+            &floating_card(),
+            0,
+            Skin::new(&c, 1.0),
+            Some(Flags::default()),
+            &mut font,
+            (700.0, 500.0),
+        );
+        let at = scene
+            .items
+            .iter()
+            .position(|i| matches!(i, rusty_render::Item::Glass { rect, .. } if rect.y > 200.0))
+            .expect("a foot overlay");
+        for i in &scene.items[at..] {
+            if let rusty_render::Item::Text(rusty_render::TextRun { color, .. }) = i {
+                assert_eq!(*color, c.text);
+            }
+        }
+    }
 }

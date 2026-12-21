@@ -11117,6 +11117,7 @@ dependencies = [
  "rusty_serde",
  "rusty_time",
  "rusty_worktree",
+ "serde_json",
 ]
 
 [[package]]
@@ -11207,6 +11208,7 @@ name = "rusty_render_host"
 version = "0.1.0"
 dependencies = [
  "rusty_render",
+ "softbuffer",
  "winit",
 ]
 
@@ -11215,6 +11217,7 @@ name = "rusty_render_wgpu"
 version = "0.1.0"
 dependencies = [
  "pollster 0.4.0",
+ "rusty_board_ui",
  "rusty_render",
  "wgpu 31.0.1",
 ]
@@ -11533,6 +11536,15 @@ version = "0.1.0"
 dependencies = [
  "rusty_confined_fs",
  "rusty_vmd",
+]
+
+[[package]]
+name = "rusty_vmd_remind_me"
+version = "0.1.0"
+dependencies = [
+ "rusty_json",
+ "rusty_vmd",
+ "tempfile",
 ]
 
 [[package]]

@@ -205,6 +205,7 @@ fn restore_question(q: &SavedQuestion) -> Result<Proposals, String> {
         rebel_landed: q.rebel_landed,
         rebel_failures: q.rebel_failures,
         attacks,
+        ..Proposals::default()
     })
 }
 
