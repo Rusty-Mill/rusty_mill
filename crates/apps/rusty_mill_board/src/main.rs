@@ -50,6 +50,7 @@ use rusty_mill_board::store::{MemStore, Store};
 use rusty_mill_board::syncer::Syncer;
 use rusty_mill_board::tick::{TickHttp, TickStore};
 use rusty_mill_board::web::{Auth, Web, check_bind, issuer_hosts};
+use rusty_mill_board::weekly;
 use rusty_oauth_server::{Issuer, validate_issuer};
 
 /// OAuth's grant file, by default.
@@ -264,14 +265,22 @@ struct Cli {
     /// default) is off; needs the BBP host above.
     #[arg(long, env = "MILL_BOARD_BBP_ANCHOR_SECS", default_value_t = 0)]
     bbp_anchor_secs: u64,
-    /// Seconds between reconciler passes (#1783): one stale note per idle card, and the
-    /// disagreement report logged (and written to `--reconcile-report`). 0 (the default) is
-    /// off; 604800 is weekly.
+    /// Seconds between reconciler passes (#1783): the read-only disagreement report is logged
+    /// (and written to `--reconcile-report`). 0 (the default) is off; 604800 is weekly.
     #[arg(long, env = "MILL_BOARD_RECONCILE_SECS", default_value_t = 0)]
     reconcile_secs: u64,
     /// File the latest reconciler report replaces on each pass.
     #[arg(long, env = "MILL_BOARD_RECONCILE_REPORT")]
     reconcile_report: Option<PathBuf>,
+    /// File holding the time of the last pass, so the period survives restarts. Without it the
+    /// period counts from each start (uptime-based): restarts more often than the period
+    /// postpone the pass indefinitely.
+    #[arg(long, env = "MILL_BOARD_RECONCILE_STATE")]
+    reconcile_state: Option<PathBuf>,
+    /// Also post the stale notes each pass: the only phase that writes card comments. Off by
+    /// default, so a schedule alone only reads.
+    #[arg(long, env = "MILL_BOARD_RECONCILE_NOTES", default_value_t = false)]
+    reconcile_notes: bool,
 }
 
 /// The decision log behind a short cache, when `--remind-me-url` is given.
@@ -336,26 +345,50 @@ fn start_anchoring(board: &Arc<Shared>, cli: &Cli) -> Result<(), String> {
 }
 
 /// The reconciler timer (#1783), when `--reconcile-secs` is set: one pass per period on its
-/// own thread, each failure logged, never fatal. The first pass waits one period.
+/// own thread, each failure logged, never fatal. With `--reconcile-state` the due time survives
+/// restarts (an overdue pass runs at once); without it the period counts from each start.
 fn start_reconciler(board: &Arc<Shared>, cli: &Cli) -> Result<(), String> {
     if cli.reconcile_secs == 0 {
         return Ok(());
     }
-    let period = Duration::from_secs(cli.reconcile_secs);
+    let period_ms = i64::try_from(cli.reconcile_secs.saturating_mul(1000)).unwrap_or(i64::MAX);
     let (board, report) = (Arc::clone(board), cli.reconcile_report.clone());
+    let (state, notes) = (cli.reconcile_state.clone(), cli.reconcile_notes);
+    if let Some(state) = state.as_deref().filter(|s| weekly::last_pass(s).is_none()) {
+        weekly::record_pass(state, system_ms())?;
+    }
     std::thread::Builder::new()
         .name("reconciler".into())
         .spawn(move || {
             loop {
-                std::thread::sleep(period);
-                match rusty_mill_board::weekly::run(&board, report.as_deref()) {
-                    Ok(p) => rusty_log::info!(commented = p.commented, report = %p.report, "reconciler: pass done"),
-                    Err(e) => rusty_log::warn!(error = %e, "reconciler: pass failed"),
+                let last = state.as_deref().and_then(weekly::last_pass);
+                let wait = weekly::delay_ms(last, system_ms(), period_ms);
+                std::thread::sleep(Duration::from_millis(u64::try_from(wait).unwrap_or(0)));
+                let pass = weekly::run(&board, report.as_deref(), notes);
+                match &pass.notes {
+                    Some(Ok(n)) => rusty_log::info!(commented = *n, "reconciler: stale notes done"),
+                    Some(Err(e)) => rusty_log::warn!(error = %e, "reconciler: stale notes failed"),
+                    None => {}
+                }
+                match &pass.report {
+                    Ok(text) => rusty_log::info!(report = %text, "reconciler: report done"),
+                    Err(e) => rusty_log::warn!(error = %e, "reconciler: report failed"),
+                }
+                if let Some(Err(e)) = state
+                    .as_deref()
+                    .map(|s| weekly::record_pass(s, system_ms()))
+                {
+                    rusty_log::warn!(error = %e, "reconciler: could not record the pass");
                 }
             }
         })
         .map_err(|e| format!("could not start the reconciler timer: {e}"))?;
-    rusty_log::info!(secs = cli.reconcile_secs, "reconciler schedule is on");
+    rusty_log::info!(
+        secs = cli.reconcile_secs,
+        notes,
+        durable = cli.reconcile_state.is_some(),
+        "reconciler schedule is on"
+    );
     Ok(())
 }
 

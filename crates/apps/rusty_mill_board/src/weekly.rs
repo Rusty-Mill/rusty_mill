@@ -1,7 +1,9 @@
-//! The scheduled reconciler pass (card #1783): one stale-note run and one disagreement report.
+//! The scheduled reconciler pass (card #1783): an opt-in stale-note phase and a read-only
+//! disagreement report, on a period that survives restarts (see [`delay_ms`]).
 //!
 //! The pass acts as the fixed [`ACTOR`] with `Triage` over every project. Its only writes are the
-//! one-per-quiet-spell stale comments ([`Board::comment_stale`]) and, when asked, a report file;
+//! one-per-quiet-spell stale comments ([`Board::comment_stale`], only when the notes phase is
+//! on), a report file and a state file;
 //! [`Board::reconcile`] stays a read and its findings are never stored on a card.
 
 use std::collections::BTreeSet;
@@ -15,40 +17,70 @@ use crate::store::Store;
 /// The name stale notes and the schedule's log lines carry.
 pub const ACTOR: &str = "reconciler";
 
-/// What one pass did.
+/// What one pass did. The two phases are separate: the notes write card comments, the report
+/// is a read, and one failing does not stop the other.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Pass {
-    /// Stale notes posted.
-    pub commented: usize,
-    /// The plain-words disagreement report.
-    pub report: String,
+    /// Stale notes posted; `None` when the notes phase is off.
+    pub notes: Option<Result<usize, String>>,
+    /// The plain-words disagreement report, written to the report file when one is set.
+    pub report: Result<String, String>,
 }
 
-/// Run one pass; write the report to `report_path` (replacing it) when given.
-///
-/// # Errors
-/// On a store failure, or if the report file cannot be written.
-pub fn run<S: Store>(board: &Board<S>, report_path: Option<&Path>) -> Result<Pass, String> {
+/// Run one pass. `notes` turns on the stale-note phase (the only phase that writes card
+/// comments); the report phase always runs and replaces `report_path` when given.
+pub fn run<S: Store>(board: &Board<S>, report_path: Option<&Path>, notes: bool) -> Pass {
     let by = Actor {
         name: ACTOR.to_owned(),
         caps: BTreeSet::from([Capability::Triage]),
         projects: None,
         provider: None,
     };
-    let commented = board
-        .comment_stale(&by, |_| true)
-        .map_err(|e: BoardError| format!("stale notes: {e:?}"))?;
-    let run = board
+    let notes = notes.then(|| {
+        board
+            .comment_stale(&by, |_| true)
+            .map_err(|e: BoardError| format!("stale notes: {e:?}"))
+    });
+    let report = board
         .reconcile(|_| true, Limits::default())
-        .map_err(|e| format!("reconcile: {e:?}"))?;
-    let report = report(&run);
-    if let Some(path) = report_path {
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, &report)
-            .and_then(|()| std::fs::rename(&tmp, path))
-            .map_err(|e| format!("report {}: {e}", path.display()))?;
-    }
-    Ok(Pass { commented, report })
+        .map_err(|e| format!("reconcile: {e:?}"))
+        .map(|run| report(&run))
+        .and_then(|text| {
+            let Some(path) = report_path else {
+                return Ok(text);
+            };
+            let tmp = path.with_extension("tmp");
+            std::fs::write(&tmp, &text)
+                .and_then(|()| std::fs::rename(&tmp, path))
+                .map_err(|e| format!("report {}: {e}", path.display()))?;
+            Ok(text)
+        });
+    Pass { notes, report }
+}
+
+/// Milliseconds to sleep before the next pass: what is left of `period_ms` since the last pass
+/// (`last_ms`), so a restart keeps the due time. No record waits a full period; a clock set
+/// back never waits longer than one.
+#[must_use]
+pub fn delay_ms(last_ms: Option<i64>, now_ms: i64, period_ms: i64) -> i64 {
+    last_ms.map_or(period_ms, |l| (l + period_ms - now_ms).clamp(0, period_ms))
+}
+
+/// The time of the last pass, from the state file; `None` if it is absent or unreadable.
+#[must_use]
+pub fn last_pass(state: &Path) -> Option<i64> {
+    std::fs::read_to_string(state).ok()?.trim().parse().ok()
+}
+
+/// Record a pass at `now_ms` in the state file (replacing it).
+///
+/// # Errors
+/// If the file cannot be written.
+pub fn record_pass(state: &Path, now_ms: i64) -> Result<(), String> {
+    let tmp = state.with_extension("tmp");
+    std::fs::write(&tmp, now_ms.to_string())
+        .and_then(|()| std::fs::rename(&tmp, state))
+        .map_err(|e| format!("state {}: {e}", state.display()))
 }
 
 #[cfg(test)]
@@ -57,23 +89,64 @@ mod tests {
     use crate::board::Roles;
     use crate::store::MemStore;
 
+    fn board() -> Board<MemStore> {
+        Board::new(MemStore::default(), Roles::default())
+    }
+
     #[test]
-    fn an_empty_board_passes_clean_and_writes_the_report_file() {
-        let board = Board::new(MemStore::default(), Roles::default());
+    fn a_clean_pass_writes_the_report_file_and_skips_notes_when_off() {
         let dir = std::env::temp_dir().join(format!("weekly-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("report.txt");
-        let pass = run(&board, Some(&path)).expect("pass");
-        assert_eq!(pass.commented, 0);
-        assert!(pass.report.contains("No disagreements found"));
-        assert_eq!(std::fs::read_to_string(&path).expect("file"), pass.report);
+        let pass = run(&board(), Some(&path), false);
+        assert_eq!(pass.notes, None, "notes are a separate, opt-in phase");
+        let text = pass.report.expect("report");
+        assert!(text.contains("No disagreements found"));
+        assert_eq!(std::fs::read_to_string(&path).expect("file"), text);
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn an_unwritable_report_path_is_an_error_not_a_silent_skip() {
-        let board = Board::new(MemStore::default(), Roles::default());
-        let bad = Path::new("/nonexistent-dir/report.txt");
-        assert!(run(&board, Some(bad)).is_err());
+    fn the_notes_phase_runs_only_when_asked() {
+        let pass = run(&board(), None, true);
+        assert_eq!(pass.notes, Some(Ok(0)));
+    }
+
+    #[test]
+    fn an_unwritable_report_path_fails_the_report_not_the_notes() {
+        let pass = run(&board(), Some(Path::new("/nonexistent-dir/r.txt")), true);
+        assert!(pass.report.is_err());
+        assert_eq!(pass.notes, Some(Ok(0)));
+    }
+
+    #[test]
+    fn restarts_keep_the_due_time() {
+        const WEEK: i64 = 7 * 24 * 3600 * 1000;
+        const DAY: i64 = 24 * 3600 * 1000;
+        assert_eq!(delay_ms(None, 0, WEEK), WEEK, "no record: a full period");
+        // Restarted daily for a week: the pass still falls due on day 7, never postponed.
+        let last = Some(0);
+        assert_eq!(delay_ms(last, 3 * DAY, WEEK), 4 * DAY);
+        assert_eq!(delay_ms(last, 6 * DAY, WEEK), DAY);
+        assert_eq!(delay_ms(last, 7 * DAY, WEEK), 0, "due");
+        assert_eq!(delay_ms(last, 30 * DAY, WEEK), 0, "overdue runs at once");
+        assert_eq!(
+            delay_ms(last, -5 * DAY, WEEK),
+            WEEK,
+            "clock set back: capped"
+        );
+    }
+
+    #[test]
+    fn the_state_file_round_trips_and_a_bad_one_reads_as_no_record() {
+        let dir = std::env::temp_dir().join(format!("weekly-state-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("last");
+        assert_eq!(last_pass(&path), None);
+        record_pass(&path, 1234).expect("write");
+        assert_eq!(last_pass(&path), Some(1234));
+        std::fs::write(&path, "garbage").expect("write");
+        assert_eq!(last_pass(&path), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
