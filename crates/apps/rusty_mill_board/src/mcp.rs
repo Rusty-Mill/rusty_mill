@@ -28,6 +28,7 @@ const READ_ONLY: &[&str] = &[
     "board_whoami",
     "card_get",
     "card_trace",
+    "inbox_gaps",
     "inbox_list",
     "lel_claims",
     "lel_spend",

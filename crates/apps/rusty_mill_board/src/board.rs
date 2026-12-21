@@ -1110,6 +1110,22 @@ impl<S: Store> Board<S> {
     /// [`BoardError::Forbidden`] without admin, [`BoardError::Refused`] when
     /// no BBP host is configured, and storage or host failures.
     pub fn inbox(&self, by: &Actor) -> Result<Vec<InboxItem>, BoardError> {
+        Ok(self.inbox_scan(by)?.0)
+    }
+
+    /// The linked BBP tasks the host does not know (a task that ran elsewhere), each
+    /// with its card, so one of them never hides the others' decisions in [`Board::inbox`].
+    ///
+    /// # Errors
+    /// As [`Board::inbox`].
+    pub fn inbox_gaps(&self, by: &Actor) -> Result<Vec<UnknownTask>, BoardError> {
+        Ok(self.inbox_scan(by)?.1)
+    }
+
+    /// One read of the host: the open escalations and the linked tasks it lacks. The
+    /// batch call is tried first; only if it names an unknown task are the tasks asked
+    /// one at a time, so the common case stays one host call.
+    fn inbox_scan(&self, by: &Actor) -> Result<(Vec<InboxItem>, Vec<UnknownTask>), BoardError> {
         let source = self.inbox_source(by)?;
         let cards: BTreeMap<String, Card> = self
             .cards()?
@@ -1118,15 +1134,33 @@ impl<S: Store> Board<S> {
             .filter_map(|c| Some((c.execution.as_ref()?.bbp_task.clone(), c)))
             .collect();
         let tasks: Vec<String> = cards.keys().cloned().collect();
-        let open = source.open(&tasks).map_err(inbox_error)?;
-        Ok(open
+        let mut unknown = Vec::new();
+        let open = match source.open(&tasks) {
+            Err(InboxError::UnknownTask) => {
+                let mut rows = Vec::new();
+                for t in &tasks {
+                    match source.open(std::slice::from_ref(t)) {
+                        Ok(mut r) => rows.append(&mut r),
+                        Err(InboxError::UnknownTask) => unknown.push(UnknownTask {
+                            task: t.clone(),
+                            card: cards.get(t).map(InboxCard::of),
+                        }),
+                        Err(e) => return Err(inbox_error(e)),
+                    }
+                }
+                rows
+            }
+            other => other.map_err(inbox_error)?,
+        };
+        let items = open
             .into_iter()
             .map(|e| InboxItem {
                 card: cards.get(&e.task).map(InboxCard::of),
                 label: e.reason.label(),
                 escalation: e,
             })
-            .collect())
+            .collect();
+        Ok((items, unknown))
     }
 
     /// The claims of BBP task `task` (a JSON array of claim views), for the LEL
@@ -3278,6 +3312,15 @@ pub struct InboxItem {
     /// The reason in plain words.
     pub label: &'static str,
     /// The card whose execution owns the BBP task.
+    pub card: Option<InboxCard>,
+}
+
+/// A linked BBP task the host does not know, with the card that links it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnknownTask {
+    /// The BBP task id.
+    pub task: String,
+    /// The card whose execution links it.
     pub card: Option<InboxCard>,
 }
 
