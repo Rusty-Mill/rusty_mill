@@ -10522,6 +10522,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_fuse_union"
+version = "0.1.0"
+dependencies = [
+ "rusty_fuse",
+ "rusty_fuse_conformance",
+ "rusty_fuse_passthrough",
+ "tempfile",
+]
+
+[[package]]
 name = "rusty_fuse_vmd"
 version = "0.1.0"
 dependencies = [

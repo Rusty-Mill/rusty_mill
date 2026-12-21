@@ -1,0 +1,475 @@
+//! Two writable passthroughs over temp folders, one standing in for the real
+//! folder and one for the virtual tree (`MemFs` takes no creates or
+//! removals): conformance on each, then the union's own rules (D1182).
+
+use std::fs;
+use std::path::Path;
+
+use rusty_fuse::{Errno, Filesystem, Handle, Name, NodeId, NodeKind, OpenFlags, Writable};
+use rusty_fuse_conformance::{assert_fixture, assert_writable, collect_dir, fixture, FixtureItem};
+use rusty_fuse_passthrough::PassthroughFs;
+use rusty_fuse_union::{Placement, UnionFs};
+use tempfile::TempDir;
+
+type Union = UnionFs<PassthroughFs, PassthroughFs>;
+
+/// The two folders; `path` is the real one.
+struct Dirs {
+    real: TempDir,
+    virt: TempDir,
+}
+
+impl Dirs {
+    fn new() -> Self {
+        Self {
+            real: TempDir::new().expect("temp dir"),
+            virt: TempDir::new().expect("temp dir"),
+        }
+    }
+
+    fn path(&self) -> &Path {
+        self.real.path()
+    }
+}
+
+fn name(s: &str) -> Name<'_> {
+    Name::try_from(s).expect("valid test name")
+}
+
+fn real_fs(dir: &Path) -> PassthroughFs {
+    PassthroughFs::new(dir).expect("mirror").writable()
+}
+
+/// Real: `a.md`, `r.txt`, `d/x`, `only_real/`. Virtual: `a.md`, `v.md`, `d/y`.
+fn sample() -> (Dirs, Union) {
+    let dirs = Dirs::new();
+    let (r, v) = (dirs.real.path(), dirs.virt.path());
+    fs::write(r.join("a.md"), "real a").expect("write");
+    fs::write(r.join("r.txt"), "real r").expect("write");
+    fs::create_dir(r.join("d")).expect("mkdir");
+    fs::write(r.join("d/x"), "real x").expect("write");
+    fs::create_dir(r.join("only_real")).expect("mkdir");
+    fs::write(v.join("a.md"), "virt a").expect("write");
+    fs::write(v.join("v.md"), "virt v").expect("write");
+    fs::create_dir(v.join("d")).expect("mkdir");
+    fs::write(v.join("d/y"), "virt y").expect("write");
+    let fs = UnionFs::new(real_fs(r), real_fs(v));
+    (dirs, fs)
+}
+
+fn names(fs: &Union, dir: NodeId) -> Vec<String> {
+    let (names, _) = collect_dir(fs, dir);
+    names
+        .into_iter()
+        .map(|n| String::from_utf8(n).expect("utf8"))
+        .collect()
+}
+
+fn lookup(fs: &Union, dir: NodeId, n: &str) -> NodeId {
+    fs.lookup(dir, name(n)).expect("lookup").id
+}
+
+fn read(fs: &Union, id: NodeId) -> Vec<u8> {
+    let mut buf = vec![0u8; 256];
+    let n = fs.read(id, Handle::NONE, 0, &mut buf).expect("read");
+    buf.truncate(n);
+    buf
+}
+
+fn load_fixture(dir: &Path) {
+    for item in fixture() {
+        match item {
+            FixtureItem::Dir(rel) => fs::create_dir(dir.join(rel)).expect("mkdir"),
+            FixtureItem::File(rel, data) => fs::write(dir.join(rel), data).expect("write"),
+        }
+    }
+}
+
+#[test]
+fn conforms_with_the_tree_on_the_real_side() {
+    let tmp = Dirs::new();
+    load_fixture(tmp.path());
+    let fs = UnionFs::new(real_fs(tmp.path()), real_fs(tmp.virt.path()));
+    assert_fixture(&fs);
+    assert_writable(&fs);
+    assert_eq!(
+        fs::read(tmp.path().join("hello.txt")).expect("host"),
+        b"saved\n"
+    );
+}
+
+#[test]
+fn conforms_with_the_tree_on_the_virtual_side() {
+    let tmp = Dirs::new();
+    load_fixture(tmp.virt.path());
+    let fs = UnionFs::new(real_fs(tmp.path()), real_fs(tmp.virt.path()));
+    assert_fixture(&fs);
+    assert_writable(&fs);
+    assert_eq!(
+        fs::read(tmp.virt.path().join("hello.txt")).expect("virtual"),
+        b"saved\n"
+    );
+}
+
+#[test]
+fn listing_merges_and_real_wins_a_clash() {
+    let (_tmp, fs) = sample();
+    assert_eq!(
+        names(&fs, NodeId::ROOT),
+        ["a-virtual.md", "a.md", "d", "only_real", "r.txt", "v.md"]
+    );
+    assert_eq!(read(&fs, lookup(&fs, NodeId::ROOT, "a.md")), b"real a");
+    assert_eq!(
+        read(&fs, lookup(&fs, NodeId::ROOT, "a-virtual.md")),
+        b"virt a"
+    );
+    assert_eq!(read(&fs, lookup(&fs, NodeId::ROOT, "v.md")), b"virt v");
+    let d = lookup(&fs, NodeId::ROOT, "d");
+    assert_eq!(names(&fs, d), ["x", "y"]);
+    assert_eq!(read(&fs, lookup(&fs, d, "y")), b"virt y");
+    assert_eq!(read(&fs, lookup(&fs, d, "x")), b"real x");
+    assert_eq!(fs.getattr(d).expect("getattr").kind, NodeKind::Dir);
+}
+
+#[test]
+fn ids_are_stable_between_readdir_and_lookup() {
+    let (_tmp, fs) = sample();
+    let (_, _) = collect_dir(&fs, NodeId::ROOT);
+    let again = lookup(&fs, NodeId::ROOT, "a-virtual.md");
+    assert_eq!(again, lookup(&fs, NodeId::ROOT, "a-virtual.md"));
+    let listed = {
+        let mut sink = rusty_fuse_conformance::CappedSink::new(100);
+        fs.readdir(
+            NodeId::ROOT,
+            rusty_fuse::Cookie::START,
+            rusty_fuse::Verifier::NONE,
+            &mut sink,
+        )
+        .expect("readdir");
+        sink.entries
+    };
+    let (_, id, _, _) = listed
+        .iter()
+        .find(|(n, ..)| n == b"a-virtual.md")
+        .expect("listed")
+        .clone();
+    assert_eq!(id, again);
+}
+
+#[test]
+fn missing_and_unrenamed_names_are_not_found() {
+    let (_tmp, fs) = sample();
+    for n in ["nope", "zzz-virtual.md", "v-virtual.md", "r-virtual.txt"] {
+        assert_eq!(
+            fs.lookup(NodeId::ROOT, name(n)).map(|_| ()),
+            Err(Errno::NoEnt),
+            "{n}"
+        );
+    }
+    let file = lookup(&fs, NodeId::ROOT, "a.md");
+    assert_eq!(fs.lookup(file, name("x")).map(|_| ()), Err(Errno::NotDir));
+}
+
+#[test]
+fn writes_to_existing_files_go_to_their_own_side() {
+    let (tmp, fs) = sample();
+    let virt_a = lookup(&fs, NodeId::ROOT, "a-virtual.md");
+    let fh = fs.open(virt_a, OpenFlags::WRITE).expect("open");
+    assert_eq!(fs.write(virt_a, fh, 0, b"VIRT"), Ok(4));
+    assert_eq!(fs.flush(virt_a, fh), Ok(()));
+    fs.release(virt_a, fh);
+    assert_eq!(
+        fs::read(tmp.virt.path().join("a.md")).expect("virtual"),
+        b"VIRT a"
+    );
+    let real_a = lookup(&fs, NodeId::ROOT, "a.md");
+    let fh = fs.open(real_a, OpenFlags::WRITE).expect("open");
+    assert_eq!(fs.write(real_a, fh, 0, b"REAL"), Ok(4));
+    fs.release(real_a, fh);
+    assert_eq!(fs::read(tmp.path().join("a.md")).expect("host"), b"REAL a");
+    assert_eq!(
+        read(&fs, virt_a),
+        b"VIRT a",
+        "the two a.md files are separate"
+    );
+}
+
+#[test]
+fn a_new_file_in_a_shared_folder_is_staged_then_placed_off_the_save_path() {
+    let (tmp, fs) = sample();
+    let (entry, fh) = fs.create(NodeId::ROOT, name("new.md")).expect("create");
+    assert_eq!(fs.write(entry.id, fh, 0, b"draft"), Ok(5));
+    assert_eq!(fs.flush(entry.id, fh), Ok(()), "a save never blocks");
+    assert_eq!(fs.finish(entry.id, fh), Ok(()));
+    assert!(!tmp.path().join("new.md").exists(), "not stored yet");
+    assert_eq!(
+        fs.decide(entry.id, Placement::Real),
+        Err(Errno::Conflict),
+        "still open"
+    );
+    fs.release(entry.id, fh);
+
+    assert!(names(&fs, NodeId::ROOT).contains(&"new.md".to_owned()));
+    assert_eq!(read(&fs, lookup(&fs, NodeId::ROOT, "new.md")), b"draft");
+    assert_eq!(fs.getattr(entry.id).expect("getattr").size, 5);
+    let pending = fs.pending().expect("pending");
+    assert_eq!(pending.len(), 1);
+    assert_eq!((pending[0].id, pending[0].len), (entry.id, 5));
+    assert_eq!(
+        fs.create(NodeId::ROOT, name("new.md")).map(|_| ()),
+        Err(Errno::Exists)
+    );
+
+    assert_eq!(fs.decide(entry.id, Placement::Real), Ok(()));
+    assert_eq!(fs::read(tmp.path().join("new.md")).expect("host"), b"draft");
+    assert!(fs.pending().expect("pending").is_empty());
+    assert_eq!(
+        lookup(&fs, NodeId::ROOT, "new.md"),
+        entry.id,
+        "the node keeps its id"
+    );
+    assert_eq!(read(&fs, entry.id), b"draft");
+    assert_eq!(
+        fs.decide(entry.id, Placement::Real),
+        Err(Errno::NoEnt),
+        "already placed"
+    );
+}
+
+#[test]
+fn a_staged_file_can_go_to_the_virtual_side_and_can_be_removed() {
+    let (tmp, fs) = sample();
+    let (entry, fh) = fs.create(NodeId::ROOT, name("p.md")).expect("create");
+    assert_eq!(fs.write(entry.id, fh, 0, b"to vmd"), Ok(6));
+    fs.release(entry.id, fh);
+    assert_eq!(fs.decide(entry.id, Placement::Virtual), Ok(()));
+    assert!(!tmp.path().join("p.md").exists());
+    assert_eq!(
+        fs::read(tmp.virt.path().join("p.md")).expect("virtual"),
+        b"to vmd"
+    );
+    assert_eq!(read(&fs, lookup(&fs, NodeId::ROOT, "p.md")), b"to vmd");
+
+    let (gone, fh) = fs.create(NodeId::ROOT, name("tmp.md")).expect("create");
+    fs.release(gone.id, fh);
+    assert_eq!(fs.unlink(NodeId::ROOT, name("tmp.md")), Ok(()));
+    assert!(fs.pending().expect("pending").is_empty());
+    assert_eq!(
+        fs.lookup(NodeId::ROOT, name("tmp.md")).map(|_| ()),
+        Err(Errno::NoEnt)
+    );
+    assert_eq!(fs.getattr(gone.id), Err(Errno::Stale));
+}
+
+#[test]
+fn a_staged_file_refuses_what_it_cannot_do() {
+    let (_tmp, fs) = sample();
+    let (entry, fh) = fs.create(NodeId::ROOT, name("s.md")).expect("create");
+    let moved = fs.rename(
+        NodeId::ROOT,
+        name("s.md"),
+        NodeId::ROOT,
+        name("t.md"),
+        false,
+    );
+    assert_eq!(moved, Err(Errno::NotSupported));
+    assert_eq!(fs.rmdir(NodeId::ROOT, name("s.md")), Err(Errno::NotDir));
+    assert_eq!(
+        fs.write(entry.id, fh, u64::MAX, b"x"),
+        Err(Errno::FileTooLarge)
+    );
+    assert_eq!(fs.set_len(entry.id, fh, 4), Ok(()));
+    assert_eq!(fs.len(entry.id, fh), Ok(4));
+}
+
+#[test]
+fn defaults_route_new_files_without_staging() {
+    let (tmp, fs) = sample();
+    let fs = fs.with_default(Placement::Virtual);
+    let (v, _) = fs.create(NodeId::ROOT, name("dv.md")).expect("create");
+    assert!(!tmp.path().join("dv.md").exists());
+    assert!(tmp.virt.path().join("dv.md").exists());
+    assert_eq!(fs.getattr(v.id).expect("getattr").size, 0);
+
+    let d = lookup(&fs, NodeId::ROOT, "d");
+    fs.set_folder_default(d, Placement::Real).expect("remember");
+    let (r, fh) = fs.create(d, name("dr.md")).expect("create");
+    assert_eq!(fs.write(r.id, fh, 0, b"x"), Ok(1));
+    assert_eq!(fs.flush(r.id, fh), Ok(()));
+    assert_eq!(fs::read(tmp.path().join("d/dr.md")).expect("host"), b"x");
+    assert!(fs.pending().expect("pending").is_empty());
+
+    let file = lookup(&fs, NodeId::ROOT, "r.txt");
+    assert_eq!(
+        fs.set_folder_default(file, Placement::Real),
+        Err(Errno::NotDir)
+    );
+}
+
+#[test]
+fn a_folder_on_one_side_takes_new_files_there_whatever_the_default() {
+    let (tmp, fs) = sample();
+    let fs = fs.with_default(Placement::Virtual);
+    let only = lookup(&fs, NodeId::ROOT, "only_real");
+    let (e, _) = fs.create(only, name("n.txt")).expect("create");
+    assert!(tmp.path().join("only_real/n.txt").exists());
+    assert_eq!(fs.getattr(e.id).expect("getattr").kind, NodeKind::File);
+}
+
+#[test]
+fn mkdir_goes_real_and_names_in_use_are_refused() {
+    let (tmp, fs) = sample();
+    let made = fs.mkdir(NodeId::ROOT, name("fresh")).expect("mkdir");
+    assert_eq!(made.attr.kind, NodeKind::Dir);
+    assert!(tmp.path().join("fresh").is_dir());
+    for taken in ["a.md", "v.md", "d", "a-virtual.md"] {
+        assert_eq!(
+            fs.mkdir(NodeId::ROOT, name(taken)).map(|_| ()),
+            Err(Errno::Exists),
+            "{taken}"
+        );
+        assert_eq!(
+            fs.create(NodeId::ROOT, name(taken)).map(|_| ()),
+            Err(Errno::Exists),
+            "{taken}"
+        );
+    }
+}
+
+#[test]
+fn unlink_removes_from_the_side_the_name_came_from() {
+    let (tmp, fs) = sample();
+    assert_eq!(fs.unlink(NodeId::ROOT, name("a-virtual.md")), Ok(()));
+    assert!(tmp.path().join("a.md").exists(), "the real a.md stays");
+    assert_eq!(
+        names(&fs, NodeId::ROOT)
+            .iter()
+            .filter(|n| n.starts_with("a"))
+            .count(),
+        1
+    );
+    assert!(!tmp.virt.path().join("a.md").exists());
+    assert_eq!(fs.unlink(NodeId::ROOT, name("v.md")), Ok(()));
+    assert!(!tmp.virt.path().join("v.md").exists());
+    assert_eq!(fs.unlink(NodeId::ROOT, name("r.txt")), Ok(()));
+    assert!(!tmp.path().join("r.txt").exists());
+    assert_eq!(fs.unlink(NodeId::ROOT, name("r.txt")), Err(Errno::NoEnt));
+    assert_eq!(
+        fs.unlink(NodeId::ROOT, name("d")),
+        Err(Errno::IsDir),
+        "a merged directory"
+    );
+    assert_eq!(
+        fs.unlink(NodeId::ROOT, name("only_real")),
+        Err(Errno::IsDir)
+    );
+}
+
+#[test]
+fn rmdir_needs_every_half_empty() {
+    let (tmp, fs) = sample();
+    assert_eq!(fs.rmdir(NodeId::ROOT, name("d")), Err(Errno::NotEmpty));
+    assert_eq!(fs.rmdir(NodeId::ROOT, name("only_real")), Ok(()));
+    assert!(!tmp.path().join("only_real").exists());
+    assert_eq!(fs.rmdir(NodeId::ROOT, name("a.md")), Err(Errno::NotDir));
+    let d = lookup(&fs, NodeId::ROOT, "d");
+    assert_eq!(fs.unlink(d, name("x")), Ok(()));
+    assert_eq!(fs.unlink(d, name("y")), Ok(()));
+    assert_eq!(fs.rmdir(NodeId::ROOT, name("d")), Ok(()));
+    assert!(!names(&fs, NodeId::ROOT).contains(&"d".to_owned()));
+}
+
+#[test]
+fn rename_stays_on_one_side() {
+    let (tmp, fs) = sample();
+    let r = lookup(&fs, NodeId::ROOT, "r.txt");
+    let moved = fs.rename(
+        NodeId::ROOT,
+        name("r.txt"),
+        NodeId::ROOT,
+        name("r2.txt"),
+        false,
+    );
+    assert_eq!(moved, Ok(()));
+    assert!(tmp.path().join("r2.txt").exists());
+    assert_eq!(
+        lookup(&fs, NodeId::ROOT, "r2.txt"),
+        r,
+        "the node keeps its id"
+    );
+
+    let v = lookup(&fs, NodeId::ROOT, "v.md");
+    let moved = fs.rename(
+        NodeId::ROOT,
+        name("v.md"),
+        NodeId::ROOT,
+        name("w.md"),
+        false,
+    );
+    assert_eq!(moved, Ok(()));
+    assert!(tmp.virt.path().join("w.md").exists());
+    assert_eq!(lookup(&fs, NodeId::ROOT, "w.md"), v);
+    let clashed = fs.rename(
+        NodeId::ROOT,
+        name("a-virtual.md"),
+        NodeId::ROOT,
+        name("b.md"),
+        false,
+    );
+    assert_eq!(clashed, Ok(()), "a renamed clash is the virtual file");
+    assert_eq!(read(&fs, lookup(&fs, NodeId::ROOT, "b.md")), b"virt a");
+    assert_eq!(read(&fs, lookup(&fs, NodeId::ROOT, "a.md")), b"real a");
+}
+
+#[test]
+fn rename_refuses_to_cross_sides_or_move_a_shared_directory() {
+    let (_tmp, fs) = sample();
+    for replace in [false, true] {
+        let over = fs.rename(
+            NodeId::ROOT,
+            name("r.txt"),
+            NodeId::ROOT,
+            name("v.md"),
+            replace,
+        );
+        assert_eq!(
+            over,
+            Err(Errno::Exists),
+            "real over virtual-only, replace={replace}"
+        );
+    }
+    let moved = fs.rename(NodeId::ROOT, name("d"), NodeId::ROOT, name("e"), false);
+    assert_eq!(moved, Err(Errno::NotSupported));
+    let missing = fs.rename(NodeId::ROOT, name("nope"), NodeId::ROOT, name("e"), false);
+    assert_eq!(missing, Err(Errno::NoEnt));
+    let only = lookup(&fs, NodeId::ROOT, "only_real");
+    let into_real_only = fs.rename(NodeId::ROOT, name("v.md"), only, name("v.md"), false);
+    assert_eq!(
+        into_real_only,
+        Err(Errno::NotSupported),
+        "virtual file into a real-only folder"
+    );
+}
+
+#[test]
+fn readdir_resumes_and_notices_a_changed_folder() {
+    let (_tmp, fs) = sample();
+    let mut first = rusty_fuse_conformance::CappedSink::new(2);
+    let verifier = fs
+        .readdir(
+            NodeId::ROOT,
+            rusty_fuse::Cookie::START,
+            rusty_fuse::Verifier::NONE,
+            &mut first,
+        )
+        .expect("first page");
+    assert_eq!(first.entries.len(), 2);
+    let resume = first.entries[1].3;
+    let mut rest = rusty_fuse_conformance::CappedSink::new(100);
+    fs.readdir(NodeId::ROOT, resume, verifier, &mut rest)
+        .expect("resume");
+    assert_eq!(rest.entries.len(), 4);
+    fs.unlink(NodeId::ROOT, name("v.md")).expect("unlink");
+    let stale = fs.readdir(NodeId::ROOT, resume, verifier, &mut rest);
+    assert_eq!(stale, Err(Errno::Stale));
+}
