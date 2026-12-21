@@ -167,6 +167,12 @@ impl Host {
         });
     }
 
+    /// What is on screen as JSON, for the page's accessibility mirror
+    /// ([`crate::mirror`]).
+    pub fn mirror(&self) -> String {
+        crate::mirror::json(&self.tab.shown())
+    }
+
     /// The painted view, repainted if anything changed since the last call.
     /// The `bool` is whether it was.
     pub fn frame(&mut self) -> (Frame<'_>, bool) {

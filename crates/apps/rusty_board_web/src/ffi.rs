@@ -197,6 +197,30 @@ pub unsafe extern "C" fn brd_ask_args(len: *mut usize) -> *const u8 {
     })
 }
 
+/// What is on screen as JSON text, for the page's hidden DOM mirror (card
+/// #1835): a pointer, its length at `len`. Valid until the next call.
+///
+/// # Safety
+/// `host` is live; `len` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn brd_mirror(host: *mut Host, len: *mut usize) -> *const u8 {
+    let Some(host) = (unsafe { host.as_ref() }) else {
+        return std::ptr::null();
+    };
+    MIRROR.with(|m| {
+        *m.borrow_mut() = host.mirror();
+        let m = m.borrow();
+        if let Some(len) = unsafe { len.as_mut() } {
+            *len = m.len();
+        }
+        m.as_ptr()
+    })
+}
+
+thread_local! {
+    static MIRROR: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
 /// Repaint if anything changed: 1 when the picture is new, else 0. Then read
 /// it with [`brd_frame_ptr`] (RGBA, `w * h * 4` bytes) and [`brd_frame_size`].
 ///
@@ -274,6 +298,10 @@ mod tests {
             assert_eq!(brd_frame(host), 0);
             assert_eq!(brd_frame_size(host), 200 << 16 | 120);
             assert!(!brd_frame_ptr(host).is_null());
+            let mut n = 0usize;
+            let p = brd_mirror(host, &mut n);
+            let mirror = std::str::from_utf8(std::slice::from_raw_parts(p, n)).unwrap();
+            assert!(mirror.contains("\"status\":\"loading\""), "{mirror}");
             assert_eq!(brd_key(host, 99), -1);
             assert_eq!(brd_key(host, 2), 0);
             brd_drop(host);
