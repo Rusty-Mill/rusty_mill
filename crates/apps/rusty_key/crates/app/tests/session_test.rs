@@ -310,15 +310,15 @@ async fn plan_mode_blocks_write_then_proceed_allows_it() {
                 name: "exit_plan_mode".into(),
                 args: json!({"plan": "write out.txt"}),
             },
-            Scripted::Text("proposed".into()),
         ],
-        vec![
-            Scripted::ToolCall {
-                name: "write_file".into(),
-                args: json!({"path": "out.txt", "content": "written after approval"}),
-            },
-            Scripted::Text("done".into()),
-        ],
+        // A response that carries tool calls continues the turn, so the
+        // closing text is its own step.
+        vec![Scripted::Text("proposed".into())],
+        vec![Scripted::ToolCall {
+            name: "write_file".into(),
+            args: json!({"path": "out.txt", "content": "written after approval"}),
+        }],
+        vec![Scripted::Text("done".into())],
     ]);
 
     let session = Session::new(&config, model).unwrap();

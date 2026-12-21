@@ -31,13 +31,7 @@ fn tmp(tag: &str) -> std::path::PathBuf {
 
 fn router<M>(gw: Gateway<M>) -> Router
 where
-    M: aisdk::core::language_model::LanguageModel
-        + aisdk::core::capabilities::TextInputSupport
-        + aisdk::core::capabilities::ToolCallSupport
-        + Clone
-        + Send
-        + Sync
-        + 'static,
+    M: rk_model::ChatModel + Clone + Send + Sync + 'static,
 {
     Arc::new(gw).router(tokio::runtime::Handle::current())
 }

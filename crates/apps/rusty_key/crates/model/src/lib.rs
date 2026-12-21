@@ -103,7 +103,7 @@ pub struct Step {
 
 /// One model step. Implemented by [`OpenAiCompatible`] and by test fakes.
 #[async_trait]
-pub trait ChatModel: Send + Sync {
+pub trait ChatModel: Send + Sync + 'static {
     /// Run one step to completion.
     async fn step(&self, request: &Request) -> Result<Step, ModelError>;
 

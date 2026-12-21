@@ -16,6 +16,6 @@ mod shims;
 
 pub use budget::{Msg, Tier, TokenBudget};
 pub use cli::Stats;
-pub use embedder::AiSdkEmbedder;
+pub use embedder::ModelEmbedder;
 pub use eval::{run_episode, EvalOutcome, GoldenEpisode};
 pub use session::{Session, TurnOutcome};

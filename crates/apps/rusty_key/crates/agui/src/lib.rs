@@ -63,8 +63,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use aisdk::core::capabilities::{TextInputSupport, ToolCallSupport};
-use aisdk::core::language_model::LanguageModel;
 use rk_app::contract::TurnResult;
 use rk_app::{Session, TurnOutcome};
 use rk_config::Config;
@@ -72,6 +70,7 @@ use rk_constrain::{
     approval_channel, ApprovalGate, ApprovalResponder, ApprovalResponse, ApprovalRx,
     ApprovalTrigger, PlanDecision,
 };
+use rk_model::ChatModel;
 use rk_observe::{ToolEvent, ToolStatus};
 use rusty_agui::serve::{Agent, Emitter};
 use rusty_agui::{Error, Message, RunAgentInput};
@@ -117,7 +116,7 @@ struct Parked {
 
 impl<M> KeyAgent<M>
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone + Send + Sync + 'static,
+    M: ChatModel + Clone + Send + Sync + 'static,
 {
     /// Builds sessions from `config` and `model`; `handle` is the tokio runtime
     /// turns are driven on.
@@ -253,7 +252,7 @@ where
 
 impl<M> Agent for KeyAgent<M>
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone + Send + Sync + 'static,
+    M: ChatModel + Clone + Send + Sync + 'static,
 {
     fn run(
         &mut self,

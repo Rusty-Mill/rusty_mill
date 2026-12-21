@@ -26,9 +26,9 @@ rk-constrain = { path = "../../crates/constrain" }
 rk-observe = { path = "../../crates/observe" }
 rk-compose = { path = "../../crates/compose" }
 rk-feed = { path = "../../crates/feed" }
-# OpenAI-compatible provider, matching the CLI (`openai` is required alongside
-# `openaicompatible` — aisdk 0.5.2 feature-wiring quirk).
-aisdk = { version = "0.5.2", features = ["openaicompatible", "openai"] }
+# OpenAI-compatible provider, matching the CLI; its client runs on rusty_tokio.
+rk-model = { path = "../../crates/model" }
+rusty_tokio = { path = "../../../../libs/async/rusty_tokio" }
 anyhow = "1"
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
