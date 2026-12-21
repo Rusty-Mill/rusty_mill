@@ -2130,8 +2130,12 @@ jobs:
       cancel-in-progress: false
     name: replay-viewer headless-GL smoke
     needs: plan
-    if: needs.plan.outputs.rleval_viewer == 'true' && needs.plan.outputs.linux == 'true'
+    # Also hosts the rb_env determinism gate (RB-SIM-001): a job of its own would have to join
+    # `required-gate` and the sealed checkout fixture, so it rides this Linux rocket_league job.
+    if: needs.plan.outputs.rleval_viewer == 'true' && needs.plan.outputs.linux == 'true' || needs.plan.outputs.rb_determinism == 'true' && needs.plan.outputs.linux == 'true'
     runs-on: ubuntu-latest
+    env:
+      PROFILE: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'nightly' || 'pr' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Qualification checkout capture (disabled)
@@ -2142,54 +2146,38 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: needs.plan.outputs.rleval_viewer == 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: crates/apps/rocket_league/crates/replay-viewer/tests/package-lock.json
       - name: Generate offline viewer
+        if: needs.plan.outputs.rleval_viewer == 'true'
         run: cargo run -q -p replay-viewer -- crates/apps/rocket_league/rleval/assets/replays/42f2.replay --offline --hz 15 --html "$RUNNER_TEMP/viewer.html"
       - name: Input strip helpers
+        if: needs.plan.outputs.rleval_viewer == 'true'
         run: node crates/apps/rocket_league/crates/replay-viewer/tests/input_strip.mjs
       - name: Install puppeteer
+        if: needs.plan.outputs.rleval_viewer == 'true'
         working-directory: crates/apps/rocket_league/crates/replay-viewer/tests
         run: npm ci --no-audit --no-fund
       - name: Headless-GL smoke test
+        if: needs.plan.outputs.rleval_viewer == 'true'
         run: node crates/apps/rocket_league/crates/replay-viewer/tests/gl_smoke.mjs "$RUNNER_TEMP/viewer.html"
       # ADR-0085: the same page built from a capture, with the port's run as ghosts.
       - name: Generate capture viewer with a sim run
+        if: needs.plan.outputs.rleval_viewer == 'true'
         env:
           CAPTURE: crates/apps/rocket_league/crates/rb_capture_ingest/fixtures/human/clean-dodge.capture.jsonl
         run: |
           cargo run -q -p rb_verify_cli --bin rb-verify -- --self "$CAPTURE" --write-candidate "$RUNNER_TEMP/candidate.jsonl"
           cargo run -q -p replay-viewer -- "$CAPTURE" --sim "$RUNNER_TEMP/candidate.jsonl" --offline --html "$RUNNER_TEMP/capture.html"
       - name: Headless-GL smoke test (capture)
+        if: needs.plan.outputs.rleval_viewer == 'true'
         run: node crates/apps/rocket_league/crates/replay-viewer/tests/gl_smoke.mjs "$RUNNER_TEMP/capture.html"
-
-  # RB-SIM-001-FR-005/007/015: the rocket_league simulator is deterministic. The same tapes run in
-  # separate processes (and as a debug and a release build) must print identical per-tick state
-  # hashes; a scheduled or manual run takes the full seed range. Never compared with a stored hash.
-  rb-determinism:
-    concurrency:
-      group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-rb-determinism
-      queue: max
-      cancel-in-progress: false
-    name: rb_env determinism (separate processes, debug vs release)
-    needs: plan
-    if: needs.plan.outputs.rb_determinism == 'true' && needs.plan.outputs.linux == 'true'
-    runs-on: ubuntu-latest
-    env:
-      PROFILE: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'nightly' || 'pr' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Qualification checkout capture (disabled)
-        if: env.RUSTY_MILL_QUALIFICATION == 'true'
-        shell: bash
-        run: python3 .github/scripts/ci_qualification.py capture --job-key rb-determinism
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
       # FR-007: an optimisation level changes no result unless a target flag sneaks in.
       - name: No target-cpu or fma flags
+        if: needs.plan.outputs.rb_determinism == 'true'
         shell: bash
         run: |
           # The brackets keep this line from matching itself.
@@ -2197,10 +2185,12 @@ jobs:
             echo "::error::a target-cpu or target-feature flag would break RB-SIM-001-FR-007"; exit 1
           fi
       - name: Build the stream harness (release and debug)
+        if: needs.plan.outputs.rb_determinism == 'true'
         run: |
           cargo build --release -p rb_verify_cli --bin rb-hash-streams
           cargo build -p rb_verify_cli --bin rb-hash-streams
       - name: Two release processes at once, then compare
+        if: needs.plan.outputs.rb_determinism == 'true'
         shell: bash
         run: |
           bin=target/release/rb-hash-streams
@@ -2209,12 +2199,13 @@ jobs:
           wait
           "$bin" --compare "$RUNNER_TEMP/release-a.txt" "$RUNNER_TEMP/release-b.txt"
       - name: Debug build agrees with release
+        if: needs.plan.outputs.rb_determinism == 'true'
         shell: bash
         run: |
           target/debug/rb-hash-streams --profile "$PROFILE" > "$RUNNER_TEMP/debug.txt"
           target/release/rb-hash-streams --compare "$RUNNER_TEMP/release-a.txt" "$RUNNER_TEMP/debug.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure()
+        if: failure() && needs.plan.outputs.rb_determinism == 'true'
         with:
           name: rb-hash-streams
           path: |
@@ -2574,7 +2565,6 @@ jobs:
       - crypto-constant-time
       - rusty-rand-platforms
       - rleval-viewer-gl-smoke
-      - rb-determinism
       - rleval-app-feature-sets
       - rleval-service
       - rleval-image

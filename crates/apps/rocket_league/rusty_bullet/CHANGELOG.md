@@ -5,7 +5,7 @@ Format: Added / Changed / Deprecated / Removed / Fixed / Security, newest first.
 
 ## [Unreleased]
 ### Added
-- The determinism gate (RB-SIM-001, card #1345): `rb_domain::frame_hash` (FNV-1a, frozen vector), `Env::state_hash` over the whole state (hidden state included), the `rb_env::determinism` harness and the `rb-hash-streams` binary; CI job `rb-determinism` compares two release processes and a debug build per tick. Finding: the world quantises analog inputs to a byte, so a one-ulp input change is invisible; the negative control uses one quantisation step.
+- The determinism gate (RB-SIM-001, card #1345): `rb_domain::frame_hash` (FNV-1a, frozen vector), `Env::state_hash` over the whole state (hidden state included), the `rb_env::determinism` harness and the `rb-hash-streams` binary; steps in the replay-viewer CI job compares two release processes and a debug build per tick. Finding: the world quantises analog inputs to a byte, so a one-ulp input change is invisible; the negative control uses one quantisation step.
 ### Changed
 - The ball's velocity and spin are rounded toward zero every tick, as the game does, and its floor friction is RocketSim's 0.35 again: rolling-ball error `probe_ball_rest_80` 2.1 / 6.4 -> 0.0 / 0.1 uu; `probe_ball_goal`, `ballfuzz_218` and `probe_ball_roll`'s max got worse (RB-PHYSICS-001-FR-163, board #195).
 - The ball's floor friction is the game's 228.0 uu/s^2, 0.2% over RocketSim's 0.35 x 650: `probe_ball_fast_6500` ball error 5.68 / 56.84 -> 0.08 / 0.62 uu (RB-PHYSICS-001-FR-162, board #624).
