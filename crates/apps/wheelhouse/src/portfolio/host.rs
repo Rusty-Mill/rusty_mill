@@ -2,10 +2,13 @@
 //! blocks), paints the [`View`] and scrolls it. Read-only: no key is bound to
 //! an action, and nothing here writes to Portfolio Intelligence.
 
-use super::paint::{INSET, STRIP_H, paint, size, visible};
+use super::paint::{INSET, STRIP_H, frame, raster, row_item, row_px, size, visible};
 use super::rows::{Row, detail, items, rows};
 use super::{CliSource, Config, Process, View};
-use rusty_term::gui::{Badge, Chrome, ExternalTab, Pixmap, Poster, Skin, TabKey, UiText};
+use rusty_term::gui::{
+    Act, Badge, Chrome, ExternalTab, Focus, Frame, Input, Pixmap, Poster, Skin, TabKey, TabPointer,
+    UiText,
+};
 use std::any::Any;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -31,7 +34,8 @@ pub struct PortfolioHost {
     /// Scroll to keep the selected row on screen; off while the user scrolls up to the notices.
     follow: bool,
     scale: f32,
-    painted: Option<(Look, Pixmap)>,
+    /// The last painting, with the layout a click is routed through.
+    painted: Option<(Look, Pixmap, Frame)>,
 }
 
 fn now() -> u64 {
@@ -133,6 +137,42 @@ impl PortfolioHost {
         self.painted = None;
     }
 
+    /// Route a click at `(x, y)` in the view's px: a finding's row selects it.
+    fn pick(&mut self, x: f32, y: f32) {
+        let Some((_, _, laid)) = &self.painted else {
+            return;
+        };
+        let click = Input::Click { x, y };
+        let Some(msg) = laid.route(&mut Focus::default(), click) else {
+            return;
+        };
+        let Some(item) = row_item(msg.id).filter(|&i| i < items(&self.view)) else {
+            return;
+        };
+        if msg.act == Act::Activate {
+            self.sel = item;
+            self.follow = true;
+            self.painted = None;
+        }
+    }
+
+    /// Scroll by the wheel's `dy` px (positive: content up), at least a row
+    /// when it moved at all.
+    fn scroll(&mut self, dy: f32) {
+        let rows = (dy.abs() / row_px(self.scale)).ceil() as usize;
+        let max = self.rows().len().saturating_sub(1);
+        if rows == 0 {
+            return;
+        }
+        self.skip = if dy > 0.0 {
+            (self.skip + rows).min(max)
+        } else {
+            self.skip.saturating_sub(rows)
+        };
+        self.follow = false;
+        self.painted = None;
+    }
+
     /// Back to the top of an empty selection; used when what was read is replaced or dropped.
     fn reset(&mut self) {
         self.skip = 0;
@@ -188,6 +228,17 @@ impl ExternalTab for PortfolioHost {
         }
     }
 
+    /// A click on a finding's row selects it; the wheel scrolls the rows. Neither
+    /// acts on Portfolio Intelligence's data. In the detail there are no rows to
+    /// pick, so only the wheel does anything (D1171: this replaced keys alone).
+    fn pointer(&mut self, pointer: TabPointer, _poster: &Poster) {
+        match pointer {
+            TabPointer::Press { x, y } => self.pick(x, y),
+            TabPointer::Wheel { dy, .. } => self.scroll(dy),
+            TabPointer::Move { .. } | TabPointer::Release { .. } => {}
+        }
+    }
+
     fn event(&mut self, payload: Box<dyn Any + Send>, _poster: &Poster) {
         let Ok(done) = payload.downcast::<Done>() else {
             return;
@@ -216,22 +267,18 @@ impl ExternalTab for PortfolioHost {
             self.skip = skip;
         }
         let look = (chrome, scale, w, h, skip, rows);
-        if matches!(&self.painted, Some((l, _)) if *l == look) {
+        if matches!(&self.painted, Some((l, _, _)) if *l == look) {
             return;
         }
         self.scale = scale;
-        let pixmap = paint(
-            &look.5,
-            look.4,
-            Skin::new(&chrome, scale),
-            &mut self.text,
-            view,
-        );
-        self.painted = Some((look, pixmap));
+        let skin = Skin::new(&chrome, scale);
+        let laid = frame(&look.5, look.4, skin, &self.text, view);
+        let pixmap = raster(&laid, view, scale, &mut self.text);
+        self.painted = Some((look, pixmap, laid));
     }
 
     fn painted(&self) -> Option<(&Pixmap, (usize, usize))> {
-        let (_, pixmap) = self.painted.as_ref()?;
+        let (_, pixmap, _) = self.painted.as_ref()?;
         let at = (
             (INSET * self.scale).round() as usize,
             ((STRIP_H + INSET) * self.scale).round() as usize,
@@ -378,5 +425,65 @@ mod tests {
         tab.open = true;
         tab.close();
         assert!(matches!(tab.view, View::Unconfigured { .. }));
+    }
+
+    /// An open, painted tab over `n` findings in a 900x700 window at scale 1.
+    fn painted_tab(n: usize) -> PortfolioHost {
+        let theme = rusty_term::core::Theme::default();
+        let mut tab = with_findings(n);
+        tab.open = true;
+        tab.repaint(Chrome::from_theme(&theme), 1.0, (900.0, 700.0));
+        tab
+    }
+
+    /// The centre of finding `item`'s row in the painted view's px.
+    fn row_centre(tab: &PortfolioHost, item: usize) -> (f32, f32) {
+        let (_, _, laid) = tab.painted.as_ref().expect("painted");
+        let hit = laid
+            .hits
+            .iter()
+            .find(|h| h.id == super::super::paint::row_id(item))
+            .expect("the row is on screen");
+        (hit.rect.x + hit.rect.w / 2.0, hit.rect.y + hit.rect.h / 2.0)
+    }
+
+    #[test]
+    fn a_click_on_a_row_selects_that_finding_and_a_click_elsewhere_does_nothing() {
+        let mut tab = painted_tab(3);
+        let (x, y) = row_centre(&tab, 2);
+        tab.pick(x, y);
+        assert_eq!(tab.sel, 2);
+        assert!(tab.painted.is_none(), "the selection needs a repaint");
+        tab.repaint(
+            Chrome::from_theme(&rusty_term::core::Theme::default()),
+            1.0,
+            (900.0, 700.0),
+        );
+        tab.pick(2.0, 2.0); // the panel's corner: no row there
+        assert_eq!(tab.sel, 2);
+    }
+
+    #[test]
+    fn a_click_with_nothing_painted_does_nothing() {
+        let mut tab = with_findings(3);
+        tab.pick(10.0, 10.0);
+        assert_eq!(tab.sel, 0);
+    }
+
+    #[test]
+    fn the_wheel_scrolls_rows_within_bounds_and_stops_following_the_selection() {
+        let mut tab = painted_tab(6);
+        let row = row_px(1.0);
+        tab.scroll(row * 2.0);
+        assert_eq!((tab.skip, tab.follow), (2, false));
+        tab.scroll(-row * 10.0);
+        assert_eq!(tab.skip, 0, "never above the first row");
+        tab.scroll(row * 100.0);
+        assert_eq!(tab.skip, tab.rows().len() - 1, "never past the last row");
+        tab.skip = 1;
+        tab.scroll(0.0);
+        assert_eq!(tab.skip, 1, "no turn, no move");
+        tab.scroll(1.0);
+        assert_eq!(tab.skip, 2, "a small turn is still a row");
     }
 }

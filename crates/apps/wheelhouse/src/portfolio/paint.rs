@@ -3,7 +3,7 @@
 //! (Nano, 2026-12-07); colours are the chrome's, none is new.
 
 use super::rows::{Row, Tone};
-use rusty_term::gui::{Node, Pixmap, Rect, Skin, UiText, Weight, compose};
+use rusty_term::gui::{Frame, Id, Node, Pixmap, Rect, Skin, UiText, Weight, compose};
 
 /// The strip above the view and the view's inset from it and the sides.
 pub(super) const STRIP_H: f32 = 52.0;
@@ -17,6 +17,21 @@ const NAME_PX: f32 = 13.0;
 const SMALL_PX: f32 = 12.0;
 const ROW_H: f32 = 48.0;
 const HEAD_H: f32 = 40.0;
+
+/// The id of the target over finding `item`'s row.
+pub(super) fn row_id(item: usize) -> Id {
+    item as Id + 1
+}
+
+/// The finding a target over a row belongs to.
+pub(super) fn row_item(id: Id) -> Option<usize> {
+    (id as usize).checked_sub(1)
+}
+
+/// How many px one row takes at `s`.
+pub(super) fn row_px(s: f32) -> f32 {
+    ROW_H * s
+}
 
 /// The view's size in px for a window `view` px wide and high at `s`.
 pub(super) fn size(view: (f32, f32), s: f32) -> (usize, usize) {
@@ -95,6 +110,9 @@ fn line(
     };
     let (m, npx, spx) = (MARGIN * s, NAME_PX * s, SMALL_PX * s);
     let mut out = Node::stack().height(ROW_H * s);
+    if let Some(item) = row.item {
+        out = out.id(row_id(item));
+    }
     if row.picked {
         out = out.child(Node::row().fill(c.raised, 6.0 * s).inset(
             6.0 * s,
@@ -117,7 +135,35 @@ fn line(
     out.child(Node::text(&detail, Weight::Regular, spx, rest).inset(m, 20.0 * s, m, 0.0))
 }
 
+/// The tab laid out for a window `view_px` px wide and high: what is on
+/// screen and what a click on it means.
+pub(super) fn frame(
+    rows: &[Row],
+    skip: usize,
+    look: Skin,
+    font: &UiText,
+    view_px: (f32, f32),
+) -> Frame {
+    let (w, h) = size(view_px, look.scale);
+    let whole = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: w as f32,
+        h: h as f32,
+    };
+    compose(&view(rows, skip, look, font, (w, h)), whole, font)
+}
+
+/// `frame` on a fresh pixmap with the CPU backend.
+pub(super) fn raster(frame: &Frame, view_px: (f32, f32), s: f32, font: &mut UiText) -> Pixmap {
+    let (w, h) = size(view_px, s);
+    let mut out = Pixmap::clear(w, h);
+    frame.scene.paint(&mut out, font);
+    out
+}
+
 /// The tab on a fresh pixmap with the CPU backend.
+#[cfg(test)]
 pub(super) fn paint(
     rows: &[Row],
     skip: usize,
@@ -125,17 +171,8 @@ pub(super) fn paint(
     font: &mut UiText,
     view_px: (f32, f32),
 ) -> Pixmap {
-    let (w, h) = size(view_px, look.scale);
-    let tree = view(rows, skip, look, font, (w, h));
-    let whole = Rect {
-        x: 0.0,
-        y: 0.0,
-        w: w as f32,
-        h: h as f32,
-    };
-    let mut out = Pixmap::clear(w, h);
-    compose(&tree, whole, font).scene.paint(&mut out, font);
-    out
+    let laid = frame(rows, skip, look, font, view_px);
+    raster(&laid, view_px, look.scale, font)
 }
 
 #[cfg(test)]
