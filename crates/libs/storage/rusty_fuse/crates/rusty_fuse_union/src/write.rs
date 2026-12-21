@@ -139,36 +139,61 @@ impl<R: Writable, V: Writable> UnionFs<R, V> {
     fn place_staged(&self, id: NodeId, staged: &Staged, placement: Placement) -> Result<(), Errno> {
         let pslot = self.dir_slot(staged.parent)?;
         let name = Name::new(&staged.name)?;
-        let slot = match placement {
-            Placement::Real => {
-                let dir = pslot.real.ok_or(Errno::NotSupported)?;
-                let inner = commit(&self.real, dir, name, &staged.data)?;
-                self.extra_refs(id, || self.real.lookup(dir, name).map(|_| ()))?;
-                Slot {
-                    real: Some(inner),
-                    virt: None,
+        let (fs, dir): (&dyn Writable, NodeId) = match placement {
+            Placement::Real => (&self.real, pslot.real.ok_or(Errno::NotSupported)?),
+            Placement::Virtual => (&self.virt, pslot.virt.ok_or(Errno::NotSupported)?),
+        };
+        let inner = commit(fs, dir, name, &staged.data)?;
+        // The hand-over: the node stands for the new inner node, holding one
+        // inner reference per union reference. No union reference can be added
+        // or dropped meanwhile (both locks are held, in the usual order).
+        let handed = {
+            let mut nodes = self.nodes()?;
+            let mut state = self.state()?;
+            let wanted = nodes.lookups(id);
+            let mut taken = 0;
+            let mut failure = None;
+            // `commit` already holds the first.
+            for _ in 1..wanted {
+                match fs.lookup(dir, name) {
+                    Ok(_) => taken += 1,
+                    Err(e) => {
+                        failure = Some(e);
+                        break;
+                    }
                 }
             }
-            Placement::Virtual => {
-                let dir = pslot.virt.ok_or(Errno::NotSupported)?;
-                let inner = commit(&self.virt, dir, name, &staged.data)?;
-                self.extra_refs(id, || self.virt.lookup(dir, name).map(|_| ()))?;
-                Slot {
-                    real: None,
-                    virt: Some(inner),
+            match failure {
+                Some(e) => Err((e, taken)),
+                None => {
+                    let slot = match placement {
+                        Placement::Real => Slot {
+                            real: Some(inner),
+                            virt: None,
+                        },
+                        Placement::Virtual => Slot {
+                            real: None,
+                            virt: Some(inner),
+                        },
+                    };
+                    nodes.place(id, slot);
+                    state.files.remove(&id);
+                    Ok(())
                 }
             }
         };
-        self.nodes()?.place(id, slot);
-        self.state()?.files.remove(&id);
-        Ok(())
-    }
-
-    /// `commit` took one inner reference; the staged node may hold more union
-    /// references than that, and each needs one on the inner node.
-    fn extra_refs(&self, id: NodeId, take: impl Fn() -> Result<(), Errno>) -> Result<(), Errno> {
-        let held = self.nodes()?.lookups(id);
-        (1..held).try_for_each(|_| take())
+        match handed {
+            Ok(()) => Ok(()),
+            // Roll back: give back every inner reference and remove the
+            // destination, so the file stays staged and a retry can succeed.
+            // If it cannot be removed the destination remains and the error
+            // is `Io`; a retry then answers `Exists`.
+            Err((e, taken)) => {
+                fs.forget(inner, 1 + taken);
+                fs.unlink(dir, name).map_err(|_| Errno::Io)?;
+                Err(e)
+            }
+        }
     }
 
     /// Where a new file in `parent` goes, or `None` to stage it.
@@ -268,12 +293,13 @@ impl<R: Writable, V: Writable> Writable for UnionFs<R, V> {
         let found = self.find(parent, pslot, name)?;
         let done = match &found {
             Found::Staged(id) => {
+                let mut nodes = self.nodes()?;
                 let mut state = self.state()?;
                 if state.get(*id)?.placing {
                     Err(Errno::Conflict)
                 } else {
                     state.files.remove(id);
-                    self.nodes()?.remove(*id);
+                    nodes.remove(*id);
                     Ok(())
                 }
             }

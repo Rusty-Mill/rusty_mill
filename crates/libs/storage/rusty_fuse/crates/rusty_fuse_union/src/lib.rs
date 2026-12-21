@@ -23,7 +23,8 @@
 //!   non-blocking prompt ([`UnionFs::pending`] lists them). Nothing blocks
 //!   the editor's save (D1182). A staged file cannot be placed while open
 //!   (`Conflict`), takes no open, write, removal or second decision while
-//!   its placement runs (`Conflict`), keeps its content if placement fails,
+//!   its placement runs (`Conflict`), keeps its content if placement fails (the destination is removed again; if
+//!   that fails too the error is `Io` and a retry answers `Exists`),
 //!   cannot be renamed (`NotSupported`) and is lost if the mount ends first.
 //! - **Not supported.** Renaming across sides, replacing across sides
 //!   (`Exists`), renaming a directory present on both sides, and removing
@@ -60,6 +61,7 @@ pub struct UnionFs<R, V> {
     real: R,
     virt: V,
     nodes: Mutex<NodeTable>,
+    /// Lock order when both are held: `nodes`, then `state`.
     state: Mutex<State>,
 }
 
@@ -370,8 +372,16 @@ impl<R: Filesystem, V: Filesystem> Filesystem for UnionFs<R, V> {
         let pslot = self.dir_slot(parent)?;
         match self.find(parent, pslot, name)? {
             Found::Staged(id) => {
-                self.nodes()?.add_ref(id);
-                self.staged_entry(id)
+                // Held across the check and the reference: placing a file
+                // hands its references over under this same lock, so a
+                // reference is never added to a node that has just left.
+                let mut nodes = self.nodes()?;
+                if nodes.slot(id).is_some_and(Slot::is_staged) {
+                    nodes.add_ref(id);
+                    return self.staged_entry(id);
+                }
+                drop(nodes);
+                self.lookup(parent, name)
             }
             Found::Pair { real, virt } => self.entry_of(real, virt.map(|v| v.1)),
         }

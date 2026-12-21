@@ -3,7 +3,7 @@
 //! live mount: the backend wraps a passthrough over a temp folder.
 
 use std::fs;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 use std::thread;
@@ -16,11 +16,15 @@ use rusty_fuse_passthrough::PassthroughFs;
 use rusty_fuse_union::{Placement, UnionFs};
 use tempfile::TempDir;
 
-/// A passthrough that can write short, refuse `rmdir`, and pause `create`.
+/// A passthrough that can write short, refuse `rmdir`, fail `lookup`, pause
+/// `create`, and count the lookup references it has outstanding.
 struct Hooked {
     inner: PassthroughFs,
     short_write: AtomicBool,
     rmdir_calls: AtomicU32,
+    fail_lookup: AtomicBool,
+    /// Lookup references handed out minus forgotten.
+    refs: AtomicI64,
     /// Sent when `create` is reached; `create` then waits on `gate`.
     entered: Mutex<Option<Sender<()>>>,
     gate: Mutex<Option<Receiver<()>>>,
@@ -32,6 +36,8 @@ impl Hooked {
             inner: PassthroughFs::new(dir.path()).expect("mirror").writable(),
             short_write: AtomicBool::new(false),
             rmdir_calls: AtomicU32::new(0),
+            fail_lookup: AtomicBool::new(false),
+            refs: AtomicI64::new(0),
             entered: Mutex::new(None),
             gate: Mutex::new(None),
         }
@@ -49,7 +55,12 @@ impl Hooked {
 
 impl Filesystem for Hooked {
     fn lookup(&self, parent: NodeId, name: Name<'_>) -> Result<Entry, Errno> {
-        self.inner.lookup(parent, name)
+        if self.fail_lookup.load(Ordering::SeqCst) {
+            return Err(Errno::Io);
+        }
+        let entry = self.inner.lookup(parent, name)?;
+        self.refs.fetch_add(1, Ordering::SeqCst);
+        Ok(entry)
     }
     fn getattr(&self, id: NodeId) -> Result<Attr, Errno> {
         self.inner.getattr(id)
@@ -73,6 +84,8 @@ impl Filesystem for Hooked {
         self.inner.release(id, fh);
     }
     fn forget(&self, id: NodeId, nlookup: u64) {
+        self.refs
+            .fetch_sub(i64::try_from(nlookup).expect("small"), Ordering::SeqCst);
         self.inner.forget(id, nlookup);
     }
 }
@@ -100,7 +113,9 @@ impl Writable for Hooked {
                 .recv()
                 .expect("test opens the gate");
         }
-        self.inner.create(parent, name)
+        let made = self.inner.create(parent, name)?;
+        self.refs.fetch_add(1, Ordering::SeqCst);
+        Ok(made)
     }
     fn unlink(&self, parent: NodeId, name: Name<'_>) -> Result<(), Errno> {
         self.inner.unlink(parent, name)
@@ -245,4 +260,69 @@ fn a_directory_on_both_sides_is_not_removed_even_when_empty() {
         "no half removed"
     );
     assert_eq!(fs.virt_side().rmdir_calls.load(Ordering::SeqCst), 0);
+}
+
+fn refs(fs: &Hooked) -> i64 {
+    fs.refs.load(Ordering::SeqCst)
+}
+
+#[test]
+fn a_failed_reference_hand_over_rolls_back_and_a_retry_succeeds() {
+    let (real, _virt, fs) = union();
+    let id = stage(&fs, b"content");
+    let looked = fs
+        .lookup(NodeId::ROOT, name("n.md"))
+        .expect("lookup the staged file");
+    assert_eq!(looked.id, id, "two union references now");
+
+    fs.real_side().fail_lookup.store(true, Ordering::SeqCst);
+    assert_eq!(fs.decide(id, Placement::Real), Err(Errno::Io));
+    assert!(
+        !real.path().join("n.md").exists(),
+        "the destination is rolled back"
+    );
+    assert_eq!(refs(fs.real_side()), 0, "every inner reference given back");
+    assert_eq!(fs.pending().expect("pending").len(), 1, "still staged");
+    assert_eq!(staged_bytes(&fs, id), b"content");
+
+    fs.real_side().fail_lookup.store(false, Ordering::SeqCst);
+    assert_eq!(
+        fs.decide(id, Placement::Real),
+        Ok(()),
+        "a retry is not blocked by Exists"
+    );
+    assert_eq!(
+        refs(fs.real_side()),
+        2,
+        "one inner reference per union reference"
+    );
+    fs.forget(id, 2);
+    assert_eq!(refs(fs.real_side()), 0, "and they balance");
+}
+
+#[test]
+fn a_lookup_during_placement_keeps_the_references_balanced() {
+    let (real, _virt, fs) = union();
+    let id = stage(&fs, b"v1");
+    let (entered, gate) = fs.real_side().pause_next_create();
+    thread::scope(|scope| {
+        let placing = scope.spawn(|| fs.decide(id, Placement::Real));
+        entered.recv().expect("placement reached the backend");
+        let looked = fs
+            .lookup(NodeId::ROOT, name("n.md"))
+            .expect("lookup while placing");
+        assert_eq!(looked.id, id);
+        gate.send(()).expect("open the gate");
+        assert_eq!(placing.join().expect("placement thread"), Ok(()));
+    });
+    // Created once and looked up once: two union references, two inner ones.
+    assert_eq!(refs(fs.real_side()), 2);
+    let after = fs
+        .lookup(NodeId::ROOT, name("n.md"))
+        .expect("lookup after placement");
+    assert_eq!(after.id, id, "the same node, now backed by the real file");
+    assert_eq!(refs(fs.real_side()), 3);
+    fs.forget(id, 3);
+    assert_eq!(refs(fs.real_side()), 0);
+    assert!(real.path().join("n.md").exists());
 }
