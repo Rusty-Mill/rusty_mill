@@ -1,11 +1,15 @@
 //! A small app on the host: three counters and a scrolling list. It is the
 //! host's smoke test (`cargo run -p rusty_render_host --features softbuffer
-//! --example gallery`) and logs what it receives to stderr.
+//! --example gallery`) and logs what it receives to stderr. With `--features
+//! softbuffer,gpu` it draws with the GPU and falls back to the CPU presenter
+//! when there is none.
 
 use std::sync::Arc;
 
 use rusty_render::{Act, Frame, Msg, Node, UiText, Weight};
 use rusty_render_host::cpu::CpuPresenter;
+#[cfg(feature = "gpu")]
+use rusty_render_host::gpu::GpuPresenter;
 use rusty_render_host::shell::{App, Config, Cx, run};
 use winit::window::Window;
 
@@ -23,7 +27,46 @@ struct Gallery {
     counts: [u32; 3],
     scroll: f32,
     presenter: Option<CpuPresenter>,
+    #[cfg(feature = "gpu")]
+    gpu: Option<GpuPresenter>,
+    /// The GPU was tried and failed (or is software): the CPU draws.
+    #[cfg(feature = "gpu")]
+    gpu_off: bool,
     frames: u32,
+}
+
+#[cfg(feature = "gpu")]
+impl Gallery {
+    /// Draw with the GPU; `false` when the CPU should (none, software, lost).
+    fn present_gpu(&mut self, window: &Arc<Window>, frame: &Frame, font: &mut UiText) -> bool {
+        if self.gpu_off {
+            return false;
+        }
+        if self.gpu.is_none() {
+            match GpuPresenter::new(window.clone(), BG) {
+                Ok(g) if g.is_software() => eprintln!("gpu: software adapter, using the CPU"),
+                Ok(g) => self.gpu = Some(g),
+                Err(e) => eprintln!("gpu: {e}, using the CPU"),
+            }
+            self.gpu_off = self.gpu.is_none();
+        }
+        let Some(gpu) = self.gpu.as_mut() else {
+            return false;
+        };
+        match gpu.present(window, frame, font) {
+            Ok(rusty_render_wgpu::Presented::Shown) => true,
+            Ok(rusty_render_wgpu::Presented::Skipped) => {
+                window.request_redraw();
+                true
+            }
+            Err(e) => {
+                eprintln!("gpu present failed: {e}, using the CPU");
+                self.gpu = None;
+                self.gpu_off = true;
+                false
+            }
+        }
+    }
 }
 
 impl App for Gallery {
@@ -76,6 +119,10 @@ impl App for Gallery {
         self.frames += 1;
         let size = window.inner_size();
         eprintln!("present {} {}x{}", self.frames, size.width, size.height);
+        #[cfg(feature = "gpu")]
+        if self.present_gpu(window, frame, font) {
+            return;
+        }
         if self.presenter.is_none() {
             match CpuPresenter::new(window.clone(), BG) {
                 Ok(p) => self.presenter = Some(p),
