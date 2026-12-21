@@ -280,8 +280,11 @@ impl Escalations for BbpCli {
             "--json".to_owned(),
             "yes".to_owned(),
         ];
-        serde_json::from_value(self.run(&argv)?)
-            .map_err(|e| InboxError::Host(format!("unreadable inbox: {e}")))
+        let out = self.run(&argv).map_err(|e| match e {
+            InboxError::Host(why) if why.contains("UnknownTask") => InboxError::UnknownTask,
+            other => other,
+        })?;
+        serde_json::from_value(out).map_err(|e| InboxError::Host(format!("unreadable inbox: {e}")))
     }
 
     fn preview(&self, e: &Escalation, a: &Action) -> Result<DryRun, InboxError> {

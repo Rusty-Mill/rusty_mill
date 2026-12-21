@@ -82,7 +82,7 @@ fn ada() -> User {
     }
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn deleting_marks_the_row_instead_of_removing_it() -> rusty_db::Result<()> {
     let engine = file_engine("marks_instead_of_removes").await?;
     let mut session = engine.session();
@@ -107,7 +107,7 @@ async fn deleting_marks_the_row_instead_of_removing_it() -> rusty_db::Result<()>
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn get_treats_a_soft_deleted_row_as_not_found() -> rusty_db::Result<()> {
     let engine = file_engine("get_treats_as_missing").await?;
     let mut session = engine.session();
@@ -127,7 +127,7 @@ async fn get_treats_a_soft_deleted_row_as_not_found() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn not_deleted_filter_excludes_soft_deleted_rows() -> rusty_db::Result<()> {
     let engine = file_engine("not_deleted_filter").await?;
     let mut session = engine.session();
@@ -158,7 +158,7 @@ async fn not_deleted_filter_excludes_soft_deleted_rows() -> rusty_db::Result<()>
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn load_active_returns_only_still_active_rows() -> rusty_db::Result<()> {
     let engine = file_engine("load_active").await?;
     let mut session = engine.session();
@@ -180,7 +180,7 @@ async fn load_active_returns_only_still_active_rows() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn delete_query_is_still_a_real_hard_delete() -> rusty_db::Result<()> {
     let engine = file_engine("hard_delete_still_available").await?;
     let mut session = engine.session();
@@ -197,7 +197,7 @@ async fn delete_query_is_still_a_real_hard_delete() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_type_without_a_soft_delete_column_deletes_normally() -> rusty_db::Result<()> {
     let engine = file_engine("no_soft_delete_column").await?;
     let mut session = engine.session();
@@ -222,7 +222,7 @@ async fn a_type_without_a_soft_delete_column_deletes_normally() -> rusty_db::Res
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn soft_deleting_a_stale_versioned_row_fails_with_conflict() -> rusty_db::Result<()> {
     // A type with both #[table(soft_delete)] and #[table(version)]: the
     // soft-delete UPDATE branch must still honor optimistic locking, the

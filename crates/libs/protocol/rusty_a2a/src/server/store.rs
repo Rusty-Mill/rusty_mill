@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use rusty_tokio::sync::RwLock;
 use rusty_uuid::Uuid;
-use tokio::sync::RwLock;
 
 use crate::types::{ListTasksRequest, Task, TaskPushNotificationConfig};
 
@@ -77,7 +77,7 @@ pub trait TaskStore: Send + Sync {
 }
 
 /// A simple in-memory [`TaskStore`], backed by a `HashMap` behind a
-/// `tokio::sync::RwLock`, keyed by `(tenant, id)` so different tenants
+/// `rusty_tokio::sync::RwLock`, keyed by `(tenant, id)` so different tenants
 /// (including the `None` tenant) never see each other's data. Data does
 /// not survive a process restart.
 #[derive(Default)]

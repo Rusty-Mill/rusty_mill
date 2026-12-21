@@ -99,7 +99,7 @@ async fn session_is_encrypted(engine: &Engine) -> rusty_db::Result<bool> {
     row.get_by_name::<bool>("ssl")
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn connections_use_tls_by_default_when_the_server_supports_it() -> rusty_db::Result<()> {
     let Some(engine) = test_engine_at("127.0.0.1", "").await else {
         return Ok(());
@@ -112,7 +112,7 @@ async fn connections_use_tls_by_default_when_the_server_supports_it() -> rusty_d
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn sslmode_disable_forces_a_plain_unencrypted_connection() -> rusty_db::Result<()> {
     let Some(engine) = test_engine_at("127.0.0.1", "sslmode=disable").await else {
         return Ok(());
@@ -124,7 +124,7 @@ async fn sslmode_disable_forces_a_plain_unencrypted_connection() -> rusty_db::Re
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn sslmode_require_succeeds_and_encrypts_without_verifying_the_certificate(
 ) -> rusty_db::Result<()> {
     let Some(engine) = test_engine_at("127.0.0.1", "sslmode=require").await else {
@@ -134,7 +134,7 @@ async fn sslmode_require_succeeds_and_encrypts_without_verifying_the_certificate
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn verify_full_succeeds_with_the_servers_actual_certificate_and_matching_host(
 ) -> rusty_db::Result<()> {
     let query = format!("sslmode=verify-full&sslrootcert={SNAKEOIL_CERT}");
@@ -147,7 +147,7 @@ async fn verify_full_succeeds_with_the_servers_actual_certificate_and_matching_h
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn verify_ca_fails_when_the_root_cert_does_not_match_the_servers_certificate(
 ) -> rusty_db::Result<()> {
     let wrong_ca = wrong_ca_path();

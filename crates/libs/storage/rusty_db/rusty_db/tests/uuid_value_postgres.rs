@@ -33,7 +33,7 @@ struct Widget {
     owner: Option<Uuid>,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn uuid_field_round_trips_through_a_native_uuid_column() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -85,7 +85,7 @@ async fn uuid_field_round_trips_through_a_native_uuid_column() -> rusty_db::Resu
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn null_uuid_field_round_trips_as_none() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

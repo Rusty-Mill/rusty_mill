@@ -38,7 +38,7 @@ async fn engine_with_schema() -> rusty_db::Result<Engine> {
     Ok(engine)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn temporal_values_round_trip_through_the_query_builder() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
     let events = Table::new("events");
@@ -93,7 +93,7 @@ async fn temporal_values_round_trip_through_the_query_builder() -> rusty_db::Res
 }
 
 #[cfg(feature = "derive")]
-#[tokio::test]
+#[rusty_tokio::test]
 async fn mapped_struct_temporal_fields_round_trip() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -115,7 +115,7 @@ async fn mapped_struct_temporal_fields_round_trip() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn naive_datetime_field_accepts_both_space_and_t_separated_text() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
     let events = Table::new("events");

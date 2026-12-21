@@ -1,6 +1,6 @@
 //! Built-in filesystem tools: read/list (Phase 1) + write/edit/glob/grep (Phase 6).
 //!
-//! The `#[tool]` macro produces the schema descriptor; the async `*_impl`
+//! A [`ToolSpec`](crate::tool::ToolSpec) carries the schema; the async `*_impl`
 //! functions are the real bodies the adapter runs. Paths are resolved against
 //! the workspace root so policy and execution agree on what a path means.
 
@@ -9,55 +9,47 @@ use std::sync::Arc;
 
 use crate::error::ToolError;
 use crate::exec::{BashStream, LocalExecutor, ToolExecutor};
-use crate::tool::{AiSdkTool, ToolRegistry};
+use crate::tool::{FnTool, ToolRegistry};
 use rk_constrain::PolicyError;
 use serde_json::Value;
 
-mod descriptors {
-    use aisdk::core::tools::Tool;
-    use aisdk::macros::tool;
+/// Schema specs for the built-ins (what the model sees; see `tests/schema_snapshot.rs`).
+mod specs {
+    use crate::tool::ToolSpec;
 
-    #[tool(name = "read_file")]
     /// Read a UTF-8 file from the workspace. `path` is workspace-relative.
-    pub fn read_file_descriptor(path: String) -> Tool {
-        Ok(path)
+    pub fn read_file() -> ToolSpec {
+        ToolSpec::strings("read_file", &["path"])
     }
 
-    #[tool(name = "list_directory")]
-    /// List the entries of a directory in the workspace. `path` is workspace-relative.
-    pub fn list_directory_descriptor(path: String) -> Tool {
-        Ok(path)
+    /// List the entries of a directory in the workspace.
+    pub fn list_directory() -> ToolSpec {
+        ToolSpec::strings("list_directory", &["path"])
     }
 
-    #[tool(name = "write_file")]
-    /// Create or overwrite a UTF-8 file (creates parent dirs). `path` is workspace-relative.
-    pub fn write_file_descriptor(path: String, content: String) -> Tool {
-        Ok(format!("{path}{content}"))
+    /// Create or overwrite a UTF-8 file (creates parent dirs).
+    pub fn write_file() -> ToolSpec {
+        ToolSpec::strings("write_file", &["path", "content"])
     }
 
-    #[tool(name = "edit_file")]
     /// Replace `old_string` with `new_string` in a file; fails on 0 or 2+ matches.
-    pub fn edit_file_descriptor(path: String, old_string: String, new_string: String) -> Tool {
-        Ok(format!("{path}{old_string}{new_string}"))
+    pub fn edit_file() -> ToolSpec {
+        ToolSpec::strings("edit_file", &["path", "old_string", "new_string"])
     }
 
-    #[tool(name = "glob")]
     /// List workspace files matching a glob `pattern` (e.g. `src/**/*.rs`).
-    pub fn glob_descriptor(pattern: String) -> Tool {
-        Ok(pattern)
+    pub fn glob() -> ToolSpec {
+        ToolSpec::strings("glob", &["pattern"])
     }
 
-    #[tool(name = "grep")]
-    /// Search file contents for a regex `pattern`; returns `path:line: text`, capped at 200.
-    pub fn grep_descriptor(pattern: String, path: String) -> Tool {
-        Ok(format!("{pattern}{path}"))
+    /// Search file contents for a regex `pattern`; capped at 200 matches.
+    pub fn grep() -> ToolSpec {
+        ToolSpec::strings("grep", &["pattern", "path"])
     }
 
-    #[tool(name = "bash")]
-    /// Run a shell `command` in the workspace (combined stdout+stderr). Vetted by
-    /// BashGuard; default 30s timeout (override with `timeout_ms`).
-    pub fn bash_descriptor(command: String) -> Tool {
-        Ok(command)
+    /// Run a shell `command` in the workspace; vetted by BashGuard.
+    pub fn bash() -> ToolSpec {
+        ToolSpec::strings("bash", &["command"])
     }
 }
 
@@ -399,28 +391,24 @@ pub fn register_builtins_with_executor(
     macro_rules! reg {
         ($desc:expr, $imp:ident) => {{
             let root = workspace.clone();
-            registry.insert(Box::new(AiSdkTool::new($desc, move |args| {
+            registry.insert(Box::new(FnTool::new($desc, move |args| {
                 $imp(root.clone(), args)
             })));
         }};
     }
-    reg!(descriptors::read_file_descriptor(), read_file_impl);
-    reg!(
-        descriptors::list_directory_descriptor(),
-        list_directory_impl
-    );
-    reg!(descriptors::write_file_descriptor(), write_file_impl);
-    reg!(descriptors::edit_file_descriptor(), edit_file_impl);
-    reg!(descriptors::glob_descriptor(), glob_impl);
-    reg!(descriptors::grep_descriptor(), grep_impl);
+    reg!(specs::read_file(), read_file_impl);
+    reg!(specs::list_directory(), list_directory_impl);
+    reg!(specs::write_file(), write_file_impl);
+    reg!(specs::edit_file(), edit_file_impl);
+    reg!(specs::glob(), glob_impl);
+    reg!(specs::grep(), grep_impl);
     {
         let root = workspace.clone();
         let exec = executor.clone();
         let stream = bash_stream.clone();
-        registry.insert(Box::new(AiSdkTool::new(
-            descriptors::bash_descriptor(),
-            move |args| bash_impl(exec.clone(), root.clone(), stream.clone(), args),
-        )));
+        registry.insert(Box::new(FnTool::new(specs::bash(), move |args| {
+            bash_impl(exec.clone(), root.clone(), stream.clone(), args)
+        })));
     }
 }
 

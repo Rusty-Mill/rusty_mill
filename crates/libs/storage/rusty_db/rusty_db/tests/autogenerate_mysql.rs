@@ -32,7 +32,7 @@ async fn test_engine() -> Option<Engine> {
     }
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn generated_ddl_applies_and_converges_on_mysql() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

@@ -21,7 +21,7 @@ async fn file_engine(name: &str) -> rusty_db::Result<Engine> {
     SqliteDriver::engine(&url).await
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn begin_two_phase_reports_unsupported_on_sqlite() -> rusty_db::Result<()> {
     let engine = file_engine("begin").await?;
     let result = engine.begin_two_phase("some-gid").await;
@@ -29,7 +29,7 @@ async fn begin_two_phase_reports_unsupported_on_sqlite() -> rusty_db::Result<()>
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn commit_prepared_reports_unsupported_on_sqlite() -> rusty_db::Result<()> {
     let engine = file_engine("commit_prepared").await?;
     let result = engine.commit_prepared("some-gid").await;
@@ -37,7 +37,7 @@ async fn commit_prepared_reports_unsupported_on_sqlite() -> rusty_db::Result<()>
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn rollback_prepared_reports_unsupported_on_sqlite() -> rusty_db::Result<()> {
     let engine = file_engine("rollback_prepared").await?;
     let result = engine.rollback_prepared("some-gid").await;

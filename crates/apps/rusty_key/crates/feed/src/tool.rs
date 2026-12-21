@@ -1,16 +1,16 @@
-//! The aisdk ↔ harness tool seam (spike 01).
+//! The model ↔ harness tool seam.
 //!
-//! The `#[tool]` macro emits a *synchronous* zero-arg descriptor function
-//! returning an aisdk `Tool`; we use that `Tool` purely as a **schema carrier**
-//! and run the real async body in [`ToolFn::call`]. The macro's sync `execute`
-//! closure is intentionally bypassed. See `docs/spike/01-aisdk-tool-seam.md`.
+//! A [`ToolSpec`] carries the name and JSON schema advertised to the model; the
+//! real async body runs in [`ToolFn::call`]. This replaces the aisdk `#[tool]`
+//! descriptor that spike 01 (`docs/spike/01-aisdk-tool-seam.md`) used purely as
+//! a schema carrier; the advertised schemas are unchanged (pinned by
+//! `tests/schema_snapshot.rs`).
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use aisdk::core::tools::Tool;
 use async_trait::async_trait;
 use rk_constrain::{Policy, ToolDispatch};
 use rk_observe::ToolOutcome;
@@ -31,37 +31,63 @@ pub trait ToolFn: Send + Sync {
 type BoxFut = Pin<Box<dyn Future<Output = Result<String, crate::error::ToolError>> + Send>>;
 type AsyncInvoke = Box<dyn Fn(Value) -> BoxFut + Send + Sync>;
 
-/// Adapts an aisdk `#[tool]` descriptor + an async body into a [`ToolFn`].
-pub struct AiSdkTool {
-    name: String,
-    schema: Value,
+/// What the model is told about a tool: its name and JSON-schema `input_schema`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolSpec {
+    /// Tool name surfaced to the model.
+    pub name: String,
+    /// JSON schema of the tool's arguments.
+    pub schema: Value,
+}
+
+impl ToolSpec {
+    /// A spec for a tool whose arguments are all required strings, in `params` order.
+    pub fn strings(name: &str, params: &[&str]) -> Self {
+        let properties: serde_json::Map<String, Value> = params
+            .iter()
+            .map(|p| ((*p).to_string(), serde_json::json!({ "type": "string" })))
+            .collect();
+        Self {
+            name: name.to_string(),
+            schema: serde_json::json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "properties": properties,
+                "required": params,
+                "title": "Function",
+                "type": "object",
+            }),
+        }
+    }
+}
+
+/// Adapts a [`ToolSpec`] + an async body into a [`ToolFn`].
+pub struct FnTool {
+    spec: ToolSpec,
     invoke: AsyncInvoke,
 }
 
-impl AiSdkTool {
-    /// Build from a macro-generated descriptor and an async invoke closure.
-    pub fn new<F, Fut>(descriptor: Tool, invoke: F) -> Self
+impl FnTool {
+    /// Build from a spec and an async invoke closure.
+    pub fn new<F, Fut>(spec: ToolSpec, invoke: F) -> Self
     where
         F: Fn(Value) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<String, crate::error::ToolError>> + Send + 'static,
     {
-        let schema = serde_json::to_value(&descriptor.input_schema).unwrap_or(Value::Null);
         Self {
-            name: descriptor.name,
-            schema,
+            spec,
             invoke: Box::new(move |args| Box::pin(invoke(args))),
         }
     }
 }
 
 #[async_trait]
-impl ToolFn for AiSdkTool {
+impl ToolFn for FnTool {
     fn name(&self) -> &str {
-        &self.name
+        &self.spec.name
     }
 
     fn schema(&self) -> Value {
-        self.schema.clone()
+        self.spec.schema.clone()
     }
 
     async fn call(&self, args: Value) -> ToolOutcome {

@@ -45,7 +45,7 @@ async fn engine_with_schema() -> rusty_db::Result<Engine> {
     Ok(engine)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn newtype_fields_round_trip_through_their_inner_values_own_conversion(
 ) -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
@@ -78,7 +78,7 @@ async fn newtype_fields_round_trip_through_their_inner_values_own_conversion(
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn none_newtype_field_stores_and_reads_back_as_null() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 

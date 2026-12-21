@@ -37,7 +37,7 @@ async fn two_engines_on_the_same_file(name: &str) -> rusty_db::Result<(Engine, E
     Ok((owner, observer))
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn get_autoflushes_pending_writes_from_the_same_session() -> rusty_db::Result<()> {
     let (owner, _observer) = two_engines_on_the_same_file("get_sees_own_writes").await?;
     let mut session = owner.session();
@@ -56,7 +56,7 @@ async fn get_autoflushes_pending_writes_from_the_same_session() -> rusty_db::Res
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn load_all_autoflushes_pending_writes_from_the_same_session() -> rusty_db::Result<()> {
     let (owner, _observer) = two_engines_on_the_same_file("load_all_sees_own_writes").await?;
     let mut session = owner.session();
@@ -81,7 +81,7 @@ async fn load_all_autoflushes_pending_writes_from_the_same_session() -> rusty_db
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn flushed_writes_are_invisible_to_other_connections_until_commit() -> rusty_db::Result<()> {
     let (owner, observer) = two_engines_on_the_same_file("flush_not_commit").await?;
     let mut session = owner.session();
@@ -115,7 +115,7 @@ async fn flushed_writes_are_invisible_to_other_connections_until_commit() -> rus
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn rollback_undoes_flushed_but_uncommitted_writes() -> rusty_db::Result<()> {
     let (owner, observer) = two_engines_on_the_same_file("rollback_undoes_flush").await?;
     let mut session = owner.session();
@@ -139,7 +139,7 @@ async fn rollback_undoes_flushed_but_uncommitted_writes() -> rusty_db::Result<()
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn commit_with_nothing_flushed_is_a_no_op() -> rusty_db::Result<()> {
     let (owner, _observer) = two_engines_on_the_same_file("commit_noop").await?;
     let mut session = owner.session();

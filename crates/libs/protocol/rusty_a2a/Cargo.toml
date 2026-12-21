@@ -28,18 +28,13 @@ thiserror = { workspace = true }
 rusty_request = { workspace = true, optional = true }
 futures-core = { workspace = true, optional = true }
 futures-util = { version = "0.3", optional = true }
-reqwest = { workspace = true, optional = true }
 
 # server feature
-# The HTTP transport runs on `rusty_tokio`; `rusty_axum_tokio` enters the application's `tokio`
-# runtime around each request, where the engine runs.
+# The HTTP transport, the engine and push delivery (`rusty_request`) run on `rusty_tokio`.
 rusty_axum = { workspace = true, optional = true }
-rusty_axum_tokio = { workspace = true, optional = true }
 async-trait = { workspace = true, optional = true }
-tokio-stream = { version = "0.1", features = ["sync"], optional = true }
-tokio-util = { version = "0.7", optional = true }
-async-stream = { workspace = true, optional = true }
 
+# grpc feature: the client half still crosses to `tokio` callers (`src/grpc_bridge`).
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net"], optional = true }
 rusty_log = { workspace = true }
 
@@ -55,8 +50,8 @@ rusty_prost = { workspace = true, optional = true }
 rusty_tonic = { workspace = true, optional = true, features = ["rusty-tokio"] }
 rusty_hyper = { path = "../../net/rusty_hyper", optional = true, features = ["rusty-tokio"] }
 rusty_tokio = { workspace = true, optional = true }
-# `rusty_axum::Sse` takes a `rusty_stream`; the engine's `futures_core` streams cross via `Compat` until #1323; the `client` feature uses it natively (#1285).
-rusty_stream = { workspace = true, optional = true, features = ["futures-core"] }
+# The server's streams and `rusty_axum::Sse` are `rusty_stream`; `futures-core` is for the `grpc` client bridge.
+rusty_stream = { workspace = true, optional = true }
 
 [features]
 default = []
@@ -64,18 +59,10 @@ client = ["dep:rusty_request", "dep:rusty_stream", "dep:rusty_tokio"]
 server = [
   "dep:rusty_ip",
   "dep:rusty_axum",
-  "dep:rusty_axum_tokio",
+  "dep:rusty_request",
   "dep:rusty_tokio",
   "dep:rusty_stream",
-  "dep:tokio",
   "dep:async-trait",
-  "dep:tokio-stream",
-  "dep:tokio-util",
-  "dep:async-stream",
-  "dep:futures-util",
-  "dep:futures-core",
-  "dep:reqwest",
-  "tokio/rt-multi-thread",
 ]
 signing = ["dep:p256", "dep:ed25519-dalek", "dep:getrandom", "dep:signature"]
 grpc = [
@@ -92,6 +79,8 @@ grpc = [
 full = ["client", "server", "signing", "grpc"]
 
 [dev-dependencies]
+# Raw-HTTP oracle for the server tests; a dev oracle, not a dependency of the `server` feature.
+reqwest = { workspace = true }
 # `tests/subscribe_replay.rs` decodes SSE from a `reqwest` body.
 rusty_stream = { workspace = true, features = ["futures-core"] }
 tokio = { version = "1", features = ["full"] }

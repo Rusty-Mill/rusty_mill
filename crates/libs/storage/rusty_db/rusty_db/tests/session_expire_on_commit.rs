@@ -36,7 +36,7 @@ async fn file_engine(name: &str) -> rusty_db::Result<Engine> {
     Ok(engine)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn with_expire_on_commit_clears_the_identity_map_after_a_successful_commit(
 ) -> rusty_db::Result<()> {
     let engine = file_engine("clears_on_commit").await?;
@@ -70,7 +70,7 @@ async fn with_expire_on_commit_clears_the_identity_map_after_a_successful_commit
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn without_expire_on_commit_the_identity_map_is_unaffected_by_commit() -> rusty_db::Result<()>
 {
     let engine = file_engine("unaffected_by_default").await?;
@@ -100,7 +100,7 @@ async fn without_expire_on_commit_the_identity_map_is_unaffected_by_commit() -> 
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn expire_on_commit_does_not_fire_when_commit_has_nothing_to_commit() -> rusty_db::Result<()>
 {
     let engine = file_engine("no_op_commit_does_not_expire").await?;
@@ -128,7 +128,7 @@ async fn expire_on_commit_does_not_fire_when_commit_has_nothing_to_commit() -> r
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn after_expire_on_commit_a_fresh_get_reflects_the_actual_committed_state(
 ) -> rusty_db::Result<()> {
     let engine = file_engine("fresh_get_reflects_reality").await?;

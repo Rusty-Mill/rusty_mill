@@ -21,6 +21,10 @@ fn start_auth(auth: Auth) -> SocketAddr {
 }
 
 fn start_web(auth: Auth) -> (SocketAddr, Arc<InFlight>) {
+    start_page(auth, None)
+}
+
+fn start_page(auth: Auth, page_dir: Option<std::path::PathBuf>) -> (SocketAddr, Arc<InFlight>) {
     let board: Arc<Shared> = Arc::new(Board::new(Box::new(MemStore::default()), Roles::default()));
     let config = HttpConfig {
         allowed_hosts: vec!["127.0.0.1".into()],
@@ -28,7 +32,10 @@ fn start_web(auth: Auth) -> (SocketAddr, Arc<InFlight>) {
     };
     let path = config.path.clone();
     let mcp = HttpHandler::new(mcp::server(board.clone()).expect("server"), config);
-    let web = Web::new(board, mcp, path, vec!["127.0.0.1".into()], auth);
+    let mut web = Web::new(board, mcp, path, vec!["127.0.0.1".into()], auth);
+    if let Some(dir) = page_dir {
+        web = web.with_page_dir(dir);
+    }
     let in_flight = web.in_flight();
     let server =
         rusty_serve::Server::bind_shared("127.0.0.1:0".parse().expect("addr"), web).expect("bind");
@@ -784,4 +791,46 @@ fn minting_credentials_takes_the_agents_own_token_not_an_oauth_grant() {
             .is_some_and(|e| !e.contains("own token")),
         "{out}"
     );
+}
+
+/// The whole raw response of one GET.
+fn raw_get(addr: SocketAddr, path: &str) -> Vec<u8> {
+    let mut stream = TcpStream::connect(addr).expect("connect");
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+    )
+    .expect("write");
+    let mut out = Vec::new();
+    stream.read_to_end(&mut out).expect("read");
+    out
+}
+
+#[test]
+fn the_board_page_folder_is_served_only_when_asked_for() {
+    let dir = std::env::temp_dir().join(format!("board-page-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(dir.join("m.wasm"), [0, 97, 115, 109]).expect("write");
+
+    let off = start_page(Auth::Open, None).0;
+    assert!(
+        raw_get(off, "/board/m.wasm").starts_with(b"HTTP/1.1 404"),
+        "off by default"
+    );
+
+    let on = start_page(Auth::Open, Some(dir)).0;
+    let ok = String::from_utf8_lossy(&raw_get(on, "/board/m.wasm")).to_string();
+    assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+    assert!(
+        ok.to_ascii_lowercase()
+            .contains("content-type: application/wasm"),
+        "{ok}"
+    );
+    for bad in [
+        "/board/../Cargo.toml",
+        "/board/missing.wasm",
+        "/board/x.pem",
+    ] {
+        assert!(raw_get(on, bad).starts_with(b"HTTP/1.1 404"), "{bad}");
+    }
 }

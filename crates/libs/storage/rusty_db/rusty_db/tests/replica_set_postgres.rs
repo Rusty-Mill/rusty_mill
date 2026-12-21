@@ -84,7 +84,7 @@ fn down_engine() -> Engine {
     Engine::new(std::sync::Arc::new(DownDriver))
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_down_replica_fails_over_to_the_next_healthy_one() -> rusty_db::Result<()> {
     let Some(primary) = test_engine().await else {
         return Ok(());
@@ -124,7 +124,7 @@ async fn a_down_replica_fails_over_to_the_next_healthy_one() -> rusty_db::Result
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn all_replicas_down_falls_back_to_the_primary() -> rusty_db::Result<()> {
     let Some(primary) = test_engine().await else {
         return Ok(());
@@ -152,7 +152,7 @@ async fn all_replicas_down_falls_back_to_the_primary() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn writes_always_go_to_the_primary_never_a_replica() -> rusty_db::Result<()> {
     let Some(primary) = test_engine().await else {
         return Ok(());

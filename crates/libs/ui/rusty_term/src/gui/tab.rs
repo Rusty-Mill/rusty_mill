@@ -40,6 +40,22 @@ pub enum TabKey {
     Pick(usize),
 }
 
+/// A pointer event over an open tab's page, in the page's own px: `(0, 0)` is
+/// its top-left. A neutral type, so rusty_term needs no UI-host dependency to
+/// forward input to a tab (D1209).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TabPointer {
+    /// The pointer moved over the page.
+    Move { x: f32, y: f32 },
+    /// The left button went down over the page.
+    Press { x: f32, y: f32 },
+    /// The left button came up; `x` and `y` may lie outside the page.
+    Release { x: f32, y: f32 },
+    /// A wheel turn of `dy` px, positive scrolling the content up (the sign
+    /// `rusty_render`'s `Input::Scroll` uses).
+    Wheel { x: f32, y: f32, dy: f32 },
+}
+
 /// A confirm the tab asks the window to show (gui-design D19, D58): the
 /// window draws it as its own popover and answers with [`TabKey::Pick`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +131,9 @@ pub trait ExternalTab {
     fn close(&mut self);
     /// A key while open; the rest are dropped by the window.
     fn key(&mut self, key: TabKey, poster: &Poster);
+    /// A pointer event over the open page. Default: ignored, so a tab that
+    /// only reads keys is unchanged.
+    fn pointer(&mut self, _pointer: TabPointer, _poster: &Poster) {}
     /// Whether the tab is taking typed text (a compose box has focus). While
     /// true the window gives it every printable key and IME
     /// commit through [`text`](Self::text), plus [`TabKey::Backspace`] and

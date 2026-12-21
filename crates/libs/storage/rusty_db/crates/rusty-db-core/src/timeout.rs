@@ -35,7 +35,7 @@ pub async fn with_timeout<T>(
     duration: Duration,
     operation: impl Future<Output = Result<T>>,
 ) -> Result<T> {
-    match tokio::time::timeout(duration, operation).await {
+    match rusty_tokio::time::timeout(duration, operation).await {
         Ok(result) => result,
         Err(_) => Err(Error::Timeout(duration)),
     }

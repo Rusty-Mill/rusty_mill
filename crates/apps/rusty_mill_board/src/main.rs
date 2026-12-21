@@ -101,6 +101,17 @@ struct Cli {
     /// Requires --projects; emits the existing projects file format.
     #[arg(long, requires = "projects")]
     export_projects: bool,
+    /// Move an older projects file to version 3 and exit (card #1873): fold each repository
+    /// project that doubles another project of its repository, re-point its cards in --db and
+    /// save the file. Stop the board first. Takes `projects.json.pre-v3` and `<db>.pre-v3`
+    /// snapshots before changing anything, and refuses to run if either exists. Starting the
+    /// board never does this.
+    #[arg(long, requires = "db", conflicts_with_all = ["export_projects", "migrate_from_tick", "restore_projects_snapshot", "http"])]
+    migrate_projects: bool,
+    /// Undo --migrate-projects after a failure or a rollback: put the two snapshots back over
+    /// the projects file and --db, and remove them. Stop the board first.
+    #[arg(long, requires = "db", conflicts_with_all = ["export_projects", "migrate_from_tick", "http"])]
+    restore_projects_snapshot: bool,
     /// Re-file cards between columns and exit, e.g. `qa=v_and_ving,review=v_and_ving` when
     /// the workflow drops columns. Prints the plan as JSON; nothing is written without
     /// `--apply`.
@@ -225,6 +236,10 @@ struct Cli {
     /// port can act as any role, including human. Almost never what you want.
     #[arg(long)]
     accept_unauthenticated_public: bool,
+    /// Serve the folder of the Rust board page (`rusty_board_web`: index.html, scripts, wasm,
+    /// fonts) under /board/. Off by default; the page calls the board's own /api.
+    #[arg(long, env = "MILL_BOARD_WEB_DIR")]
+    web_dir: Option<PathBuf>,
     /// Serve OAuth sign-in for /mcp under this public origin (an https URL, e.g.
     /// `https://board.example.com`), so a claude.ai connector can "Sign in now". The consent
     /// page takes one of the board's own tokens. Its host is accepted as a Host name.
@@ -611,6 +626,23 @@ fn open_stores(cli: &Cli) -> Result<Stores, String> {
     }
 }
 
+/// `--migrate-projects` and `--restore-projects-snapshot`: see [`rusty_mill_board::projects_v3`].
+fn run_projects_v3(cli: &Cli) -> Result<(), String> {
+    let (Some(file), Some(db)) = (files(cli).projects, &cli.db) else {
+        return Err("this needs --projects (or --settings-dir) and --db".into());
+    };
+    if cli.restore_projects_snapshot {
+        rusty_mill_board::projects_v3::restore(&file, db)?;
+        eprintln!("restored the projects file and the card database from their snapshots");
+        return Ok(());
+    }
+    match rusty_mill_board::projects_v3::run(&file, db)? {
+        Some(report) => println!("{}", json(&report)?),
+        None => eprintln!("{} is already version 3: nothing to do", file.display()),
+    }
+    Ok(())
+}
+
 /// `--migrate-from-tick`: copy, compare, print the report; an inexact copy is an error.
 fn run_migrate(cli: &Cli) -> Result<(), String> {
     let (Some(url), Some(path)) = (&cli.tick_url, &cli.db) else {
@@ -667,6 +699,9 @@ fn run(cli: Cli) -> Result<(), String> {
     }
     if cli.migrate_from_tick {
         return run_migrate(&cli);
+    }
+    if cli.migrate_projects || cli.restore_projects_snapshot {
+        return run_projects_v3(&cli);
     }
     // A plan that writes nothing reads the file read-only: opening the store would create it and
     // migrate its schema.
@@ -864,6 +899,10 @@ fn run(cli: Cli) -> Result<(), String> {
     )
     .with_settings(settings.clone())
     .with_in_flight(in_flight.clone());
+    if let Some(dir) = cli.web_dir {
+        rusty_log::info!(dir = %dir.display(), "serving the board page under /board/");
+        web = web.with_page_dir(dir);
+    }
     if let Some((issuer, state)) = oauth {
         rusty_log::info!(%issuer, state = %state.display(), "OAuth sign-in on");
         web = web.with_oauth(issuer, state)?;

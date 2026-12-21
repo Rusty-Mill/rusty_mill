@@ -24,7 +24,7 @@ async fn test_engine() -> Option<Engine> {
     }
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn create_table_maps_native_types_and_supports_ordinary_use() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -69,7 +69,7 @@ async fn create_table_maps_native_types_and_supports_ordinary_use() -> rusty_db:
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn foreign_key_is_actually_enforced() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -129,7 +129,7 @@ async fn foreign_key_is_actually_enforced() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn alter_table_add_and_drop_column() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

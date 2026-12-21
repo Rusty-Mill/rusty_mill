@@ -87,7 +87,7 @@ async fn seed(engine: &Engine, items: &[LineItem]) -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn the_rust_side_method_computes_the_same_arithmetic_as_the_expression_string(
 ) -> rusty_db::Result<()> {
     let item = LineItem {
@@ -102,7 +102,7 @@ async fn the_rust_side_method_computes_the_same_arithmetic_as_the_expression_str
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn the_sql_side_expr_filters_rows_matching_the_rust_side_computation() -> rusty_db::Result<()>
 {
     let engine = file_engine("filter").await?;
@@ -125,7 +125,7 @@ async fn the_sql_side_expr_filters_rows_matching_the_rust_side_computation() -> 
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn the_sql_side_expr_works_as_a_select_column_and_matches_the_rust_side_value(
 ) -> rusty_db::Result<()> {
     let engine = file_engine("select_column").await?;
@@ -153,7 +153,7 @@ async fn the_sql_side_expr_works_as_a_select_column_and_matches_the_rust_side_va
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn an_explicit_ty_and_parenthesized_expression_are_both_honored() -> rusty_db::Result<()> {
     let engine = file_engine("explicit_ty").await?;
     let items = sample_items();
@@ -178,7 +178,7 @@ async fn an_explicit_ty_and_parenthesized_expression_are_both_honored() -> rusty
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_comparison_hybrid_computes_a_bool_on_the_rust_side() -> rusty_db::Result<()> {
     let cheap = LineItem {
         id: 1,
@@ -199,7 +199,7 @@ async fn a_comparison_hybrid_computes_a_bool_on_the_rust_side() -> rusty_db::Res
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_comparison_hybrids_sql_side_filters_the_same_rows_the_rust_side_would_keep(
 ) -> rusty_db::Result<()> {
     let engine = file_engine("comparison_filter").await?;
@@ -230,7 +230,7 @@ async fn a_comparison_hybrids_sql_side_filters_the_same_rows_the_rust_side_would
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_boolean_combinator_hybrids_sql_side_matches_the_rust_side() -> rusty_db::Result<()> {
     let engine = file_engine("bool_combinator_filter").await?;
     let items = sample_items();
@@ -265,7 +265,7 @@ async fn a_boolean_combinator_hybrids_sql_side_matches_the_rust_side() -> rusty_
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn upper_and_lower_hybrids_compute_the_same_case_conversion_on_both_sides(
 ) -> rusty_db::Result<()> {
     let engine = file_engine("upper_lower").await?;
@@ -301,7 +301,7 @@ async fn upper_and_lower_hybrids_compute_the_same_case_conversion_on_both_sides(
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_filter_on_an_upper_hybrid_matches_case_insensitively() -> rusty_db::Result<()> {
     let engine = file_engine("upper_filter").await?;
     let items = sample_items();
@@ -320,7 +320,7 @@ async fn a_filter_on_an_upper_hybrid_matches_case_insensitively() -> rusty_db::R
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn concat_hybrid_matches_the_rust_side_string_concatenation() -> rusty_db::Result<()> {
     let engine = file_engine("concat").await?;
     let items = sample_items();
@@ -349,7 +349,7 @@ async fn concat_hybrid_matches_the_rust_side_string_concatenation() -> rusty_db:
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_parenthesized_boolean_group_hybrid_matches_the_grouped_not_the_flat_semantics(
 ) -> rusty_db::Result<()> {
     let engine = file_engine("parenthesized_bool_group").await?;

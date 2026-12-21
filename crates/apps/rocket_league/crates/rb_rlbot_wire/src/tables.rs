@@ -673,3 +673,44 @@ impl TableCodec for ControllableTeamInfo {
         })
     }
 }
+
+/// Whether an agent may render. A client asks by sending it; core answers every connection
+/// with it when the permission changes. The same table in both directions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RenderingStatus {
+    /// The bot's index in `GamePacket.players` if `is_bot`, else the script's index in
+    /// `MatchConfiguration.scripts`.
+    pub index: u32,
+    pub is_bot: bool,
+    /// Rendering is (now) allowed for that agent.
+    pub status: bool,
+}
+
+impl TableCodec for RenderingStatus {
+    fn write(&self, b: &mut Builder) -> R<Offset> {
+        build(b, |t| {
+            t.add_scalar(0, self.index, 0)?;
+            t.add_scalar(1, self.is_bot, false)?;
+            Ok(t.add_scalar(2, self.status, false)?)
+        })
+    }
+    fn read(t: &Table<'_>) -> R<Self> {
+        Ok(RenderingStatus {
+            index: t.scalar(0, 0)?,
+            is_bot: t.scalar(1, false)?,
+            status: t.scalar(2, false)?,
+        })
+    }
+}
+
+impl TableCodec for BallPrediction {
+    fn write(&self, b: &mut Builder) -> R<Offset> {
+        let slices = struct_vec_offset(b, &self.slices)?;
+        build(b, |t| add_offset(t, 0, slices))
+    }
+    fn read(t: &Table<'_>) -> R<Self> {
+        Ok(BallPrediction {
+            slices: struct_vec_req(t, 0, "slices")?,
+        })
+    }
+}
