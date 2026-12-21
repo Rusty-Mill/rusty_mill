@@ -43,12 +43,17 @@ fn side_of(found: &Found) -> Result<Side, Errno> {
 /// made is removed again.
 fn commit(fs: &dyn Writable, dir: NodeId, name: Name<'_>, data: &[u8]) -> Result<NodeId, Errno> {
     let (entry, fh) = fs.create(dir, name)?;
-    let saved = if data.is_empty() {
+    let wrote = if data.is_empty() {
         Ok(())
     } else {
-        fs.write(entry.id, fh, 0, data).map(|_| ())
-    }
-    .and_then(|()| fs.flush(entry.id, fh));
+        // The whole content or nothing: a short write is a failed placement.
+        match fs.write(entry.id, fh, 0, data) {
+            Ok(n) if n == data.len() => Ok(()),
+            Ok(_) => Err(Errno::Io),
+            Err(e) => Err(e),
+        }
+    };
+    let saved = wrote.and_then(|()| fs.flush(entry.id, fh));
     fs.release(entry.id, fh);
     match saved {
         Ok(()) => Ok(entry.id),
@@ -109,14 +114,29 @@ impl<R: Writable, V: Writable> UnionFs<R, V> {
     /// `NotSupported` when its folder has no such side, otherwise the side's
     /// own error, with the file still staged.
     pub fn decide(&self, id: NodeId, placement: Placement) -> Result<(), Errno> {
+        // One placement per staged version: reserve it, and everything that
+        // could change the content or start another is refused until it ends.
         let staged: Staged = {
-            let state = self.state()?;
-            let staged = state.files.get(&id).ok_or(Errno::NoEnt)?;
-            if staged.open > 0 {
+            let mut state = self.state()?;
+            let staged = state.files.get_mut(&id).ok_or(Errno::NoEnt)?;
+            if staged.open > 0 || staged.placing {
                 return Err(Errno::Conflict);
             }
+            staged.placing = true;
             staged.clone()
         };
+        let done = self.place_staged(id, &staged, placement);
+        if done.is_err() {
+            if let Ok(mut state) = self.state() {
+                if let Some(staged) = state.files.get_mut(&id) {
+                    staged.placing = false;
+                }
+            }
+        }
+        done
+    }
+
+    fn place_staged(&self, id: NodeId, staged: &Staged, placement: Placement) -> Result<(), Errno> {
         let pslot = self.dir_slot(staged.parent)?;
         let name = Name::new(&staged.name)?;
         let slot = match placement {
@@ -248,9 +268,14 @@ impl<R: Writable, V: Writable> Writable for UnionFs<R, V> {
         let found = self.find(parent, pslot, name)?;
         let done = match &found {
             Found::Staged(id) => {
-                self.state()?.files.remove(id);
-                self.nodes()?.remove(*id);
-                Ok(())
+                let mut state = self.state()?;
+                if state.get(*id)?.placing {
+                    Err(Errno::Conflict)
+                } else {
+                    state.files.remove(id);
+                    self.nodes()?.remove(*id);
+                    Ok(())
+                }
             }
             Found::Pair {
                 real: Some(_),
@@ -278,8 +303,8 @@ impl<R: Writable, V: Writable> Writable for UnionFs<R, V> {
             Found::Staged(_) => Err(Errno::NotDir),
             Found::Pair {
                 real: Some(r),
-                virt: Some((own, v)),
-            } => self.rmdir_both(pslot, name, own, v.id, r.id),
+                virt: Some((_, v)),
+            } => self.rmdir_both(v.id, r.id),
             Found::Pair { real: Some(_), .. } => {
                 self.real.rmdir(pslot.real.ok_or(Errno::Stale)?, name)
             }
@@ -324,21 +349,13 @@ impl<R: Writable, V: Writable> Writable for UnionFs<R, V> {
 }
 
 impl<R: Writable, V: Writable> UnionFs<R, V> {
-    /// A directory on both sides goes only when both halves are empty.
-    fn rmdir_both(
-        &self,
-        pslot: Slot,
-        name: Name<'_>,
-        own: &[u8],
-        virt_dir: NodeId,
-        real_dir: NodeId,
-    ) -> Result<(), Errno> {
+    /// A directory on both sides is not removed: two removals cannot be made
+    /// all-or-nothing, so a failure of the second would leave one side gone.
+    fn rmdir_both(&self, virt_dir: NodeId, real_dir: NodeId) -> Result<(), Errno> {
         if !items(&self.virt, virt_dir)?.is_empty() || !items(&self.real, real_dir)?.is_empty() {
             return Err(Errno::NotEmpty);
         }
-        self.real.rmdir(pslot.real.ok_or(Errno::Stale)?, name)?;
-        self.virt
-            .rmdir(pslot.virt.ok_or(Errno::Stale)?, Name::new(own)?)
+        Err(Errno::NotSupported)
     }
 
     fn rename_found(

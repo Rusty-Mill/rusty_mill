@@ -22,10 +22,13 @@
 //!   wait for [`UnionFs::decide`], which the mount's owner calls after a
 //!   non-blocking prompt ([`UnionFs::pending`] lists them). Nothing blocks
 //!   the editor's save (D1182). A staged file cannot be placed while open
-//!   (`Conflict`), cannot be renamed (`NotSupported`) and is lost if the
-//!   mount ends first.
+//!   (`Conflict`), takes no open, write, removal or second decision while
+//!   its placement runs (`Conflict`), keeps its content if placement fails,
+//!   cannot be renamed (`NotSupported`) and is lost if the mount ends first.
 //! - **Not supported.** Renaming across sides, replacing across sides
-//!   (`Exists`), and renaming a directory present on both sides.
+//!   (`Exists`), renaming a directory present on both sides, and removing
+//!   one (`NotEmpty` while either half has entries, else `NotSupported`):
+//!   removing two directories cannot be made all-or-nothing.
 //!
 //! A listing or a clashed lookup lists both inner directories whole, which
 //! suits the folder sizes a vmd store has.
@@ -151,6 +154,18 @@ impl<R: Filesystem, V: Filesystem> UnionFs<R, V> {
             nodes: Mutex::new(NodeTable::new()),
             state: Mutex::new(State::default()),
         }
+    }
+
+    /// The real side, for a caller that holds a handle to configure it.
+    #[must_use]
+    pub fn real_side(&self) -> &R {
+        &self.real
+    }
+
+    /// The virtual side.
+    #[must_use]
+    pub fn virt_side(&self) -> &V {
+        &self.virt
     }
 
     pub(crate) fn nodes(&self) -> Result<MutexGuard<'_, NodeTable>, Errno> {
@@ -403,7 +418,12 @@ impl<R: Filesystem, V: Filesystem> Filesystem for UnionFs<R, V> {
     fn open(&self, id: NodeId, flags: OpenFlags) -> Result<Handle, Errno> {
         match self.target(id)? {
             Target::Staged => {
-                self.state()?.get(id)?.open += 1;
+                let mut state = self.state()?;
+                let staged = state.get(id)?;
+                if staged.placing {
+                    return Err(Errno::Conflict);
+                }
+                staged.open += 1;
                 Ok(Handle::NONE)
             }
             Target::Real(r) => self.real.open(r, flags),

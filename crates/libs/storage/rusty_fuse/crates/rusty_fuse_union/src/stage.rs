@@ -27,6 +27,9 @@ pub(crate) struct Staged {
     pub(crate) data: Vec<u8>,
     /// Handles open on it; it cannot be placed while any is.
     pub(crate) open: u32,
+    /// A placement is under way for exactly this content: it takes no change,
+    /// no open and no second decision until it ends.
+    pub(crate) placing: bool,
     mtime: SystemTime,
 }
 
@@ -38,6 +41,7 @@ impl Staged {
             name,
             data: Vec::new(),
             open: 1,
+            placing: false,
             mtime: SystemTime::now(),
         }
     }
@@ -69,6 +73,9 @@ impl Staged {
 
     /// Writes all of `data` at `offset`, zero-filling a gap.
     pub(crate) fn write(&mut self, offset: u64, data: &[u8]) -> Result<usize, Errno> {
+        if self.placing {
+            return Err(Errno::Conflict);
+        }
         let end = usize::try_from(offset)
             .ok()
             .and_then(|o| o.checked_add(data.len()))
@@ -83,6 +90,9 @@ impl Staged {
     }
 
     pub(crate) fn set_len(&mut self, len: u64) -> Result<(), Errno> {
+        if self.placing {
+            return Err(Errno::Conflict);
+        }
         let len = usize::try_from(len)
             .ok()
             .filter(|&l| l <= FILE_MAX)
@@ -144,6 +154,16 @@ mod tests {
         assert_eq!(&buf[..3], b"\0ab");
         assert_eq!(s.read(4, &mut buf), 0);
         assert_eq!(s.read(u64::MAX, &mut buf), 0);
+    }
+
+    #[test]
+    fn a_placing_file_takes_no_change() {
+        let mut s = staged();
+        assert_eq!(s.write(0, b"ab"), Ok(2));
+        s.placing = true;
+        assert_eq!(s.write(0, b"x"), Err(Errno::Conflict));
+        assert_eq!(s.set_len(0), Err(Errno::Conflict));
+        assert_eq!(s.data, b"ab");
     }
 
     #[test]

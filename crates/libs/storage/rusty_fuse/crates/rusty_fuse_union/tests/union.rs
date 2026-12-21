@@ -366,7 +366,7 @@ fn unlink_removes_from_the_side_the_name_came_from() {
 }
 
 #[test]
-fn rmdir_needs_every_half_empty() {
+fn rmdir_removes_one_sided_directories_and_refuses_shared_ones() {
     let (tmp, fs) = sample();
     assert_eq!(fs.rmdir(NodeId::ROOT, name("d")), Err(Errno::NotEmpty));
     assert_eq!(fs.rmdir(NodeId::ROOT, name("only_real")), Ok(()));
@@ -375,8 +375,12 @@ fn rmdir_needs_every_half_empty() {
     let d = lookup(&fs, NodeId::ROOT, "d");
     assert_eq!(fs.unlink(d, name("x")), Ok(()));
     assert_eq!(fs.unlink(d, name("y")), Ok(()));
-    assert_eq!(fs.rmdir(NodeId::ROOT, name("d")), Ok(()));
-    assert!(!names(&fs, NodeId::ROOT).contains(&"d".to_owned()));
+    assert_eq!(
+        fs.rmdir(NodeId::ROOT, name("d")),
+        Err(Errno::NotSupported),
+        "two halves are never removed together"
+    );
+    assert!(tmp.path().join("d").is_dir() && tmp.virt.path().join("d").is_dir());
 }
 
 #[test]
