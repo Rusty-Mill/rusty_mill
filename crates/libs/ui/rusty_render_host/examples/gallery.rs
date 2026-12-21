@@ -17,6 +17,9 @@ const BG: u32 = 0x0018_1A1F;
 const RAISED: u32 = 0x0028_2C34;
 const ACCENT: u32 = 0x003B_82F6;
 const TEXT: u32 = 0x00E6_E8EB;
+/// How many skipped GPU frames in a row are retried at once.
+#[cfg(feature = "gpu")]
+const SKIPS: u8 = 3;
 const LIST: u32 = 10;
 const ROWS: usize = 40;
 const ROW_PX: f32 = 22.0;
@@ -32,6 +35,9 @@ struct Gallery {
     /// The GPU was tried and failed (or is software): the CPU draws.
     #[cfg(feature = "gpu")]
     gpu_off: bool,
+    /// Frames the GPU skipped in a row: a covered window is not retried forever.
+    #[cfg(feature = "gpu")]
+    skipped: u8,
     frames: u32,
 }
 
@@ -54,9 +60,17 @@ impl Gallery {
             return false;
         };
         match gpu.present(window, frame, font) {
-            Ok(rusty_render_wgpu::Presented::Shown) => true,
+            Ok(rusty_render_wgpu::Presented::Shown) => {
+                self.skipped = 0;
+                true
+            }
             Ok(rusty_render_wgpu::Presented::Skipped) => {
-                window.request_redraw();
+                // A reconfigured surface wants one more frame; a covered one
+                // would spin, so give up after a few and wait for an event.
+                self.skipped += 1;
+                if self.skipped <= SKIPS {
+                    window.request_redraw();
+                }
                 true
             }
             Err(e) => {
