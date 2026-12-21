@@ -5,7 +5,7 @@
 
 use super::tab::{Line, Over, Popover, Sheet, Shown, Status};
 use rusty_render::paint::mix;
-use rusty_render::{Flags, Material, Node, Pixmap, Rect, Scene, Skin, UiText, Weight, compose};
+use rusty_render::{Flags, Id, Material, Node, Pixmap, Rect, Scene, Skin, UiText, Weight, compose};
 
 /// The strip above the view and the view's inset from it and the sides.
 pub const STRIP_H: f32 = 52.0;
@@ -22,6 +22,41 @@ const HEAD_H: f32 = 40.0;
 const COLS_H: f32 = 32.0;
 const PANEL_ROW_H: f32 = 22.0;
 const BAR_W: f32 = 120.0;
+
+/// What a click can land on: a column of the strip, or a card row (its index
+/// in the column, counted from the first card, not from the scrolled one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Column(usize),
+    Card(usize),
+}
+
+/// Card ids start here, past any column's.
+const CARD_ID: Id = 1 << 16;
+
+/// How many px one card row takes at scale `s`.
+pub fn row_px(s: f32) -> f32 {
+    ROW_H * s
+}
+
+impl Target {
+    /// The id of the node a click on this lands on.
+    pub fn id(self) -> Id {
+        match self {
+            Target::Column(i) => i as Id + 1,
+            Target::Card(i) => CARD_ID + i as Id,
+        }
+    }
+
+    /// The target an id belongs to; `None` for an id this view never gives.
+    pub fn from_id(id: Id) -> Option<Self> {
+        match id {
+            0 => None,
+            i if i < CARD_ID => Some(Target::Column(i as usize - 1)),
+            i => Some(Target::Card((i - CARD_ID) as usize)),
+        }
+    }
+}
 
 /// The view's size in px for a window `view` px wide and high at `s`.
 pub fn size(view: (f32, f32), s: f32) -> (usize, usize) {
@@ -420,7 +455,7 @@ fn columns(
         .map(|line| peek(Skin::new(c, s), font, inner, line));
     let cell = inner / what.heads.len().max(1) as f32;
     let px = NAME_PX * s;
-    let cells = what.heads.iter().map(|head| {
+    let cells = what.heads.iter().enumerate().map(|(i, head)| {
         let weight = if head.picked {
             Weight::Medium
         } else {
@@ -434,6 +469,7 @@ fn columns(
             c.muted
         };
         let mut stack = Node::stack()
+            .id(Target::Column(i).id())
             .width(cell)
             .child(Node::text(&text, weight, px, color));
         if head.picked {
@@ -599,8 +635,8 @@ fn cards(
             label(word, Weight::Regular, spx, c.muted, 28.0 * s),
         )];
     }
-    let row = |line: &Line| {
-        let mut row = Node::stack().height(ROW_H * s);
+    let row = |(at, line): (usize, &Line)| {
+        let mut row = Node::stack().id(Target::Card(at).id()).height(ROW_H * s);
         if line.picked {
             let bar = Node::row()
                 .inset(6.0 * s, -OVERSCAN * s, 6.0 * s, 6.0 * s)
@@ -637,6 +673,7 @@ fn cards(
     let window = what
         .lines
         .iter()
+        .enumerate()
         .skip(skip - above)
         .take(shown + above + 1)
         .map(row);
@@ -711,6 +748,20 @@ pub fn paint_with(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_target_round_trips_through_its_id_and_zero_is_none() {
+        for t in [
+            Target::Column(0),
+            Target::Column(7),
+            Target::Card(0),
+            Target::Card(500),
+        ] {
+            assert_eq!(Target::from_id(t.id()), Some(t));
+        }
+        assert_eq!(Target::from_id(0), None);
+        assert_ne!(Target::Column(65_000).id(), Target::Card(0).id());
+    }
+
     use super::*;
     use rusty_render::Chrome;
 
