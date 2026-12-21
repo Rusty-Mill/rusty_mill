@@ -392,6 +392,7 @@ jobs:
       rusty_config_no_std: ${{ steps.plan.outputs.rusty_config_no_std }}
       tls_engine: ${{ steps.plan.outputs.tls_engine }}
       rleval_viewer: ${{ steps.plan.outputs.rleval_viewer }}
+      rb_determinism: ${{ steps.plan.outputs.rb_determinism }}
       rleval_app: ${{ steps.plan.outputs.rleval_app }}
       rleval_service: ${{ steps.plan.outputs.rleval_service }}
       rleval_image: ${{ steps.plan.outputs.rleval_image }}
@@ -2164,6 +2165,63 @@ jobs:
       - name: Headless-GL smoke test (capture)
         run: node crates/apps/rocket_league/crates/replay-viewer/tests/gl_smoke.mjs "$RUNNER_TEMP/capture.html"
 
+  # RB-SIM-001-FR-005/007/015: the rocket_league simulator is deterministic. The same tapes run in
+  # separate processes (and as a debug and a release build) must print identical per-tick state
+  # hashes; a scheduled or manual run takes the full seed range. Never compared with a stored hash.
+  rb-determinism:
+    concurrency:
+      group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-rb-determinism
+      queue: max
+      cancel-in-progress: false
+    name: rb_env determinism (separate processes, debug vs release)
+    needs: plan
+    if: needs.plan.outputs.rb_determinism == 'true' && needs.plan.outputs.linux == 'true'
+    runs-on: ubuntu-latest
+    env:
+      PROFILE: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'nightly' || 'pr' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Qualification checkout capture (disabled)
+        if: env.RUSTY_MILL_QUALIFICATION == 'true'
+        shell: bash
+        run: python3 .github/scripts/ci_qualification.py capture --job-key rb-determinism
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      # FR-007: an optimisation level changes no result unless a target flag sneaks in.
+      - name: No target-cpu or fma flags
+        shell: bash
+        run: |
+          # The brackets keep this line from matching itself.
+          if grep -rEn 'target-cp[u]=|target-featur[e]=' .cargo .github/workflows rust-toolchain.toml 2>/dev/null; then
+            echo "::error::a target-cpu or target-feature flag would break RB-SIM-001-FR-007"; exit 1
+          fi
+      - name: Build the stream harness (release and debug)
+        run: |
+          cargo build --release -p rb_verify_cli --bin rb-hash-streams
+          cargo build -p rb_verify_cli --bin rb-hash-streams
+      - name: Two release processes at once, then compare
+        shell: bash
+        run: |
+          bin=target/release/rb-hash-streams
+          "$bin" --profile "$PROFILE" > "$RUNNER_TEMP/release-a.txt" &
+          "$bin" --profile "$PROFILE" > "$RUNNER_TEMP/release-b.txt"
+          wait
+          "$bin" --compare "$RUNNER_TEMP/release-a.txt" "$RUNNER_TEMP/release-b.txt"
+      - name: Debug build agrees with release
+        shell: bash
+        run: |
+          target/debug/rb-hash-streams --profile "$PROFILE" > "$RUNNER_TEMP/debug.txt"
+          target/release/rb-hash-streams --compare "$RUNNER_TEMP/release-a.txt" "$RUNNER_TEMP/debug.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: rb-hash-streams
+          path: |
+            ${{ runner.temp }}/release-a.txt
+            ${{ runner.temp }}/release-b.txt
+            ${{ runner.temp }}/debug.txt
+
   # Every other Rust job passes --all-features, which hides a broken default or
   # single-feature build of rleval-app: its default build is the token-only
   # server and must not need the rustls stack (`oidc`) or the engine (`mmdb`).
@@ -2516,6 +2574,7 @@ jobs:
       - crypto-constant-time
       - rusty-rand-platforms
       - rleval-viewer-gl-smoke
+      - rb-determinism
       - rleval-app-feature-sets
       - rleval-service
       - rleval-image

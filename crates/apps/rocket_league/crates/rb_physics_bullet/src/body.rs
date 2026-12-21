@@ -230,6 +230,12 @@ pub struct RigidBody {
 }
 
 impl RigidBody {
+    /// Sets the private sleep timer, for the hidden-state hash tests.
+    #[cfg(test)]
+    pub(crate) fn sleep_timer_for_test(&mut self, secs: f32) {
+        self.sleep_timer = secs;
+    }
+
     /// `mass` must be positive — a zero/negative mass body isn't a
     /// meaningful dynamic body in this scope (Bullet handles mass == 0 as
     /// "static", but that's what `StaticPlane` is for here). Panics if

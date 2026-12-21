@@ -1061,7 +1061,7 @@ const CONTACT_MATCH_DISTANCE: f32 = 4.0;
 /// channel, which Bullet's own warm-starting doesn't persist either (a
 /// resting contact's penetration should already be near zero, so there's
 /// nothing meaningful to carry over).
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct CachedContact {
     position: Vec3,
     /// `[normal, friction]`, in the same row order
@@ -1079,7 +1079,7 @@ struct CachedContact {
 /// `PhysicsWorld` keys one per ball-vs-car/car-vs-car body-index pair) and
 /// passes it back in on every call for that same manifold; passing a fresh
 /// `ContactCache::new()` is exactly equivalent to a cold start.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ContactCache {
     entries: Vec<CachedContact>,
 }
