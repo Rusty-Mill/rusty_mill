@@ -397,6 +397,57 @@ fn goal_plane_crossing(mut p: Vec3, mut v: Vec3, goal_y: f32) -> Option<(f32, f3
     None
 }
 
+/// The shot episode for a strike by `pri` (of `team`, attacking toward `sign`) at time `strike`,
+/// measured from the ball a frame after the touch. `None` without frames or a ball there.
+/// The outcome starts as [`Outcome::Off`]; the caller resolves it.
+pub(crate) fn strike_shot(
+    frames: &[FrameView],
+    pri: i32,
+    team: i32,
+    sign: i32,
+    strike: f32,
+    xg: &XgModel,
+) -> Option<Episode> {
+    let i = frame_at_time(frames, strike)?;
+    // The ball a frame after the touch carries the post-touch velocity.
+    let ball = frames[(i + 1).min(frames.len() - 1)].ball?;
+    let s = sign as f32;
+    let cross = goal_plane_crossing(ball.p, ball.v, s * BACK_WALL_Y);
+    let on_target = cross
+        .is_some_and(|(x, z, _)| x.abs() <= GOAL_HALF_W - BALL_RADIUS && z <= GOAL_H - BALL_RADIUS);
+    let at = [ball.p.x * s, ball.p.y * s];
+    let def = frames[i]
+        .cars
+        .iter()
+        .filter(|c| c.team != team)
+        .filter(|c| c.p.y * s > at[1] && (c.p.x * s - at[0]).abs() < DEF_LANE)
+        .count() as u8;
+    let mut shot = Episode::Shot {
+        pri,
+        t: strike,
+        speed: dist(
+            ball.v,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        ),
+        aim: cross.map(|(x, z, _)| [x * s, z]),
+        tta: cross.map(|(_, _, t)| t),
+        on_target,
+        outcome: Outcome::Off,
+        at,
+        def,
+        xg: 0.0,
+    };
+    let p = xg.predict(&shot);
+    if let Episode::Shot { xg: x, .. } = &mut shot {
+        *x = p;
+    }
+    Some(shot)
+}
+
 /// Every shot (scoreboard `Shot` counter), in time order. A goal is credited to the
 /// scorer's latest earlier shot, a save to the latest unresolved opposing shot before
 /// it; anything else is `Off`.
@@ -425,53 +476,13 @@ pub(crate) fn shots(m: &CanonicalMatch, frames: &[FrameView], xg: &XgModel) -> V
             })
             .next_back()
             .unwrap_or(*stat_t);
-        let Some(i) = frame_at_time(frames, strike) else {
-            continue;
-        };
-        // The ball a frame after the touch carries the post-touch velocity.
-        let Some(ball) = frames[(i + 1).min(frames.len() - 1)].ball else {
-            continue;
-        };
         let Some(&sign) = m.resampled.team_attack_sign.get(team) else {
             continue;
         };
-        let cross = goal_plane_crossing(ball.p, ball.v, sign as f32 * BACK_WALL_Y);
-        let on_target = cross.is_some_and(|(x, z, _)| {
-            x.abs() <= GOAL_HALF_W - BALL_RADIUS && z <= GOAL_H - BALL_RADIUS
-        });
-        let at = [ball.p.x * sign as f32, ball.p.y * sign as f32];
-        let def = frames[i]
-            .cars
-            .iter()
-            .filter(|c| c.team != *team)
-            .filter(|c| {
-                c.p.y * sign as f32 > at[1] && (c.p.x * sign as f32 - at[0]).abs() < DEF_LANE
-            })
-            .count() as u8;
-        out.push(Episode::Shot {
-            pri: *pri,
-            t: strike,
-            speed: dist(
-                ball.v,
-                Vec3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-            ),
-            aim: cross.map(|(x, z, _)| [x * sign as f32, z]),
-            tta: cross.map(|(_, _, t)| t),
-            on_target,
-            outcome: Outcome::Off,
-            at,
-            def,
-            xg: 0.0,
-        });
-        let last = out.len() - 1;
-        let p = xg.predict(&out[last]);
-        if let Episode::Shot { xg: x, .. } = &mut out[last] {
-            *x = p;
-        }
+        let Some(shot) = strike_shot(frames, *pri, *team, sign, strike, xg) else {
+            continue;
+        };
+        out.push(shot);
         shooters.push((player.clone(), *team));
     }
     // Resolve outcomes in time order so each goal/save claims one shot.
