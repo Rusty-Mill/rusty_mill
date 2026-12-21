@@ -6,6 +6,7 @@
 // CPU canvas. The WebGPU module is a second download, made only when asked.
 import { makeAuth } from "./auth.js";
 import { makeDriver } from "./driver.js";
+import { makeMirror } from "./mirror.js";
 
 const POLL_MS = 5000;
 const KEYS = { ArrowUp: 1, ArrowDown: 2, ArrowLeft: 3, ArrowRight: 4, r: 5, p: 6, Tab: 6, Enter: 7 };
@@ -83,6 +84,12 @@ async function cpuRung() {
       x.brd_reply(host, seq, ok ? 1 : 0, ptr, bytes.length);
       x.brd_free(ptr, bytes.length || 1);
     },
+    mirror() {
+      const len = x.brd_alloc(8);
+      const json = text(x.brd_mirror(host, len), new Uint32Array(x.memory.buffer, len, 1)[0]);
+      x.brd_free(len, 8);
+      return json;
+    },
     frame() {
       if (!x.brd_frame(host)) return;
       const size = x.brd_frame_size(host);
@@ -111,6 +118,7 @@ async function gpuRung() {
       return seq ? { seq, op: b.ask_op(), args: b.ask_args() } : null;
     },
     reply: (seq, ok, body) => b.reply(seq, ok, body),
+    mirror: () => b.mirror(),
     frame: () => b.frame(),
   };
 }
@@ -137,6 +145,8 @@ function showFailure(cause) {
   document.getElementById("reload").focus();
 }
 
+const mirror = makeMirror(document, document.getElementById("mirror"));
+
 const driver = makeDriver({
   gpuRung,
   cpuRung,
@@ -145,6 +155,7 @@ const driver = makeDriver({
   swapCanvas: freshCanvas,
   label: (name) => { document.getElementById("rung").textContent = name; },
   warn: (...what) => console.warn(...what),
+  shown: (json) => mirror.update(json),
   fail: showFailure,
   // The CPU rung took over after the GPU was lost: start it as at load.
   ready(next) {

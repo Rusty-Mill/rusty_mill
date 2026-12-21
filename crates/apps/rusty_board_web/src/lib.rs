@@ -16,5 +16,6 @@
 
 pub mod ffi;
 mod host;
+pub mod mirror;
 
 pub use host::{Ask, Frame, Host, Key};

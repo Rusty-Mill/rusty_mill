@@ -127,6 +127,9 @@ struct Compose {
 /// One line of the card list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
+    /// The board's stable card id; empty if the reply had none. What a row is
+    /// when its title or number changes (the web page's mirror keys on it).
+    pub id: String,
     pub title: String,
     pub detail: String,
     pub picked: bool,
@@ -1305,6 +1308,7 @@ fn line(c: &Card, picked: bool) -> Line {
         parts.push(c.tags.join(", "));
     }
     Line {
+        id: c.id.clone(),
         title,
         detail: parts.join("  ·  "),
         picked,

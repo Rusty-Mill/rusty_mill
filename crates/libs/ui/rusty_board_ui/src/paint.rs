@@ -785,6 +785,7 @@ mod tests {
 
     fn line(t: &str, d: &str, picked: bool) -> Line {
         Line {
+            id: String::new(),
             title: t.into(),
             detail: d.into(),
             picked,

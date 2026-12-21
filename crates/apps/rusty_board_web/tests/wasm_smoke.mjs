@@ -66,6 +66,18 @@ for (let a = ask(host); a; a = ask(host)) {
 assert.deepEqual(ops.slice(0, 2), ["board_projects", "board_columns"]);
 assert.ok(ops.includes("board_list"));
 
+const mirror = (host) => {
+  const len = x.brd_alloc(8);
+  const json = text(x.brd_mirror(host, len), new Uint32Array(x.memory.buffer, len, 1)[0]);
+  x.brd_free(len, 8);
+  return JSON.parse(json);
+};
+{
+  const m = mirror(host);
+  assert.equal(m.project, "wheelhouse");
+  assert.ok(m.lines[0].title.includes("First card"), "the mirror carries the cards the canvas draws");
+  assert.deepEqual(m.heads.map((h) => h.label), ["Ready", "Done"]);
+}
 assert.equal(x.brd_frame(host), 1, "new cards repaint");
 assert.equal(x.brd_frame_size(host), (480 << 16) | 320);
 const rgba = new Uint8Array(x.memory.buffer, x.brd_frame_ptr(host), 480 * 320 * 4);

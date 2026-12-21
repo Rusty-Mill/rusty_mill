@@ -18,6 +18,8 @@
   #fail div { background: #1c1f25; border: 1px solid #2e323b; border-radius: 8px; padding: 20px; width: min(420px, 90vw); }
   #fail p { margin: 0 0 12px; }
   #fail button { padding: 8px 14px; color: #fff; background: #4f8cff; border: 0; border-radius: 4px; }
+  /* Visually hidden, still read by screen readers and found by find-in-page. */
+  #mirror { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   #rung { position: fixed; right: 8px; bottom: 6px; color: #9aa0ab; font-size: 11px; }
 </style>
 </head>
@@ -37,6 +39,7 @@
     <button id="reload" type="button" onclick="location.reload()">Reload</button>
   </div>
 </div>
+<div id="mirror" aria-label="Mill Board text"></div>
 <div id="rung"></div>
 <script type="module" src="board.js"></script>
 </body>
