@@ -4016,7 +4016,10 @@ fn the_second_jump_window_includes_a_clock_exactly_on_its_limit() {
         }
         clock.window_open()
     };
-    assert!(window_after(10), "a clock exactly on 1.25 s must still flip");
+    assert!(
+        window_after(10),
+        "a clock exactly on 1.25 s must still flip"
+    );
     assert!(!window_after(11), "a whole tick later must not");
 }
 
