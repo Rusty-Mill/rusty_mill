@@ -130,7 +130,7 @@ edge but does not by itself move either `remind_me` crate out of tier C:
 | #906 | rusty_mcp | 5 | #903, #897, #899 |
 | #907 | rusty_tailscale | 9 | #903, #897, #899, #900 |
 | #908 | rusty_adk (includes G10) | 12 | #896, #897, #900 |
-| #909 | rusty_db (streams done; runtime held by sqlx, G9) | 2 | #896 |
+| #909 | rusty_db (streams done; runtime contained in `rusty-db-bridge`, PR #2505, ADR-0015) | 2 | #896 |
 | #910 | rusty_provider | 2 | #896, #897, #899 |
 | #911 | small crates (rusty_key, skillopt, lsp, tonic, misc) | 10 | #903, #897, #899, #896 |
 | #912 | tier C tracking | 27 | #687, #688 |
@@ -251,11 +251,10 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | `rk-kernel` | aisdk, futures, tokio (normal, dev) | aisdk streams and runtime | #1312 |
 | `rk-compose` | tokio (normal, dev) | Runs inside `rk-app`'s tokio runtime | #1314 |
 | `rp-router` | tokio (normal, dev); tokio-postgres; wiremock (dev) | tokio-postgres connection task | #1305, #1372 |
-| `rusty-db-core` | tokio | `with_timeout` runs sqlx on tokio | #413 |
-| `rusty-db-mysql` | sqlx | sqlx needs tokio, bridged by `rusty_stream::Compat` | #413, #1387 |
-| `rusty-db-postgres` | sqlx | as above | #413, #1387 |
-| `rusty-db-sqlite` | sqlx | as above | #413, #1387 |
-| `rusty-db` | tokio (dev) | Every test drives sqlx, which panics without tokio | #413 |
+| `rusty-db-bridge` | tokio | Private runtime that contains sqlx (ADR-0015); ends when sqlx is replaced | #413 (done, PR #2505) |
+| `rusty-db-mysql` | sqlx | sqlx needs tokio; runs on the `rusty-db-bridge` runtime | #413 (done) |
+| `rusty-db-postgres` | sqlx | as above | #413 (done) |
+| `rusty-db-sqlite` | sqlx | as above | #413 (done) |
 | `rusty-hister-model` | tokio (dev) | Tests drive sqlx through `rusty-db` | #1307 |
 | `rusty_sqlite` | sqlx, tokio (dev) | Tests | #1307 |
 | `rusty-search-meilisearch` | meilisearch-sdk, tokio (normal, dev); wiremock (dev) | meilisearch-sdk runtime | #1309, #1372 |
