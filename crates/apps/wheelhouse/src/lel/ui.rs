@@ -136,35 +136,34 @@ impl LelUi {
         self.out = None;
     }
 
-    /// The D58 confirm the tab wants shown now.
+    /// The popover the tab wants shown now: the D58 confirm, or the same
+    /// shape for a reversible Approve, a Choose and the pick of a candidate.
     pub(crate) fn confirm(&self) -> Option<TabConfirm> {
-        let c = self.tab.as_ref()?.confirm()?;
-        let label = |b: &Button| match b {
-            Button::Cancel => "Cancel",
-            Button::Reject => "Reject",
-            Button::Accept => "Accept claim",
-        };
+        let p = self.tab.as_ref()?.panel()?;
         Some(TabConfirm {
-            title: c.title.clone(),
-            body: c.body.to_owned(),
-            buttons: c.buttons.iter().map(|b| label(b).to_owned()).collect(),
-            lead: c.buttons.iter().position(|b| *b == Button::Accept)?,
+            title: p.title,
+            body: p.body.to_owned(),
+            buttons: p.buttons.into_iter().map(|(_, label)| label).collect(),
+            lead: p.lead,
         })
-    }
-
-    /// Whether Approve on the selection would show the D58 confirm.
-    fn approve_confirms(&self) -> bool {
-        self.tab.as_ref().is_some_and(|t| t.approve_confirms())
     }
 
     /// The tab key for button `n` of [`Self::confirm`].
     fn pick(&self, n: usize) -> Option<Key> {
-        let button = *self.tab.as_ref()?.confirm()?.buttons.get(n)?;
+        let tab = self.tab.as_ref()?;
+        let (button, _) = tab.panel()?.buttons.get(n)?.clone();
         Some(match button {
             Button::Cancel => Key::Cancel,
             Button::Reject => Key::Reject(None),
-            Button::Accept => Key::Confirm,
+            Button::Accept | Button::Approve => Key::Confirm,
+            Button::Choose(_) if tab.reviewing() => Key::Confirm,
+            Button::Choose(id) => Key::Choose(id),
         })
+    }
+
+    /// Whether the tab takes typed text (a whole-task Reject's reason).
+    pub(crate) fn captures_text(&self) -> bool {
+        self.tab.as_ref().is_some_and(Tab::captures_text)
     }
 
     /// A key the tab understands: `None` while closed, else the board call
@@ -338,16 +337,17 @@ impl ExternalTab for LelHost {
         let key = match key {
             TabKey::Up => Key::Up,
             TabKey::Down => Key::Down,
-            // Anything else would wait on a preview the window can't show,
-            // with no key to leave it: not wired yet.
-            TabKey::Approve if self.ui.approve_confirms() => Key::Approve,
-            TabKey::Approve => return,
-            // Enter opens things in other tabs; here it must never approve.
+            // A, never Enter: the popover (Esc is its Cancel) shows what it will do.
+            TabKey::Approve => Key::Decide,
+            // Enter opens things in other tabs; here it must never approve. It
+            // only sends the typed reason of a whole-task Reject.
+            TabKey::Enter if self.ui.captures_text() => Key::Submit,
             TabKey::Enter => return,
             // The Mill Board tab's keys; the inbox has no use for them.
             TabKey::Left | TabKey::Right | TabKey::Refresh | TabKey::Cycle => return,
-            // Only sent to a tab that captures text; this one never does.
-            TabKey::Backspace | TabKey::Escape => return,
+            // Only sent while the reason is being typed.
+            TabKey::Backspace => Key::Erase,
+            TabKey::Escape => Key::Cancel,
             TabKey::Pick(n) => match self.ui.pick(n) {
                 Some(key) => key,
                 None => return,
@@ -360,6 +360,18 @@ impl ExternalTab for LelHost {
 
     fn confirm(&self) -> Option<TabConfirm> {
         self.ui.confirm()
+    }
+
+    fn captures_text(&self) -> bool {
+        self.ui.captures_text()
+    }
+
+    fn text(&mut self, text: &str, poster: &Poster) {
+        if self.ui.captures_text()
+            && let Some(ask) = self.ui.key(Key::Type(text.to_owned())).flatten()
+        {
+            self.send(Some(ask), poster);
+        }
     }
 
     fn event(&mut self, payload: Box<dyn Any + Send>, poster: &Poster) {
@@ -491,6 +503,25 @@ mod tests {
         assert_eq!(ui.pick(3), None);
         assert_eq!(ui.key(Key::Cancel), Some(None));
         assert_eq!(ui.confirm(), None);
+    }
+
+    #[test]
+    fn a_taste_call_pops_the_pick_and_a_button_chooses() {
+        let mut ui = LelUi::new().expect("font");
+        let open = ui.open().expect("read");
+        ui.reply(Instant::now(), open.seq, ok(INBOX));
+        ui.key(Key::Down);
+        assert_eq!(ui.key(Key::Decide), Some(None), "no call before the pick");
+        let c = ui.confirm().expect("the pick");
+        assert_eq!(c.buttons[0], "Cancel");
+        assert_eq!(c.buttons[1], "Choose Two columns");
+        assert_eq!(c.lead, 1);
+        assert_eq!(ui.pick(1), Some(Key::Choose(21)));
+        assert_eq!(ui.pick(3), Some(Key::Reject(None)));
+        assert_eq!(ui.pick(0), Some(Key::Cancel));
+        assert_eq!(ui.key(Key::Cancel), Some(None));
+        assert_eq!(ui.confirm(), None, "leaving closes the pick");
+        assert!(!ui.captures_text());
     }
 
     #[test]
