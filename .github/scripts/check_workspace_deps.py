@@ -57,7 +57,7 @@ TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
     "rk-agui": {"tokio": "aisdk bridge runtime and tests; #1312"},
     "rk-app": {"futures": "optional gateway bridge; #1328", "tokio": "TokioBridge layer; #1328"},
     "rk-compose": {"tokio": "tier C runtime boundary; #1314"},
-    "rk-feed": {"reqwest": "feed fetch client; #1312", "tokio": "runtime and tests; #1312"},
+    "rk-feed": {"tokio": "fs, process, sync and tests; #1314"},
     "rk-kernel": {"futures": "aisdk streams; #1312", "tokio": "aisdk runtime and tests; #1312"},
     "rp-providers": {"tokio": "dev: test runtime; #1372", "wiremock": "dev: mock server; #1372"},
     "rp-router": {"tokio": "tokio-postgres connection task and tests; #1305", "wiremock": "dev: mock server; #1372"},

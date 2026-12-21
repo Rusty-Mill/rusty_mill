@@ -29,8 +29,9 @@ gone: the PR that removes a dependency deletes its entry.
   `Stream` trait, combinators, macros and SSE decoder. `futures`/`futures-util`
   remain only in `rk-kernel`, `rk-app` (optional) and `rusty_a2a`'s optional
   `server`/`grpc` features (M2, M5).
-- **`reqwest`: 3 crates left**, `rk-feed` (M4), `rp-server` (dev, #1284 moved
-  the JWKS fetch) and `rusty_a2a` (optional server, #1323).
+- **`reqwest`: 2 crates left**, `rp-server` (dev, #1284 moved the JWKS
+  fetch) and `rusty_a2a` (optional server, #1323). `rk-feed` left it for
+  `rusty_request`.
 - **Test oracles:** the policy is card #1239 (mem_6c0a157ce7df4aa482677f2af49948cb),
   not restated here. Section 4 lists each oracle with its M6 card.
 - The `dependency policy` job (`TOKIO_FAMILY_ALLOWLIST`, see Ratchet) holds the
@@ -53,9 +54,9 @@ dependents on main. The 2026-11-09 count was 41.
 | `tokio` | 29 | 13 | 2 | `rusty_tokio` (oracle: stays in `rusty_tokio` only) |
 | `wiremock` | 9 | 9 | 0 | in-house mock HTTP server (#1372) |
 | `rmcp` | 5 | 5 | 0 | oracle removal (#1369) |
-| `aisdk` | 4 | 0 | 0 | replace per SDK ADR (#1312) |
+| `aisdk` | 3 | 0 | 0 | replace per SDK ADR (#1312) |
 | `sqlx` | 4 | 1 | 0 | per SDK ADR (#413, #1387) |
-| `reqwest` | 3 | 1 | 1 | `rusty_request` (#1312, #1323; dev client #1372) |
+| `reqwest` | 2 | 1 | 1 | `rusty_request` (#1312, #1323; dev client #1372) |
 | `futures-core` | 3 | 1 | 2 | `rusty_stream` (#1323, #1370, #1201) |
 | `futures` | 2 | 0 | 1 | `rusty_stream` (#1312, #1328) |
 | `tonic`, `h2` | 2 each | 1 / 2 | 1 / 0 | oracle removal (#1370) |
@@ -246,7 +247,7 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | Crate | Direct deps | Blocker | Card |
 |---|---|---|---|
 | `rk-agui` | aisdk, tokio (normal, dev) | aisdk bridge runtime | #1312 |
-| `rk-feed` | aisdk, reqwest, tokio (normal, dev) | aisdk and feed fetch client | #1312 |
+| `rk-feed` | tokio (normal, dev) | fs, process, sync and tests | #1314 |
 | `rk-kernel` | aisdk, futures, tokio (normal, dev) | aisdk streams and runtime | #1312 |
 | `rk-compose` | tokio (normal, dev) | Runs inside `rk-app`'s tokio runtime | #1314 |
 | `rp-router` | tokio (normal, dev); tokio-postgres; wiremock (dev) | tokio-postgres connection task | #1305, #1372 |

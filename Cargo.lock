@@ -9083,15 +9083,15 @@ dependencies = [
 name = "rk-feed"
 version = "0.0.0"
 dependencies = [
- "aisdk",
  "async-trait",
  "glob",
  "regex",
- "reqwest 0.12.28",
  "rk-config",
  "rk-constrain",
  "rk-observe",
+ "rusty_request",
  "rusty_sqlite",
+ "rusty_tokio",
  "rusty_url",
  "serde",
  "serde_json",
