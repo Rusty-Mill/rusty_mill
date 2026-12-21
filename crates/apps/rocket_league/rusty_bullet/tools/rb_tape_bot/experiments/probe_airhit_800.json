@@ -1,0 +1,54 @@
+{
+  "name": "probe_airhit_800: car at 800 uu/s, jump just before a resting ball (card #208); port hit tick 85, jump at 82",
+  "settle_ticks": 0,
+  "car": {
+    "location": [
+      0,
+      -1871.6666666666665,
+      17
+    ],
+    "rotation": [
+      0,
+      1.5708,
+      0
+    ],
+    "velocity": [
+      0,
+      800,
+      0
+    ],
+    "angular_velocity": [
+      0,
+      0,
+      0
+    ],
+    "boost": 0
+  },
+  "ball": {
+    "location": [
+      0.0,
+      -1000.0,
+      93.15
+    ],
+    "velocity": [
+      0,
+      0,
+      0
+    ]
+  },
+  "steps": [
+    {
+      "ticks": 82,
+      "throttle": 1
+    },
+    {
+      "ticks": 10,
+      "throttle": 1,
+      "jump": true
+    },
+    {
+      "ticks": 208,
+      "throttle": 1
+    }
+  ]
+}
