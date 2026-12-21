@@ -43,6 +43,7 @@ fn list() -> Shown {
         heads: vec![head("Backlog", 12, false), head("Ready", 14, true)],
         lines: (0..14)
             .map(|i| Line {
+                id: format!("card-{i}"),
                 title: format!("Render pilot G{i}: a card title long enough to need fitting"),
                 detail: "wheelhouse  claude-cloud  wgpu".into(),
                 picked: i == 6,
