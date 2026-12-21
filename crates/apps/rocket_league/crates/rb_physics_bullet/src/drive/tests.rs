@@ -4003,6 +4003,26 @@ fn the_second_jump_expires_after_the_double_jump_window() {
     assert!(dodge_after(false, 3.0) > 100.0, "never jumped: no expiry");
 }
 
+/// Finding J (`onewheellanding06`, 4.575 s): the game flips on the 150th airborne tick after
+/// the first jump's hold ended, where the port's clock reads exactly 1.25 s and refused it.
+/// A binary-exact tick (0.125 s, ten of them) puts the clock on the limit deterministically.
+#[test]
+fn the_second_jump_window_includes_a_clock_exactly_on_its_limit() {
+    let window_after = |ticks: usize| {
+        let mut clock = jump::JumpClock::default();
+        clock.update(true, true, 0.125);
+        for _ in 0..ticks {
+            clock.update(false, false, 0.125);
+        }
+        clock.window_open()
+    };
+    assert!(
+        window_after(10),
+        "a clock exactly on 1.25 s must still flip"
+    );
+    assert!(!window_after(11), "a whole tick later must not");
+}
+
 /// RB-PHYSICS-001-FR-139: the game ignores a jump press in the first ticks
 /// after a jump (28 `jumpgap` captures: a press 1 to 6 ticks after the first
 /// is ignored, 7 or more flips). While the wheels still touch, a second press

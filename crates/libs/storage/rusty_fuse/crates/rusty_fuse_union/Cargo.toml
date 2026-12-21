@@ -1,0 +1,24 @@
+[package]
+name = "rusty_fuse_union"
+description = "rusty_fuse backend that merges a real folder with a virtual (vmd) tree into one root: real wins a name clash, write routing, staged saves."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.85"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[package.metadata.rusty_mill]
+layer = "libs"
+
+[lints]
+workspace = true
+
+[dependencies]
+rusty_fuse = { path = "../rusty_fuse" }
+
+[dev-dependencies]
+rusty_fuse_conformance = { path = "../rusty_fuse_conformance" }
+rusty_fuse_passthrough = { path = "../rusty_fuse_passthrough" }
+tempfile = { workspace = true }

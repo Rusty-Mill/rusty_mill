@@ -9,10 +9,12 @@
 
 pub mod divergence;
 pub mod error;
+pub mod hash;
 pub mod port;
 pub mod state;
 
 pub use divergence::DivergenceScore;
 pub use error::IngestError;
+pub use hash::{ball_hash, car_hash, frame_hash, Fnv};
 pub use port::PhysicsStateSource;
 pub use state::{BallState, CarState, ControllerInput, PhysicsFrame, Quat, Vec3};

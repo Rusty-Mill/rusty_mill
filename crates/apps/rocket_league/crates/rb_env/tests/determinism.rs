@@ -4,7 +4,11 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use rb_domain::{BallState, CarState, ControllerInput, PhysicsFrame, Quat, Vec3};
-use rb_env::{chaser::chase, Env};
+use rb_env::{
+    chaser::chase,
+    determinism::{hash_stream, Tape},
+    Env,
+};
 
 /// Two cars a side at kickoff-like spots, the ball dropping onto the centre spot.
 fn start() -> PhysicsFrame {
@@ -188,8 +192,33 @@ fn two_envs_playing_a_chaser_match_with_match_flow_stay_identical() {
             b.match_state(),
             "match state at tick {tick}"
         );
+        assert_eq!(
+            a.hash_sections(),
+            b.hash_sections(),
+            "state hash at tick {tick}"
+        );
         if a.match_state().unwrap().phase == rb_env::flow::Phase::Ended {
             break;
+        }
+    }
+}
+
+/// `RB-SIM-001-FR-006`: which thread runs the sim, and how many run at once, changes nothing.
+#[test]
+fn thread_independent() {
+    let tapes = [Tape::scripted(600), Tape::fuzz(501, 600)];
+    for tape in &tapes {
+        let main = hash_stream(tape, None).unwrap();
+        let spawned = std::thread::scope(|s| s.spawn(|| hash_stream(tape, None)).join().unwrap());
+        assert_eq!(main, spawned.unwrap(), "{}: one spawned thread", tape.id);
+        let four: Vec<_> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| s.spawn(|| hash_stream(tape, None)))
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for (i, stream) in four.into_iter().enumerate() {
+            assert_eq!(main, stream.unwrap(), "{}: thread {i} of 4", tape.id);
         }
     }
 }
