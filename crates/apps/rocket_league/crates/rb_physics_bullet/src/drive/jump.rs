@@ -661,6 +661,9 @@ fn apply_dodge(
 /// ending.
 pub(super) const DOUBLE_JUMP_MAX_DELAY: f32 = 1.25;
 
+/// Half a 1/120 s tick added to [`DOUBLE_JUMP_MAX_DELAY`] so the 150th tick still counts.
+const DOUBLE_JUMP_WINDOW_SLACK: f32 = 1.0 / 240.0;
+
 /// `JUMP_MIN_TIME + JUMP_RESET_TIME_PAD` (0.025 + 1/40 s): a grounded car
 /// keeps its jump record this long, so a minimum-length jump that has not
 /// yet left the ground is not forgotten.
@@ -711,7 +714,10 @@ impl JumpClock {
 
     /// Whether the second jump or dodge is still inside its window.
     pub(super) fn window_open(&self) -> bool {
-        self.air_time_since_jump < DOUBLE_JUMP_MAX_DELAY
+        // Half a tick of slack: `onewheellanding06` 4.575 s flips on exactly the 150th airborne
+        // tick after the hold ended (1.25 s of 1/120 s ticks), where f32 accumulation lands on
+        // or just past the limit.
+        self.air_time_since_jump < DOUBLE_JUMP_MAX_DELAY + DOUBLE_JUMP_WINDOW_SLACK
     }
 
     /// Touching a wall refills the window with the second jump.

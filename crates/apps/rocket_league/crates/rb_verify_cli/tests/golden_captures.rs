@@ -292,6 +292,52 @@ const CASES: &[Case] = &[
         ball: Some((1.0, 3.9)),
         other: None,
     },
+    // Airborne car into a resting ball, jump pressed 2-4 ticks before the hit (card #208).
+    // Bounds are today's error plus a quarter, not parity: `1400_lead4`'s ball leaves the
+    // recording after a second port car-ball hit, and `2000`'s car is off after a mistimed
+    // jump; both are open (a 1-2.5 uu change of car position turns the second hit on or off).
+    Case {
+        scenario: "experiments/probe_airhit_800.json",
+        fixture: "probe_airhit_800.jsonl",
+        car: (2.2, 6.4),
+        ball: Some((2.8, 7.1)),
+        other: None,
+    },
+    Case {
+        scenario: "experiments/probe_airhit_1400.json",
+        fixture: "probe_airhit_1400.jsonl",
+        car: (1.9, 6.2),
+        ball: Some((2.4, 4.7)),
+        other: None,
+    },
+    Case {
+        scenario: "experiments/probe_airhit_1400_lead2.json",
+        fixture: "probe_airhit_1400_lead2.jsonl",
+        car: (2.0, 7.1),
+        ball: Some((10.3, 33.8)),
+        other: None,
+    },
+    Case {
+        scenario: "experiments/probe_airhit_1400_lead4.json",
+        fixture: "probe_airhit_1400_lead4.jsonl",
+        car: (1.8, 5.4),
+        ball: Some((339.6, 1046.1)),
+        other: None,
+    },
+    Case {
+        scenario: "experiments/probe_airhit_1400_off.json",
+        fixture: "probe_airhit_1400_off.jsonl",
+        car: (5.7, 29.2),
+        ball: Some((2.1, 4.5)),
+        other: None,
+    },
+    Case {
+        scenario: "experiments/probe_airhit_2000.json",
+        fixture: "probe_airhit_2000.jsonl",
+        car: (48.3, 240.9),
+        ball: Some((2.5, 7.4)),
+        other: None,
+    },
     Case {
         scenario: "experiments/probe_ps_straight.json",
         fixture: "probe_ps_straight.jsonl",
