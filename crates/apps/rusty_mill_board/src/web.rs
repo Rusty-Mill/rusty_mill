@@ -126,6 +126,8 @@ pub struct Web {
     oauth: Option<Endpoints>,
     /// Their provider, which the settings list and revoke apps through.
     provider: Option<Arc<Provider>>,
+    /// The board page's folder, served under `/board/` ([`crate::webdir`]).
+    page_dir: Option<PathBuf>,
 }
 
 impl Web {
@@ -149,7 +151,15 @@ impl Web {
             in_flight: Arc::default(),
             oauth: None,
             provider: None,
+            page_dir: None,
         }
+    }
+
+    /// Serve the files of `dir` under `/board/` (`--web-dir`).
+    #[must_use]
+    pub fn with_page_dir(mut self, dir: PathBuf) -> Self {
+        self.page_dir = Some(dir);
+        self
     }
 
     /// Serve OAuth sign-in under `issuer`, with grants kept in `state_file`,
@@ -413,6 +423,12 @@ impl SharedHandler for Web {
             && let Some((_, font)) = FONTS.iter().find(|(p, _)| *p == path)
         {
             return Response::stream("font/woff2", std::iter::once(font.to_vec()));
+        }
+        if request.method == &Method::Get
+            && let Some(dir) = &self.page_dir
+            && let Some((kind, bytes)) = crate::webdir::lookup(dir, path)
+        {
+            return Response::stream(kind, std::iter::once(bytes));
         }
         let Some(name) = path.strip_prefix("/api/") else {
             return reply(StatusCode::NOT_FOUND, json!({"error": "not found"}));
