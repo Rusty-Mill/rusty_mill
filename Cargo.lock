@@ -9132,6 +9132,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rk-model"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "rp-core",
+ "rp-providers",
+ "rusty_stream",
+ "rusty_tokio",
+ "serde_json",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "rk-observe"
 version = "0.0.0"
 dependencies = [

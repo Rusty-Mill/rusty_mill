@@ -284,7 +284,7 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 
 Moved off the tokio family and checked against `cargo metadata`:
 `agentgateway`, `agentgateway-agui`, `-auth`, `-llm`, `-mcp`, `-proxy`, `-tls`;
-`rk-constrain`, `rk-mcp`, `rusty_mill_board`, `rp-core`, `rp-mcp`;
+`rk-constrain`, `rk-mcp`, `rk-model`, `rusty_mill_board`, `rp-core`, `rp-mcp`;
 `remind_me_core`, `remind_me_remote`, `skillopt-core`, `-model`, `-cli`;
 all `ts-*` Tailscale crates; `rusty_fedora`, `rusty_opnsense`, `rusty_proxmox`;
 `rusty_lsp`, `rusty_mcp_middleware`, `rusty-mcp-client`, `rusty_mcp_axum`

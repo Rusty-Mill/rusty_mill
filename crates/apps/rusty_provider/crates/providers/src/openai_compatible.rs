@@ -21,6 +21,9 @@ pub struct OpenAiCompatibleProvider {
     base_url: String,
     api_key: String,
     client: crate::http::HttpClient,
+    /// Ask for token usage on streamed responses (`stream_options`). Off by
+    /// default: not every compatible endpoint accepts the field.
+    stream_usage: bool,
 }
 
 impl OpenAiCompatibleProvider {
@@ -34,7 +37,16 @@ impl OpenAiCompatibleProvider {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             api_key: api_key.into(),
             client: crate::http::HttpClient::new(crate::http::DEFAULT_TIMEOUT),
+            stream_usage: false,
         }
+    }
+
+    /// Opt in to `stream_options.include_usage` on streaming requests, so a
+    /// streamed response reports token usage. Only for endpoints known to
+    /// accept it (OpenAI proper); the default sends the same body as before.
+    pub fn with_stream_usage(mut self) -> Self {
+        self.stream_usage = true;
+        self
     }
 
     /// Overrides the default per-request timeout (see
@@ -173,10 +185,20 @@ struct WireRequest<'a> {
     logprobs: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     top_logprobs: Option<u32>,
+    /// OpenAI only sends token usage on a stream when asked; without it a
+    /// streamed turn reports no usage. Only set when the adapter opted in via
+    /// [`OpenAiCompatibleProvider::with_stream_usage`], and only on streams.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<StreamOptions>,
+}
+
+#[derive(Serialize)]
+struct StreamOptions {
+    include_usage: bool,
 }
 
 impl<'a> WireRequest<'a> {
-    fn from_core(req: &'a ChatRequest, model: &'a str, stream: bool) -> Self {
+    fn from_core(req: &'a ChatRequest, model: &'a str, stream: bool, stream_usage: bool) -> Self {
         Self {
             model,
             messages: req.messages.iter().map(WireOutboundMessage::from).collect(),
@@ -199,6 +221,9 @@ impl<'a> WireRequest<'a> {
             seed: req.seed,
             logprobs: req.logprobs,
             top_logprobs: req.top_logprobs,
+            stream_options: (stream && stream_usage).then_some(StreamOptions {
+                include_usage: true,
+            }),
         }
     }
 }
@@ -316,7 +341,7 @@ impl Provider for OpenAiCompatibleProvider {
         model: &str,
         api_key_override: Option<&str>,
     ) -> Result<ChatResponse, ProviderError> {
-        let body = WireRequest::from_core(req, model, false);
+        let body = WireRequest::from_core(req, model, false, self.stream_usage);
         let auth = format!("Bearer {}", api_key_override.unwrap_or(&self.api_key));
         let resp = self
             .client
@@ -375,7 +400,7 @@ impl Provider for OpenAiCompatibleProvider {
         model: &str,
         api_key_override: Option<&str>,
     ) -> Result<ChatStream, ProviderError> {
-        let body = WireRequest::from_core(req, model, true);
+        let body = WireRequest::from_core(req, model, true, self.stream_usage);
         let auth = format!("Bearer {}", api_key_override.unwrap_or(&self.api_key));
         let resp = self
             .client

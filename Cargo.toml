@@ -265,6 +265,7 @@ members = [
     "crates/apps/rusty_key/crates/constrain",
     "crates/apps/rusty_key/crates/feed",
     "crates/apps/rusty_key/crates/kernel",
+    "crates/apps/rusty_key/crates/model",
     "crates/apps/rusty_key/crates/mcp",
     "crates/apps/rusty_key/crates/compose",
     "crates/apps/rusty_key/crates/app",
