@@ -69,7 +69,9 @@ PACKAGE_JOB_NAMES = {
     "rleval_viewer": frozenset({"replay-viewer"}),
     # RB-SIM-001: the simulator's determinism gate. The harness binary lives in rb_verify_cli, so a
     # change to any crate the sim runs through (or the harness) selects it.
-    "rb_determinism": frozenset({"rb_domain", "rb_physics_bullet", "rb_env", "rb_verify_cli"}),
+    "rb_determinism": frozenset(
+        {"rb_domain", "rb_physics_bullet", "rb_env", "rb_rlbot_core", "rb_verify_cli"}
+    ),
     "rleval_app": frozenset({"rleval-app"}),
     "rusty_config_no_std": frozenset({"rusty_config"}),
     "tls_engine": frozenset({"rusty_tls"}),
