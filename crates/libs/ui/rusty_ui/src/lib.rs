@@ -1,0 +1,7 @@
+//! The UI SDK above `rusty_render` (card #1889, Nano's 2026-12-18 decision):
+//! widgets, scroll behaviour, input routing and theming. `rusty_render` keeps
+//! only drawing (pixels, nodes, frames, glass, clip, custom paint, vectors).
+//!
+//! Pure computation: no I/O, no windowing, and it builds for
+//! `wasm32-unknown-unknown`. The native host lives in `rusty_render_host`.
+//! Code arrives from `rusty_render` in a separate move (card #1890).

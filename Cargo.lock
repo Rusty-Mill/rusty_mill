@@ -11290,6 +11290,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_ui"
+version = "0.1.0"
+dependencies = [
+ "rusty_render",
+]
+
+[[package]]
 name = "rusty_url"
 version = "0.1.0"
 dependencies = [
