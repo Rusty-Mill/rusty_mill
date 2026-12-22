@@ -142,11 +142,7 @@ pub(crate) fn parse_cards(text: &str, tag: &str) -> Result<Vec<CardRow>, Error> 
                 .and_then(Value::as_str)
                 .ok_or(miss("title"))?
                 .to_owned(),
-            step: v
-                .get("state")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_owned),
+            step: step(v.get("state")).ok_or(miss("state"))?,
             rev: v.get("rev").and_then(Value::as_u64).ok_or(miss("rev"))?,
             created_ms: v
                 .get("created_ms")
@@ -156,6 +152,16 @@ pub(crate) fn parse_cards(text: &str, tag: &str) -> Result<Vec<CardRow>, Error> 
     }
     rows.sort_by_key(|r| (r.created_ms, r.number));
     Ok(rows)
+}
+
+/// A card's `state` line: absent, null, empty or blank is no step; a string is
+/// the step; any other type is a malformed card (`None`), never "no step".
+fn step(state: Option<&Value>) -> Option<Option<String>> {
+    let Some(x) = state.filter(|x| !x.is_null()) else {
+        return Some(None);
+    };
+    let s = x.as_str()?.trim();
+    Some((!s.is_empty()).then(|| s.to_owned()))
 }
 
 /// What a card row says when its card has no `state` line.
@@ -300,6 +306,30 @@ mod tests {
         let c = parse_cards(CARDS, "needs-hands-on").unwrap();
         assert_eq!(c.iter().map(|r| r.number).collect::<Vec<_>>(), [3]);
         assert!(parse_cards(CARDS, "nope").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_state_of_the_wrong_type_refuses_the_read_but_blank_ones_do_not() {
+        let card = |state: &str| {
+            format!(
+                "[{{\"number\":1,\"title\":\"A\",\"rev\":1,\"created_ms\":1,\"tags\":[\"needs-nano\"]{state}}}]"
+            )
+        };
+        for ok in [
+            "",
+            ",\"state\":null",
+            ",\"state\":\"\"",
+            ",\"state\":\"  \"",
+        ] {
+            assert_eq!(parse_cards(&card(ok), TAG).unwrap()[0].step, None, "{ok}");
+        }
+        for bad in [",\"state\":42", ",\"state\":[]", ",\"state\":{}"] {
+            let want = Err(Error::Field {
+                index: 0,
+                name: "state",
+            });
+            assert_eq!(parse_cards(&card(bad), TAG), want, "{bad}");
+        }
     }
 
     #[test]
