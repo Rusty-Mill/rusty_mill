@@ -8811,7 +8811,6 @@ dependencies = [
  "rk-model",
  "rk-observe",
  "rusty_axum",
- "rusty_axum_tokio",
  "rusty_crypto_key",
  "rusty_mcp_server",
  "rusty_oauth",
@@ -8819,7 +8818,6 @@ dependencies = [
  "rusty_tokio",
  "serde",
  "serde_json",
- "tokio",
 ]
 
 [[package]]

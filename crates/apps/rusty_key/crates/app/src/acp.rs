@@ -24,11 +24,11 @@ use rk_constrain::{
     ApprovalTrigger, PolicyChain,
 };
 use rk_model::ChatModel;
+use rusty_tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use rusty_tokio::sync::{mpsc, oneshot};
+use rusty_tokio::task::JoinHandle;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinHandle;
 
 use crate::shims::{AcpClientBridge, ClientCall, ClientCaps};
 use crate::Session;
@@ -62,8 +62,8 @@ fn error_line(id: &Value, code: i64, message: &str) -> String {
 pub async fn run<M, R, W>(config: Config, model: M, reader: R, mut writer: W) -> anyhow::Result<()>
 where
     M: ChatModel + Clone + Send + Sync + 'static,
-    R: AsyncBufRead + Unpin,
-    W: AsyncWrite + Unpin,
+    R: AsyncBufRead + Unpin + Send,
+    W: AsyncWrite + Unpin + Send,
 {
     let mut lines = reader.lines();
 
@@ -81,7 +81,7 @@ where
     let mut inflight: Option<(Value, JoinHandle<(String, bool)>)> = None;
 
     loop {
-        tokio::select! {
+        rusty_tokio::select! {
             // ---- client → server messages ----
             line = lines.next_line() => {
                 let Some(line) = line? else { break };
@@ -176,7 +176,7 @@ where
                             continue;
                         };
                         let text = prompt_text(&params);
-                        let handle = tokio::spawn(async move {
+                        let handle = rusty_tokio::spawn(async move {
                             match sess.send(&text).await {
                                 Ok(o) => (o.reply, o.report.verified),
                                 Err(e) => (format!("error: {e}"), false),
@@ -298,7 +298,10 @@ fn parse_client_result(msg: &Value) -> Result<Value, String> {
     Ok(msg.get("result").cloned().unwrap_or(Value::Null))
 }
 
-async fn write_line<W: AsyncWrite + Unpin>(writer: &mut W, line: &str) -> std::io::Result<()> {
+async fn write_line<W: AsyncWrite + Unpin + Send>(
+    writer: &mut W,
+    line: &str,
+) -> std::io::Result<()> {
     writer.write_all(line.as_bytes()).await?;
     writer.write_all(b"\n").await?;
     writer.flush().await
