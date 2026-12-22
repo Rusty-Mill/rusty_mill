@@ -14,6 +14,7 @@ pub mod route;
 pub mod scene;
 pub mod text;
 pub mod tree;
+pub mod vector;
 pub mod widgets;
 
 pub use chrome::{Chrome, Skin};
@@ -25,4 +26,5 @@ pub use route::{Act, Input, Key, Msg};
 pub use rusty_term_core::Theme;
 pub use scene::{Item, Material, Scene, TextRun};
 pub use text::{UiText, Weight};
+pub use vector::Transform;
 pub use tree::{Dir, Frame, Hit, Id, Node, Region, compose};

@@ -134,7 +134,7 @@ fn box_distance(r: &Rect, radius: f32, px: f32, py: f32) -> f32 {
 }
 
 /// Distance from `p` to the segment `a`–`b`.
-fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+pub(crate) fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let len2 = dx * dx + dy * dy;
     let t = if len2 == 0.0 {
@@ -313,6 +313,14 @@ impl Pixmap {
         self.shade(&r, &r, color, inner, |x, y| {
             let d = box_distance(&r, radius, x, y);
             ((0.5 - d).clamp(0.0, 1.0) - (0.5 - d - width).clamp(0.0, 1.0)).max(0.0)
+        });
+    }
+
+    /// Stroke polylines `width` px wide with round caps and joins.
+    pub fn stroke(&mut self, lines: &[Vec<(f32, f32)>], width: f32, color: u32) {
+        let bounds = crate::vector::bounds(lines, width);
+        self.shade(&bounds, &bounds, color, Inner::None, |px, py| {
+            crate::vector::coverage(lines, width, (px, py))
         });
     }
 

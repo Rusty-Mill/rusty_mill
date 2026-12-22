@@ -217,6 +217,34 @@ pub(crate) fn build_with(
                     );
                 }
             }
+            Item::Stroke {
+                lines,
+                width,
+                color,
+            } => {
+                // One 1-px quad per covered pixel, at the coverage the CPU
+                // painter uses: the same pixels with no new shader.
+                let b = rusty_render::vector::bounds(lines, *width);
+                let (x0, y0) = (b.x.floor().max(0.0) as i64, b.y.floor().max(0.0) as i64);
+                let (x1, y1) = ((b.x + b.w).ceil() as i64, (b.y + b.h).ceil() as i64);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let a = rusty_render::vector::coverage(
+                            lines,
+                            *width,
+                            (x as f32 + 0.5, y as f32 + 0.5),
+                        );
+                        if a > 0.0 {
+                            out.push(
+                                Kind::Quad,
+                                [x as f32, y as f32, 1.0, 1.0],
+                                [0.0; 4],
+                                rgba(*color, a),
+                            );
+                        }
+                    }
+                }
+            }
             Item::Image {
                 rect,
                 width,
@@ -248,6 +276,23 @@ pub(crate) fn build_with(
 mod tests {
     use super::*;
     use rusty_render::{Rect, TextRun, Weight};
+
+    #[test]
+    fn a_stroke_becomes_one_pixel_quads_with_coverage() {
+        let scene = Scene {
+            items: vec![Item::Stroke {
+                lines: Arc::new(vec![vec![(2.0, 5.5), (8.0, 5.5)]]),
+                width: 1.0,
+                color: 0x00FF00,
+            }],
+        };
+        let mut ui = UiText::embedded().expect("fonts");
+        let mut atlas = Atlas::new(64);
+        let b = build(&scene, &mut ui, &mut atlas).expect("fits");
+        assert!(b.bytes.len() / STRIDE > 6);
+        assert_eq!(b.runs.len(), 1);
+        assert_eq!(b.runs[0].kind, Kind::Quad);
+    }
 
     fn quad(x: f32) -> Item {
         Item::Quad {

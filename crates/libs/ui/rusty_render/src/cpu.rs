@@ -39,6 +39,11 @@ impl Scene {
                 Item::Text(t) => {
                     pixmap.text(text, &t.text, t.weight, t.px, t.x, t.baseline, t.color);
                 }
+                Item::Stroke {
+                    lines,
+                    width,
+                    color,
+                } => pixmap.stroke(lines, *width, *color),
                 Item::Image {
                     rect,
                     width,
