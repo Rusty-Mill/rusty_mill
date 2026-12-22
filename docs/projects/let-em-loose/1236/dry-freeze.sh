@@ -6,6 +6,7 @@
 # candidate that adds tests/frozen/x, golden/y and src/dry.txt and checks it is refused
 # protected_path naming the first two only. Nothing touches /srv/lel/bbp.
 # D261: no step prints a test body; the suite is handled by path, size and sha256 only.
+# The holdout root is the four .py files plus golden/; golden is listed by file count and one tree hash.
 set -euo pipefail
 
 TASK=dedup-1236-dry
@@ -41,7 +42,11 @@ echo "suite (path, size, sha256):"
 for f in match image safety resume; do
   printf '%s %s %s\n' $f.py "$($R stat -c %s $HOLDOUT/$f.py)" "$($R sha256sum $HOLDOUT/$f.py | cut -d' ' -f1)"
 done
-[ "$($R find $HOLDOUT -mindepth 1 | wc -l)" = 4 ] || die "$HOLDOUT holds something besides the four files"
+# The root is the four files plus golden/ (the signed-off golden set, staged 2026-12-13); the digest covers both.
+[ "$($R find $HOLDOUT -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ')" = "golden image.py match.py resume.py safety.py " ] \
+  || die "$HOLDOUT holds something besides the four files and golden/"
+echo "golden (file count, tree sha256 of the sorted per-file sha256 list):"
+$R sh -c "cd $HOLDOUT/golden && find . -type f | LC_ALL=C sort | xargs sha256sum > /tmp/.golden-$$ && wc -l < /tmp/.golden-$$ && sha256sum < /tmp/.golden-$$ | cut -d' ' -f1; rm -f /tmp/.golden-$$"
 
 # ---- 1. Stage the open inputs (scratch; container_file_t is the policy default)
 echo "=== 1. stage $ROOT"
