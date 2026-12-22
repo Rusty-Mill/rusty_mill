@@ -5,3 +5,6 @@
 //! Pure computation: no I/O, no windowing, and it builds for
 //! `wasm32-unknown-unknown`. The native host lives in `rusty_render_host`.
 //! Code arrives from `rusty_render` in a separate move (card #1890).
+
+/// The drawing layer this crate builds on, so a UI app needs one dependency.
+pub use rusty_render as render;
