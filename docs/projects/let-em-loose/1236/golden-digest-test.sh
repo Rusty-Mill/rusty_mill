@@ -4,6 +4,7 @@ set -uo pipefail
 G=$(dirname "$(readlink -f "$0")")/golden-digest.sh
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail=0
+export CNT=$T/cnt ROOT=$T/t10
 ok()  { echo "PASS $1"; }
 bad() { echo "FAIL $1"; fail=1; }
 refuses() { # name, root [PATH prefix]
@@ -31,5 +32,11 @@ mkdir "$T/fbin"; printf '#!/bin/sh\nexit 1\n' >"$T/fbin/find"; chmod +x "$T/fbin
 mk t6; refuses "listing fails (not masked by a clean test)" "$T/t6" "$T/fbin:$PATH"
 printf '#!/bin/sh\necho "SECRETNAME" >&2\nexit 1\n' >"$T/bin/sha256sum"
 if PATH="$T/bin:$PATH" bash "$G" "$T/t5" 2>&1 | grep -q SECRETNAME; then bad "hash diagnostics name a path"; else ok "hash diagnostics are suppressed"; fi
+printf '#!/bin/sh\n[ $# -gt 0 ] || exit 1\nexec /usr/bin/sha256sum "$@"\n' >"$T/bin/sha256sum"
+mk t8; refuses "final aggregate hash fails" "$T/t8" "$T/bin:$PATH"
+printf '#!/bin/sh\n[ $# -gt 0 ] || { echo not-hex; exit 0; }\nexec /usr/bin/sha256sum "$@"\n' >"$T/bin/sha256sum"
+mk t9; refuses "aggregate output is not 64 hex" "$T/t9" "$T/bin:$PATH"
+printf '#!/bin/bash\nn=$(cat "$CNT" 2>/dev/null || echo 0); echo $((n+1)) >"$CNT"\n[ "$n" -ge 1 ] && printf late >"$ROOT/c/late"\nexec /usr/bin/find "$@"\n' >"$T/fbin/find"
+mk t10; refuses "a file appears between the passes" "$T/t10" "$T/fbin:$PATH"
 mk t7; b=$(ls -d "${TMPDIR:-/tmp}"/tmp.* 2>/dev/null | wc -l); bash "$G" "$T/t7" >/dev/null; PATH="$T/bin:$PATH" bash "$G" "$T/t7" >/dev/null 2>&1; a=$(ls -d "${TMPDIR:-/tmp}"/tmp.* 2>/dev/null | wc -l); [ "$a" = "$b" ] && ok "temp dir removed on success and failure" || bad "temp dir left behind"
 exit $fail
