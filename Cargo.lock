@@ -10766,7 +10766,6 @@ dependencies = [
  "rusty_git",
  "rusty_http",
  "rusty_libc",
- "rusty_multimodal_db_engine",
  "rusty_mux_block",
  "rusty_mux_core",
  "rusty_mux_proto",
@@ -10776,16 +10775,15 @@ dependencies = [
  "rusty_mux_web",
  "rusty_rand",
  "rusty_sha1",
+ "rusty_sqlite",
  "rusty_term_core",
  "rusty_tls",
  "rusty_tokio",
  "rusty_uuid",
  "rusty_win32",
- "serde",
  "serde_json",
  "ts-hub",
  "ts-types",
- "uuid",
 ]
 
 [[package]]

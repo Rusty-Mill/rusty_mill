@@ -153,7 +153,7 @@ fn names(entries: &[Entry]) -> Vec<(String, String)> {
 fn an_unreadable_store_is_set_aside() {
     let dir = state_dir("bad");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("sessions.mmap"), b"not a slot file").unwrap();
+    std::fs::write(dir.join("sessions.db"), b"not a database, and long enough to have a header at all").unwrap();
     let server = Server::start(&dir);
     let mut client = inspecting(&server.socket);
     assert!(
@@ -174,7 +174,7 @@ fn an_unreadable_store_is_set_aside() {
         .map(|e| e.path())
         .collect();
     assert_eq!(aside.len(), 1, "moved aside once");
-    assert!(aside[0].join("sessions.mmap").exists());
+    assert!(aside[0].join("sessions.db").exists());
     drop(client);
     server.stop();
     let _ = std::fs::remove_dir_all(&dir);
