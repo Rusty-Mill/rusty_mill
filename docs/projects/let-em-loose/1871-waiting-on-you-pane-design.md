@@ -1,14 +1,12 @@
 # "Waiting on you" pane beside the LEL inbox: design (card #1871)
 
-Status: **approved as recommended** by Nano on the decision card for this
-PR (2026-12-22); the build is slice by slice (below). Provenance, stated
-plainly: the approval reached this thread as the coordinator's note that Nano
-chose "Approve as recommended"; the tap record itself is not cited here, so it
-is a pointer, not proof (CLAUDE.md, "Nano's answers"). Log it with `tag:
-stated` and cite the number here once the tap record is read. The route itself
-(re-commit the design first, Q1050) is Nano's voice answer of 2026-12-22,
-recorded as a decision comment on card #1871 by another session, also a
-pointer. The earlier draft named on the card
+Status: **approved as recommended**, D1229 (mem_d86857614dbe40378c3c21fc4451955f).
+Nano tapped option A on decision card `cmsg_01Kb6QkF4682cDRBLBgAVcwZ672bYGKwN28gmbTCRFEzmw`
+(2026-12-22T22:48:27Z, actor `user_017VLiNhKozoDrKfnzzxWqhg`), a harness
+decision-chosen event. This settles what to build, not approval of code:
+review, merge and owner gates still apply. The route itself (re-commit the
+design first) is Q1050, Nano's voice answer of 2026-12-22
+(mem_3f5b3fa5e58b484abf875fe8e66b9d16). The earlier draft named on the card
 (`/mnt/project-files/waiting-on-you/design-2026-12-17.md`) is not readable, so
 this is rebuilt from the card's scope and the code on `main`.
 
