@@ -1,0 +1,357 @@
+//! "Waiting on you" pane (card #1871, slice 1): everything that waits on Nano
+//! in three groups, as display rows.
+//!
+//! Pure view model, no UI and no I/O, like [`super::inbox`]. The inputs are
+//! the replies the shell already gets from the board: `inbox_list` (parsed to
+//! [`Row`]s) for **Decisions**, and `board_list` summaries for **Choose**
+//! (tag `needs-nano`) and **Do** (tag `needs-hands-on`). Each group is oldest
+//! first; an empty group says so in words, so silence never reads as "not
+//! loaded". Dismiss is offered on Choose rows only (Nano, 2026-12-22); it is
+//! built in a later slice. Design: `docs/projects/let-em-loose/1871-waiting-on-you-pane-design.md`.
+
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the view model lands first; slice 2 hosts it (card #1871)"
+    )
+)]
+
+use rusty_json::Value;
+
+use super::Row;
+use super::inbox::Item;
+
+/// The three groups, in display order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Group {
+    /// An escalation in the decision inbox; decided in the LEL tab.
+    Decisions,
+    /// A card tagged `needs-nano`: Nano picks.
+    Choose,
+    /// A card tagged `needs-hands-on`: a step only Nano can do.
+    Do,
+}
+
+impl Group {
+    pub(crate) const ALL: [Self; 3] = [Self::Decisions, Self::Choose, Self::Do];
+
+    /// The group's heading.
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::Decisions => "Decisions",
+            Self::Choose => "Choose",
+            Self::Do => "Do",
+        }
+    }
+
+    /// What an empty group says.
+    pub(crate) fn empty(self) -> &'static str {
+        match self {
+            Self::Decisions => "No decisions waiting",
+            Self::Choose => "Nothing waiting on your choice",
+            Self::Do => "No hands-on steps waiting",
+        }
+    }
+
+    /// Whether a row of this group can be dismissed (Choose only).
+    pub(crate) fn can_dismiss(self) -> bool {
+        self == Self::Choose
+    }
+}
+
+/// An open board card waiting on Nano, reduced to what the pane shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CardRow {
+    pub number: u64,
+    pub title: String,
+    /// Where the work stands, in the card's own `state` line.
+    pub step: Option<String>,
+    /// The card's `rev`, the fence a later Dismiss sends.
+    pub rev: u64,
+    created_ms: u64,
+}
+
+/// Why a `board_list` reply could not be shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Error {
+    /// The text is not JSON.
+    Json(String),
+    /// The JSON is neither an array nor an object with a `cards` array.
+    NotCards,
+    /// Card `index` lacks a field, or it has the wrong type.
+    Field { index: usize, name: &'static str },
+}
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Json(e) => write!(f, "the board reply is not JSON: {e}"),
+            Self::NotCards => f.write_str("the board reply is not a list of cards"),
+            Self::Field { index, name } => write!(f, "card {index} has no usable `{name}`"),
+        }
+    }
+}
+
+/// Parses a `board_list` summary reply (a bare array, or `{"cards": [...]}`),
+/// oldest card first. Done cards are left out: nothing waits on them. One
+/// malformed card refuses the read, as for the inbox: a half-shown list could
+/// hide a card.
+///
+/// # Errors
+/// [`Error`] on text that is not JSON, not cards, or a card missing `number`,
+/// `title`, `rev` or `created_ms`.
+pub(crate) fn parse_cards(text: &str) -> Result<Vec<CardRow>, Error> {
+    let value = Value::parse(text).map_err(|e| Error::Json(e.to_string()))?;
+    let cards = value
+        .as_array()
+        .or_else(|| value.get("cards").and_then(Value::as_array))
+        .ok_or(Error::NotCards)?;
+    let mut rows = Vec::new();
+    for (index, v) in cards.iter().enumerate() {
+        let miss = |name| Error::Field { index, name };
+        if v.get("column").and_then(Value::as_str) == Some("done") {
+            continue;
+        }
+        rows.push(CardRow {
+            number: v
+                .get("number")
+                .and_then(Value::as_u64)
+                .ok_or(miss("number"))?,
+            title: v
+                .get("title")
+                .and_then(Value::as_str)
+                .ok_or(miss("title"))?
+                .to_owned(),
+            step: v
+                .get("state")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned),
+            rev: v.get("rev").and_then(Value::as_u64).ok_or(miss("rev"))?,
+            created_ms: v
+                .get("created_ms")
+                .and_then(Value::as_u64)
+                .ok_or(miss("created_ms"))?,
+        });
+    }
+    rows.sort_by_key(|r| (r.created_ms, r.number));
+    Ok(rows)
+}
+
+/// What a card row says when its card has no `state` line.
+pub(crate) const NO_STEP: &str = "No step recorded on the card";
+
+/// One displayed row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Line {
+    pub group: Group,
+    /// The inbox escalation id, or `#<card number>`.
+    pub id: String,
+    pub title: String,
+    /// The exact step, or why it waits.
+    pub step: String,
+}
+
+/// The pane: the three groups and a keyboard selection across all rows.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Pane {
+    lines: Vec<Line>,
+    selected: usize,
+}
+
+impl Pane {
+    /// Builds the pane from fresh reads, keeping the selection on the same
+    /// row when `prev` shows it still waits; else on the same position
+    /// (clamped), so the cursor never jumps to the top.
+    pub(crate) fn new(
+        decisions: &[Row],
+        choose: &[CardRow],
+        todo: &[CardRow],
+        prev: Option<&Self>,
+    ) -> Self {
+        let card = |g, c: &CardRow| Line {
+            group: g,
+            id: format!("#{}", c.number),
+            title: c.title.clone(),
+            step: c.step.clone().unwrap_or_else(|| NO_STEP.to_owned()),
+        };
+        let lines: Vec<Line> = decisions
+            .iter()
+            .map(|r| {
+                let i = Item::new(r);
+                Line {
+                    group: Group::Decisions,
+                    id: i.id,
+                    step: i.detail.unwrap_or(i.reason),
+                    title: i.title,
+                }
+            })
+            .chain(choose.iter().map(|c| card(Group::Choose, c)))
+            .chain(todo.iter().map(|c| card(Group::Do, c)))
+            .collect();
+        let selected = prev
+            .and_then(|p| {
+                let was = p.selected()?;
+                lines
+                    .iter()
+                    .position(|l| l.group == was.group && l.id == was.id)
+                    .or(Some(p.selected))
+            })
+            .map_or(0, |i| i.min(lines.len().saturating_sub(1)));
+        Self { lines, selected }
+    }
+
+    /// The rows of one group, in order.
+    pub(crate) fn group(&self, g: Group) -> impl Iterator<Item = &Line> {
+        self.lines.iter().filter(move |l| l.group == g)
+    }
+
+    /// The text for a group with no rows; `None` when it has some.
+    pub(crate) fn empty_note(&self, g: Group) -> Option<&'static str> {
+        self.group(g).next().is_none().then(|| g.empty())
+    }
+
+    /// Every row waiting, across the groups; also the chip's count.
+    pub(crate) fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    pub(crate) fn selected(&self) -> Option<&Line> {
+        self.lines.get(self.selected)
+    }
+
+    /// Moves the selection `delta` rows, wrapping. No-op when empty.
+    pub(crate) fn step(&mut self, delta: isize) {
+        let n = self.lines.len() as isize;
+        if n > 0 {
+            self.selected = (self.selected as isize + delta).rem_euclid(n) as usize;
+        }
+    }
+
+    /// The strip chip's text.
+    pub(crate) fn chip(&self) -> String {
+        match self.len() {
+            0 => "Nothing waiting on you".to_owned(),
+            1 => "1 thing waiting on you".to_owned(),
+            n => format!("{n} things waiting on you"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lel::parse;
+
+    const INBOX: &str = include_str!("testdata/lel_inbox.json");
+
+    const CARDS: &str = r#"{"cards":[
+        {"number":7,"title":"Pick the colour","rev":3,"created_ms":200,"column":"ready","state":"Two options on the card"},
+        {"number":5,"title":"Old pick","rev":1,"created_ms":100,"column":"ready"},
+        {"number":9,"title":"Shipped","rev":2,"created_ms":50,"column":"done","state":"Done"}
+    ]}"#;
+
+    fn pane() -> Pane {
+        let rows = parse(INBOX).unwrap();
+        let cards = parse_cards(CARDS).unwrap();
+        Pane::new(&rows, &cards, &cards[..1], None)
+    }
+
+    #[test]
+    fn cards_come_oldest_first_and_done_ones_are_left_out() {
+        let c = parse_cards(CARDS).unwrap();
+        let [a, b] = &c[..] else { panic!("{c:?}") };
+        assert_eq!((a.number, b.number), (5, 7));
+        assert_eq!(a.step, None);
+        assert_eq!(b.step.as_deref(), Some("Two options on the card"));
+        assert_eq!(b.rev, 3);
+    }
+
+    #[test]
+    fn a_bare_array_reads_like_a_wrapped_one() {
+        let bare = r#"[{"number":1,"title":"A","rev":1,"created_ms":1}]"#;
+        assert_eq!(parse_cards(bare).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn one_bad_card_refuses_the_whole_read() {
+        let bad = r#"[{"number":1,"title":"A","rev":1,"created_ms":1},{"title":"B","rev":1,"created_ms":2}]"#;
+        assert_eq!(
+            parse_cards(bad),
+            Err(Error::Field {
+                index: 1,
+                name: "number"
+            })
+        );
+        assert_eq!(parse_cards("{}"), Err(Error::NotCards));
+        assert!(matches!(parse_cards("nope"), Err(Error::Json(_))));
+    }
+
+    #[test]
+    fn rows_land_in_their_groups_with_the_exact_step() {
+        let p = pane();
+        assert_eq!(p.group(Group::Decisions).count(), 3);
+        let choose: Vec<_> = p.group(Group::Choose).collect();
+        assert_eq!(choose[0].id, "#5");
+        assert_eq!(choose[0].step, NO_STEP);
+        assert_eq!(choose[1].step, "Two options on the card");
+        assert_eq!(p.group(Group::Do).count(), 1);
+        assert_eq!(p.len(), 3 + 2 + 1);
+    }
+
+    #[test]
+    fn an_empty_group_says_so() {
+        let p = Pane::new(&[], &[], &[], None);
+        for g in Group::ALL {
+            assert_eq!(p.empty_note(g), Some(g.empty()));
+        }
+        assert!(p.selected().is_none());
+        assert_eq!(p.chip(), "Nothing waiting on you");
+        assert_eq!(pane().empty_note(Group::Do), None);
+    }
+
+    #[test]
+    fn the_groups_read_in_order() {
+        let t: Vec<_> = Group::ALL.iter().map(|g| g.title()).collect();
+        assert_eq!(t, ["Decisions", "Choose", "Do"]);
+    }
+
+    #[test]
+    fn only_choose_rows_can_be_dismissed() {
+        assert!(Group::Choose.can_dismiss());
+        assert!(!Group::Decisions.can_dismiss());
+        assert!(!Group::Do.can_dismiss());
+    }
+
+    #[test]
+    fn selection_wraps_across_groups() {
+        let mut p = pane();
+        p.step(-1);
+        assert_eq!(p.selected().unwrap().group, Group::Do);
+        p.step(1);
+        assert_eq!(p.selected().unwrap().group, Group::Decisions);
+    }
+
+    #[test]
+    fn refresh_keeps_the_selection_on_the_same_row() {
+        let rows = parse(INBOX).unwrap();
+        let cards = parse_cards(CARDS).unwrap();
+        let mut p = Pane::new(&rows, &cards, &[], None);
+        for _ in 0..3 {
+            p.step(1);
+        }
+        assert_eq!(p.selected().unwrap().id, "#5");
+        // A decision above it was settled: the selection follows the card.
+        let after = Pane::new(&rows[1..], &cards, &[], Some(&p));
+        assert_eq!(after.selected().unwrap().id, "#5");
+        // Its own row left: the position holds, clamped to the new end.
+        let gone = Pane::new(&rows, &cards[1..], &[], Some(&p));
+        assert_eq!(gone.selected().unwrap().id, "#7");
+    }
+
+    #[test]
+    fn the_chip_counts_in_words() {
+        assert_eq!(pane().chip(), "6 things waiting on you");
+    }
+}
