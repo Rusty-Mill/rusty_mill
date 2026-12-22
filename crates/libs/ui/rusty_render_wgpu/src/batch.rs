@@ -117,17 +117,24 @@ const RIM_OPACITY: f32 = 0.6;
 /// room (the caller resets it and tries once more).
 #[cfg(test)]
 pub(crate) fn build(scene: &Scene, text: &mut UiText, atlas: &mut Atlas) -> Option<Batch> {
-    build_with(scene, text, atlas, false)
+    build_with(scene, text, atlas, false, TEST_EXTENT)
 }
+
+/// The target size the tests build for.
+#[cfg(test)]
+const TEST_EXTENT: u32 = 16384;
 
 /// As [`build`]; with `glass`, [`Item::Glass`] becomes a [`Kind::Glass`]
 /// instance for the backdrop pass, otherwise the CPU painter's translucent
-/// fallback (two quads).
+/// fallback (two quads). `extent` is the largest target side in pixels: a
+/// stroke is only walked inside it and the active clip, so its cost follows
+/// what can be seen, not how far its points reach.
 pub(crate) fn build_with(
     scene: &Scene,
     text: &mut UiText,
     atlas: &mut Atlas,
     glass: bool,
+    extent: u32,
 ) -> Option<Batch> {
     let mut out = Batch::default();
     for item in &scene.items {
@@ -217,6 +224,43 @@ pub(crate) fn build_with(
                     );
                 }
             }
+            Item::Stroke {
+                lines,
+                width,
+                color,
+            } => {
+                // One 1-px quad per covered pixel, at the coverage the CPU
+                // painter uses: the same pixels with no new shader.
+                let b = rusty_render::vector::bounds(lines, *width);
+                let (mut x0, mut y0) = (b.x.floor().max(0.0) as i64, b.y.floor().max(0.0) as i64);
+                let (mut x1, mut y1) = (
+                    ((b.x + b.w).ceil() as i64).min(extent as i64),
+                    ((b.y + b.h).ceil() as i64).min(extent as i64),
+                );
+                if let Some([cx, cy, cw, ch]) = out.clip {
+                    x0 = x0.max(cx as i64);
+                    y0 = y0.max(cy as i64);
+                    x1 = x1.min(cx as i64 + cw as i64);
+                    y1 = y1.min(cy as i64 + ch as i64);
+                }
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let a = rusty_render::vector::coverage(
+                            lines,
+                            *width,
+                            (x as f32 + 0.5, y as f32 + 0.5),
+                        );
+                        if a > 0.0 {
+                            out.push(
+                                Kind::Quad,
+                                [x as f32, y as f32, 1.0, 1.0],
+                                [0.0; 4],
+                                rgba(*color, a),
+                            );
+                        }
+                    }
+                }
+            }
             Item::Image {
                 rect,
                 width,
@@ -248,6 +292,48 @@ pub(crate) fn build_with(
 mod tests {
     use super::*;
     use rusty_render::{Rect, TextRun, Weight};
+
+    /// A stroke far bigger than its clip costs what the clip shows: the
+    /// instances stay inside the clip box however far the points reach.
+    #[test]
+    fn a_huge_stroke_under_a_small_clip_stays_inside_the_clip() {
+        let scene = Scene {
+            items: vec![
+                Item::Clip(Some(Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 10.0,
+                    h: 10.0,
+                })),
+                Item::Stroke {
+                    lines: Arc::new(vec![vec![(0.0, 0.0), (100_000.0, 100_000.0)]]),
+                    width: 2.0,
+                    color: 0x00FF00,
+                },
+            ],
+        };
+        let mut ui = UiText::embedded().expect("fonts");
+        let b = build(&scene, &mut ui, &mut Atlas::new(64)).expect("fits");
+        let n = b.bytes.len() / STRIDE;
+        assert!(n > 0 && n <= 100, "{n} instances");
+    }
+
+    #[test]
+    fn a_stroke_becomes_one_pixel_quads_with_coverage() {
+        let scene = Scene {
+            items: vec![Item::Stroke {
+                lines: Arc::new(vec![vec![(2.0, 5.5), (8.0, 5.5)]]),
+                width: 1.0,
+                color: 0x00FF00,
+            }],
+        };
+        let mut ui = UiText::embedded().expect("fonts");
+        let mut atlas = Atlas::new(64);
+        let b = build(&scene, &mut ui, &mut atlas).expect("fits");
+        assert!(b.bytes.len() / STRIDE > 6);
+        assert_eq!(b.runs.len(), 1);
+        assert_eq!(b.runs[0].kind, Kind::Quad);
+    }
 
     fn quad(x: f32) -> Item {
         Item::Quad {
