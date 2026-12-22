@@ -6,11 +6,12 @@
 
 use std::sync::Arc;
 
-use rusty_render::{Act, Frame, Msg, Node, UiText, Weight};
+use rusty_render::{Frame, Node, UiText, Weight};
 use rusty_render_host::cpu::CpuPresenter;
 #[cfg(feature = "gpu")]
 use rusty_render_host::gpu::GpuPresenter;
 use rusty_render_host::shell::{App, Config, Cx, run};
+use rusty_ui::{Act, Msg};
 use winit::window::Window;
 
 const BG: u32 = 0x0018_1A1F;

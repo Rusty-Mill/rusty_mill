@@ -5,8 +5,9 @@
 
 use rusty_board_ui::paint::scene_with;
 use rusty_board_ui::tab::{Head, Line, Over, Popover, Sheet, Shown, Status};
-use rusty_render::{Chrome, Flags, Item, Pixmap, Skin, Theme, UiText};
+use rusty_render::{Chrome, Flags, Item, Pixmap, Theme, UiText};
 use rusty_render_wgpu::Gpu;
+use rusty_ui::Skin;
 
 const VIEW: (f32, f32) = (720.0, 520.0);
 /// How far a glass surface's blur and shadow reach past its rect.

@@ -22,6 +22,7 @@ gpu = ["winit", "dep:rusty_render_wgpu"]
 
 [dependencies]
 rusty_render = { workspace = true }
+rusty_ui = { workspace = true }
 rusty_render_wgpu = { workspace = true, optional = true }
 # D1184: the one third-party dependency, and the version rusty_term already uses.
 winit = { version = "0.30", optional = true }
