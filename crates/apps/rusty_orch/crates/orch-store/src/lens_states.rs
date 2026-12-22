@@ -86,6 +86,7 @@ impl LensStateRecord {
         Ok(Saved {
             progress: self.progress.into_iter().map(progress).collect(),
             questions: self.questions.into_iter().map(question).collect(),
+            revisions: Vec::new(),
         })
     }
 }

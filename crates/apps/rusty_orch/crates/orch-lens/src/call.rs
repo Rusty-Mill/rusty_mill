@@ -95,6 +95,7 @@ fn suffix(job: &Job) -> String {
         .suffix
         .into_iter()
         .chain(job.on_paper.then_some(ON_PAPER))
+        .chain(job.brief.as_deref())
     {
         out.push('\n');
         out.push_str(extra);
@@ -614,6 +615,8 @@ mod tests {
             epoch: 0,
             tools: Tools::None,
             on_paper: false,
+            brief: None,
+            cite: Vec::new(),
         }
     }
 

@@ -1108,6 +1108,13 @@ pub fn run(o: &Options) -> Result<String, String> {
         o.max_passes,
         &mut log,
     )?;
+    if matches!(ended, Ended::Quiet) {
+        // Nothing is scheduled any more: say where each question without an
+        // accepted candidate stands (1320-followup §3, #1849).
+        for line in orch_lens::schedule::read_back(&task_cards(&seats, &config)) {
+            let _ = writeln!(log, "read-back {line}");
+        }
+    }
     if let Some(kit) = alien.as_mut() {
         if !matches!(ended, Ended::Quiet | Ended::MaxPasses) {
             let _ = writeln!(log, "alien: not run after {ended:?}");

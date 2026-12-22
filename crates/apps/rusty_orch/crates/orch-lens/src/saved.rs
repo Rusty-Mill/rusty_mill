@@ -51,6 +51,9 @@ pub struct SavedQuestion {
 pub struct Saved {
     pub progress: Vec<SavedProgress>,
     pub questions: Vec<SavedQuestion>,
+    /// Per question: its id, the dropped claims whose revision round is
+    /// spent, and whether its fresh proposal round was opened (#1849).
+    pub revisions: Vec<(u64, Vec<u64>, bool)>,
 }
 
 impl State {
@@ -66,6 +69,12 @@ impl State {
                 .questions
                 .iter()
                 .map(|(claim, q)| save_question(*claim, q))
+                .collect(),
+            revisions: self
+                .questions
+                .iter()
+                .filter(|(_, q)| !q.revised.is_empty() || q.fresh)
+                .map(|(claim, q)| (claim.0, q.revised.iter().map(|m| m.0).collect(), q.fresh))
                 .collect(),
         }
     }
@@ -92,6 +101,14 @@ impl State {
             {
                 return Err(format!("question msg:{} twice", q.claim));
             }
+        }
+        for (claim, revised, fresh) in &saved.revisions {
+            let q = state
+                .questions
+                .get_mut(&MsgId(*claim))
+                .ok_or_else(|| format!("revisions of unknown question msg:{claim}"))?;
+            q.revised = revised.iter().map(|m| MsgId(*m)).collect();
+            q.fresh = *fresh;
         }
         Ok(state)
     }
@@ -132,7 +149,9 @@ fn save_question(claim: MsgId, q: &Proposals) -> SavedQuestion {
                 let n = match slot {
                     Slot::Propose(n) => Some(*n),
                     Slot::Rebel => None,
-                    Slot::Review | Slot::LookHarder | Slot::Ask(_) => return None,
+                    Slot::Review | Slot::LookHarder | Slot::Revise(_) | Slot::Ask(_) => {
+                        return None
+                    }
                 };
                 Some((n, ids(who)))
             })
@@ -266,6 +285,8 @@ mod tests {
         q.tried.insert(Slot::Propose(1), [id("local")].into());
         q.tried.insert(Slot::Rebel, [id("codex")].into());
         q.running.insert(Slot::Rebel, id("claude"));
+        q.revised = vec![MsgId(11), MsgId(14)];
+        q.fresh = true;
         s.questions.insert(MsgId(3), q);
         s.in_flight.insert(JobKey {
             lens: "architect".to_owned(),

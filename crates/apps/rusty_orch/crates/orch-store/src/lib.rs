@@ -27,6 +27,7 @@ mod builder_sessions;
 mod fold;
 mod hunts;
 mod lens_records;
+mod lens_revisions;
 mod lens_states;
 mod lessons;
 mod meters;
@@ -71,6 +72,7 @@ pub use builder_pids::Launcher;
 use builder_sessions::BuilderSessionRecord;
 use hunts::HuntRecord;
 use lens_records::LensRecordRecord;
+use lens_revisions::LensRevisionsRecord;
 use lens_states::LensStateRecord;
 use lessons::LessonRecord;
 use meters::MeterRecord;
@@ -124,6 +126,7 @@ const BUILDER_SESSIONS_FILE: &str = "builder-sessions.mmap";
 const BUILDER_LAUNCH_FILE: &str = "builder-launch.mmap";
 const BUILDER_KEYED_FILE: &str = "builder-keyed.mmap";
 const BUILDER_PIDS_FILE: &str = "builder-pids.mmap";
+const LENS_REVISIONS_FILE: &str = "lens-revisions.mmap";
 /// Present while `rusty_orch store migrate` or `rollback` is writing this
 /// directory (#1354); nothing opens a directory that holds it.
 const MIGRATING_FILE: &str = "migrating";
@@ -241,6 +244,7 @@ pub struct Store {
     builder_launches: Table<BuilderLaunchRecord>,
     builder_keyed: Table<BuilderKeyedRecord>,
     builder_pids: Table<BuilderPidsRecord>,
+    lens_revisions: Table<LensRevisionsRecord>,
     watch: Table<WatchRecord>,
     lens_records: Table<LensRecordRecord>,
     lessons: Table<LessonRecord>,
@@ -292,6 +296,8 @@ impl Store {
         let builder_keyed = open_table(&path)?;
         let path = dir.join(BUILDER_PIDS_FILE);
         let builder_pids = open_table(&path)?;
+        let path = dir.join(LENS_REVISIONS_FILE);
+        let lens_revisions = open_table(&path)?;
         let path = dir.join(WATCH_FILE);
         let watch = open_table(&path)?;
         let path = dir.join(LENS_RECORDS_FILE);
@@ -310,6 +316,7 @@ impl Store {
             builder_launches,
             builder_keyed,
             builder_pids,
+            lens_revisions,
             watch,
             lens_records,
             lessons,
@@ -744,10 +751,19 @@ impl Store {
     /// [`StoreError::Corrupt`] when the record under its key names another
     /// board.
     pub fn load_lens_state(&self, board: &str) -> Result<Option<Saved>, StoreError> {
-        self.lens_states
+        let Some(mut saved) = self
+            .lens_states
             .try_get(lens_states::key(board))?
             .map(|r| r.into_saved(board))
-            .transpose()
+            .transpose()?
+        else {
+            return Ok(None);
+        };
+        saved.revisions = self
+            .lens_revisions
+            .try_get(lens_revisions::key(board))?
+            .map_or(Ok(Vec::new()), |r| r.into_rows(board))?;
+        Ok(Some(saved))
     }
 
     /// Save `saved` as the lens scheduler memory of `board`.
@@ -772,6 +788,37 @@ impl Store {
             self.lens_states.insert(record).map_err(engine_error)
         } else {
             self.lens_states.replace(record).map_err(engine_error)
+        };
+        written.map_err(StoreError::Engine)?;
+        self.save_lens_revisions(board, &saved.revisions)
+    }
+
+    /// The sidecar row of `board`'s revision state; written only when there
+    /// is something to keep or an old row to clear, so a board that never
+    /// revised leaves the table empty.
+    fn save_lens_revisions(
+        &mut self,
+        board: &str,
+        rows: &[lens_revisions::Row],
+    ) -> Result<(), StoreError> {
+        let existing = self.lens_revisions.try_get(lens_revisions::key(board))?;
+        if existing.is_none() && rows.is_empty() {
+            return Ok(());
+        }
+        if let Some(r) = &existing {
+            if r.board != board {
+                return Err(StoreError::Corrupt(format!(
+                    "lens revisions key for {board:?} holds {:?}",
+                    r.board
+                )));
+            }
+        }
+        let revision = existing.as_ref().map_or(0, |r| r.revision as u64) + 1;
+        let record = LensRevisionsRecord::new(board, rows, revision);
+        let written = if existing.is_none() {
+            self.lens_revisions.insert(record).map_err(engine_error)
+        } else {
+            self.lens_revisions.replace(record).map_err(engine_error)
         };
         written.map_err(StoreError::Engine)
     }
