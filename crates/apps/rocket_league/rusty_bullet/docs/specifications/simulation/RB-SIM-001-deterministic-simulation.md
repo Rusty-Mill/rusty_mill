@@ -140,6 +140,11 @@ gate Phase 3 netcode against a heterogeneous fleet and are tracked, not enforced
   covers the whole list). A line whose order is erased carries `// fr008-allow: <reason>`
   (`PhysicsWorld::hash_sections` sorts the warm-start cache before hashing). Fixtures prove each
   banned token and each iteration form fails.
+  The scan is a line heuristic, not a parser: it covers qualified paths (`std::env::vars_os`,
+  `std::collections::HashMap::new()`), but a hash container is tracked by the name it is
+  declared with, so one returned from a call, held in a tuple or aliased under a new name is not
+  seen, and tokens in string literals or block comments are not told apart. Review still owns
+  those.
 - `RB-SIM-001-FR-009` (open, **now**): the inputs below all run in every **now** FR.
 - `RB-SIM-001-FR-010` (open, **now**): the checks can fail. A perturbed run (one car's `steer`
   changed by one input quantisation step, 1/127, at one tick; one ulp is erased by

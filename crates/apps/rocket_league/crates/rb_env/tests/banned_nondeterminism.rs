@@ -15,7 +15,7 @@ const SIM_CRATES: [&str; 3] = ["rb_domain", "rb_physics_bullet", "rb_env"];
 const ALLOW: &str = "fr008-allow:";
 
 /// Whole-word tokens that are banned wherever they appear.
-const BANNED: [(&str, &str); 16] = [
+const BANNED: [(&str, &str); 17] = [
     ("Instant", "wall clock"),
     ("SystemTime", "wall clock"),
     ("thread::spawn", "threads"),
@@ -32,6 +32,7 @@ const BANNED: [(&str, &str); 16] = [
     ("env::var", "environment variable"),
     ("env::vars", "environment variable"),
     ("env::var_os", "environment variable"),
+    ("env::vars_os", "environment variable"),
 ];
 
 const ITER_METHODS: [&str; 9] = [
@@ -80,7 +81,11 @@ fn hash_names(code: &str) -> Vec<String> {
     else {
         return names;
     };
-    let head = code[..at].trim_end();
+    // Drop a path prefix such as `std::collections::` so the declared name is found.
+    let mut head = code[..at].trim_end();
+    while let Some(path) = head.strip_suffix("::") {
+        head = path.trim_end_matches(is_ident).trim_end();
+    }
     let head = head
         .strip_suffix('=')
         .or_else(|| head.strip_suffix(':'))
@@ -232,6 +237,24 @@ mod fixtures {
         let got = scan(src);
         let lines: Vec<usize> = got.iter().map(|v| v.line).collect();
         assert_eq!(lines, vec![2, 3, 4], "{got:?}");
+    }
+
+    #[test]
+    fn qualified_paths_are_covered() {
+        let src = "let cache = std::collections::HashMap::new();\n\
+                   for (k, v) in cache.iter() {}\n\
+                   let all = std::env::vars_os();\n\
+                   let set: std::collections::HashSet<u8> = Default::default();\n\
+                   let _ = set.into_iter();\n";
+        let lines: Vec<usize> = scan(src).iter().map(|v| v.line).collect();
+        assert_eq!(lines, vec![2, 3, 5]);
+    }
+
+    #[test]
+    fn qualified_lookups_still_pass() {
+        let src = "let mut cache = std::collections::HashMap::new();\n\
+                   cache.insert(1, 2); let _ = cache.get(&1);\n";
+        assert!(scan(src).is_empty());
     }
 
     #[test]
