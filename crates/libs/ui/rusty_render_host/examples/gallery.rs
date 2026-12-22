@@ -41,6 +41,17 @@ struct Gallery {
     frames: u32,
 }
 
+/// Whether a skipped GPU frame is retried at once: only while the budget of
+/// `SKIPS` in a row lasts, and the count stops there however many more come.
+#[cfg(feature = "gpu")]
+fn retry(skipped: &mut u8) -> bool {
+    if *skipped >= SKIPS {
+        return false;
+    }
+    *skipped += 1;
+    true
+}
+
 #[cfg(feature = "gpu")]
 impl Gallery {
     /// Draw with the GPU; `false` when the CPU should (none, software, lost).
@@ -67,8 +78,7 @@ impl Gallery {
             Ok(rusty_render_wgpu::Presented::Skipped) => {
                 // A reconfigured surface wants one more frame; a covered one
                 // would spin, so give up after a few and wait for an event.
-                self.skipped += 1;
-                if self.skipped <= SKIPS {
+                if retry(&mut self.skipped) {
                     window.request_redraw();
                 }
                 true
@@ -162,5 +172,18 @@ fn main() {
     if let Err(e) = run(config, Gallery::default()) {
         eprintln!("gallery: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(all(test, feature = "gpu"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_covered_window_is_retried_a_few_times_and_the_count_never_overflows() {
+        let mut skipped = 0;
+        let tries = (0..1000).filter(|_| retry(&mut skipped)).count();
+        assert_eq!(tries, usize::from(SKIPS));
+        assert_eq!(skipped, SKIPS);
     }
 }
