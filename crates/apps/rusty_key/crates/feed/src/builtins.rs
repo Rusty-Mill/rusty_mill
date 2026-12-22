@@ -309,6 +309,30 @@ where
     buf
 }
 
+/// Waits up to `limit` for the child; `None` means it is still running.
+///
+/// Polls `try_wait` rather than racing `Child::wait` against a timer:
+/// rusty_tokio's `wait` moves the OS handle into a blocking task, so a
+/// dropped (timed-out) `wait` would leave `kill` with nothing to signal.
+async fn wait_within(
+    child: &mut rusty_tokio::process::Child,
+    limit: std::time::Duration,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    let deadline = std::time::Instant::now() + limit;
+    let mut pause = std::time::Duration::from_millis(1);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        rusty_tokio::time::sleep(pause.min(left)).await;
+        pause = (pause * 2).min(std::time::Duration::from_millis(25));
+    }
+}
+
 async fn bash_impl(
     executor: Arc<dyn ToolExecutor>,
     root: PathBuf,
@@ -336,19 +360,14 @@ async fn bash_impl(
     let out_task = rusty_tokio::spawn(drain_pipe(out_reader, stream.clone()));
     let err_task = rusty_tokio::spawn(drain_pipe(err_reader, stream.clone()));
 
-    let status = match rusty_tokio::time::timeout(
-        std::time::Duration::from_millis(timeout_ms),
-        child.wait(),
-    )
-    .await
-    {
-        Err(_) => {
+    let status = match wait_within(&mut child, std::time::Duration::from_millis(timeout_ms)).await {
+        Ok(Some(status)) => status,
+        Ok(None) => {
             // Kill the process; the detached drains end when its pipes close.
             let _ = child.kill();
             return Err(ToolError::Timeout);
         }
-        Ok(Err(e)) => return Err(e.into()),
-        Ok(Ok(status)) => status,
+        Err(e) => return Err(e.into()),
     };
 
     // Preserve the historical outcome shape: stdout then stderr, trimmed, with a
@@ -517,6 +536,28 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(got, "a Z b X c");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[rusty_tokio::test]
+    async fn bash_timeout_kills_the_command() {
+        let root = tmp("bash-timeout");
+        let exec: Arc<dyn ToolExecutor> = Arc::new(LocalExecutor);
+        let err = bash_impl(
+            exec,
+            root.clone(),
+            Arc::new(BashStream::default()),
+            json!({"command": "sleep 1; touch survived", "timeout_ms": 150}),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ToolError::Timeout));
+        // Had the shell lived on, it would touch the marker after its sleep.
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(
+            !root.join("survived").exists(),
+            "timed-out command kept running"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
