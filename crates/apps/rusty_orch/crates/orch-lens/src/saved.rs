@@ -103,10 +103,9 @@ impl State {
             }
         }
         for (claim, revised, fresh) in &saved.revisions {
-            let q = state
-                .questions
-                .get_mut(&MsgId(*claim))
-                .ok_or_else(|| format!("revisions of unknown question msg:{claim}"))?;
+            // The sidecar is written first, so it may name a question the
+            // memory has not saved yet.
+            let q = state.questions.entry(MsgId(*claim)).or_default();
             q.revised = revised.iter().map(|m| MsgId(*m)).collect();
             q.fresh = *fresh;
         }

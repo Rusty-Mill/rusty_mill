@@ -773,6 +773,10 @@ impl Store {
     /// [`StoreError::Corrupt`] when the key already holds another board's
     /// memory; [`StoreError::Engine`] when the write fails.
     pub fn save_lens_state(&mut self, board: &str, saved: &Saved) -> Result<(), StoreError> {
+        // The revision sidecar goes first: a stop between the two writes
+        // leaves it ahead of the memory, which can only skip a revision or
+        // the fresh round, never repeat one (the bounds hold).
+        self.save_lens_revisions(board, &saved.revisions)?;
         let existing = self.lens_states.try_get(lens_states::key(board))?;
         if let Some(r) = &existing {
             if r.board != board {
@@ -789,8 +793,7 @@ impl Store {
         } else {
             self.lens_states.replace(record).map_err(engine_error)
         };
-        written.map_err(StoreError::Engine)?;
-        self.save_lens_revisions(board, &saved.revisions)
+        written.map_err(StoreError::Engine)
     }
 
     /// The sidecar row of `board`'s revision state; written only when there

@@ -261,7 +261,7 @@ pub fn schedule_with(
                     epoch: card.epoch,
                     tools: lens.tools,
                     on_paper: card.answers.is_some() && !card.built,
-                    brief: fresh_brief(lens, card, slot, &by_id, state),
+                    brief: fresh_brief(card, slot, &by_id, state),
                     cite: Vec::new(),
                     key,
                     phase,
@@ -499,7 +499,6 @@ fn revision(
 /// What a proposal of the fresh round (after the revisions) is told: the
 /// critics' notes on every dropped design so far (1320-followup §3).
 fn fresh_brief(
-    lens: &Lens,
     question: &Card,
     slot: Slot,
     by_id: &BTreeMap<MsgId, &Card>,
@@ -511,14 +510,19 @@ fn fresh_brief(
     if !state.questions.get(&question.id).is_some_and(|q| q.fresh) {
         return None;
     }
+    // Only notes the question's own clearance covers: every provider of a
+    // slot is cleared for the question, but not necessarily for a more
+    // sensitive dropped candidate, and the brief bypasses the context's
+    // per-item filter.
     let lines: Vec<String> = question
         .candidates
         .iter()
         .filter_map(|c| by_id.get(c))
+        .filter(|c| crate::class::admit(c.class, question.class))
         .flat_map(|c| fix_notes(c))
+        .filter(|i| crate::class::admit(i.class, question.class))
         .map(quote)
         .collect();
-    let _ = lens;
     (!lines.is_empty()).then(|| {
         format!(
             "Earlier designs for this question were dropped. Propose a different one. The critics' notes so far:\n{}",
@@ -1924,5 +1928,31 @@ mod tests {
             r#""proposal_slots": 3, "revision_rounds": 6"#,
         );
         assert!(LensConfig::parse(&bad).is_err());
+    }
+
+    #[test]
+    fn a_fresh_brief_leaves_out_notes_above_the_questions_clearance() {
+        let cfg = config();
+        let mut st = proposed();
+        st.questions.get_mut(&MsgId(3)).expect("q").revised = vec![MsgId(10), MsgId(12)];
+        let mut cards = all_dropped(&[12]);
+        st.open_fresh_round(&cfg, &cards);
+        let (jobs, _) = schedule(&cfg, &cards, &st);
+        let brief = jobs[0].brief.clone().expect("brief");
+        assert!(
+            brief.contains("note 100") && brief.contains("note 110"),
+            "{brief}"
+        );
+        // Claim 11 turns sensitive: its notes no longer reach an internal question.
+        cards[2].class = DataClass::Sensitive;
+        for i in &mut cards[2].evidence {
+            i.class = DataClass::Sensitive;
+        }
+        let (jobs, _) = schedule(&cfg, &cards, &st);
+        let brief = jobs[0].brief.clone().expect("brief");
+        assert!(
+            brief.contains("note 100") && !brief.contains("note 110"),
+            "{brief}"
+        );
     }
 }
