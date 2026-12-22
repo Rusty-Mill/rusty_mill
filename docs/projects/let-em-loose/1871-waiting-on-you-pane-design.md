@@ -1,10 +1,16 @@
 # "Waiting on you" pane beside the LEL inbox: design (card #1871)
 
-Status: **draft for Nano's approval. No code until approved.** Nano, voice
-2026-12-22, answered Q1050 with option b (card #1871 comment): re-commit the
-design here (D94) and bring it for approval first. The earlier draft named on
-the card (`/mnt/project-files/waiting-on-you/design-2026-12-17.md`) is not
-readable, so this is rebuilt from the card's scope and the code on `main`.
+Status: **approved as recommended** by Nano on the decision card for this
+PR (2026-12-22); the build is slice by slice (below). Provenance, stated
+plainly: the approval reached this thread as the coordinator's note that Nano
+chose "Approve as recommended"; the tap record itself is not cited here, so it
+is a pointer, not proof (CLAUDE.md, "Nano's answers"). Log it with `tag:
+stated` and cite the number here once the tap record is read. The route itself
+(re-commit the design first, Q1050) is Nano's voice answer of 2026-12-22,
+recorded as a decision comment on card #1871 by another session, also a
+pointer. The earlier draft named on the card
+(`/mnt/project-files/waiting-on-you/design-2026-12-17.md`) is not readable, so
+this is rebuilt from the card's scope and the code on `main`.
 
 ## Problem
 
@@ -18,9 +24,9 @@ One pane next to the LEL tab, three groups, each oldest first:
 
 | Group | Source | Row action |
 |---|---|---|
-| Decisions | `inbox_list` (the same list the LEL tab shows) | none here; open the LEL tab to decide |
+| Decisions | `inbox_list` (the same list the LEL tab shows) | none here; decide in the LEL tab |
 | Choose | `board_list` tag `needs-nano` | Dismiss |
-| Do | `board_list` tag `needs-hands-on` | Dismiss |
+| Do | `board_list` tag `needs-hands-on` | none; clears when the tag is removed |
 
 Each row: where it is (card number and title, or inbox task), and the exact
 step. For a card the step is its `state` line, else the first line of its
@@ -35,7 +41,7 @@ Nano". This pane lists `needs-nano` only; `gate:owner` cards are workable
 
 Moves the card to Done with a "dismissed" comment; the tag strips on Done
 (#1656). It uses the shared write path: dry run, then confirm (D173). A stale
-`rev` re-reads and never retries. Dismiss is not offered on Decisions rows.
+`rev` re-reads and never retries. Dismiss is offered on Choose rows only.
 
 ## Where it lives
 
@@ -61,12 +67,12 @@ LEL tab tests pass unchanged.
 1. Controller and tests (pure). 2. Rows in the tab host, read-only. 3. Dismiss.
 Each slice is its own PR; only the last says `Closes card #1871`.
 
-## Open questions for Nano
+## Decisions taken (the three questions, as approved)
 
-1. Should Decisions rows be listed here at all, or only linked to the LEL tab?
-   Recommend list them: one place to look is the whole point.
-2. Should Dismiss exist on Do rows? A hands-on step is not done by dismissing
-   it. Recommend Dismiss only on Choose, and let Do rows clear when the card's
-   tag is removed. (This changes the card's scope; Nano decides.)
-3. `inbox_list` needs an inbox credential; #1872 adds a read-only grant.
-   Recommend building on #1872 rather than a full admin credential.
+1. Decisions rows are listed in the pane (not only linked to the LEL tab).
+2. Dismiss exists on Choose rows only. Do rows clear when the card's
+   `needs-hands-on` tag is removed. This narrows the card's scope, which said
+   Dismiss on every row.
+3. Decisions are read through the read-only inbox grant from #1872, not a
+   full admin credential. Slice 2 must confirm #1872 has landed; if it has
+   not, that slice waits and asks.
