@@ -27,4 +27,9 @@ mk t3; ln -s /etc/hostname "$T/t3/c/link"; refuses "symlink inside" "$T/t3"
 mk t4; mkfifo "$T/t4/c/pipe"; refuses "special file inside" "$T/t4"
 mkdir "$T/bin"; printf '#!/bin/sh\nexit 1\n' >"$T/bin/sha256sum"; chmod +x "$T/bin/sha256sum"
 mk t5; refuses "hash command fails" "$T/t5" "$T/bin:$PATH"
+mkdir "$T/fbin"; printf '#!/bin/sh\nexit 1\n' >"$T/fbin/find"; chmod +x "$T/fbin/find"
+mk t6; refuses "listing fails (not masked by a clean test)" "$T/t6" "$T/fbin:$PATH"
+printf '#!/bin/sh\necho "SECRETNAME" >&2\nexit 1\n' >"$T/bin/sha256sum"
+if PATH="$T/bin:$PATH" bash "$G" "$T/t5" 2>&1 | grep -q SECRETNAME; then bad "hash diagnostics name a path"; else ok "hash diagnostics are suppressed"; fi
+mk t7; b=$(ls -d "${TMPDIR:-/tmp}"/tmp.* 2>/dev/null | wc -l); bash "$G" "$T/t7" >/dev/null; PATH="$T/bin:$PATH" bash "$G" "$T/t7" >/dev/null 2>&1; a=$(ls -d "${TMPDIR:-/tmp}"/tmp.* 2>/dev/null | wc -l); [ "$a" = "$b" ] && ok "temp dir removed on success and failure" || bad "temp dir left behind"
 exit $fail
