@@ -79,7 +79,6 @@ TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
     "rusty_sqlite": {"tokio": "dev: tests; #1307"},
     "rusty_stream": {"futures-core": "optional interop feature; #1201"},
     "rusty_tokio": {"tokio": "dev: parity oracle; #1239"},
-    "rusty_tonic": {"tokio": "dev: bridge and tonic-codec tests, named exception; #1370"},
     "weather-agent": {"tokio": "reqwest needs tokio; #412"},
 }
 

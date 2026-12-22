@@ -272,7 +272,7 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | `rusty_mcp_client_native` | rmcp, tokio (dev) | Test oracle | #1369 |
 | `rusty_mcp_server` | rmcp, tokio (dev) | Test oracle | #1369 |
 | `rusty_mcp_proto` | rmcp (dev) | Test oracle; not on the ratchet list (rmcp is not in its family) | #1369 |
-| `rusty_tonic` | tonic, tokio, http, http-body-util (dev; tonic also optional) | Named exception: the `tonic-codec` and `bridge` tests host the crate in a real tonic server and tokio runtime; the client, server and status oracles are gone | #1370 |
+| `rusty_tonic` | tonic, http, http-body-util (dev; tonic also optional) | `tonic-codec` feature implements tonic's `Codec`; its test needs tonic. The `bridge` test now uses a std-only foreign executor; the client, server and status oracles are gone | #1370 |
 | `rusty_http` | tokio (optional feature, dev) | Opt-in foreign-executor feature and its tests | #1371 |
 | `rusty_request` | tokio (dev) | `tests/foreign_executor.rs` oracle | #1371 |
 

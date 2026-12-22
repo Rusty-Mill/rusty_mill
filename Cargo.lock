@@ -11273,7 +11273,6 @@ dependencies = [
  "rusty_prost",
  "rusty_tls",
  "rusty_tokio",
- "tokio",
  "tonic",
 ]
 
