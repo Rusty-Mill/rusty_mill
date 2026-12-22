@@ -333,6 +333,12 @@ async fn wait_within(
     }
 }
 
+/// Kills the child and waits for it, so it leaves no zombie behind.
+async fn kill_and_reap(child: &mut rusty_tokio::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait().await;
+}
+
 async fn bash_impl(
     executor: Arc<dyn ToolExecutor>,
     root: PathBuf,
@@ -364,7 +370,7 @@ async fn bash_impl(
         Ok(Some(status)) => status,
         Ok(None) => {
             // Kill the process; the detached drains end when its pipes close.
-            let _ = child.kill();
+            kill_and_reap(&mut child).await;
             return Err(ToolError::Timeout);
         }
         Err(e) => return Err(e.into()),
@@ -559,6 +565,21 @@ mod tests {
             "timed-out command kept running"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[rusty_tokio::test]
+    async fn kill_and_reap_leaves_no_zombie() {
+        let mut child = rusty_tokio::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        kill_and_reap(&mut child).await;
+        assert!(child.try_wait().unwrap().is_some(), "child not reaped");
+        // Reaped means gone from the process table, not just signalled.
+        #[cfg(target_os = "linux")]
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+        let _ = pid;
     }
 
     #[rusty_tokio::test]
