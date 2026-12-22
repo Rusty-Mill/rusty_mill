@@ -986,10 +986,49 @@ fn no_inherit(sock: w::SOCKET) -> Result<()> {
 
 /// `socket` + `connect`, blocking until the connection completes or
 /// fails.
+///
+/// Retries (on a fresh socket each time, since a failed `connect` leaves a
+/// Winsock socket in an unspecified state) while `WSAENOBUFS` (10055) comes
+/// back: a burst of concurrent connects overruns afunix.sys's transient
+/// resources, and the code clears as the listener drains its backlog (card
+/// #1468, `many_concurrent_unix_connections` on Windows). Any other error,
+/// or still-10055 after the bounded retries, is returned as is.
 pub fn unix_connect(path: &Path) -> Result<OwnedSocket> {
-    let sock = new_unix_socket()?;
-    raw_connect_unix(sock.raw(), path)?;
-    Ok(sock)
+    retry_enobufs(
+        UNIX_CONNECT_ENOBUFS_RETRIES,
+        UNIX_CONNECT_ENOBUFS_RETRY_DELAY,
+        || {
+            let sock = new_unix_socket()?;
+            raw_connect_unix(sock.raw(), path)?;
+            Ok(sock)
+        },
+    )
+}
+
+/// Bounded retry budget for [`unix_connect`] on `WSAENOBUFS` (about 1.6 s).
+const UNIX_CONNECT_ENOBUFS_RETRIES: u32 = 32;
+const UNIX_CONNECT_ENOBUFS_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Runs `attempt` once, then up to `retries` more times while it fails with
+/// `WSAENOBUFS`, sleeping `delay` between tries. Any other error, or the
+/// last `WSAENOBUFS`, is returned unchanged. Whatever a failed attempt
+/// owns (its socket) is dropped before the next try.
+fn retry_enobufs<T>(
+    retries: u32,
+    delay: std::time::Duration,
+    mut attempt: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    for _ in 0..retries {
+        match attempt() {
+            Err(e) if is_enobufs(&e) => std::thread::sleep(delay),
+            other => return other,
+        }
+    }
+    attempt()
+}
+
+fn is_enobufs(e: &PlatformError) -> bool {
+    matches!(e.os, OsCode::Win32(code) if code == w::WSAENOBUFS as u32)
 }
 
 /// How many times [`is_stale_socket`] retries its probe connect while it
@@ -1347,4 +1386,95 @@ pub fn udp_send_to(sock: &OwnedSocket, buf: &[u8], addr: SocketAddr) -> Result<u
 /// `buf.len()` bytes arrived" from "more arrived and got truncated".
 pub fn udp_recv_from(sock: &OwnedSocket, buf: &mut [u8]) -> Result<(usize, SocketAddr)> {
     raw_recvfrom(sock.raw(), buf)
+}
+
+#[cfg(test)]
+mod enobufs_retry_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    const NO_DELAY: Duration = Duration::ZERO;
+
+    fn enobufs() -> PlatformError {
+        PlatformError::new(
+            ErrorKind::Other,
+            OsCode::Win32(w::WSAENOBUFS as u32),
+            "connect",
+        )
+    }
+
+    fn refused() -> PlatformError {
+        PlatformError::new(
+            ErrorKind::ConnectionRefused,
+            OsCode::Win32(w::WSAECONNREFUSED as u32),
+            "connect",
+        )
+    }
+
+    /// Counts live values, standing in for a socket a failed attempt owns.
+    struct Guard<'a>(&'a Cell<u32>);
+    impl<'a> Guard<'a> {
+        fn new(live: &'a Cell<u32>) -> Self {
+            live.set(live.get() + 1);
+            Guard(live)
+        }
+    }
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() - 1);
+        }
+    }
+
+    #[test]
+    fn transient_enobufs_then_success_returns_the_success() {
+        let calls = Cell::new(0u32);
+        let live = Cell::new(0u32);
+        let out = retry_enobufs(5, NO_DELAY, || {
+            calls.set(calls.get() + 1);
+            let _failed_socket = Guard::new(&live);
+            if calls.get() < 3 {
+                return Err(enobufs());
+            }
+            Ok(calls.get())
+        });
+        assert_eq!(out.unwrap(), 3);
+        assert_eq!(calls.get(), 3);
+        assert_eq!(live.get(), 0, "failed attempts' sockets are closed");
+    }
+
+    #[test]
+    fn persistent_enobufs_is_returned_after_the_budget() {
+        let calls = Cell::new(0u32);
+        let live = Cell::new(0u32);
+        let out: Result<()> = retry_enobufs(4, NO_DELAY, || {
+            calls.set(calls.get() + 1);
+            let _sock = Guard::new(&live);
+            Err(enobufs())
+        });
+        assert!(is_enobufs(&out.unwrap_err()));
+        assert_eq!(calls.get(), 5, "one try plus four retries");
+        assert_eq!(live.get(), 0);
+    }
+
+    #[test]
+    fn other_errors_are_returned_at_once_without_retry() {
+        let calls = Cell::new(0u32);
+        let out: Result<()> = retry_enobufs(4, NO_DELAY, || {
+            calls.set(calls.get() + 1);
+            Err(refused())
+        });
+        assert_eq!(out.unwrap_err().kind, ErrorKind::ConnectionRefused);
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn first_try_success_makes_one_call() {
+        let calls = Cell::new(0u32);
+        let out = retry_enobufs(4, NO_DELAY, || {
+            calls.set(calls.get() + 1);
+            Ok(())
+        });
+        assert!(out.is_ok());
+        assert_eq!(calls.get(), 1);
+    }
 }
