@@ -16,7 +16,7 @@ use rusty_mcp_client_native::{
 };
 use rusty_mcp_server::{HttpConfig, bind_http};
 use rusty_serve::{Limits, ShutdownHandle};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -719,7 +719,8 @@ mod subscriptions {
             listener
         }
 
-        /// The next event's JSON, or `None` if none arrives within `wait`.
+        /// The next event's JSON, or `None` if the stream stays open and quiet for
+        /// `wait`. A closed or failed stream panics.
         fn next(&mut self, wait: Duration) -> Option<Value> {
             let deadline = Instant::now() + wait;
             loop {
@@ -738,8 +739,12 @@ mod subscriptions {
                 self.stream.set_read_timeout(Some(left)).unwrap();
                 let mut buf = [0u8; 2048];
                 match self.stream.read(&mut buf) {
-                    Ok(0) | Err(_) => return None,
+                    Ok(0) => panic!("the subscription stream was closed"),
                     Ok(n) => self.buffered.push_str(&String::from_utf8_lossy(&buf[..n])),
+                    Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                        return None;
+                    }
+                    Err(e) => panic!("the subscription stream failed: {e}"),
                 }
             }
         }
