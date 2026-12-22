@@ -108,7 +108,9 @@ impl core::fmt::Display for Error {
 ///
 /// # Errors
 /// [`Error`] on text that is not JSON, not cards, a paged reply, a repeated
-/// number, or a card missing `number`, `title`, `rev` or `created_ms`.
+/// number (even on a card the tag filter would drop), a card without a
+/// `number` or a list of string `tags`, a non-string `column`, or a kept card
+/// missing `title`, `rev` or `created_ms`.
 pub(crate) fn parse_cards(text: &str, tag: &str) -> Result<Vec<CardRow>, Error> {
     let value = Value::parse(text).map_err(|e| Error::Json(e.to_string()))?;
     let cards = value
@@ -119,21 +121,34 @@ pub(crate) fn parse_cards(text: &str, tag: &str) -> Result<Vec<CardRow>, Error> 
         return Err(Error::Paged);
     }
     let mut rows: Vec<CardRow> = Vec::new();
+    let mut seen: Vec<u64> = Vec::new();
     for (index, v) in cards.iter().enumerate() {
         let miss = |name| Error::Field { index, name };
-        let tagged = v
-            .get("tags")
-            .and_then(Value::as_array)
-            .is_some_and(|t| t.iter().any(|x| x.as_str() == Some(tag)));
-        if !tagged || v.get("column").and_then(Value::as_str) == Some("done") {
-            continue;
-        }
+        // Identity, tags and column are read on every card, so a malformed
+        // card cannot slip out through the filter and leave a false empty list.
         let number = v
             .get("number")
             .and_then(Value::as_u64)
             .ok_or(miss("number"))?;
-        if rows.iter().any(|r| r.number == number) {
+        if seen.contains(&number) {
             return Err(Error::Duplicate(number));
+        }
+        seen.push(number);
+        let tags = v
+            .get("tags")
+            .and_then(Value::as_array)
+            .ok_or(miss("tags"))?;
+        let mut tagged = false;
+        for t in tags {
+            tagged |= t.as_str().ok_or(miss("tags"))? == tag;
+        }
+        let column = v
+            .get("column")
+            .filter(|c| !c.is_null())
+            .map(|c| c.as_str().ok_or(miss("column")))
+            .transpose()?;
+        if !tagged || column == Some("done") {
+            continue;
         }
         rows.push(CardRow {
             number,
@@ -330,6 +345,37 @@ mod tests {
             });
             assert_eq!(parse_cards(&card(bad), TAG), want, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_malformed_card_cannot_vanish_through_the_filter() {
+        let one = |extra: &str| format!(r#"[{{"number":1{extra}}}]"#);
+        for (extra, name) in [
+            ("", "tags"),
+            (r#","tags":"needs-nano""#, "tags"),
+            (r#","tags":[1]"#, "tags"),
+            (r#","tags":["x"],"column":7"#, "column"),
+        ] {
+            assert_eq!(
+                parse_cards(&one(extra), TAG),
+                Err(Error::Field { index: 0, name }),
+                "{extra}"
+            );
+        }
+        assert_eq!(
+            parse_cards(r#"[{"tags":[]}]"#, TAG),
+            Err(Error::Field {
+                index: 0,
+                name: "number"
+            })
+        );
+    }
+
+    #[test]
+    fn a_repeated_number_refuses_even_when_one_copy_is_filtered_out() {
+        let dup = r#"[{"number":1,"tags":["needs-nano"],"title":"A","rev":1,"created_ms":1},
+                      {"number":1,"tags":["other"]}]"#;
+        assert_eq!(parse_cards(dup, TAG), Err(Error::Duplicate(1)));
     }
 
     #[test]
