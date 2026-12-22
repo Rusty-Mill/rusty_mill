@@ -2187,6 +2187,11 @@ jobs:
           if grep -rEn 'target-cp[u]=|target-featur[e]=' .cargo .github/workflows rust-toolchain.toml 2>/dev/null; then
             echo "::error::a target-cpu or target-feature flag would break RB-SIM-001-FR-007"; exit 1
           fi
+      # FR-008: the sim crates use no wall clock, threads, unseeded randomness, hash-map iteration,
+      # mul_add, static mut or environment variables. Std-only test; fails with file and line.
+      - name: Banned nondeterminism sources (RB-SIM-001-FR-008)
+        if: needs.plan.outputs.rb_determinism == 'true'
+        run: cargo test -q -p rb_env --test banned_nondeterminism
       - name: Build the stream harness (release and debug)
         if: needs.plan.outputs.rb_determinism == 'true'
         run: |
