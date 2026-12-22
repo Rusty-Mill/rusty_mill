@@ -94,7 +94,7 @@ async fn get_weather(city: String) -> Result<serde_json::Value> {
 const HOST: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 0, 1);
 const PORT: u16 = 8080;
 
-#[tokio::main]
+#[rusty_tokio::main]
 async fn main() -> std::io::Result<()> {
     let url = format!("http://{HOST}:{PORT}");
 

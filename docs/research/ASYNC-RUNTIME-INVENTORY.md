@@ -138,8 +138,10 @@ edge but does not by itself move either `remind_me` crate out of tier C:
 **#908 status (2026-10-25).** `adk-tools`, `adk-graph`, `adk-agents`,
 `adk-runner`, `adk-macros`, `adk-sessions` and `rusty-adk` have no `tokio`,
 `tokio-test`, `futures` or `async-stream` dependency left. G10 is closed.
-The library half of `adk-a2a` moved too. Its tests keep `tokio` as a
-dev-dependency because they serve `rusty_a2a` over axum. These libraries need no runtime of their own: the SQLite sessions
+`adk-a2a` moved completely in card #1325: its tests serve `rusty_a2a`
+(on `rusty_axum` since #1323) with the in-house client on `#[rusty_tokio::test]`,
+and the `a2a-agent-server` example runs on `#[rusty_tokio::main]`; neither
+has `tokio` left. These libraries need no runtime of their own: the SQLite sessions
 run each query on a thread and return the result on a `rusty_tokio`
 oneshot. `adk-models` moved in card #1282: its live models use
 `rusty_request` and its streams are `rusty_stream`, so `adk-agents` no
