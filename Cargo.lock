@@ -8790,9 +8790,9 @@ dependencies = [
  "rusty_agui",
  "rusty_json",
  "rusty_serve",
+ "rusty_tokio",
  "serde",
  "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -8828,10 +8828,10 @@ version = "0.0.0"
 dependencies = [
  "rk-config",
  "rk-observe",
+ "rusty_tokio",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
- "tokio",
  "toml 0.8.2",
 ]
 
@@ -8872,7 +8872,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.20",
- "tokio",
 ]
 
 [[package]]

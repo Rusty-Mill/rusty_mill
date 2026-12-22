@@ -16,12 +16,14 @@ fn config_at(ws: &std::path::Path) -> Config {
     .unwrap()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stats_track_turns_and_tool_calls() {
     let dir = std::env::temp_dir().join(format!("rk-app-stats-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
-    tokio::fs::write(dir.join("a.txt"), "hi").await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::write(dir.join("a.txt"), "hi")
+        .await
+        .unwrap();
 
     let config = config_at(&dir);
     // Turn 1: one tool call + reply. Turn 2: a plain reply.

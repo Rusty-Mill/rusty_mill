@@ -208,7 +208,7 @@ mod tests {
         assert_eq!(parse_emit(json).len(), 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn apply_creates_and_updates() {
         let store = SqliteStore::in_memory().unwrap();
         let json = r#"{"memories":[
@@ -230,7 +230,7 @@ mod tests {
         assert!(!store.candidates("token", None, 5).await.unwrap().is_empty());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn wholesale_parse_failure_is_empty_not_fatal() {
         let store = SqliteStore::in_memory().unwrap();
         let stats = apply(&store, "not json at all", 1.0, None).await.unwrap();

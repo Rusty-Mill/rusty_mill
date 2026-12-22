@@ -119,13 +119,13 @@ fn canonicalize_within(root: &Path, path: &Path) -> Result<PathBuf, ToolError> {
 async fn read_file_impl(root: PathBuf, args: Value) -> Result<String, ToolError> {
     let path = resolve(&root, &args)?;
     let verified = canonicalize_within(&root, &path)?;
-    Ok(tokio::fs::read_to_string(&verified).await?)
+    Ok(rusty_tokio::fs::read_to_string(&verified).await?)
 }
 
 async fn list_directory_impl(root: PathBuf, args: Value) -> Result<String, ToolError> {
     let path = resolve(&root, &args)?;
     let verified = canonicalize_within(&root, &path)?;
-    let mut entries = tokio::fs::read_dir(&verified).await?;
+    let mut entries = rusty_tokio::fs::read_dir(&verified).await?;
     let mut names = Vec::new();
     while let Some(entry) = entries.next_entry().await? {
         names.push(entry.file_name().to_string_lossy().into_owned());
@@ -159,9 +159,9 @@ async fn write_file_impl(root: PathBuf, args: Value) -> Result<String, ToolError
     let verified = canonicalize_within(&root, &path)?;
     let content = arg_str(&args, "content")?;
     if let Some(parent) = verified.parent() {
-        tokio::fs::create_dir_all(parent).await?;
+        rusty_tokio::fs::create_dir_all(parent).await?;
     }
-    tokio::fs::write(&verified, content.as_bytes()).await?;
+    rusty_tokio::fs::write(&verified, content.as_bytes()).await?;
     Ok(format!(
         "wrote {} bytes to {}",
         content.len(),
@@ -174,14 +174,14 @@ async fn edit_file_impl(root: PathBuf, args: Value) -> Result<String, ToolError>
     let verified = canonicalize_within(&root, &path)?;
     let old = arg_str(&args, "old_string")?;
     let new = arg_str(&args, "new_string")?;
-    let content = tokio::fs::read_to_string(&verified).await?;
+    let content = rusty_tokio::fs::read_to_string(&verified).await?;
     match content.matches(&old).count() {
         0 => Err(ToolError::InvalidArgs(format!(
             "edit_file: no match for old_string in {}",
             rel(&root, &path)
         ))),
         1 => {
-            tokio::fs::write(&verified, content.replacen(&old, &new, 1).as_bytes()).await?;
+            rusty_tokio::fs::write(&verified, content.replacen(&old, &new, 1).as_bytes()).await?;
             Ok(format!("edited {}", rel(&root, &path)))
         }
         n => Err(ToolError::InvalidArgs(format!(
@@ -290,9 +290,9 @@ async fn grep_impl(root: PathBuf, args: Value) -> Result<String, ToolError> {
 /// is read. Returns the full captured bytes (so the `ToolOutcome` is unchanged).
 async fn drain_pipe<R>(reader: Option<R>, stream: Arc<BashStream>) -> Vec<u8>
 where
-    R: tokio::io::AsyncRead + Unpin,
+    R: rusty_tokio::io::AsyncRead + Unpin + Send,
 {
-    use tokio::io::AsyncReadExt;
+    use rusty_tokio::io::AsyncReadExt;
     let mut buf = Vec::new();
     if let Some(mut r) = reader {
         let mut chunk = [0u8; 4096];
@@ -333,10 +333,10 @@ async fn bash_impl(
 
     let out_reader = child.stdout.take();
     let err_reader = child.stderr.take();
-    let out_task = tokio::spawn(drain_pipe(out_reader, stream.clone()));
-    let err_task = tokio::spawn(drain_pipe(err_reader, stream.clone()));
+    let out_task = rusty_tokio::spawn(drain_pipe(out_reader, stream.clone()));
+    let err_task = rusty_tokio::spawn(drain_pipe(err_reader, stream.clone()));
 
-    let status = match tokio::time::timeout(
+    let status = match rusty_tokio::time::timeout(
         std::time::Duration::from_millis(timeout_ms),
         child.wait(),
     )
@@ -344,7 +344,7 @@ async fn bash_impl(
     {
         Err(_) => {
             // Kill the process; the detached drains end when its pipes close.
-            let _ = child.kill().await;
+            let _ = child.kill();
             return Err(ToolError::Timeout);
         }
         Ok(Err(e)) => return Err(e.into()),
@@ -437,7 +437,7 @@ mod tests {
     /// file outside the workspace root passes `within_workspace`'s lexical
     /// check (the symlink's own path is inside the workspace) but must not
     /// let `read_file`/`write_file` actually reach the file it resolves to.
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn symlink_escaping_workspace_is_rejected_for_read_and_write() {
         let root = tmp("symlink");
         let outside = std::env::temp_dir().join(format!(
@@ -474,7 +474,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn write_then_read_round_trips_and_creates_dirs() {
         let root = tmp("write");
         write_file_impl(
@@ -490,7 +490,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn edit_file_requires_a_unique_match() {
         let root = tmp("edit");
         write_file_impl(
@@ -520,7 +520,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn bash_runs_and_surfaces_nonzero_exit_as_data() {
         let root = tmp("bash");
         let exec: Arc<dyn ToolExecutor> = Arc::new(LocalExecutor);
@@ -542,12 +542,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn bash_streams_chunks_to_the_sink() {
         let root = tmp("bash-stream");
         let exec: Arc<dyn ToolExecutor> = Arc::new(LocalExecutor);
         let stream = Arc::new(BashStream::default());
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (tx, mut rx) = rusty_tokio::sync::mpsc::unbounded_channel::<String>();
         stream.set(Some(tx));
 
         let out = bash_impl(
@@ -570,13 +570,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn bash_propagates_executor_failure_closed() {
         // A `ToolExecutor` that can't establish isolation makes `bash` fail
         // closed — the command body never runs (ADR-0030).
         struct FailClosed;
         impl ToolExecutor for FailClosed {
-            fn build(&self, _cmd: &str, _ws: &Path) -> Result<tokio::process::Command, ToolError> {
+            fn build(
+                &self,
+                _cmd: &str,
+                _ws: &Path,
+            ) -> Result<rusty_tokio::process::Command, ToolError> {
                 Err(ToolError::Sandbox("no launcher".into()))
             }
             fn profile(&self) -> &'static str {
@@ -593,7 +597,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn glob_and_grep_find_content() {
         let root = tmp("glob");
         write_file_impl(

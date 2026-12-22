@@ -340,7 +340,7 @@ mod tests {
         Memory::new(title, body, MemType::Fact, 100.0)
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn upsert_then_lexical_recall() {
         let s = SqliteStore::in_memory().unwrap();
         s.upsert(&mem("auth module", "the login flow validates tokens"))
@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(hits[0].0.title, "auth module");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn upsert_updates_in_place_and_keeps_edges() {
         let s = SqliteStore::in_memory().unwrap();
         let mut m = mem("a", "first");
@@ -379,7 +379,7 @@ mod tests {
         assert_eq!(nbrs[0].title, "b");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn prune_exempts_validated_skills() {
         let s = SqliteStore::in_memory().unwrap();
         let mut skill = Memory::new("lesson", "always reproduce first", MemType::Skill, 1.0);

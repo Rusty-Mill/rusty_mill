@@ -44,7 +44,7 @@ pub trait SessionApi: Send + Sync {
     ) -> Result<TurnResult, BoundaryErrorPayload>;
     /// Install (or clear) the live `bash` output sink for the next turn — the
     /// bridge mirrors chunks as `rk://bash_output`.
-    fn set_bash_sink(&self, tx: Option<mpsc::UnboundedSender<String>>);
+    fn set_bash_sink(&self, tx: Option<rusty_tokio::sync::mpsc::UnboundedSender<String>>);
     /// The tool events from the most recent turn, redacted, as `rk://tool_event`
     /// payloads.
     fn last_tool_events(&self) -> Vec<Value>;
@@ -107,7 +107,7 @@ where
         }
     }
 
-    fn set_bash_sink(&self, tx: Option<mpsc::UnboundedSender<String>>) {
+    fn set_bash_sink(&self, tx: Option<rusty_tokio::sync::mpsc::UnboundedSender<String>>) {
         Session::set_bash_sink(self, tx);
     }
 
