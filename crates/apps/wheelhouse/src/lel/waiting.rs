@@ -86,6 +86,8 @@ pub(crate) enum Error {
     Paged,
     /// Two cards carry the same number: the reply cannot be trusted.
     Duplicate(u64),
+    /// Two cards share one UUID `id`.
+    DuplicateId(String),
 }
 
 impl core::fmt::Display for Error {
@@ -96,6 +98,7 @@ impl core::fmt::Display for Error {
             Self::Field { index, name } => write!(f, "card {index} has no usable `{name}`"),
             Self::Paged => f.write_str("the board reply is only a page; read the rest first"),
             Self::Duplicate(n) => write!(f, "card #{n} is listed twice"),
+            Self::DuplicateId(id) => write!(f, "card {id} is listed twice"),
         }
     }
 }
@@ -108,7 +111,8 @@ impl core::fmt::Display for Error {
 ///
 /// # Errors
 /// [`Error`] on text that is not JSON, not cards, a paged reply, a repeated
-/// number (even on a card the tag filter would drop), a non-numeric `number`,
+/// number or UUID `id` (even on a card the tag filter would drop), a card
+/// without an `id`, a non-numeric `number`,
 /// a kept card without one (unnumbered cards are otherwise fine), a card without a
 /// list of string `tags`, a non-string `column`, or a kept card
 /// missing `title`, `rev` or `created_ms`.
@@ -123,10 +127,20 @@ pub(crate) fn parse_cards(text: &str, tag: &str) -> Result<Vec<CardRow>, Error> 
     }
     let mut rows: Vec<CardRow> = Vec::new();
     let mut seen: Vec<u64> = Vec::new();
+    let mut ids: Vec<&str> = Vec::new();
     for (index, v) in cards.iter().enumerate() {
         let miss = |name| Error::Field { index, name };
         // Identity, tags and column are read on every card, so a malformed
         // card cannot slip out through the filter and leave a false empty list.
+        let id = v
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|i| !i.is_empty())
+            .ok_or(miss("id"))?;
+        if ids.contains(&id) {
+            return Err(Error::DuplicateId(id.to_owned()));
+        }
+        ids.push(id);
         // The board leaves `number` null until it numbers a card made in
         // rusty_tick, so a missing one is legal on a card we drop. A present
         // one must be a number, and a kept card must have one to be addressed.
@@ -292,10 +306,10 @@ mod tests {
     const INBOX: &str = include_str!("testdata/lel_inbox.json");
 
     const CARDS: &str = r#"{"cards":[
-        {"number":7,"title":"Pick the colour","rev":3,"created_ms":200,"column":"ready","tags":["needs-nano"],"state":"Two options on the card"},
-        {"number":5,"title":"Old pick","rev":1,"created_ms":100,"column":"ready","tags":["needs-nano","gui"]},
-        {"number":9,"title":"Shipped","rev":2,"created_ms":50,"column":"done","tags":["needs-nano"],"state":"Done"},
-        {"number":3,"title":"Other tag","rev":2,"created_ms":10,"column":"ready","tags":["needs-hands-on"]}
+        {"id":"u1","number":7,"title":"Pick the colour","rev":3,"created_ms":200,"column":"ready","tags":["needs-nano"],"state":"Two options on the card"},
+        {"id":"u2","number":5,"title":"Old pick","rev":1,"created_ms":100,"column":"ready","tags":["needs-nano","gui"]},
+        {"id":"u3","number":9,"title":"Shipped","rev":2,"created_ms":50,"column":"done","tags":["needs-nano"],"state":"Done"},
+        {"id":"u4","number":3,"title":"Other tag","rev":2,"created_ms":10,"column":"ready","tags":["needs-hands-on"]}
     ],"next_cursor":null}"#;
     const TAG: &str = "needs-nano";
 
@@ -317,7 +331,7 @@ mod tests {
 
     #[test]
     fn a_bare_array_reads_like_a_wrapped_one() {
-        let bare = r#"[{"number":1,"title":"A","rev":1,"created_ms":1,"tags":["needs-nano"],"column":"ready"}]"#;
+        let bare = r#"[{"id":"u5","number":1,"title":"A","rev":1,"created_ms":1,"tags":["needs-nano"],"column":"ready"}]"#;
         assert_eq!(parse_cards(bare, TAG).unwrap().len(), 1);
     }
 
@@ -332,7 +346,7 @@ mod tests {
     fn a_state_of_the_wrong_type_refuses_the_read_but_blank_ones_do_not() {
         let card = |state: &str| {
             format!(
-                "[{{\"number\":1,\"title\":\"A\",\"rev\":1,\"created_ms\":1,\"tags\":[\"needs-nano\"],\"column\":\"ready\"{state}}}]"
+                "[{{\"id\":\"u0\",\"number\":1,\"title\":\"A\",\"rev\":1,\"created_ms\":1,\"tags\":[\"needs-nano\"],\"column\":\"ready\"{state}}}]"
             )
         };
         for ok in [
@@ -354,7 +368,7 @@ mod tests {
 
     #[test]
     fn a_malformed_card_cannot_vanish_through_the_filter() {
-        let one = |extra: &str| format!(r#"[{{"number":1{extra}}}]"#);
+        let one = |extra: &str| format!(r#"[{{"id":"u6","number":1{extra}}}]"#);
         for (extra, name) in [
             ("", "tags"),
             (r#","tags":"needs-nano""#, "tags"),
@@ -371,7 +385,7 @@ mod tests {
             );
         }
         for bad in [r#","number":"1""#, r#","number":-1"#] {
-            let c = format!(r#"[{{"tags":[],"column":"ready"{bad}}}]"#);
+            let c = format!(r#"[{{"id":"u7","tags":[],"column":"ready"{bad}}}]"#);
             let want = Err(Error::Field {
                 index: 0,
                 name: "number",
@@ -382,11 +396,11 @@ mod tests {
 
     #[test]
     fn an_unnumbered_card_is_fine_unless_it_is_the_one_we_would_show() {
-        let other = r#"{"tags":["x"],"column":"ready","number":null}"#;
-        let done = r#"{"tags":["needs-nano"],"column":"done"}"#;
+        let other = r#"{"id":"u8","tags":["x"],"column":"ready","number":null}"#;
+        let done = r#"{"id":"u9","tags":["needs-nano"],"column":"done"}"#;
         let list = format!("[{other},{done}]");
         assert!(parse_cards(&list, TAG).unwrap().is_empty());
-        let kept = r#"{"tags":["needs-nano"],"column":"ready","title":"A","rev":1,"created_ms":1}"#;
+        let kept = r#"{"id":"u10","tags":["needs-nano"],"column":"ready","title":"A","rev":1,"created_ms":1}"#;
         assert_eq!(
             parse_cards(&format!("[{other},{kept}]"), TAG),
             Err(Error::Field {
@@ -398,9 +412,30 @@ mod tests {
 
     #[test]
     fn a_repeated_number_refuses_even_when_one_copy_is_filtered_out() {
-        let dup = r#"[{"number":1,"tags":["needs-nano"],"column":"ready","title":"A","rev":1,"created_ms":1},
-                      {"number":1,"tags":["other"],"column":"ready"}]"#;
+        let dup = r#"[{"id":"u11","number":1,"tags":["needs-nano"],"column":"ready","title":"A","rev":1,"created_ms":1},
+                      {"id":"u12","number":1,"tags":["other"],"column":"ready"}]"#;
         assert_eq!(parse_cards(dup, TAG), Err(Error::Duplicate(1)));
+    }
+
+    #[test]
+    fn a_card_needs_a_uuid_and_one_uuid_is_one_card() {
+        let no_id = r#"[{"number":1,"tags":["x"],"column":"ready"}]"#;
+        assert_eq!(
+            parse_cards(no_id, TAG),
+            Err(Error::Field {
+                index: 0,
+                name: "id"
+            })
+        );
+        let same = r#"[{"id":"a","number":1,"tags":["x"],"column":"ready"},
+                       {"id":"a","number":2,"tags":["needs-nano"],"column":"ready","title":"T","rev":1,"created_ms":1}]"#;
+        assert_eq!(parse_cards(same, TAG), Err(Error::DuplicateId("a".into())));
+        let unnumbered = r#"[{"id":"a","number":null,"tags":["x"],"column":"ready"},
+                             {"id":"a","number":2,"tags":["x"],"column":"ready"}]"#;
+        assert_eq!(
+            parse_cards(unnumbered, TAG),
+            Err(Error::DuplicateId("a".into()))
+        );
     }
 
     #[test]
@@ -413,8 +448,8 @@ mod tests {
 
     #[test]
     fn a_repeated_number_refuses_the_read() {
-        let dup = r#"[{"number":1,"title":"A","rev":1,"created_ms":1,"tags":["needs-nano"],"column":"ready"},
-                      {"number":1,"title":"B","rev":2,"created_ms":2,"tags":["needs-nano"],"column":"ready"}]"#;
+        let dup = r#"[{"id":"u13","number":1,"title":"A","rev":1,"created_ms":1,"tags":["needs-nano"],"column":"ready"},
+                      {"id":"u14","number":1,"title":"B","rev":2,"created_ms":2,"tags":["needs-nano"],"column":"ready"}]"#;
         assert_eq!(parse_cards(dup, TAG), Err(Error::Duplicate(1)));
     }
 
@@ -429,7 +464,7 @@ mod tests {
 
     #[test]
     fn one_bad_card_refuses_the_whole_read() {
-        let bad = r#"[{"number":1,"title":"A","rev":1,"created_ms":1,"tags":["needs-nano"],"column":"ready"},{"title":"B","rev":1,"created_ms":2,"tags":["needs-nano"],"column":"ready"}]"#;
+        let bad = r#"[{"id":"u15","number":1,"title":"A","rev":1,"created_ms":1,"tags":["needs-nano"],"column":"ready"},{"id":"u16","title":"B","rev":1,"created_ms":2,"tags":["needs-nano"],"column":"ready"}]"#;
         assert_eq!(
             parse_cards(bad, TAG),
             Err(Error::Field {
