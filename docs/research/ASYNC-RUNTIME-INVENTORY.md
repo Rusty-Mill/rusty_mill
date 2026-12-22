@@ -22,7 +22,7 @@ gone: the PR that removes a dependency deletes its entry.
   crates still name a tokio-family or tokio-bound dependency (section 4), down
   from 86 on 2026-10-22 and 41 on 2026-11-09. The three remaining reasons are:
   a third-party SDK that needs a tokio runtime (`aisdk`, `sqlx`,
-  `tokio-postgres`, `meilisearch-sdk`; M4, ADR-0015), a server still on
+  `tokio-postgres`; M4, ADR-0015), a server still on
   `axum` or a `TokioBridge` layer (M5), and dev-dependency test oracles
   (`tokio`, `rmcp`, `h2`, `tonic`, `wiremock`; M6).
 - **`futures` / `async-stream`: G7 is closed.** `rusty_stream` has its own
@@ -60,7 +60,7 @@ dependents on main. The 2026-11-09 count was 41.
 | `futures-core` | 3 | 1 | 2 | `rusty_stream` (#1323, #1370, #1201) |
 | `futures` | 2 | 0 | 1 | `rusty_stream` (#1312, #1328) |
 | `tonic`, `h2` | 2 each | 1 / 2 | 1 / 0 | oracle removal (#1370) |
-| `tokio-postgres`, `meilisearch-sdk` | 1 each | 0 | 0 | per SDK ADR (#1305, #1309) |
+| `tokio-postgres` | 1 | 0 | 0 | per SDK ADR (#1305); `meilisearch-sdk` removed by #1309 |
 | `async-stream`, `futures-util`, `tokio-stream`, `tokio-util` | 1 each | 0 | 1 each | `rusty_stream`, `rusty_tokio` (#1323) |
 | `tower` | 1 | 1 | 0 | oracle removal (#1370) |
 
@@ -256,7 +256,7 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | `rusty-db-sqlite` | sqlx | as above | #413 (done) |
 | `rusty-hister-model` | tokio (dev) | Tests drive sqlx through `rusty-db` | #1307 |
 | `rusty_sqlite` | sqlx, tokio (dev) | Tests | #1307 |
-| `rusty-search-meilisearch` | meilisearch-sdk, tokio (normal, dev); wiremock (dev) | meilisearch-sdk runtime | #1309, #1372 |
+| `rusty-search-meilisearch` | wiremock (dev) | Test oracle only; meilisearch-sdk and tokio are gone (REST over `rusty_request`, #1309) | #1372 |
 
 ### Test oracles (M6) (15)
 
