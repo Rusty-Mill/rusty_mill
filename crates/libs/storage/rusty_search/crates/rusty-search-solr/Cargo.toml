@@ -30,4 +30,4 @@ rusty_uuid.workspace = true
 rusty_time.workspace = true
 
 [dev-dependencies]
-wiremock = { workspace = true }
+rusty_wiremock = { workspace = true, features = ["server"] }

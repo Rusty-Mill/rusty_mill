@@ -264,15 +264,9 @@ pub(crate) fn claim_as_str<'a>(claims: &'a Value, claim: &str) -> Option<&'a str
 mod tests {
     use super::*;
     use jsonwebtoken::{encode, EncodingKey, Header};
+    use rusty_wiremock::mock::{method, path};
+    use rusty_wiremock::mock::{Mock, MockServer, ResponseTemplate};
     use serde_json::json;
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    /// `rusty_request` needs a `rusty_tokio` runtime; `main` installs the
-    /// fallback once at startup, so tests under `#[tokio::test]` do too.
-    fn install_fallback() {
-        rusty_tokio::runtime::install_fallback().expect("fallback runtime");
-    }
 
     fn jwks_body(kid: &str) -> Value {
         json!({"keys": [{"kty": "RSA", "kid": kid, "n": "AQAB", "e": "AQAB"}]})
@@ -358,7 +352,7 @@ mod tests {
 
     // --- verify: HS256 ---------------------------------------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_accepts_a_validly_signed_hs256_token() {
         let verifier = JwtVerifier::new(&hs256_config(), Some("s3cret".to_string())).unwrap();
         let token = hs256_token("s3cret", &json!({"sub": "alice", "exp": future_exp()}));
@@ -366,7 +360,7 @@ mod tests {
         assert_eq!(claims["sub"], "alice");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_rejects_a_token_signed_with_the_wrong_secret() {
         let verifier = JwtVerifier::new(&hs256_config(), Some("s3cret".to_string())).unwrap();
         let token = hs256_token(
@@ -376,7 +370,7 @@ mod tests {
         assert!(verifier.verify(&token).await.is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_rejects_an_expired_token() {
         let verifier = JwtVerifier::new(&hs256_config(), Some("s3cret".to_string())).unwrap();
         let expired = json!({"sub": "alice", "exp": 1}); // 1970, long expired
@@ -384,13 +378,13 @@ mod tests {
         assert!(verifier.verify(&token).await.is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_rejects_a_malformed_token() {
         let verifier = JwtVerifier::new(&hs256_config(), Some("s3cret".to_string())).unwrap();
         assert!(verifier.verify("not.a.jwt").await.is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_checks_issuer_when_configured() {
         let mut cfg = hs256_config();
         cfg.issuer = Some("https://issuer.example.com".to_string());
@@ -409,7 +403,7 @@ mod tests {
         assert!(verifier.verify(&right_issuer).await.is_some());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_checks_audience_when_configured() {
         let mut cfg = hs256_config();
         cfg.audience = Some("rusty-provider".to_string());
@@ -428,7 +422,7 @@ mod tests {
         assert!(verifier.verify(&right_audience).await.is_some());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_rejects_a_token_whose_header_claims_a_different_algorithm() {
         // Hand-built rather than jsonwebtoken::encode()'d -- there's no
         // valid EncodingKey/Algorithm combination that would let a real
@@ -472,7 +466,7 @@ mod tests {
 
     // --- verify: JWKS ------------------------------------------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_fails_closed_when_the_jwks_endpoint_is_unreachable() {
         let cfg = JwtConfig {
             jwks_url: Some("http://127.0.0.1:1/jwks.json".to_string()), // nothing listens here
@@ -490,9 +484,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_fails_closed_when_the_reachable_jwks_has_no_matching_kid() {
-        install_fallback();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/jwks.json"))
@@ -523,9 +516,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn jwks_key_negative_caches_an_unknown_kid_instead_of_refetching_every_time() {
-        install_fallback();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/jwks.json"))
@@ -563,9 +555,8 @@ mod tests {
         assert!(verifier.verify(&token).await.is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn jwks_key_fetches_and_picks_up_a_rotated_key() {
-        install_fallback();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/jwks.json"))
@@ -588,9 +579,8 @@ mod tests {
         assert!(verifier.jwks_key("new").await.is_some());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn jwks_key_fails_closed_on_a_non_json_body() {
-        install_fallback();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/jwks.json"))
@@ -605,7 +595,7 @@ mod tests {
             .is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_fails_closed_when_the_token_has_no_kid() {
         let cfg = JwtConfig {
             jwks_url: Some("http://127.0.0.1:1/jwks.json".to_string()),

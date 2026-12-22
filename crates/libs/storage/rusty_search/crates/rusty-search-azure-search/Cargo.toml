@@ -30,4 +30,4 @@ percent-encoding = "2"
 rusty_time.workspace = true
 
 [dev-dependencies]
-wiremock = { workspace = true }
+rusty_wiremock = { workspace = true, features = ["server"] }

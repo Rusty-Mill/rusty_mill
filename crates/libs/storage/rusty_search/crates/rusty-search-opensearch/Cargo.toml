@@ -19,5 +19,5 @@ rusty_request = { workspace = true }
 
 [dev-dependencies]
 rusty_tokio.workspace = true
-wiremock = { workspace = true }
+rusty_wiremock = { workspace = true, features = ["server"] }
 serde_json = { workspace = true }

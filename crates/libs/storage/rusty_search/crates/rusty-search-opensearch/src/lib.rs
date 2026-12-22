@@ -99,9 +99,9 @@ impl SearchBackend for OpenSearchBackend {
 mod tests {
     use super::*;
     use rusty_search_core::{FieldOptions, Query, SearchError};
+    use rusty_wiremock::mock::{basic_auth, method, path};
+    use rusty_wiremock::mock::{Mock, MockServer, ResponseTemplate};
     use serde_json::json;
-    use wiremock::matchers::{basic_auth, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     // This suite proves the *delegation* is wired correctly - construction,
     // request round trips, and error mapping all actually reach

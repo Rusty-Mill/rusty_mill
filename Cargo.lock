@@ -859,16 +859,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "assert-json-diff"
-version = "2.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47e4f2b81832e72834d7518d8487a0396a28cc408186a2e8854c0f98011faf12"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2757,24 +2747,6 @@ dependencies = [
  "dbus",
  "zeroize",
 ]
-
-[[package]]
-name = "deadpool"
-version = "0.12.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0be2b1d1d6ec8d846f05e137292d0b89133caf95ef33695424c09568bdd39b1b"
-dependencies = [
- "deadpool-runtime",
- "lazy_static",
- "num_cpus",
- "tokio",
-]
-
-[[package]]
-name = "deadpool-runtime"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "092966b41edc516079bdf31ec78a2e0588d1d0c08f78b91d8307215928642b2b"
 
 [[package]]
 name = "defmt"
@@ -6234,16 +6206,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "num_cpus"
-version = "1.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
-dependencies = [
- "hermit-abi",
- "libc",
-]
-
-[[package]]
 name = "num_enum"
 version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8921,10 +8883,9 @@ dependencies = [
  "rusty_request",
  "rusty_stream",
  "rusty_tokio",
+ "rusty_wiremock",
  "serde",
  "serde_json",
- "tokio",
- "wiremock",
 ]
 
 [[package]]
@@ -8947,6 +8908,7 @@ dependencies = [
  "rusty_sqlite",
  "rusty_stream",
  "rusty_tokio",
+ "rusty_wiremock",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
@@ -8954,7 +8916,6 @@ dependencies = [
  "tokio-postgres",
  "tokio-postgres-rustls",
  "toml 0.8.2",
- "wiremock",
 ]
 
 [[package]]
@@ -8977,10 +8938,10 @@ dependencies = [
  "rusty_request",
  "rusty_stream",
  "rusty_tokio",
+ "rusty_wiremock",
  "serde",
  "serde_json",
  "tokio",
- "wiremock",
 ]
 
 [[package]]
@@ -9620,8 +9581,8 @@ dependencies = [
  "rusty_serde",
  "rusty_tokio",
  "rusty_uuid",
+ "rusty_wiremock",
  "serde_json",
- "wiremock",
 ]
 
 [[package]]
@@ -9636,8 +9597,8 @@ dependencies = [
  "rusty_time",
  "rusty_tokio",
  "rusty_uuid",
+ "rusty_wiremock",
  "serde_json",
- "wiremock",
 ]
 
 [[package]]
@@ -9670,8 +9631,8 @@ dependencies = [
  "rusty_serde",
  "rusty_tokio",
  "rusty_uuid",
+ "rusty_wiremock",
  "serde_json",
- "wiremock",
 ]
 
 [[package]]
@@ -9685,8 +9646,8 @@ dependencies = [
  "rusty_serde",
  "rusty_tokio",
  "rusty_uuid",
+ "rusty_wiremock",
  "serde_json",
- "wiremock",
 ]
 
 [[package]]
@@ -9708,8 +9669,8 @@ dependencies = [
  "rusty-search-elasticsearch",
  "rusty_request",
  "rusty_tokio",
+ "rusty_wiremock",
  "serde_json",
- "wiremock",
 ]
 
 [[package]]
@@ -9724,8 +9685,8 @@ dependencies = [
  "rusty_time",
  "rusty_tokio",
  "rusty_uuid",
+ "rusty_wiremock",
  "serde_json",
- "wiremock",
 ]
 
 [[package]]
@@ -11252,6 +11213,10 @@ version = "0.1.0"
 [[package]]
 name = "rusty_wiremock"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "rusty_worktree"
@@ -16262,29 +16227,6 @@ checksum = "3f3fd376f71958b862e7afb20cfe5a22830e1963462f3a17f49d82a6c1d1f42d"
 dependencies = [
  "bitflags 2.13.1",
  "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "wiremock"
-version = "0.6.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08db1edfb05d9b3c1542e521aea074442088292f00b5f28e435c714a98f85031"
-dependencies = [
- "assert-json-diff",
- "base64 0.22.1",
- "deadpool",
- "futures",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "log",
- "once_cell",
- "regex",
- "serde",
- "serde_json",
- "tokio",
- "url",
 ]
 
 [[package]]

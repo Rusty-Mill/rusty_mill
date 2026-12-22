@@ -411,9 +411,9 @@ fn parse_search_response(json: Value) -> Result<SearchResults> {
 mod tests {
     use super::*;
     use rusty_search_core::{FieldOptions, Query, Schema};
+    use rusty_wiremock::mock::{method, path};
+    use rusty_wiremock::mock::{Mock, MockServer, ResponseTemplate};
     use serde_json::json;
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn articles_schema() -> Schema {
         Schema::builder()
@@ -729,13 +729,13 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/solr/admin/cores"))
-            .and(wiremock::matchers::basic_auth("solr", "solr"))
+            .and(rusty_wiremock::mock::basic_auth("solr", "solr"))
             .respond_with(ResponseTemplate::new(200).set_body_json(ok_body()))
             .mount(&server)
             .await;
         Mock::given(method("POST"))
             .and(path("/solr/articles/schema"))
-            .and(wiremock::matchers::basic_auth("solr", "solr"))
+            .and(rusty_wiremock::mock::basic_auth("solr", "solr"))
             .respond_with(ResponseTemplate::new(200).set_body_json(ok_body()))
             .mount(&server)
             .await;

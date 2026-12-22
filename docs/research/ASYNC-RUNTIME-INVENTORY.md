@@ -51,8 +51,8 @@ dependents on main. The 2026-11-09 count was 41.
 
 | Dependency | Crates | Dev only | Optional | Replacement |
 |---|---|---|---|---|
-| `tokio` | 29 | 13 | 2 | `rusty_tokio` (oracle: stays in `rusty_tokio` only) |
-| `wiremock` | 9 | 9 | 0 | in-house mock HTTP server (#1372) |
+| `tokio` | 28 | 12 | 2 | `rusty_tokio` (oracle: stays in `rusty_tokio` only) |
+| `wiremock` | 0 | 0 | 0 | replaced by `rusty_wiremock` `server` feature (#1372) |
 | `rmcp` | 5 | 5 | 0 | oracle removal (#1369) |
 | `aisdk` | 0 | 0 | 0 | replaced by `rk-model` (#1312, ADR-0015) |
 | `sqlx` | 4 | 1 | 0 | per SDK ADR (#413, #1387) |
@@ -235,7 +235,7 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 |---|---|---|---|
 | `rusty_axum_tokio` | tokio (`rt`, normal+dev) | Bridge crate to a foreign tokio `Handle`; deleted when its last consumers go | #1330 |
 | `rusty_a2a` | futures-core, futures-util, tokio (optional `grpc`); reqwest, tokio, tonic (dev) | `server` feature is clean (#1323); the `grpc` client bridge and the tests still use tokio | #1370, #1372 |
-| `rp-server` | tokio; reqwest, rmcp, wiremock (dev) | `TokioBridge` layer, dev test client and mock | #1326, #1372 |
+| `rp-server` | tokio; reqwest, rmcp (dev) | `TokioBridge` layer, dev test client | #1326 |
 | `rk-app` | tokio; futures (opt) | `TokioBridge` layer and optional gateway bridge | #1328 |
 | `a2a-agent-server` | tokio | Example server runtime on axum | #1325 |
 | `adk-a2a` | tokio (dev) | Tests serve `rusty_a2a` over axum | #1325 |
@@ -243,32 +243,25 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | `agui-agent-server` | tokio | Takes `adk-agui`'s tokio `Handle` | #412 |
 | `weather-agent` | tokio | Example: reqwest needs tokio; waits on `adk-agui` change | #412 |
 
-### SDKs (tier C) (13)
+### SDKs (tier C) (12)
 
 | Crate | Direct deps | Blocker | Card |
 |---|---|---|---|
 | `rk-agui` | tokio (normal, dev) | Session runtime and tests | #1314 |
 | `rk-feed` | tokio (normal, dev) | fs, process, sync and tests | #1314 |
 | `rk-compose` | tokio (normal, dev) | Runs inside `rk-app`'s tokio runtime | #1314 |
-| `rp-router` | tokio (normal, contained); tokio-postgres; tokio, wiremock (dev) | none for callers: the Postgres backend owns a private one-thread tokio runtime (#1305); wiremock tests stay on tokio | #1372 |
+| `rp-router` | tokio (normal, contained); tokio-postgres; tokio (dev) | none for callers: the Postgres backend owns a private one-thread tokio runtime (#1305); its persistence tests stay on tokio | #1305 |
 | `rusty-db-bridge` | tokio | Private runtime that contains sqlx (ADR-0015); ends when sqlx is replaced | #413 (done, PR #2505) |
 | `rusty-db-mysql` | sqlx | sqlx needs tokio; runs on the `rusty-db-bridge` runtime | #413 (done) |
 | `rusty-db-postgres` | sqlx | as above | #413 (done) |
 | `rusty-db-sqlite` | sqlx | as above | #413 (done) |
 | `rusty-hister-model` | none (tests on `rusty_tokio`) | Moved off tokio now that `rusty-db` owns its runtime (#413) | #1307 (done) |
 | `rusty_sqlite` | none | sqlx/tokio compat test moved to `rusty-db` (`tests/sqlite_shared_wal.rs`) | #1307 (done) |
-| `rusty-search-meilisearch` | wiremock (dev) | Test oracle only; meilisearch-sdk and tokio are gone (REST over `rusty_request`, #1309) | #1372 |
 
-### Test oracles (M6) (15)
+### Test oracles (M6) (9)
 
 | Crate | Direct deps | Blocker | Card |
 |---|---|---|---|
-| `rp-providers` | tokio, wiremock (dev) | Test runtime and mock server | #1372 |
-| `rusty-search-algolia` | wiremock (dev) | Mock server | #1372 |
-| `rusty-search-azure-search` | wiremock (dev) | Mock server | #1372 |
-| `rusty-search-elasticsearch` | wiremock (dev) | Mock server | #1372 |
-| `rusty-search-opensearch` | wiremock (dev) | Mock server | #1372 |
-| `rusty-search-solr` | wiremock (dev) | Mock server | #1372 |
 | `rusty-mcp-demo` | rmcp, tokio (dev) | Test oracle | #1369 |
 | `rusty_mcp_client_native` | rmcp, tokio (dev) | Test oracle | #1369 |
 | `rusty_mcp_server` | rmcp, tokio (dev) | Test oracle | #1369 |

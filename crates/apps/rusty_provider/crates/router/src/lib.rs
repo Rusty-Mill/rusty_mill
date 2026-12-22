@@ -3016,9 +3016,9 @@ mod tests {
         EmbeddingsUsage, MessageContent, Role,
     };
     use rusty_stream::stream;
+    use rusty_wiremock::mock::{body_json, header, method, path};
+    use rusty_wiremock::mock::{Mock, MockServer, ResponseTemplate};
     use serde_json::json;
-    use wiremock::matchers::{body_json, header, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
     use config::default_max_chain_length;
@@ -3658,7 +3658,7 @@ mod tests {
 
     // --- from_config ---------------------------------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn from_config_duplicate_route_alias_keeps_only_the_last_entry() {
         // Config::routes is a plain Vec (TOML happily accepts two [[routes]]
         // blocks with the same alias), but Router::from_config folds them
@@ -3697,16 +3697,15 @@ mod tests {
         path
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn from_config_has_no_persistence_when_the_section_is_absent() {
         let config = Config::from_toml_str("providers = {}").unwrap();
         let router = Router::from_config(&config).await;
         assert!(router.persistence.is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn from_config_opens_persistence_when_configured() {
-        crate::http::install_fallback_for_test();
         let path = unique_temp_db_path("opens");
         let config = Config::from_toml_str(&format!(
             "providers = {{}}\n\n[persistence]\nsqlite_path = {:?}\n",
@@ -3719,7 +3718,7 @@ mod tests {
         assert!(router.persistence.is_some());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn from_config_falls_back_to_in_memory_when_persistence_path_is_invalid() {
         // The parent directory doesn't exist, so Persistence::open fails --
         // from_config must not panic or refuse to start, just skip it.
@@ -3737,7 +3736,7 @@ mod tests {
         assert!(router.persistence.is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn from_config_falls_back_to_in_memory_when_persistence_backend_is_postgres_but_env_var_is_unset(
     ) {
         let unset_var = "RP_ROUTER_TEST_UNSET_POSTGRES_URL_VAR";
@@ -3752,7 +3751,7 @@ mod tests {
         assert!(router.persistence.is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn from_config_falls_back_to_in_memory_when_persistence_backend_is_sqlite_but_path_is_unset(
     ) {
         let config = Config::from_toml_str("providers = {}\n\n[persistence]\n").unwrap();
@@ -3760,7 +3759,7 @@ mod tests {
         assert!(router.persistence.is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn from_config_reads_client_budget_settings() {
         let config = Config::from_toml_str(
             r#"
@@ -3813,13 +3812,13 @@ mod tests {
         router
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn client_spend_status_is_none_for_a_client_with_no_configured_budget() {
         let router = test_router(vec![], vec![], vec![], vec![], vec![]);
         assert_eq!(router.client_spend_status("acme").await, None);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn client_spend_status_reports_zero_spend_before_any_requests() {
         let router = router_with_budgeted_client(10.0, BudgetPeriod::Total);
         let status = router.client_spend_status("acme").await.unwrap();
@@ -3828,7 +3827,7 @@ mod tests {
         assert_eq!(status.period, BudgetPeriod::Total);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn client_spend_status_reflects_recorded_spend() {
         let router = router_with_budgeted_client(10.0, BudgetPeriod::Total);
         router.record_client_spend("acme", 4.0);
@@ -3836,13 +3835,13 @@ mod tests {
         assert_eq!(status.spent_usd, 4.0);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn reset_client_spend_is_a_no_op_for_a_client_with_no_configured_budget() {
         let router = test_router(vec![], vec![], vec![], vec![], vec![]);
         assert!(!router.reset_client_spend("acme"));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn reset_client_spend_zeroes_a_budgeted_clients_spend() {
         let router = router_with_budgeted_client(10.0, BudgetPeriod::Total);
         router.record_client_spend("acme", 8.0);
@@ -3879,9 +3878,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_client_spend_fires_budget_exceeded_on_the_crossing_request() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/"))
@@ -3900,14 +3898,13 @@ mod tests {
         let router = router_with_budgeted_client_and_webhook(10.0, server.uri(), None);
         router.record_client_spend("acme", 8.0);
         router.record_client_spend("acme", 4.0);
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
         server.verify().await;
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_client_spend_does_not_refire_once_already_over_budget() {
-        crate::http::install_fallback_for_test();
         // `.expect(1)` on the mock means a second delivery would fail
         // verification -- proving the second, already-over-budget request
         // doesn't fire another event.
@@ -3922,12 +3919,12 @@ mod tests {
         let router = router_with_budgeted_client_and_webhook(10.0, server.uri(), None);
         router.record_client_spend("acme", 12.0);
         router.record_client_spend("acme", 3.0);
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
         server.verify().await;
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_client_spend_sends_no_webhook_when_the_budget_is_not_crossed() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -3939,14 +3936,13 @@ mod tests {
 
         let router = router_with_budgeted_client_and_webhook(10.0, server.uri(), None);
         router.record_client_spend("acme", 4.0);
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
         server.verify().await;
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_client_spend_sends_the_configured_authorization_header() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/"))
@@ -3962,7 +3958,7 @@ mod tests {
             Some("Bearer s3cret".to_string()),
         );
         router.record_client_spend("acme", 12.0);
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
         server.verify().await;
     }
@@ -3989,9 +3985,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_client_spend_fires_budget_warning_on_the_crossing_request() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/"))
@@ -4011,14 +4006,13 @@ mod tests {
         let router = router_with_budgeted_client_webhook_and_warning(10.0, 0.8, server.uri());
         router.record_client_spend("acme", 5.0); // 5.0 -- under the 8.0 warning amount
         router.record_client_spend("acme", 4.0); // 9.0 -- crosses it
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
         server.verify().await;
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_client_spend_does_not_refire_budget_warning_once_already_over_threshold() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/"))
@@ -4038,12 +4032,12 @@ mod tests {
         let router = router_with_budgeted_client_webhook_and_warning(10.0, 0.8, server.uri());
         router.record_client_spend("acme", 9.0); // crosses 8.0 -- fires
         router.record_client_spend("acme", 0.5); // still over 8.0 -- no refire
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
         server.verify().await;
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_client_spend_sends_no_budget_warning_before_reaching_the_threshold() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -4055,14 +4049,13 @@ mod tests {
 
         let router = router_with_budgeted_client_webhook_and_warning(10.0, 0.8, server.uri());
         router.record_client_spend("acme", 7.0); // under the 8.0 warning amount
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
         server.verify().await;
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn reset_client_spend_fires_budget_reset() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/"))
@@ -4079,12 +4072,12 @@ mod tests {
 
         let router = router_with_budgeted_client_and_webhook(10.0, server.uri(), None);
         assert!(router.reset_client_spend("acme"));
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
         server.verify().await;
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn reset_client_spend_sends_no_webhook_for_a_client_with_no_configured_budget() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -4106,14 +4099,13 @@ mod tests {
             ..router
         };
         assert!(!router.reset_client_spend("acme"));
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
         server.verify().await;
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn webhook_carries_a_valid_hmac_signature_when_signing_secret_is_configured() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         let expected_body =
             br#"{"event":"budget_reset","client":"acme","budget_usd":10.0,"period":"total"}"#;
@@ -4146,14 +4138,13 @@ mod tests {
             ..router
         };
         assert!(router.reset_client_spend("acme"));
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
         server.verify().await;
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn webhook_sends_no_signature_header_when_signing_secret_is_unset() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/"))
@@ -4164,7 +4155,7 @@ mod tests {
 
         let router = router_with_budgeted_client_and_webhook(10.0, server.uri(), None);
         assert!(router.reset_client_spend("acme"));
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
         // The mock above has no header() matcher, so this only proves *a*
         // delivery happened -- explicitly assert the header is absent too.
@@ -4173,9 +4164,8 @@ mod tests {
         assert!(requests[0].headers.get("x-rp-signature").is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn webhook_retries_after_a_5xx_and_succeeds() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         // First attempt 500s, second succeeds -- `.up_to_n_times` sequences
         // two distinct responses across the retry.
@@ -4207,14 +4197,13 @@ mod tests {
         assert!(router.reset_client_spend("acme"));
         // Generous relative to the 10ms initial backoff -- just needs to
         // outlast one retry round-trip, not be tight against it.
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
         server.verify().await;
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn webhook_gives_up_after_exhausting_max_retries() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/"))
@@ -4235,14 +4224,13 @@ mod tests {
             ..router
         };
         assert!(router.reset_client_spend("acme"));
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
         server.verify().await;
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn webhook_does_not_retry_a_4xx_response() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/"))
@@ -4263,7 +4251,7 @@ mod tests {
             ..router
         };
         assert!(router.reset_client_spend("acme"));
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
         server.verify().await;
     }
@@ -4337,12 +4325,11 @@ mod tests {
             ..router
         };
         assert!(router.reset_client_spend("acme"));
-        tokio::time::sleep(settle).await;
+        rusty_tokio::time::sleep(settle).await;
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn webhook_does_not_retry_a_200_whose_body_stalls() {
-        crate::http::install_fallback_for_test();
         let head = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nok";
         let (url, attempts) = partial_body_receiver(head, std::time::Duration::from_secs(3));
         // Past the 1s timeout, so reading the body would have timed out and retried.
@@ -4350,18 +4337,16 @@ mod tests {
         assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn webhook_does_not_retry_a_200_whose_body_is_truncated() {
-        crate::http::install_fallback_for_test();
         let head = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nok";
         let (url, attempts) = partial_body_receiver(head, std::time::Duration::ZERO);
         fire_one_webhook(url, std::time::Duration::from_millis(300)).await;
         assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn webhook_does_not_retry_a_400_whose_body_is_truncated() {
-        crate::http::install_fallback_for_test();
         let head = "HTTP/1.1 400 Bad Request\r\nContent-Length: 100\r\n\r\nno";
         let (url, attempts) = partial_body_receiver(head, std::time::Duration::ZERO);
         fire_one_webhook(url, std::time::Duration::from_millis(300)).await;
@@ -4370,7 +4355,7 @@ mod tests {
 
     // --- client daily usage history -----------------------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn client_usage_history_is_empty_without_persistence() {
         let router = test_router(vec![], vec![], vec![], vec![], vec![]);
         router.record_client_daily_usage(
@@ -4387,9 +4372,8 @@ mod tests {
         assert!(router.client_usage_history("acme", 30).await.is_empty());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_client_daily_usage_and_client_usage_history_round_trip() {
-        crate::http::install_fallback_for_test();
         let path = unique_temp_db_path("daily_usage_round_trip");
         let config = Config::from_toml_str(&format!(
             "providers = {{}}\n\n[persistence]\nsqlite_path = {:?}\n",
@@ -4409,7 +4393,7 @@ mod tests {
             },
             Some(0.75),
         );
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
         let history = router.client_usage_history("acme", 30).await;
         assert_eq!(history.len(), 1);
@@ -4424,9 +4408,8 @@ mod tests {
         assert_eq!(history[0].day.matches('-').count(), 2);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_client_daily_usage_applies_even_without_a_configured_budget() {
-        crate::http::install_fallback_for_test();
         // Distinct from record_client_spend, which no-ops for a client
         // with no budget_usd set -- historical usage tracking applies to
         // every named client, budgeted or not.
@@ -4453,16 +4436,15 @@ mod tests {
             },
             None,
         );
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
         let history = router.client_usage_history("unbudgeted-client", 30).await;
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].requests, 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn client_usage_history_days_parameter_bounds_how_far_back_it_looks() {
-        crate::http::install_fallback_for_test();
         let path = unique_temp_db_path("daily_usage_days_bound");
         let config = Config::from_toml_str(&format!(
             "providers = {{}}\n\n[persistence]\nsqlite_path = {:?}\n",
@@ -4485,14 +4467,13 @@ mod tests {
             },
             Some(0.01),
         );
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
         assert!(router.client_usage_history("acme", 30).await.is_empty());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn client_budget_is_persisted_and_shared_across_two_router_instances_sqlite() {
-        crate::http::install_fallback_for_test();
         // Same shape as the usage-sharing test below, but for client spend
         // budgets: router_a records spend against "acme"; router_b, a
         // separate Router pointed at the same SQLite file, must see it via
@@ -4518,7 +4499,7 @@ mod tests {
             .unwrap()
             .insert("acme".to_string(), setting);
         router_a.record_client_spend("acme", 12.0);
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
         let mut router_b = test_router(vec![], vec![], vec![], vec![], vec![]);
         router_b.persistence = Some(Arc::new(
@@ -4539,7 +4520,7 @@ mod tests {
         std::env::var("TEST_POSTGRES_URL").ok()
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn client_budget_is_persisted_and_shared_across_two_router_instances_postgres() {
         let Some(url) = test_postgres_url() else {
             eprintln!("skipping: TEST_POSTGRES_URL not set");
@@ -4571,7 +4552,7 @@ mod tests {
             .unwrap()
             .insert(client_name.clone(), setting);
         router_a.record_client_spend(&client_name, 12.0);
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
         let mut router_b = test_router(vec![], vec![], vec![], vec![], vec![]);
         router_b.persistence = Some(Arc::new(
@@ -4591,9 +4572,8 @@ mod tests {
         assert!(router_b.check_client_budget(&client_name).await.is_err());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn two_router_instances_sharing_a_persistence_file_see_each_others_usage() {
-        crate::http::install_fallback_for_test();
         // Simulates two processes (or a restart): router_a dispatches and
         // persists a request; router_b, an entirely separate Router that
         // never dispatched anything itself, is pointed at the same SQLite
@@ -4625,7 +4605,7 @@ mod tests {
             .expect("dispatch should succeed");
         // The write goes through a background thread inside Persistence;
         // give it a moment to land before a second handle reads it back.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
         let router_b = test_router(vec![], vec![], vec![], vec![], vec![]);
         let router_b = Router {
@@ -4647,15 +4627,14 @@ mod tests {
 
     // --- check_readiness -------------------------------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn check_readiness_is_ok_when_no_persistence_is_configured() {
         let router = test_router(vec![], vec![], vec![], vec![], vec![]);
         assert!(router.check_readiness().await.is_ok());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn check_readiness_is_ok_against_a_reachable_persistence_file() {
-        crate::http::install_fallback_for_test();
         let path = unique_temp_db_path("readiness_ok");
         let router = test_router(vec![], vec![], vec![], vec![], vec![]);
         let router = Router {
@@ -4870,16 +4849,15 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn apply_moderation_is_a_noop_when_unconfigured() {
         let router = test_router(vec![], vec![], vec![], vec![], vec![]);
         let req = test_request("anthropic/m1");
         assert!(router.apply_moderation(&req).await.is_ok());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn apply_moderation_blocks_and_records_a_metric_per_flagged_category() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/moderations"))
@@ -4909,9 +4887,8 @@ mod tests {
         assert!(metrics.contains(r#"category="violence""#));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn apply_moderation_allows_the_request_through_when_the_backend_is_unreachable() {
-        crate::http::install_fallback_for_test();
         let mut router = test_router(vec![], vec![], vec![], vec![], vec![]);
         // Port 0 never accepts connections -- a real, unrecoverable
         // network failure, not just a non-2xx response.
@@ -4945,7 +4922,7 @@ mod tests {
         req
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn apply_web_search_is_a_noop_when_unconfigured() {
         let router = test_router(vec![], vec![], vec![], vec![], vec![]);
         let mut req = request_wanting_web_search("what's new in Rust");
@@ -4954,7 +4931,7 @@ mod tests {
         assert_eq!(req.messages[0].content, before);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn apply_web_search_is_a_noop_when_not_requested() {
         let server = MockServer::start().await;
         // No mock mounted -- a call here would fail the test, proving
@@ -4973,9 +4950,8 @@ mod tests {
         assert_eq!(req.messages[0].content, before);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn apply_web_search_prepends_results_to_the_last_user_message_and_records_a_metric() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/res/v1/web/search"))
@@ -5012,9 +4988,8 @@ mod tests {
         assert!(metrics.contains(r#"outcome="results""#));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn apply_web_search_leaves_the_message_unchanged_when_there_are_no_results() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
@@ -5036,9 +5011,8 @@ mod tests {
         assert!(metrics.contains(r#"outcome="no_results""#));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn apply_web_search_leaves_the_request_unmodified_when_the_backend_is_unreachable() {
-        crate::http::install_fallback_for_test();
         let mut router = test_router(vec![], vec![], vec![], vec![], vec![]);
         // Port 0 never accepts connections -- a real, unrecoverable
         // network failure, not just a non-2xx response.
@@ -5188,7 +5162,7 @@ mod tests {
         req
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_auto_routed_request_prefers_the_cheaper_candidate_within_its_tier() {
         let calls_expensive = Arc::new(AtomicUsize::new(0));
         let calls_cheap = Arc::new(AtomicUsize::new(0));
@@ -5224,7 +5198,7 @@ mod tests {
         assert_eq!(calls_expensive.load(Ordering::SeqCst), 0);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_auto_routed_request_honors_an_explicit_sort_preference() {
         // "expensive" is slower-priced but recorded as far lower latency --
         // proving an explicit `sort: "latency"` wins over auto-routing's
@@ -7005,7 +6979,7 @@ mod tests {
         assert_eq!(result, chain(&[("anthropic", "m1"), ("openai", "m2")]));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_records_uptime_of_one_on_success() {
         let calls = Arc::new(AtomicUsize::new(0));
         let succeeding = Arc::new(MockProvider {
@@ -7035,9 +7009,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_records_uptime_of_zero_on_retryable_failure_and_falls_through() {
-        crate::http::install_fallback_for_test();
         let calls_a = Arc::new(AtomicUsize::new(0));
         let calls_b = Arc::new(AtomicUsize::new(0));
         let failing = Arc::new(MockProvider {
@@ -7211,7 +7184,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_sends_a_middle_out_truncated_request_body() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -7310,7 +7283,7 @@ mod tests {
         assert!(maybe_apply_rtk(&req).is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_composes_rtk_before_middle_out() {
         // A large tool message that, uncompressed, would blow the
         // context budget middle-out enforces -- but rtk should shrink it
@@ -7519,7 +7492,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_replays_reasoning_into_a_tool_continuation_turn() {
         // End-to-end: the first dispatch's response (tool_calls +
         // reasoning) populates the cache; the second dispatch's assistant
@@ -7887,7 +7860,7 @@ mod tests {
         assert_eq!(result, chain(&[("priced", "m1")]));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_routes_to_the_cheapest_fitting_candidate_under_the_request_budget_cap() {
         let calls_expensive = Arc::new(AtomicUsize::new(0));
         let expensive = Arc::new(MockProvider {
@@ -7929,7 +7902,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_returns_402_in_strict_mode_when_every_candidate_exceeds_the_request_budget_cap(
     ) {
         let a = Arc::new(MockProvider {
@@ -8329,7 +8302,7 @@ mod tests {
 
     // --- dispatch ------------------------------------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_returns_success_from_first_provider() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -8348,7 +8321,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_stamps_cost_and_records_usage_when_the_model_is_priced() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -8382,7 +8355,7 @@ mod tests {
         assert!((stats.cost_usd - expected_cost).abs() < 1e-12);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_leaves_cost_usd_none_but_still_records_usage_when_unpriced() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -8404,7 +8377,7 @@ mod tests {
         assert_eq!(stats.cost_usd, 0.0);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn usage_snapshot_accumulates_across_multiple_dispatches() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -8428,7 +8401,7 @@ mod tests {
 
     // --- dispatch_traced / dispatch_stream_traced (DispatchTrace) --------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_traced_reports_direct_strategy_and_one_attempt_for_a_literal_provider_model()
     {
         let calls = Arc::new(AtomicUsize::new(0));
@@ -8451,7 +8424,7 @@ mod tests {
         assert_eq!(trace.fallback_attempts, 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_traced_reports_fallback_strategy_for_a_route_alias() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -8512,9 +8485,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_traced_reports_fusion_strategy_with_the_panel_size_as_attempts() {
-        crate::http::install_fallback_for_test();
         let a = Arc::new(FusionCandidateProvider::new("a", "answer A"));
         let b = Arc::new(FusionCandidateProvider::new("b", "answer B"));
         let judge = Arc::new(FusionCandidateProvider::new("j", "synthesized"));
@@ -8544,7 +8516,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_traced_reports_fallback_strategy_for_an_ad_hoc_models_list_even_on_a_fusion_alias(
     ) {
         // req.models is a per-request override with no coherent "panel" of
@@ -8575,7 +8547,7 @@ mod tests {
         assert_eq!(trace.strategy, "fallback");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_traced_on_a_semantic_cache_hit_reports_zero_fallback_attempts() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -8607,9 +8579,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_stream_traced_reports_the_winning_candidate_before_any_chunk_is_read() {
-        crate::http::install_fallback_for_test();
         let calls_a = Arc::new(AtomicUsize::new(0));
         let a = Arc::new(MockProvider {
             name: "a".to_string(),
@@ -8661,7 +8632,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_a_second_identical_request_is_served_from_cache() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -8683,7 +8654,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_a_different_request_is_not_served_from_cache() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -8705,7 +8676,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_without_cache_configured_always_calls_the_provider() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -8723,7 +8694,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_bypasses_cache_for_a_streaming_request() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -8748,7 +8719,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_a_cache_hit_does_not_double_count_usage_snapshot() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -8772,7 +8743,7 @@ mod tests {
         assert_eq!(stats.requests, 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_stream_stamps_cost_and_records_usage_on_the_final_chunk() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -8829,7 +8800,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_semantic_cache_hit_skips_the_second_chat_call() {
         // MockProvider's embeddings() returns a constant vector regardless
         // of input text, so a second dispatch's lookup embedding always
@@ -8861,7 +8832,7 @@ mod tests {
         assert_eq!(first.id, second.id);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_semantic_cache_miss_still_dispatches_and_populates_the_cache() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -8881,7 +8852,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_semantic_cache_is_bypassed_for_a_streaming_request() {
         // dispatch_stream never consults [cache] at all -- semantic or
         // exact -- same scope restriction the exact-match cache already
@@ -8906,7 +8877,7 @@ mod tests {
 
     // --- BYOK (provider.byok) -------------------------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_passes_the_matching_byok_key_to_the_provider() {
         let provider = Arc::new(KeyCapturingProvider {
             name: "anthropic".to_string(),
@@ -8939,7 +8910,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_passes_none_when_byok_has_no_entry_for_the_dispatched_provider() {
         let provider = Arc::new(KeyCapturingProvider {
             name: "anthropic".to_string(),
@@ -8969,7 +8940,7 @@ mod tests {
         assert_eq!(*provider.seen_key.lock().unwrap(), None);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_passes_none_when_byok_is_unset() {
         let provider = Arc::new(KeyCapturingProvider {
             name: "anthropic".to_string(),
@@ -8991,7 +8962,7 @@ mod tests {
         assert_eq!(*provider.seen_key.lock().unwrap(), None);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_stream_passes_the_matching_byok_key_to_the_provider() {
         let provider = Arc::new(KeyCapturingProvider {
             name: "anthropic".to_string(),
@@ -9036,7 +9007,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn embeddings_returns_success_from_the_first_provider() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -9056,7 +9027,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn embeddings_resolves_a_configured_route_alias_like_dispatch_does() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -9122,7 +9093,7 @@ mod tests {
         assert_eq!(calls_b.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn embeddings_aborts_immediately_on_a_fatal_error() {
         let calls_a = Arc::new(AtomicUsize::new(0));
         let calls_b = Arc::new(AtomicUsize::new(0));
@@ -9160,7 +9131,7 @@ mod tests {
         assert_eq!(calls_b.load(Ordering::SeqCst), 0);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn embeddings_skips_a_chain_entry_with_no_registered_provider() {
         let calls = Arc::new(AtomicUsize::new(0));
         let configured = Arc::new(MockProvider {
@@ -9190,7 +9161,7 @@ mod tests {
 
     // --- dispatch_stream usage instrumentation ------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_stream_skips_usage_and_cost_for_a_chunk_with_zero_completion_tokens() {
         let provider = Arc::new(ScriptedStreamProvider {
             name: "anthropic".to_string(),
@@ -9225,7 +9196,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_stream_accumulates_usage_across_multiple_usage_bearing_chunks() {
         let provider = Arc::new(ScriptedStreamProvider {
             name: "anthropic".to_string(),
@@ -9263,7 +9234,7 @@ mod tests {
         assert!((stats.cost_usd - 38.0 / 1_000_000.0).abs() < 1e-12);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_stream_leaves_a_chunk_without_usage_untouched() {
         let provider = Arc::new(ScriptedStreamProvider {
             name: "anthropic".to_string(),
@@ -9290,7 +9261,7 @@ mod tests {
         assert!(!router.usage_snapshot().await.contains_key("anthropic/m1"));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_stream_records_throughput_ewma_when_completion_tokens_positive() {
         let provider = Arc::new(ScriptedStreamProvider {
             name: "anthropic".to_string(),
@@ -9320,7 +9291,7 @@ mod tests {
         assert!(throughput["anthropic/m1"] > 0.0);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_stream_updates_prometheus_metrics_from_streamed_usage() {
         let provider = Arc::new(ScriptedStreamProvider {
             name: "anthropic".to_string(),
@@ -9507,7 +9478,7 @@ mod tests {
         assert_eq!(calls_b.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_aborts_immediately_on_fatal_error() {
         let calls_a = Arc::new(AtomicUsize::new(0));
         let calls_b = Arc::new(AtomicUsize::new(0));
@@ -9543,9 +9514,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_returns_last_error_when_every_candidate_fails() {
-        crate::http::install_fallback_for_test();
         let a = Arc::new(MockProvider {
             name: "anthropic".to_string(),
             behavior: MockBehavior::FailRetryable,
@@ -9572,7 +9542,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_skips_a_chain_entry_with_no_registered_provider() {
         let calls = Arc::new(AtomicUsize::new(0));
         let configured = Arc::new(MockProvider {
@@ -9598,7 +9568,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_respects_outbound_rate_limit_and_reports_it_as_retryable() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -9631,7 +9601,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_falls_back_to_next_provider_when_outbound_limit_is_exhausted() {
         let calls_a = Arc::new(AtomicUsize::new(0));
         let calls_b = Arc::new(AtomicUsize::new(0));
@@ -9669,7 +9639,7 @@ mod tests {
         assert_eq!(calls_b.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_records_the_rate_limited_outcome_in_metrics() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -9693,7 +9663,7 @@ mod tests {
         assert!(metrics.contains(r#"provider="anthropic""#));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_stream_respects_outbound_rate_limit_and_reports_it_as_retryable() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mock = Arc::new(MockProvider {
@@ -9746,7 +9716,7 @@ mod tests {
         assert!(chain.is_empty());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_returns_invalid_model_when_route_alias_chain_is_empty() {
         let router = test_router(vec![], vec![("smart", vec![])], vec![], vec![], vec![]);
 
@@ -9930,7 +9900,7 @@ mod tests {
         assert_eq!(calls_b.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_stream_aborts_immediately_on_fatal_error() {
         let calls_a = Arc::new(AtomicUsize::new(0));
         let calls_b = Arc::new(AtomicUsize::new(0));
@@ -9967,9 +9937,8 @@ mod tests {
         assert_eq!(calls_b.load(Ordering::SeqCst), 0);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_stream_returns_last_error_when_every_candidate_fails() {
-        crate::http::install_fallback_for_test();
         let a = Arc::new(MockProvider {
             name: "anthropic".to_string(),
             behavior: MockBehavior::FailRetryable,
@@ -10003,7 +9972,7 @@ mod tests {
 
     // --- strategy = "fusion" routing -------------------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn from_config_builds_fusion_routes_for_strategy_fusion_with_a_judge() {
         let config = Config::from_toml_str(
             r#"
@@ -10032,7 +10001,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn from_config_falls_back_to_sequential_when_fusion_alias_has_no_judge() {
         // A soft-failure config posture, matching an invalid [[guardrails]]
         // pattern or a misconfigured [persistence] section elsewhere in
@@ -10059,9 +10028,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_fusion_synthesizes_from_the_full_panel() {
-        crate::http::install_fallback_for_test();
         let a = Arc::new(FusionCandidateProvider::new("a", "answer A"));
         let b = Arc::new(FusionCandidateProvider::new("b", "answer B"));
         let judge = Arc::new(ReqCapturingProvider {
@@ -10217,10 +10185,9 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_fusion_returns_a_panel_members_response_directly_when_it_carries_tool_calls()
     {
-        crate::http::install_fallback_for_test();
         // Defense in depth: even though `dispatch_uncached` already keeps a
         // tool-calling *request* out of fusion entirely, a panel member
         // could in principle still emit tool_calls unprompted. A judge
@@ -10259,7 +10226,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_bypasses_fusion_entirely_for_a_tool_calling_request() {
         // The outer gate in dispatch_uncached: a tool-calling request never
         // reaches dispatch_fusion at all, so a fusion-configured alias just
@@ -10312,9 +10279,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn dispatch_fusion_accounts_cost_and_usage_for_every_contributor() {
-        crate::http::install_fallback_for_test();
         let a = Arc::new(FusionCandidateProvider::new("a", "answer A"));
         let b = Arc::new(FusionCandidateProvider::new("b", "answer B"));
         let judge = Arc::new(FusionCandidateProvider::new("j", "synthesized"));
