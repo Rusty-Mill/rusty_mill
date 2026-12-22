@@ -379,6 +379,55 @@ async fn terminal_lifecycle_round_trips() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A request that arrives in two reads must survive another branch of the
+/// server's loop (here the prompt finishing) firing between them.
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_line_split_across_reads_survives_a_prompt_finishing() {
+    let dir = tmp("split");
+    let config = config_at(&dir);
+    let model = FakeLanguageModel::new(vec![vec![Scripted::Text("hi".into())]]);
+    let (client, server) = rusty_tokio::io::duplex(8192);
+    let (srv_read, srv_write) = rusty_tokio::io::split(server);
+    let task = rusty_tokio::spawn(async move {
+        acp::run(config, model, BufReader::new(srv_read), srv_write).await
+    });
+    let (cr, mut cw) = rusty_tokio::io::split(client);
+    let mut cr = BufReader::new(cr).lines();
+
+    send(
+        &mut cw,
+        json!({"jsonrpc":"2.0","id":1,"method":"session/new","params":{}}),
+    )
+    .await;
+    next(&mut cr).await;
+    send(
+        &mut cw,
+        json!({"jsonrpc":"2.0","id":2,"method":"session/prompt",
+        "params":{"prompt":[{"type":"text","text":"hi"}]}}),
+    )
+    .await;
+    let second = json!({"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}).to_string();
+    let (head, tail) = second.split_at(second.len() / 2);
+    cw.write_all(head.as_bytes()).await.unwrap();
+    cw.flush().await.unwrap();
+
+    // The prompt completes while half of the second request is unread.
+    for _ in 0..20 {
+        if next(&mut cr).await.get("id") == Some(&json!(2)) {
+            break;
+        }
+    }
+    cw.write_all(format!("{tail}\n").as_bytes()).await.unwrap();
+    cw.flush().await.unwrap();
+    let reply = next(&mut cr).await;
+    assert_eq!(reply["id"], 3, "{reply}");
+    assert!(reply.get("error").is_none(), "{reply}");
+
+    drop(cw);
+    task.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 async fn send<W: AsyncWriteExt + Unpin + Send>(w: &mut W, v: Value) {
     w.write_all(v.to_string().as_bytes()).await.unwrap();
     w.write_all(b"\n").await.unwrap();
