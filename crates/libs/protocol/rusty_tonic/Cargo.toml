@@ -27,17 +27,9 @@ rusty_http = { workspace = true, optional = true }
 rusty_tokio = { workspace = true, optional = true }
 # The server (module `server`) takes an optional `TlsAcceptor`.
 rusty_tls = { workspace = true, optional = true, features = ["rusty-tokio"] }
-# The `tonic-codec` feature: a codec for `rusty_prost` messages on tonic's transport.
-tonic = { workspace = true, optional = true }
-bytes = { workspace = true, optional = true }
 
 [features]
 rusty-tokio = ["dep:rusty_hyper", "dep:rusty_h2", "dep:rusty_http", "dep:rusty_tokio", "dep:rusty_tls"]
-tonic-codec = ["dep:tonic", "dep:bytes"]
-
-[[test]]
-name = "tonic_codec"
-required-features = ["tonic-codec"]
 
 [[test]]
 name = "bridge"
@@ -64,12 +56,6 @@ name = "server_lifecycle"
 required-features = ["rusty-tokio"]
 
 [dev-dependencies]
-# Named exception (card #1370, policy #1239): `tonic` stays only for the `tonic_codec` test of
-# the shipped `tonic-codec` feature, which implements tonic's `Codec`. No tokio: the tests run
-# on `rusty_tokio`, and `bridge`'s foreign caller is a std-only executor.
-tonic = { workspace = true, features = ["router"] }
-http = { workspace = true }
-http-body-util = { workspace = true }
 # Throwaway certificates for the TLS tests; `CertificateDer` names the pinned anchors.
 rcgen = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }

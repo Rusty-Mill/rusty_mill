@@ -1,9 +1,10 @@
 ---
-category: Changed
-changelog: Tests no longer use the h2 crate or a tonic oracle; rusty_h2 checks the wire with literal frames.
+category: Removed
+changelog: No h2 or tonic anywhere: the oracle tests use literal frames and a rusty_tonic client, and rusty_tonic's tonic-codec feature is removed.
 ---
-## 2026-12-22 - Drop the h2 and tonic test oracles (card #1370)
+## 2026-12-22 - Drop the h2 and tonic oracles and the tonic-codec feature (card #1370)
 
-- **Changed:** per the test-oracle policy (D-record `mem_6c0a157ce7df4aa482677f2af49948cb`), `rusty_h2` and `rusty_hyper` no longer depend on the `h2` crate, `http`, `bytes` or `tokio` in tests. `rusty_h2/tests/interop.rs` becomes `wire.rs`: our client against our server, plus a peer written as literal RFC 9113 frames (PING, RST_STREAM, GOAWAY, trailers-only HEADERS, request HEADERS and DATA). `rusty_hyper/tests/interop.rs` is removed; `plain.rs` and `lifecycle.rs` already cover the same calls.
-- **Changed:** `rusty_tonic` drops `tests/client_tonic.rs`, `tests/server_tonic.rs` and `tests/status_oracle.rs`, and the `tower`, `prost`, `tonic-prost`, `futures-core` and `rusty_stream` dev-dependencies. `client_calls.rs`, `server_calls.rs` and `code_and_status.rs` cover every call shape, the status trailers and the details encoding with in-house peers and spec vectors.
-- **Known limitations:** an independent HTTP/2 implementation no longer checks us. `rusty_tonic`'s `bridge` test now runs its foreign caller on a std-only executor, so `tokio` is gone from it; `tonic` stays for the `tonic-codec` feature's test only, and `ts-localapi` already had no hyper. `rusty_a2a`'s `grpc_client_tonic_oracle` is not part of this card.
+- **Removed:** `rusty_tonic`'s `tonic-codec` feature and `tonic_codec::WireCodec` (owner decision on card #1370, Nano 2026-12-22: no shipped crate used it, and `rusty_tonic`'s own client and server carry `rusty_prost` messages natively). `tonic`, `h2`, `tower` and `tonic-prost` leave the workspace dependencies and `Cargo.lock`; `deny.toml` bans `axum` outright.
+- **Changed:** per the test-oracle policy (`mem_6c0a157ce7df4aa482677f2af49948cb`), `rusty_h2/tests/interop.rs` becomes `wire.rs` (our client against our server, plus a peer written as literal RFC 9113 frames). `rusty_hyper/tests/interop.rs` is removed. `rusty_tonic` drops `client_tonic`, `server_tonic`, `status_oracle` and its `tokio`, `tower` and `http` dev-dependencies; its `bridge` test runs a std-only foreign executor.
+- **Changed:** `rusty_a2a`'s gRPC server tests drive the server with a typed client over `rusty_tonic` (`tests/common/grpc_client.rs`) instead of a `tonic`-shaped one, and `grpc_client_tonic_oracle` is removed (`grpc_client.rs` and `grpc_client_transport.rs` cover the client).
+- **Known limitations:** no independent HTTP/2 or gRPC implementation checks us any more; the literal-frame tests and spec vectors replace it. `ts-localapi` already had no hyper.
