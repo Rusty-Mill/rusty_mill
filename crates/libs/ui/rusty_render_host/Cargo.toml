@@ -28,6 +28,14 @@ winit = { version = "0.30", optional = true }
 # The CPU presenter's surface; the version rusty_term already uses.
 softbuffer = { version = "0.4", optional = true }
 
+[dev-dependencies]
+# The `board` example: the Mill Board view as the second app on the host.
+rusty_board_ui = { workspace = true }
+
+[[example]]
+name = "board"
+required-features = ["softbuffer"]
+
 [[example]]
 name = "gallery"
 required-features = ["softbuffer"]

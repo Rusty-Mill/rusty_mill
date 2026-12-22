@@ -22,8 +22,4 @@ default = []
 pool = []
 
 [dev-dependencies]
-# Exercise the manifest-only SQLx compatibility patch against the same WAL
-# database as rusqlite, including the actual linked SQLite version.
-sqlx = { workspace = true, features = ["sqlite"] }
-tokio = { workspace = true, features = ["macros", "rt"] }
 tempfile = { workspace = true }

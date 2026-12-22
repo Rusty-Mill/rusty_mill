@@ -475,7 +475,7 @@ mod tests {
         assert!(user.oauth_id.is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn round_trips_through_sqlite() {
         let engine = migrated_engine().await;
 
@@ -490,7 +490,7 @@ mod tests {
         assert!(!fetched.deleted);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn soft_delete_hides_row_from_get_and_load_active() {
         let engine = migrated_engine().await;
 
@@ -509,7 +509,7 @@ mod tests {
         assert!(active.is_empty());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn create_hashes_the_password_and_assigns_a_token() {
         let engine = migrated_engine().await;
         let user = User::create(&engine, "ada", "hunter2", false)
@@ -521,7 +521,7 @@ mod tests {
         assert!(!user.is_admin);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn create_rejects_a_duplicate_username() {
         let engine = migrated_engine().await;
         User::create(&engine, "ada", "hunter2", false)
@@ -532,7 +532,7 @@ mod tests {
             .is_err());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn create_oauth_has_no_local_password() {
         let engine = migrated_engine().await;
         let user = User::create_oauth(&engine, "ada", "oauth-subject-1")
@@ -545,7 +545,7 @@ mod tests {
             .is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn authenticate_succeeds_with_the_right_password() {
         let engine = migrated_engine().await;
         User::create(&engine, "ada", "hunter2", false)
@@ -555,7 +555,7 @@ mod tests {
         assert!(authenticated.is_some());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn authenticate_fails_with_the_wrong_password() {
         let engine = migrated_engine().await;
         User::create(&engine, "ada", "hunter2", false)
@@ -565,7 +565,7 @@ mod tests {
         assert!(authenticated.is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn authenticate_fails_for_an_unknown_username() {
         let engine = migrated_engine().await;
         let authenticated = User::authenticate(&engine, "nobody", "hunter2")
@@ -574,7 +574,7 @@ mod tests {
         assert!(authenticated.is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn delete_by_username_removes_the_row_and_reports_found() {
         let engine = migrated_engine().await;
         User::create(&engine, "ada", "hunter2", false)
@@ -588,13 +588,13 @@ mod tests {
             .is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn delete_by_username_reports_not_found_for_an_unknown_user() {
         let engine = migrated_engine().await;
         assert!(!User::delete_by_username(&engine, "nobody").await.unwrap());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn get_by_token_finds_the_matching_user() {
         let engine = migrated_engine().await;
         let created = User::create(&engine, "ada", "hunter2", false)
@@ -607,7 +607,7 @@ mod tests {
         assert_eq!(found.id, created.id);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn regenerate_token_changes_the_stored_token() {
         let engine = migrated_engine().await;
         let created = User::create(&engine, "ada", "hunter2", false)
@@ -621,14 +621,14 @@ mod tests {
             .is_some());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn regenerate_token_returns_a_token_even_for_an_unknown_id() {
         let engine = migrated_engine().await;
         let token = User::regenerate_token(&engine, 12345).await.unwrap();
         assert!(!token.is_empty());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn regenerate_token_by_username_finds_and_updates_the_user() {
         let engine = migrated_engine().await;
         let created = User::create(&engine, "ada", "hunter2", false)
@@ -641,7 +641,7 @@ mod tests {
         assert_ne!(new_token, created.token);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn regenerate_token_by_username_returns_none_for_an_unknown_user() {
         let engine = migrated_engine().await;
         assert!(User::regenerate_token_by_username(&engine, "nobody")
@@ -650,7 +650,7 @@ mod tests {
             .is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn get_by_id_finds_the_matching_user() {
         let engine = migrated_engine().await;
         let created = User::create(&engine, "ada", "hunter2", false)
@@ -660,7 +660,7 @@ mod tests {
         assert_eq!(found.username, "ada");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn rename_renames_an_existing_user() {
         let engine = migrated_engine().await;
         User::create(&engine, "ada", "hunter2", false)
@@ -678,7 +678,7 @@ mod tests {
             .is_some());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn rename_reports_username_taken() {
         let engine = migrated_engine().await;
         User::create(&engine, "ada", "hunter2", false)
@@ -691,14 +691,14 @@ mod tests {
         assert_eq!(outcome, RenameOutcome::UsernameTaken);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn rename_reports_not_found() {
         let engine = migrated_engine().await;
         let outcome = User::rename(&engine, "nobody", "grace").await.unwrap();
         assert_eq!(outcome, RenameOutcome::NotFound);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn set_password_changes_which_password_authenticates() {
         let engine = migrated_engine().await;
         User::create(&engine, "ada", "hunter2", false)
@@ -718,7 +718,7 @@ mod tests {
             .is_some());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn set_password_reports_not_found_for_an_unknown_user() {
         let engine = migrated_engine().await;
         assert!(!User::set_password(&engine, "nobody", "newpassword123")
@@ -726,7 +726,7 @@ mod tests {
             .unwrap());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn get_by_oauth_id_finds_the_matching_user() {
         let engine = migrated_engine().await;
         User::create_oauth(&engine, "ada", "oauth-subject-1")
@@ -739,7 +739,7 @@ mod tests {
         assert_eq!(found.username, "ada");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn toggle_admin_flips_the_flag_both_ways() {
         let engine = migrated_engine().await;
         User::create(&engine, "ada", "hunter2", false)
@@ -756,7 +756,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn toggle_admin_returns_none_for_an_unknown_user() {
         let engine = migrated_engine().await;
         assert!(User::toggle_admin(&engine, "nobody")
@@ -765,7 +765,7 @@ mod tests {
             .is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn rules_json_round_trips_through_set_rules_json() {
         let engine = migrated_engine().await;
         let created = User::create(&engine, "ada", "hunter2", false)
@@ -787,13 +787,13 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn rules_json_returns_none_for_an_unknown_user() {
         let engine = migrated_engine().await;
         assert_eq!(User::rules_json(&engine, 12345).await.unwrap(), None);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn set_rules_json_reports_not_found_for_an_unknown_user() {
         let engine = migrated_engine().await;
         assert!(!User::set_rules_json(&engine, 12345, serde_json::json!({}))
