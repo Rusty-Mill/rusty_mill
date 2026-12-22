@@ -6,8 +6,8 @@ use super::paint::{INSET, STRIP_H, frame, raster, row_item, row_px, size, visibl
 use super::rows::{Row, detail, items, rows};
 use super::{CliSource, Config, Process, View};
 use rusty_term::gui::{
-    Act, Badge, Chrome, ExternalTab, Focus, Frame, Input, Pixmap, Poster, Skin, TabKey, TabPointer,
-    UiText,
+    Act, Badge, Chrome, ExternalTab, Focus, Frame, Input, Pixmap, Poster, Route, Skin, TabKey,
+    TabPointer, UiText,
 };
 use std::any::Any;
 use std::time::{SystemTime, UNIX_EPOCH};
