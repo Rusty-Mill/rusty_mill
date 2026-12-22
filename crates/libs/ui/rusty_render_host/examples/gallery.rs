@@ -11,7 +11,7 @@ use rusty_render_host::cpu::CpuPresenter;
 #[cfg(feature = "gpu")]
 use rusty_render_host::gpu::GpuPresenter;
 use rusty_render_host::shell::{App, Config, Cx, run};
-use rusty_ui::{Act, Msg};
+use rusty_ui::{Act, Icon, Msg};
 use winit::window::Window;
 
 const BG: u32 = 0x0018_1A1F;
@@ -143,6 +143,7 @@ impl App for Gallery {
     fn present(&mut self, window: &Arc<Window>, frame: &Frame, font: &mut UiText) {
         self.frames += 1;
         let size = window.inner_size();
+        let frame = &with_icons(frame, size.height as f32, window.scale_factor() as f32);
         eprintln!("present {} {}x{}", self.frames, size.width, size.height);
         #[cfg(feature = "gpu")]
         if self.present_gpu(window, frame, font) {
@@ -162,6 +163,19 @@ impl App for Gallery {
             eprintln!("present failed: {e}");
         }
     }
+}
+
+/// `frame` with the whole icon set along its bottom edge (card #1891).
+fn with_icons(frame: &Frame, height: f32, scale: f32) -> Frame {
+    let (size, pitch) = (16.0 * scale, 24.0 * scale);
+    let y = height - size - 12.0 * scale;
+    let mut out = frame.clone();
+    let strokes = Icon::ALL
+        .iter()
+        .enumerate()
+        .map(|(n, icon)| icon.stroke(16.0 * scale + n as f32 * pitch, y, size, 1.5 * scale, TEXT));
+    out.scene.items.extend(strokes);
+    out
 }
 
 fn main() {
