@@ -50,8 +50,6 @@ TOKIO_FAMILY = frozenset(
     "tokio-test reqwest axum eventsource-stream wiremock".split()
 )
 TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
-    "a2a-agent-server": {"tokio": "server runtime; #1325"},
-    "adk-a2a": {"tokio": "dev: test runtime; #1325"},
     "adk-agui": {"tokio": "adapter runtime and tests; #412"},
     "agui-agent-server": {"tokio": "server runtime; #412"},
     "rk-agui": {"tokio": "session runtime and tests; #1314"},
