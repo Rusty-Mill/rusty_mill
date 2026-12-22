@@ -108,8 +108,9 @@ impl core::fmt::Display for Error {
 ///
 /// # Errors
 /// [`Error`] on text that is not JSON, not cards, a paged reply, a repeated
-/// number (even on a card the tag filter would drop), a card without a
-/// `number` or a list of string `tags`, a non-string `column`, or a kept card
+/// number (even on a card the tag filter would drop), a non-numeric `number`,
+/// a kept card without one (unnumbered cards are otherwise fine), a card without a
+/// list of string `tags`, a non-string `column`, or a kept card
 /// missing `title`, `rev` or `created_ms`.
 pub(crate) fn parse_cards(text: &str, tag: &str) -> Result<Vec<CardRow>, Error> {
     let value = Value::parse(text).map_err(|e| Error::Json(e.to_string()))?;
@@ -126,14 +127,19 @@ pub(crate) fn parse_cards(text: &str, tag: &str) -> Result<Vec<CardRow>, Error> 
         let miss = |name| Error::Field { index, name };
         // Identity, tags and column are read on every card, so a malformed
         // card cannot slip out through the filter and leave a false empty list.
-        let number = v
-            .get("number")
-            .and_then(Value::as_u64)
-            .ok_or(miss("number"))?;
-        if seen.contains(&number) {
-            return Err(Error::Duplicate(number));
+        // The board leaves `number` null until it numbers a card made in
+        // rusty_tick, so a missing one is legal on a card we drop. A present
+        // one must be a number, and a kept card must have one to be addressed.
+        let number = match v.get("number").filter(|n| !n.is_null()) {
+            None => None,
+            Some(n) => Some(n.as_u64().ok_or(miss("number"))?),
+        };
+        if let Some(n) = number {
+            if seen.contains(&n) {
+                return Err(Error::Duplicate(n));
+            }
+            seen.push(n);
         }
-        seen.push(number);
         let tags = v
             .get("tags")
             .and_then(Value::as_array)
@@ -150,7 +156,7 @@ pub(crate) fn parse_cards(text: &str, tag: &str) -> Result<Vec<CardRow>, Error> 
             continue;
         }
         rows.push(CardRow {
-            number,
+            number: number.ok_or(miss("number"))?,
             title: v
                 .get("title")
                 .and_then(Value::as_str)
@@ -364,10 +370,27 @@ mod tests {
                 "{extra}"
             );
         }
-        assert_eq!(
-            parse_cards(r#"[{"tags":[]}]"#, TAG),
-            Err(Error::Field {
+        for bad in [r#","number":"1""#, r#","number":-1"#] {
+            let c = format!(r#"[{{"tags":[],"column":"ready"{bad}}}]"#);
+            let want = Err(Error::Field {
                 index: 0,
+                name: "number",
+            });
+            assert_eq!(parse_cards(&c, TAG), want, "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_unnumbered_card_is_fine_unless_it_is_the_one_we_would_show() {
+        let other = r#"{"tags":["x"],"column":"ready","number":null}"#;
+        let done = r#"{"tags":["needs-nano"],"column":"done"}"#;
+        let list = format!("[{other},{done}]");
+        assert!(parse_cards(&list, TAG).unwrap().is_empty());
+        let kept = r#"{"tags":["needs-nano"],"column":"ready","title":"A","rev":1,"created_ms":1}"#;
+        assert_eq!(
+            parse_cards(&format!("[{other},{kept}]"), TAG),
+            Err(Error::Field {
+                index: 1,
                 name: "number"
             })
         );
