@@ -1,8 +1,8 @@
 ---
 category: Changed
-changelog: ADR-0002 records the test-oracle policy: no tokio-family crate in dev-dependencies except rusty_tokio's own parity tests.
+changelog: ADR-0002 points to the owner's test-oracle decision (card #1239) and names the one tokio exception.
 ---
-## 2026-12-22 - Test-oracle policy recorded in ADR-0002
+## 2026-12-22 - Test-oracle policy pointer in ADR-0002
 
-- **Changed:** ADR-0002 gains a status entry (owner decision of 2026-12-14, card #1239): test code may not keep tokio, axum, rmcp, h2, tonic, hyper, wiremock or similar; oracles and mocks are replaced with first-party equivalents. The one exception is `rusty_tokio`'s own tokio parity tests, a named, CI-pinned, dev-only oracle.
-- **Known limitations:** docs only. The replacements are tracked in #1369 to #1372.
+- **Changed:** ADR-0002 gains a status entry pointing to the owner's test-oracle decision (card #1239; remind-me mem_6c0a157ce7df4aa482677f2af49948cb). Work is tracked in #1369 to #1372.
+- **Known limitations:** docs only. The decision has no D-number yet because the remind-me project is not registered; the entry will cite it once logged.
