@@ -333,7 +333,7 @@ mod tests {
         assert_eq!(EmbeddingJobStatus::default(), EmbeddingJobStatus::Pending);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn round_trips_through_sqlite() {
         let engine = migrated_engine().await;
         let job = EmbeddingJob {
@@ -356,7 +356,7 @@ mod tests {
         assert_eq!(fetched.status, EmbeddingJobStatus::Pending);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn primary_key_is_doc_id_not_a_surrogate() {
         let engine = migrated_engine().await;
         let job = EmbeddingJob {
@@ -382,7 +382,7 @@ mod tests {
         assert!(fetched.dirty);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn enqueue_creates_a_pending_job() {
         let engine = migrated_engine().await;
         EmbeddingJob::enqueue(&engine, "doc-1").await.unwrap();
@@ -396,7 +396,7 @@ mod tests {
         assert_eq!(fetched.attempts, 0);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn enqueue_is_idempotent_for_an_already_pending_job() {
         let engine = migrated_engine().await;
         EmbeddingJob::enqueue(&engine, "doc-1").await.unwrap();
@@ -409,7 +409,7 @@ mod tests {
         assert_eq!(all.len(), 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn enqueue_marks_an_in_progress_job_dirty_instead_of_resetting_it() {
         let engine = migrated_engine().await;
         EmbeddingJob::enqueue(&engine, "doc-1").await.unwrap();
@@ -434,7 +434,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn enqueue_resets_a_failed_job() {
         let engine = migrated_engine().await;
         let failed = EmbeddingJob {
@@ -460,13 +460,13 @@ mod tests {
         assert_eq!(fetched.last_error, "");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn claim_next_returns_none_when_queue_is_empty() {
         let engine = migrated_engine().await;
         assert_eq!(EmbeddingJob::claim_next(&engine).await.unwrap(), None);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn claim_next_picks_the_oldest_available_at_first() {
         let engine = migrated_engine().await;
         let older = EmbeddingJob {
@@ -497,7 +497,7 @@ mod tests {
         assert_eq!(second.doc_id, "newer");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn claim_next_skips_a_job_not_yet_available() {
         let engine = migrated_engine().await;
         let not_yet = EmbeddingJob {
@@ -515,7 +515,7 @@ mod tests {
         assert_eq!(EmbeddingJob::claim_next(&engine).await.unwrap(), None);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn complete_deletes_a_clean_job() {
         let engine = migrated_engine().await;
         EmbeddingJob::enqueue(&engine, "doc-1").await.unwrap();
@@ -531,7 +531,7 @@ mod tests {
         assert!(remaining.is_empty());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn complete_returns_a_dirty_job_to_pending_instead_of_deleting_it() {
         let engine = migrated_engine().await;
         EmbeddingJob::enqueue(&engine, "doc-1").await.unwrap();
@@ -550,7 +550,7 @@ mod tests {
         assert_eq!(fetched.attempts, 0);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn retry_reschedules_a_clean_job_for_later() {
         let engine = migrated_engine().await;
         EmbeddingJob::enqueue(&engine, "doc-1").await.unwrap();
@@ -570,7 +570,7 @@ mod tests {
         assert_eq!(fetched.last_error, "temporary failure");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn retry_retries_immediately_when_the_job_is_dirty() {
         let engine = migrated_engine().await;
         EmbeddingJob::enqueue(&engine, "doc-1").await.unwrap();
@@ -595,7 +595,7 @@ mod tests {
         assert_eq!(fetched.last_error, "");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn fail_moves_a_clean_job_to_failed() {
         let engine = migrated_engine().await;
         EmbeddingJob::enqueue(&engine, "doc-1").await.unwrap();
@@ -612,7 +612,7 @@ mod tests {
         assert_eq!(fetched.last_error, "boom");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn fail_returns_a_dirty_job_to_pending_instead_of_failing_it() {
         let engine = migrated_engine().await;
         EmbeddingJob::enqueue(&engine, "doc-1").await.unwrap();
@@ -629,7 +629,7 @@ mod tests {
         assert_eq!(fetched.status, EmbeddingJobStatus::Pending);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn release_returns_a_claimed_job_to_pending_and_decrements_attempts() {
         let engine = migrated_engine().await;
         EmbeddingJob::enqueue(&engine, "doc-1").await.unwrap();
@@ -648,7 +648,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn release_never_lets_attempts_go_negative() {
         let engine = migrated_engine().await;
         let job = EmbeddingJob {
@@ -672,7 +672,7 @@ mod tests {
         assert_eq!(fetched.attempts, 0);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn in_progress_exists_reflects_current_state() {
         let engine = migrated_engine().await;
         EmbeddingJob::enqueue(&engine, "doc-1").await.unwrap();
@@ -686,7 +686,7 @@ mod tests {
             .unwrap());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn delete_removes_pending_and_active_work() {
         let engine = migrated_engine().await;
         EmbeddingJob::enqueue(&engine, "doc-1").await.unwrap();
@@ -700,7 +700,7 @@ mod tests {
         assert!(remaining.is_empty());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn reset_in_progress_recovers_interrupted_jobs() {
         let engine = migrated_engine().await;
         EmbeddingJob::enqueue(&engine, "doc-1").await.unwrap();
