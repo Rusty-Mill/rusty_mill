@@ -10993,6 +10993,7 @@ dependencies = [
 name = "rusty_render_host"
 version = "0.1.0"
 dependencies = [
+ "rusty_board_ui",
  "rusty_render",
  "softbuffer",
  "winit",
