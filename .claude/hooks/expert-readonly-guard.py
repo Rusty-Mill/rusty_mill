@@ -20,6 +20,7 @@ _BLANKS = set(" \t\r")
 _SEPARATORS = set("();<>|&`\n")
 _DQ_ESCAPES = set('"\\$`\n')
 _WRAPPERS = {"env", "command", "exec", "nohup", "sudo", "xargs", "time", "nice"}
+_KEYWORDS = {"if", "then", "else", "elif", "while", "until", "do", "!", "{", "}"}
 _SHELLS = {"sh", "bash", "zsh", "dash"}
 _SHELL_VALUED = {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}
 _GIT_VALUED = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
@@ -142,13 +143,13 @@ def _check(words: list[str]) -> str | None:
 
 
 def _unwrap(words: list[str]) -> list[str]:
-    """Drop leading `VAR=value` assignments and wrappers such as `env` or `timeout 60`."""
+    """Drop leading `VAR=value`, shell keywords (`if`, `do`, `!`) and wrappers such as `env`."""
     i = 0
     while i < len(words):
         word = words[i]
         if "=" in word and not word.startswith("-") and word.split("=", 1)[0].isidentifier():
             i += 1
-        elif word in _WRAPPERS or word.startswith("-") and i and words[i - 1] in _WRAPPERS:
+        elif word in _KEYWORDS or word in _WRAPPERS or word.startswith("-") and i and words[i - 1] in _WRAPPERS:
             i += 1
         elif word == "timeout":
             i += 2

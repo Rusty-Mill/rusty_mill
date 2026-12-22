@@ -9,8 +9,14 @@ They are not design experts and are not in the CLAUDE.md "Project experts" table
 | mill-board | `.claude/agents/mill-board-expert.md` | `mill-board-expert-codex.md` |
 | rocket-league | `.claude/agents/rocket-league-expert.md` | `rocket-league-expert-codex.md` |
 
-Invoke with `subagent_type: "<name>-expert"` on a PR head SHA, or give the Codex file to
-`codex exec`. Every Bash call runs `.claude/hooks/expert-readonly-guard.py`, which blocks writes.
+**Claude Code:** invoke with `subagent_type: "<name>-expert"` on a PR head SHA. Every Bash call
+runs `.claude/hooks/expert-readonly-guard.py`, a deny-list for pushes and GitHub writes.
+
+**Codex:** give the `docs/agents/reviewers/*-codex.md` file to `codex exec`. No hook runs on this
+path. Run it read-only (read-only sandbox) with no GitHub write credentials.
+
+The hook is a second layer, not a sandbox. The boundary that holds is that a reviewer gets no
+GitHub write credentials.
 
 A reviewer never replaces CI, D4, owner confirmation or the merge queue. Its findings are
 advice; scores and caveats are in the Expert-Agents `reports/SCOREBOARD.md`.
