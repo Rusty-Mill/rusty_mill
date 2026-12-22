@@ -220,6 +220,8 @@ pub fn asks(config: &LensConfig, cards: &[Card], state: &State, asked: &[Asked])
                 epoch: card.epoch,
                 tools: lens.tools,
                 on_paper: card.answers.is_some() && !card.built,
+                brief: None,
+                cite: Vec::new(),
             })
         })
         .collect()
