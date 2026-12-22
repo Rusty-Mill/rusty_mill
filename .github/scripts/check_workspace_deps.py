@@ -67,7 +67,7 @@ TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
     "rusty-search-algolia": {"wiremock": "dev: mock server; #1372"},
     "rusty-search-azure-search": {"wiremock": "dev: mock server; #1372"},
     "rusty-search-elasticsearch": {"wiremock": "dev: mock server; #1372"},
-    "rusty-search-meilisearch": {"tokio": "meilisearch-sdk runtime; #1309", "wiremock": "dev: mock server; #1372"},
+    "rusty-search-meilisearch": {"wiremock": "dev: mock server; #1372"},
     "rusty-search-opensearch": {"wiremock": "dev: mock server; #1372"},
     "rusty-search-solr": {"wiremock": "dev: mock server; #1372"},
     "rusty_a2a": {"futures-core": "grpc client bridge; #1323", "futures-util": "grpc client bridge; #1323", "reqwest": "dev: raw HTTP oracle; #1372", "tokio": "grpc client bridge and tests; #1370"},
