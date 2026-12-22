@@ -986,10 +986,33 @@ fn no_inherit(sock: w::SOCKET) -> Result<()> {
 
 /// `socket` + `connect`, blocking until the connection completes or
 /// fails.
+///
+/// Retries (on a fresh socket each time, since a failed `connect` leaves a
+/// Winsock socket in an unspecified state) while `WSAENOBUFS` (10055) comes
+/// back: a burst of concurrent connects overruns afunix.sys's transient
+/// resources, and the code clears as the listener drains its backlog (card
+/// #1468, `many_concurrent_unix_connections` on Windows). Any other error,
+/// or still-10055 after the bounded retries, is returned as is.
 pub fn unix_connect(path: &Path) -> Result<OwnedSocket> {
+    for _ in 0..UNIX_CONNECT_ENOBUFS_RETRIES {
+        let sock = new_unix_socket()?;
+        match raw_connect_unix(sock.raw(), path) {
+            Ok(()) => return Ok(sock),
+            Err(e) if is_enobufs(&e) => std::thread::sleep(UNIX_CONNECT_ENOBUFS_RETRY_DELAY),
+            Err(e) => return Err(e),
+        }
+    }
     let sock = new_unix_socket()?;
     raw_connect_unix(sock.raw(), path)?;
     Ok(sock)
+}
+
+/// Bounded retry budget for [`unix_connect`] on `WSAENOBUFS` (about 1.6 s).
+const UNIX_CONNECT_ENOBUFS_RETRIES: u32 = 32;
+const UNIX_CONNECT_ENOBUFS_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+
+fn is_enobufs(e: &PlatformError) -> bool {
+    matches!(e.os, OsCode::Win32(code) if code == w::WSAENOBUFS as u32)
 }
 
 /// How many times [`is_stale_socket`] retries its probe connect while it
