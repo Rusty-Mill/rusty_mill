@@ -153,7 +153,11 @@ fn names(entries: &[Entry]) -> Vec<(String, String)> {
 fn an_unreadable_store_is_set_aside() {
     let dir = state_dir("bad");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("sessions.db"), b"not a database, and long enough to have a header at all").unwrap();
+    std::fs::write(
+        dir.join("sessions.db"),
+        b"not a database, and long enough to have a header at all",
+    )
+    .unwrap();
     let server = Server::start(&dir);
     let mut client = inspecting(&server.socket);
     assert!(

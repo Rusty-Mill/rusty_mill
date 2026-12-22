@@ -255,7 +255,11 @@ fn a_file_that_is_not_a_database_or_is_newer_is_refused() {
     let store = Scratch::new("refused");
     let path = store.0.dir.join(SESSIONS);
     drop(store.0.inner().unwrap().sessions.take());
-    fs::write(&path, b"not a database, and long enough to have a header at all").unwrap();
+    fs::write(
+        &path,
+        b"not a database, and long enough to have a header at all",
+    )
+    .unwrap();
     assert!(store.0.load().is_err());
     fs::remove_file(&path).unwrap();
     let conn = open_db(&path).unwrap();

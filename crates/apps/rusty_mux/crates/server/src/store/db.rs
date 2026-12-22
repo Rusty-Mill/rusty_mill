@@ -8,9 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use rusty_mux_core::{
-    BlockId, SavedBlock, SavedSession, SavedWindow, SessionId, Size, WindowId,
-};
+use rusty_mux_core::{BlockId, SavedBlock, SavedSession, SavedWindow, SessionId, Size, WindowId};
 use rusty_sqlite::Migrations;
 use rusty_sqlite::rusqlite::{self, Connection, Row, params};
 use rusty_uuid::Uuid;
@@ -177,7 +175,13 @@ fn windows(
         .map_err(q)?;
     let mut out = Vec::new();
     for row in rows {
-        type W = (Vec<u8>, String, Option<String>, Option<Vec<u8>>, Option<Vec<u8>>);
+        type W = (
+            Vec<u8>,
+            String,
+            Option<String>,
+            Option<Vec<u8>>,
+            Option<Vec<u8>>,
+        );
         let (id, name, layout, zoomed, focused): W = row.map_err(q)?;
         let id = uuid(id)?;
         let layout = layout
