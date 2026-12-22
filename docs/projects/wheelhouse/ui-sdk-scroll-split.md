@@ -1,6 +1,6 @@
 # UI SDK: splitting scroll from layout (proposal for card #1890)
 
-Status: proposal, for Nano's call. Nothing here is built.
+Status: decided. Nano approved option 1 (decision card, 2026-12-22 21:46 UTC, message cmsg_01Kb6QkF4682cDRBLBgAVcwZXRYGfKf6Xk3Z37SJJ1iaXQ): the offset primitive stays in `rusty_render`, scroll behaviour lives in `rusty_ui`, and card #1890's acceptance reads "no scroll behaviour". Routing for wheel input (`Act::Scroll`) is already in `rusty_ui`; offset state, clamping and scrollbars are built there when a widget needs them.
 
 ## Where scroll is today
 
