@@ -9092,7 +9092,6 @@ dependencies = [
  "rp-mcp",
  "rp-router",
  "rusty_axum",
- "rusty_axum_tokio",
  "rusty_log",
  "rusty_mcp_server",
  "rusty_oauth",
