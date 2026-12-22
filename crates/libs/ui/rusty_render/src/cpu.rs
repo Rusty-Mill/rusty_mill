@@ -303,7 +303,9 @@ mod tests {
     }
 
     /// Golden: a custom region splits the scene; the app's own paint lands
-    /// between the halves and what the tree draws after it stays over it.
+    /// between the halves, over what the tree drew before it and under what
+    /// the tree draws after it. The app paint overlaps both halves, so a wrong
+    /// split (everything before, or everything after) changes pixels.
     #[test]
     fn a_custom_region_between_two_halves_has_a_stable_fingerprint() {
         let mut ui = UiText::embedded().expect("fonts");
@@ -337,12 +339,28 @@ mod tests {
         let (before, after) = frame.around(&region);
         let mut p = Pixmap::new(80, 40, BG);
         before.paint(&mut p, &mut ui);
-        // The app's own paint: a stand-in for terminal cells.
-        p.fill(region.rect, 0.0, 0xFF8800);
+        // The app's own paint: a stand-in for terminal cells, spilling 5px
+        // into each neighbour so the order of the three layers shows.
+        let spill = Rect {
+            y: region.rect.y - 5.0,
+            h: region.rect.h + 10.0,
+            ..region.rect
+        };
+        p.fill(spill, 0.0, 0xFF8800);
         after.paint(&mut p, &mut ui);
-        assert_eq!(at(&p, 40, 5), 0x23262D, "drawn before the region");
+        assert_eq!(at(&p, 40, 2), 0x23262D, "drawn before the region");
+        assert_eq!(
+            at(&p, 40, 7),
+            0xFF8800,
+            "the app's paint, over what came before"
+        );
         assert_eq!(at(&p, 40, 20), 0xFF8800, "the app's paint");
-        assert_eq!(at(&p, 40, 35), 0x4F8CFF, "drawn after, over the app");
-        assert_eq!(p.fingerprint(), (80, 40, 9725359467555596261));
+        assert_eq!(
+            at(&p, 40, 32),
+            0x4F8CFF,
+            "drawn after, over the app's spill"
+        );
+        assert_eq!(at(&p, 40, 37), 0x4F8CFF, "drawn after");
+        assert_eq!(p.fingerprint(), (80, 40, 14925245843903122773));
     }
 }
