@@ -301,4 +301,48 @@ mod tests {
         glass(0.5).paint(&mut p, &mut ui);
         assert_eq!(p.fingerprint(), (80, 40, 16240080630409257381));
     }
+
+    /// Golden: a custom region splits the scene; the app's own paint lands
+    /// between the halves and what the tree draws after it stays over it.
+    #[test]
+    fn a_custom_region_between_two_halves_has_a_stable_fingerprint() {
+        let mut ui = UiText::embedded().expect("fonts");
+        let tree = Node::column().width(80.0).height(40.0).children([
+            Node::row().height(10.0).fill(0x23262D, 0.0),
+            Node::custom(7).grow(1.0),
+            Node::row().height(10.0).fill(0x4F8CFF, 0.0),
+        ]);
+        let frame = compose(
+            &tree,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 80.0,
+                h: 40.0,
+            },
+            &ui,
+        );
+        let [region] = frame.regions[..] else {
+            panic!("one region")
+        };
+        assert_eq!(
+            region.rect,
+            Rect {
+                x: 0.0,
+                y: 10.0,
+                w: 80.0,
+                h: 20.0
+            }
+        );
+        let (before, after) = frame.around(&region);
+        let mut p = Pixmap::new(80, 40, BG);
+        before.paint(&mut p, &mut ui);
+        // The app's own paint: a stand-in for terminal cells.
+        p.fill(region.rect, 0.0, 0xFF8800);
+        after.paint(&mut p, &mut ui);
+        assert_eq!(at(&p, 40, 5), 0x23262D, "drawn before the region");
+        assert_eq!(at(&p, 40, 20), 0xFF8800, "the app's paint");
+        assert_eq!(at(&p, 40, 35), 0x4F8CFF, "drawn after, over the app");
+        assert_eq!(p.fingerprint(), (80, 40, 9725359467555596261));
+    }
 }
