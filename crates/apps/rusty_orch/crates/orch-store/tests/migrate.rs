@@ -29,7 +29,15 @@ use rusty_multimodal_db_engine::dir_lock::DirLock;
 use rusty_multimodal_db_engine::durability::DurabilityError;
 use rusty_multimodal_db_engine::test_support::fresh_temp_dir;
 
-const ALL_TABLES: usize = 17;
+/// An empty memory with one revision row, so the sidecar table has a record.
+fn saved() -> Saved {
+    Saved {
+        revisions: vec![(3, vec![10], true)],
+        ..Saved::default()
+    }
+}
+
+const ALL_TABLES: usize = 18;
 
 fn dir(label: &str) -> PathBuf {
     fresh_temp_dir(&format!("orch_store_migrate_{label}")).expect("temp dir")
@@ -232,8 +240,7 @@ fn populate(d: &Path) {
         started: 101,
     })
     .expect("hunt");
-    s.save_lens_state("b1", &Saved::default())
-        .expect("lens state");
+    s.save_lens_state("b1", &saved()).expect("lens state");
     s.save_builder_sessions("b1", &[session()])
         .expect("builder session");
     s.save_builder_launches("b1", &[launch()])
@@ -279,10 +286,7 @@ fn assert_populated(d: &Path) {
     assert_eq!(s.load_taints("T").expect("taints"), taints());
     assert_eq!(s.probes(None).expect("probes").len(), 1);
     assert_eq!(s.hunts(None).expect("hunts").len(), 1);
-    assert_eq!(
-        s.load_lens_state("b1").expect("state"),
-        Some(Saved::default())
-    );
+    assert_eq!(s.load_lens_state("b1").expect("state"), Some(saved()));
     assert_eq!(
         s.load_builder_sessions("b1").expect("sessions"),
         [session()]

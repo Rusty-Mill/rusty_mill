@@ -33,7 +33,7 @@ async fn spawn(
     listener: TcpListener,
 ) -> A2aClient {
     let server = AgentServer::new(card, executor);
-    tokio::spawn(async move {
+    rusty_tokio::spawn(async move {
         server.serve_on(listener).await.unwrap();
     });
 
@@ -43,7 +43,7 @@ async fn spawn(
         if A2aClient::fetch_agent_card(&url).await.is_ok() {
             return A2aClient::new(&url);
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        rusty_tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("server at {url} never became ready");
 }
@@ -80,7 +80,7 @@ fn echo_runner(reply: &str) -> Runner {
     Runner::new("app", agent, services())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_client_gets_the_agents_answer_as_a_completed_task() {
     let client = serve(echo_runner("It is sunny in Paris.")).await;
 
@@ -97,7 +97,7 @@ async fn a_client_gets_the_agents_answer_as_a_completed_task() {
     );
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn one_context_is_one_adk_session_across_turns() {
     let agent = LlmAgent::builder("counter")
         .model(Arc::new(
@@ -145,7 +145,7 @@ async fn one_context_is_one_adk_session_across_turns() {
     );
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_streaming_client_sees_working_then_completed() {
     let client = serve(echo_runner("done")).await;
 
@@ -163,7 +163,7 @@ async fn a_streaming_client_sees_working_then_completed() {
     assert_eq!(states, vec![TaskState::Working, TaskState::Completed]);
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn an_adk_artifact_reaches_the_peer_as_an_a2a_artifact() {
     let tool = FunctionTool::new(
         "write_report",
@@ -214,7 +214,7 @@ async fn an_adk_artifact_reaches_the_peer_as_an_a2a_artifact() {
 /// The mapping the bridge exists for: an ADK graph suspension is an A2A
 /// `InputRequired` task, and the client's reply on that task resumes the graph
 /// at the node that suspended.
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_graph_suspension_becomes_input_required_and_resumes() {
     let approve = FunctionNode::new("approve", NodeConfig::default(), |ctx| {
         let ctx = ctx.clone();
@@ -251,7 +251,7 @@ async fn a_graph_suspension_becomes_input_required_and_resumes() {
     assert_eq!(resumed.status.state, TaskState::Completed);
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_failing_run_surfaces_as_a_failed_task() {
     // A zero model-call budget makes the run fail with `LimitExceeded` on the
     // agent's very first turn — a real ADK error, raised by the framework
@@ -280,7 +280,7 @@ async fn a_failing_run_surfaces_as_a_failed_task() {
     }
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn structured_data_from_a_peer_reaches_the_agent() {
     let agent = LlmAgent::builder("reader")
         .model(Arc::new(MockModel::new().push_text("read it")))
@@ -311,7 +311,7 @@ async fn structured_data_from_a_peer_reaches_the_agent() {
         .any(|e| e.text().contains(r#""city":"Kyoto""#)));
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn the_generated_card_describes_the_adk_agent() {
     let agent = LlmAgent::builder("support")
         .model(Arc::new(MockModel::new()))

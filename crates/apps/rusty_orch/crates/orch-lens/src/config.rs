@@ -91,6 +91,10 @@ pub struct Lens {
     /// Blind proposals per question: the ordinary proposers plus the rebel
     /// ([`DEFAULT_PROPOSAL_SLOTS`] unless configured).
     pub proposal_slots: usize,
+    /// Revisions of a dropped design before one fresh proposal round, when
+    /// every candidate of a question dropped ([`DEFAULT_REVISION_ROUNDS`]
+    /// unless configured; #1849).
+    pub revision_rounds: u8,
     pub tools: Tools,
     pub diversity_group: Option<String>,
     /// The gaps the board may ask this lens to close (lel:596:gap-routing).
@@ -100,6 +104,11 @@ pub struct Lens {
 /// Proposal slots per question when a lens does not set `proposal_slots`:
 /// three ordinary proposers and the rebel (#1850, D1147).
 pub const DEFAULT_PROPOSAL_SLOTS: usize = 4;
+/// Revision rounds per question when a lens does not set `revision_rounds`
+/// (1320-followup §3, D1147).
+pub const DEFAULT_REVISION_ROUNDS: u8 = 2;
+/// The most revision rounds a lens may configure.
+const REVISION_MAX: u8 = 5;
 /// The fewest and most slots a lens may configure.
 const SLOTS_RANGE: std::ops::RangeInclusive<usize> = 3..=8;
 
@@ -493,6 +502,7 @@ const LENS_KEYS: &[&str] = &[
     "proposers",
     "rebel",
     "proposal_slots",
+    "revision_rounds",
     "tools",
     "diversity_group",
     "gaps",
@@ -540,6 +550,13 @@ fn lens(v: &Value, providers: &BTreeMap<AgentId, Provider>) -> Result<Lens, Stri
                 )
             })?,
     };
+    let revision_rounds = match m.get("revision_rounds") {
+        None => DEFAULT_REVISION_ROUNDS,
+        Some(_) => u8::try_from(uint(m, "revision_rounds")?)
+            .ok()
+            .filter(|n| *n <= REVISION_MAX)
+            .ok_or_else(|| format!("revision_rounds: 0 to {REVISION_MAX} required"))?,
+    };
     check_proposers(&proposers, rebel, claims, proposal_slots - 1)?;
     let tools = match m.get("tools").map(|t| t.as_str()) {
         None | Some(Some("none")) => Tools::None,
@@ -586,6 +603,7 @@ fn lens(v: &Value, providers: &BTreeMap<AgentId, Provider>) -> Result<Lens, Stri
         proposers,
         rebel,
         proposal_slots,
+        revision_rounds,
         tools,
         diversity_group,
         gaps,
