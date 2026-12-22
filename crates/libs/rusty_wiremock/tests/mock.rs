@@ -187,3 +187,45 @@ fn unmet_expectation_panics_on_verify() {
         server.verify().await;
     });
 }
+
+#[test]
+fn dropping_the_server_releases_stalled_clients() {
+    block_on(async {
+        let server = MockServer::start().await;
+        let addr = server.uri().trim_start_matches("http://").to_owned();
+        let mut stalled = TcpStream::connect(addr).unwrap();
+        stalled
+            .write_all(b"POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\nab")
+            .unwrap();
+        let t = Instant::now();
+        drop(server);
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "drop hung on a stalled client"
+        );
+        let mut rest = String::new();
+        let _ = stalled.read_to_string(&mut rest); // EOF, not a hang
+    });
+}
+
+#[test]
+fn chunked_trailers_are_consumed_and_oversized_chunks_rejected() {
+    block_on(async {
+        let server = MockServer::start().await;
+        Mock::given(body_json(json!({"a": 1})))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let ok = send(
+            &server,
+            "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n6\r\n{\"a\":1\r\n2\r\n}\n\r\n0\r\nX-T: 1\r\n\r\n",
+        );
+        assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+        let huge = send(
+            &server,
+            "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFF\r\n",
+        );
+        assert!(huge.is_empty(), "{huge}");
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    });
+}

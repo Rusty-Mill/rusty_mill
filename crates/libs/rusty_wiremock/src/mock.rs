@@ -22,6 +22,16 @@ use serde::Serialize;
 use serde_json::Value;
 
 const MAX_HEAD: usize = 1 << 20;
+const MAX_BODY: usize = 64 << 20;
+const IO_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Live connection workers: their sockets (shut down on drop to unblock
+/// reads) and join handles.
+#[derive(Default)]
+struct Workers {
+    sockets: Vec<TcpStream>,
+    handles: Vec<thread::JoinHandle<()>>,
+}
 
 /// An HTTP method, as sent on the request line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -367,6 +377,8 @@ pub struct MockServer {
     addr: SocketAddr,
     state: Arc<Mutex<State>>,
     stop: Arc<AtomicBool>,
+    workers: Arc<Mutex<Workers>>,
+    accept: Option<thread::JoinHandle<()>>,
 }
 
 impl MockServer {
@@ -376,19 +388,32 @@ impl MockServer {
         let addr = listener.local_addr().expect("mock listener address");
         let state = Arc::new(Mutex::new(State::default()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (st, sp) = (state.clone(), stop.clone());
-        thread::spawn(move || {
+        let workers = Arc::new(Mutex::new(Workers::default()));
+        let (st, sp, wk) = (state.clone(), stop.clone(), workers.clone());
+        let accept = thread::spawn(move || {
             for stream in listener.incoming() {
                 if sp.load(Ordering::SeqCst) {
                     return;
                 }
-                if let Ok(stream) = stream {
-                    let st = st.clone();
-                    thread::spawn(move || serve(stream, &st));
+                let Ok(stream) = stream else { continue };
+                let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+                let (st, sp) = (st.clone(), sp.clone());
+                let mut w = wk.lock().unwrap_or_else(|e| e.into_inner());
+                if let Ok(c) = stream.try_clone() {
+                    w.sockets.push(c);
                 }
+                w.handles
+                    .push(thread::spawn(move || serve(stream, &st, &sp)));
             }
         });
-        Self { addr, state, stop }
+        Self {
+            addr,
+            state,
+            stop,
+            workers,
+            accept: Some(accept),
+        }
     }
 
     /// The base URL, `http://127.0.0.1:{port}`.
@@ -431,13 +456,23 @@ impl Drop for MockServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         let _ = TcpStream::connect(self.addr); // wake the accept loop
+        if let Some(h) = self.accept.take() {
+            let _ = h.join();
+        }
+        let mut w = std::mem::take(&mut *self.workers.lock().unwrap_or_else(|e| e.into_inner()));
+        for s in &w.sockets {
+            let _ = s.shutdown(Shutdown::Both); // unblock reads and writes
+        }
+        for h in w.handles.drain(..) {
+            let _ = h.join();
+        }
         if !thread::panicking() {
             self.check();
         }
     }
 }
 
-fn serve(mut stream: TcpStream, state: &Mutex<State>) {
+fn serve(mut stream: TcpStream, state: &Mutex<State>, stop: &AtomicBool) {
     let Some(request) = read_request(&mut stream) else {
         let _ = stream.shutdown(Shutdown::Both);
         return;
@@ -453,7 +488,18 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
             None => ResponseTemplate::new(404),
         }
     };
-    thread::sleep(response.delay);
+    // Sleep in slices so dropping the server cuts a long delay short.
+    let until = std::time::Instant::now() + response.delay;
+    while !stop.load(Ordering::SeqCst) {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        thread::sleep(left.min(Duration::from_millis(10)));
+    }
+    if stop.load(Ordering::SeqCst) {
+        return;
+    }
     let mut head = format!(
         "HTTP/1.1 {} {}\r\n",
         response.status,
@@ -524,6 +570,9 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
         let want: usize = get("content-length")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
+        if want > MAX_BODY {
+            return None;
+        }
         while rest.len() < want {
             let n = stream.read(&mut chunk).ok().filter(|&n| n > 0)?;
             rest.extend_from_slice(&chunk[..n]);
@@ -541,27 +590,49 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
 
 fn read_chunked(stream: &mut TcpStream, pending: &mut Vec<u8>) -> Option<Vec<u8>> {
     let mut body = Vec::new();
-    let mut chunk = [0u8; 8192];
     loop {
-        // Need a full "<hex>\r\n<data>\r\n" frame in `pending`.
+        // One "<hex>[;ext]\r\n" size line, bounded.
         let line_end = loop {
             if let Some(i) = pending.windows(2).position(|w| w == b"\r\n") {
                 break i;
             }
-            let n = stream.read(&mut chunk).ok().filter(|&n| n > 0)?;
-            pending.extend_from_slice(&chunk[..n]);
+            if pending.len() > 1024 {
+                return None;
+            }
+            fill(stream, pending)?;
         };
         let size_text = String::from_utf8_lossy(&pending[..line_end]).into_owned();
         let size = usize::from_str_radix(size_text.split(';').next()?.trim(), 16).ok()?;
-        let frame = line_end + 2 + size + 2;
-        while pending.len() < frame {
-            let n = stream.read(&mut chunk).ok().filter(|&n| n > 0)?;
-            pending.extend_from_slice(&chunk[..n]);
+        if size > MAX_BODY || body.len() + size > MAX_BODY {
+            return None;
         }
+        let data = line_end + 2;
         if size == 0 {
-            return Some(body);
+            // Trailers: either an immediate blank line or fields ending in one.
+            loop {
+                let rest = &pending[data..];
+                if rest.starts_with(b"\r\n") || rest.windows(4).any(|w| w == b"\r\n\r\n") {
+                    return Some(body);
+                }
+                if rest.len() > MAX_HEAD {
+                    return None;
+                }
+                fill(stream, pending)?;
+            }
         }
-        body.extend_from_slice(&pending[line_end + 2..line_end + 2 + size]);
+        let frame = data + size + 2;
+        while pending.len() < frame {
+            fill(stream, pending)?;
+        }
+        body.extend_from_slice(&pending[data..data + size]);
         pending.drain(..frame);
     }
+}
+
+/// Appends one read from `stream` to `buf`; `None` on EOF or error.
+fn fill(stream: &mut TcpStream, buf: &mut Vec<u8>) -> Option<()> {
+    let mut chunk = [0u8; 8192];
+    let n = stream.read(&mut chunk).ok().filter(|&n| n > 0)?;
+    buf.extend_from_slice(&chunk[..n]);
+    Some(())
 }
