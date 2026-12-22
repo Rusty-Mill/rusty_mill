@@ -180,7 +180,9 @@ impl State {
     fn record(&self, card: u64, pid: u32) -> Result<(), String> {
         let fail = |e: std::io::Error| format!("state: {e}");
         // The pid first: a crash between the two files still blocks a second run.
-        std::fs::write(self.dir.join("pid"), pid.to_string()).map_err(fail)?;
+        if let Some(id) = identity(pid) {
+            std::fs::write(self.dir.join("pid"), id).map_err(fail)?;
+        }
         let mut f = OpenOptions::new()
             .create(true)
             .append(true)
@@ -189,12 +191,28 @@ impl State {
         writeln!(f, "{card}").map_err(fail)
     }
 
-    /// Whether the command last recorded is still alive.
+    /// Whether the command last recorded is still alive: the same process,
+    /// not a later one that reused its pid (start time and boot id match).
     fn alive(&self) -> bool {
-        std::fs::read_to_string(self.dir.join("pid"))
-            .ok()
-            .is_some_and(|p| Path::new("/proc").join(p.trim()).exists())
+        let Ok(recorded) = std::fs::read_to_string(self.dir.join("pid")) else {
+            return false;
+        };
+        let pid = recorded
+            .split_whitespace()
+            .next()
+            .and_then(|p| p.parse().ok());
+        pid.and_then(identity).is_some_and(|now| now == recorded)
     }
+}
+
+/// `pid`, its start time (clock ticks since boot) and the boot id, or `None`
+/// when there is no such process or the platform has no `/proc`.
+fn identity(pid: u32) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name is in parentheses and may hold spaces: count from its end.
+    let start = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?;
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(format!("{pid} {start} {}", boot.trim()))
 }
 
 /// Runs `program args... ` with the card number in `RUSTY_BOARD_CARD`. The
@@ -502,6 +520,7 @@ mod tests {
         assert!(spy.started.is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_launcher_drops_the_board_token_and_passes_the_card() {
         std::env::set_var(BOARD_TOKEN_ENV, "secret");
@@ -585,6 +604,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_restarted_watcher_waits_for_a_command_its_predecessor_started() {
         let dir = std::env::temp_dir().join(format!("bw-restart-{}", std::process::id()));
@@ -597,6 +617,12 @@ mod tests {
         assert_eq!(second.state.started(), HashSet::from([5]));
         child.kill().unwrap();
         child.wait().unwrap();
+        assert!(!second.busy());
+        // A recycled pid (same number, other start time) is not the command.
+        let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
+        let (num, rest) = pid.split_once(' ').unwrap();
+        let (_, boot) = rest.split_once(' ').unwrap();
+        std::fs::write(dir.join("pid"), format!("{num} 1 {boot}")).unwrap();
         assert!(!second.busy());
         let _ = std::fs::remove_dir_all(dir);
     }
