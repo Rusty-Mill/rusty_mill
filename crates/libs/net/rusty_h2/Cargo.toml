@@ -22,14 +22,5 @@ name = "driver"
 required-features = ["rusty-tokio"]
 
 [[test]]
-name = "interop"
+name = "wire"
 required-features = ["rusty-tokio"]
-
-[dev-dependencies]
-# Independent oracles only (never shipped): live interop in both directions.
-h2 = { workspace = true }
-http = { workspace = true }
-bytes = { workspace = true }
-# Only for the `tokio::io` traits `h2` is written against; the oracle runs on
-# `rusty_tokio` through an adapter in `tests/interop.rs`, so no tokio runtime.
-tokio = { version = "1", default-features = false, features = ["io-util"] }

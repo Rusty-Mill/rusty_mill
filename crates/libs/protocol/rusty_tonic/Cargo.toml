@@ -56,10 +56,6 @@ name = "client_tls"
 required-features = ["rusty-tokio"]
 
 [[test]]
-name = "client_tonic"
-required-features = ["rusty-tokio"]
-
-[[test]]
 name = "server_calls"
 required-features = ["rusty-tokio"]
 
@@ -67,26 +63,14 @@ required-features = ["rusty-tokio"]
 name = "server_lifecycle"
 required-features = ["rusty-tokio"]
 
-[[test]]
-name = "server_tonic"
-required-features = ["rusty-tokio"]
-
 [dev-dependencies]
-# Independent oracle only (never shipped): our status trailers are read by tonic and tonic's by
-# us, and (client tests) a real tonic server is called by our client. The library builds on
-# rust-version 1.75; the tests need tonic's floor.
+# Named exception (card #1370, policy #1239): `tonic` and `tokio` stay only for the two tests of
+# the shipped `tonic-codec` and `bridge` features, whose job is to host `rusty_tonic` inside a
+# real tonic server and a real tokio runtime. They are not an oracle for the client or server.
 tonic = { workspace = true, features = ["router"] }
-# The oracle server's message type and codec, and its runtime (never shipped).
-tonic-prost = { workspace = true }
-prost = { workspace = true }
-# Hosts the tonic oracle server in `client_tonic` (tonic needs a tokio runtime).
 tokio = { workspace = true }
 http = { workspace = true }
 http-body-util = { workspace = true }
-tower = { workspace = true }
-# The oracle's streams are `futures_core::Stream`s, built with `rusty_stream`.
-futures-core = { workspace = true }
-rusty_stream = { path = "../../async/rusty_stream", features = ["futures-core"] }
 # Throwaway certificates for the TLS tests; `CertificateDer` names the pinned anchors.
 rcgen = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }

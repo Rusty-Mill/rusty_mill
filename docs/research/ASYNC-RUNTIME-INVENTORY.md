@@ -59,10 +59,10 @@ dependents on main. The 2026-11-09 count was 41.
 | `reqwest` | 2 | 1 | 1 | `rusty_request` (#1312, #1323; dev client #1372) |
 | `futures-core` | 3 | 1 | 2 | `rusty_stream` (#1323, #1370, #1201) |
 | `futures` | 2 | 0 | 1 | `rusty_stream` (#1312, #1328) |
-| `tonic`, `h2` | 2 each | 1 / 2 | 1 / 0 | oracle removal (#1370) |
+| `tonic`, `h2` | 2 each, 1 / 0 after #1370 | 1 / 0 | 1 / 0 | `tonic`: two feature tests stay (#1370); `h2` done |
 | `tokio-postgres`, `meilisearch-sdk` | 1 each | 0 | 0 | per SDK ADR (#1305, #1309) |
 | `async-stream`, `futures-util`, `tokio-stream`, `tokio-util` | 1 each | 0 | 1 each | `rusty_stream`, `rusty_tokio` (#1323) |
-| `tower` | 1 | 1 | 0 | oracle removal (#1370) |
+| `tower` | 0 after #1370 | 0 | 0 | removed (#1370) |
 
 
 ## 2. Gaps
@@ -258,7 +258,7 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | `rusty_sqlite` | sqlx, tokio (dev) | Tests | #1307 |
 | `rusty-search-meilisearch` | meilisearch-sdk, tokio (normal, dev); wiremock (dev) | meilisearch-sdk runtime | #1309, #1372 |
 
-### Test oracles (M6) (15)
+### Test oracles (M6) (13)
 
 | Crate | Direct deps | Blocker | Card |
 |---|---|---|---|
@@ -272,9 +272,7 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | `rusty_mcp_client_native` | rmcp, tokio (dev) | Test oracle | #1369 |
 | `rusty_mcp_server` | rmcp, tokio (dev) | Test oracle | #1369 |
 | `rusty_mcp_proto` | rmcp (dev) | Test oracle; not on the ratchet list (rmcp is not in its family) | #1369 |
-| `rusty_h2` | h2, tokio (dev) | h2 oracle | #1370 |
-| `rusty_hyper` | h2, tokio (dev) | hyper/h2 oracle | #1370 |
-| `rusty_tonic` | tonic, tower, tokio, futures-core (dev; tonic also optional) | tonic oracle server | #1370 |
+| `rusty_tonic` | tonic, tokio, http, http-body-util (dev; tonic also optional) | Named exception: the `tonic-codec` and `bridge` tests host the crate in a real tonic server and tokio runtime; the client, server and status oracles are gone | #1370 |
 | `rusty_http` | tokio (optional feature, dev) | Opt-in foreign-executor feature and its tests | #1371 |
 | `rusty_request` | tokio (dev) | `tests/foreign_executor.rs` oracle | #1371 |
 
