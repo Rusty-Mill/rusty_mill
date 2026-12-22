@@ -1,5 +1,5 @@
 //! A small stdio server for `tests/interop.rs`, which drives it with the
-//! `rmcp` client. `INTEROP_CANCEL_FILE`, when set, is created once a `wait`
+//! first-party client. `INTEROP_CANCEL_FILE`, when set, is created once a `wait`
 //! call observes its cancellation. The server itself is `tests/common/fixture.rs`.
 
 #[path = "../tests/common/fixture.rs"]

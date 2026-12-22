@@ -1,3 +1,7 @@
+use rusty_mcp_client_native::{
+    Client as McpClient, ClientConfig as McpConfig, HttpConfig as ClientHttp, HttpTransport,
+    NoHandler,
+};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -3451,16 +3455,12 @@ async fn mcp_endpoint_rejects_unauthenticated_requests_when_a_key_is_configured(
     assert_eq!(resp.status(), 401);
 }
 
-/// Exercises the mounted MCP endpoint with a real `rmcp` client -- the same
-/// wire protocol a desktop client would use -- covering the whole path:
+/// Exercises the mounted MCP endpoint with the first-party blocking MCP
+/// client -- the same wire protocol a desktop client would use -- covering the whole path:
 /// `check_auth` guarding the nest, the Streamable HTTP transport, and
 /// the merged `tools/list`/`tools/call` of `rp_mcp::build`'s server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_endpoint_serves_native_tools_to_a_real_mcp_client() {
-    use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-    use rmcp::transport::StreamableHttpClientTransport;
-    use rmcp::ServiceExt;
-
     let key_var = unique_env_var("MCP_SERVER_API_KEY");
     std::env::set_var(&key_var, "s3cret");
     let config = format!(
@@ -3476,32 +3476,40 @@ async fn mcp_endpoint_serves_native_tools_to_a_real_mcp_client() {
     );
     let base_url = spawn_app(&config).await;
 
-    let transport = StreamableHttpClientTransport::from_config(
-        StreamableHttpClientTransportConfig::with_uri(format!("{base_url}/mcp"))
-            .auth_header("s3cret"),
-    );
-    let client = tokio::time::timeout(std::time::Duration::from_secs(5), ().serve(transport))
-        .await
-        .expect("handshake timed out")
-        .expect("client handshake failed");
-
-    let tools = client.peer().list_tools(None).await.expect("list_tools");
-    let mut names: Vec<String> = tools.tools.iter().map(|t| t.name.to_string()).collect();
-    names.sort();
+    let mut config = ClientHttp::new(format!("{base_url}/mcp"));
+    config.bearer_token = Some("s3cret".to_owned());
+    let names = tokio::task::spawn_blocking(move || {
+        let mut client = mcp_client(config);
+        let mut names: Vec<String> = client
+            .list_tools()
+            .expect("list_tools")
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        names.sort();
+        names
+    })
+    .await
+    .unwrap();
     assert_eq!(names, vec!["chat_completion", "embeddings", "list_models"]);
+}
 
-    let _ = client.cancel().await;
+/// A first-party MCP client connected to `config`'s endpoint.
+fn mcp_client(config: ClientHttp) -> McpClient<HttpTransport> {
+    let transport = HttpTransport::new(config).expect("transport");
+    McpClient::connect(
+        transport,
+        McpConfig::new("rp-server-test", "0.1.0"),
+        NoHandler,
+        std::time::Duration::from_secs(5),
+    )
+    .expect("client handshake failed")
 }
 
 /// A tool call slower than the handler's plain-JSON window is answered as a
 /// server-sent event stream, which the bridge pumps from a blocking thread.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_chat_completion_streams_a_slow_reply_through_the_mounted_endpoint() {
-    use rmcp::model::CallToolRequestParams;
-    use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-    use rmcp::transport::StreamableHttpClientTransport;
-    use rmcp::ServiceExt;
-
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
@@ -3540,34 +3548,24 @@ async fn mcp_chat_completion_streams_a_slow_reply_through_the_mounted_endpoint()
     );
     let base_url = spawn_app(&config).await;
 
-    let transport = StreamableHttpClientTransport::from_config(
-        StreamableHttpClientTransportConfig::with_uri(format!("{base_url}/mcp")),
-    );
-    let client = tokio::time::timeout(std::time::Duration::from_secs(5), ().serve(transport))
-        .await
-        .expect("handshake timed out")
-        .expect("client handshake failed");
-
     let arguments = json!({
         "model": "openai/gpt-4o-mini",
         "messages": [{"role": "user", "content": "hi"}]
     });
-    let result = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        client.peer().call_tool(
-            CallToolRequestParams::new("chat_completion")
-                .with_arguments(arguments.as_object().cloned().unwrap()),
-        ),
-    )
+    let result = tokio::task::spawn_blocking(move || {
+        let mut client = mcp_client(ClientHttp::new(format!("{base_url}/mcp")));
+        client.set_call_timeout(std::time::Duration::from_secs(10));
+        let arguments =
+            rusty_mcp_client_native::json::Value::from_json_str(&arguments.to_string()).unwrap();
+        client.call_tool("chat_completion", Some(arguments))
+    })
     .await
-    .expect("call timed out")
+    .unwrap()
     .expect("call failed");
 
     assert_ne!(result.is_error, Some(true));
-    let reply = serde_json::to_string(&result).unwrap();
+    let reply = format!("{result:?}");
     assert!(reply.contains("slow hello"), "{reply}");
-
-    let _ = client.cancel().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

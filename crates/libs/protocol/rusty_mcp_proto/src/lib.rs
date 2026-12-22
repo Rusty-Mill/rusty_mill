@@ -44,8 +44,8 @@
 //! assert_eq!(call, back);
 //! ```
 //!
-//! Every type is checked against `rmcp` 3.1's serde model in
-//! `tests/oracle.rs`, which is a dev-dependency only.
+//! Every type is round-tripped against recorded wire fixtures in
+//! `tests/fixtures.rs`.
 
 #![forbid(unsafe_code)]
 
