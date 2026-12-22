@@ -48,7 +48,9 @@ WATCHED=$(sed -n 's/^[[:space:]]*revoked:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1
 GWPID=$(ss -ltnpH "sport = :${GATEWAY##*:}" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2 || true)
 [ -n "$GWPID" ] && [ -r "/proc/$GWPID/cmdline" ] || die "cannot identify the gateway process listening on $GATEWAY (it must run as lel)"
 tr '\0' '\n' <"/proc/$GWPID/cmdline" | grep -qxF "$(readlink -f "$GWCFG")" || die "the gateway process $GWPID was not started with $GWCFG"
-[ "$(stat -c %Y "$GWCFG")" -le "$(stat -c %Y "/proc/$GWPID")" ] || die "$GWCFG changed after the gateway started: restart it so it watches the revoked list"
+# Real process start: /proc/PID/stat field 22 (clock ticks since boot; strip "pid (comm) " first) plus boot time.
+GWSTART=$(( $(awk '/^btime/{print $2}' /proc/stat) + $(sed 's/^.*) //' "/proc/$GWPID/stat" | awk '{print $20}') / $(getconf CLK_TCK) ))
+[ "$(stat -c %Y "$GWCFG")" -le "$GWSTART" ] || die "$GWCFG changed after the gateway started: restart it so it watches the revoked list"
 for d in builders wt; do [ ! -e "$STATE/$d" ] || die "$STATE/$d holds an earlier run's sessions: move it aside first (Nano's call)"; done
 [ ! -e "$T" ] || die "$T exists: use another HIVE_TASK or remove it"
 # The wall that binds is the config's, not $WALL (orch defaults to 2700 s when it is unset): require it, and one builder at a time.
