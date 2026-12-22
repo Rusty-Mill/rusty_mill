@@ -32,4 +32,4 @@ argon2 = { version = "0.5", default-features = false, features = [
 serde_json.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
+rusty_tokio.workspace = true

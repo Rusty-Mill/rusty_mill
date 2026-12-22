@@ -4384,6 +4384,8 @@ impl WindowState<'_> {
         let ligatures = s.ligatures();
         let cursor_trail = s.cursor_trail();
         let reduce_motion = s.reduce_motion();
+        let reduce_transparency = s.reduce_transparency();
+        let high_contrast = s.high_contrast();
         let min_contrast = s.min_contrast();
         let scrollback = s.scrollback();
         let shell = s.shell_path();
@@ -4472,6 +4474,9 @@ impl WindowState<'_> {
             Field::CursorTrail => self.config.cursor_trail = Some(cursor_trail),
             // Read live by the draw and tick paths, like the trail.
             Field::ReduceMotion => self.config.reduce_motion = reduce_motion,
+            // Read through glass_flags::flags at paint time.
+            Field::ReduceTransparency => self.config.reduce_transparency = reduce_transparency,
+            Field::HighContrast => self.config.high_contrast = high_contrast,
             Field::MinContrast => {
                 self.config.minimum_contrast = min_contrast;
                 for tab in &self.tabs {
