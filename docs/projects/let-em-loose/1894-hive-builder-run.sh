@@ -44,8 +44,16 @@ ss -ltn | grep -q "$(printf '%s' "$GATEWAY" | sed 's/\./\\./g')" || die "nothing
 WATCHED=$(sed -n 's/^[[:space:]]*revoked:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' "$GWCFG" 2>/dev/null || true)
 [ -n "$WATCHED" ] && [ "$(readlink -f "$WATCHED")" = "$(readlink -f "$STATE/tokens/revoked.jsonl")" ] \
   || die "the gateway watches '${WATCHED:-nothing}' ($GWCFG), not $STATE/tokens/revoked.jsonl (set LEL_GWCFG if its config is elsewhere)"
+# Tie the listening gateway to that config: its process must name $GWCFG and have started after the file's last change.
+GWPID=$(ss -ltnpH "sport = :${GATEWAY##*:}" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2 || true)
+[ -n "$GWPID" ] && [ -r "/proc/$GWPID/cmdline" ] || die "cannot identify the gateway process listening on $GATEWAY (it must run as lel)"
+tr '\0' '\n' <"/proc/$GWPID/cmdline" | grep -qxF "$(readlink -f "$GWCFG")" || die "the gateway process $GWPID was not started with $GWCFG"
+[ "$(stat -c %Y "$GWCFG")" -le "$(stat -c %Y "/proc/$GWPID")" ] || die "$GWCFG changed after the gateway started: restart it so it watches the revoked list"
 for d in builders wt; do [ ! -e "$STATE/$d" ] || die "$STATE/$d holds an earlier run's sessions: move it aside first (Nano's call)"; done
 [ ! -e "$T" ] || die "$T exists: use another HIVE_TASK or remove it"
+# The wall that binds is the config's, not $WALL (orch defaults to 2700 s when it is unset): require it, and one builder at a time.
+jq -e --argjson w "$WALL" '(.builders.builder_wall_secs|type=="number") and .builders.builder_wall_secs <= $w and .builders.builders_per_claim == 1 and .builders.max_live_builders == 1' "$CFG" >/dev/null \
+  || die "$CFG must set builders.builder_wall_secs <= $WALL, builders_per_claim 1 and max_live_builders 1: that is the authorised bound"
 CHECK=$("$BIN/rusty_orch" lens check "$CFG")
 ACCOUNT=$(sed -n 's/^claude[[:space:]].*ready if logged in as \([^[:space:]]*\).*/\1/p' <<<"$CHECK")
 [ -n "$ACCOUNT" ] || die "lens check shows no ready Claude assertion"
@@ -77,7 +85,9 @@ echo +memory >"$CG/cgroup.subtree_control" || die "could not enable memory below
 
 echo "=== 2. free handshake (no token, no prompt)"
 MODEL=$(jq -r '.providers.claude.model' "$CFG")
-systemd-run --user --quiet --scope -p Delegate=yes python3 -I "$HERE/1318-acp-handshake.py" "$BIN/lel-jail" "$GATEWAY" "$MODEL" "$T/acp-check" "${ROOTS[@]}" | tee "$OUT/handshake.txt" || true
+# pipefail: the handshake's own exit status counts, not just its marker line (its teardown can fail after the marker).
+systemd-run --user --quiet --scope -p Delegate=yes python3 -I "$HERE/1318-acp-handshake.py" "$BIN/lel-jail" "$GATEWAY" "$MODEL" "$T/acp-check" "${ROOTS[@]}" \
+  | tee "$OUT/handshake.txt" || die "the jailed handshake exited non-zero: see $OUT/handshake.txt"
 grep -q '^handshake ok$' "$OUT/handshake.txt" || die "the jailed handshake failed: see $OUT/handshake.txt"
 rm -rf "$T/acp-check"
 read -r -p "Everything free passed. Type RUN to make the task and start ONE paid builder (anything else stops here): " GO || GO=
