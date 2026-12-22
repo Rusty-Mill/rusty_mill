@@ -16,6 +16,8 @@ from __future__ import annotations
 import json
 import sys
 
+_MAX_DEPTH = 8
+_MAX_LENGTH = 20_000
 _BLANKS = set(" \t\r")
 _SEPARATORS = set("();<>|&`\n")
 _DQ_ESCAPES = set('"\\$`\n')
@@ -46,18 +48,25 @@ _HTTP_WRITE_FLAGS = {"-d", "--data", "--data-raw", "--data-binary", "--data-urle
                      "--post-file", "--body-data", "--body-file"}
 
 
-def verdict(command: str) -> str | None:
-    """Why the command is blocked, or None when it may run."""
+def verdict(command: str, depth: int = 0) -> str | None:
+    """Why the command is blocked, or None when it may run.
+
+    Input nested deeper than `_MAX_DEPTH` or longer than `_MAX_LENGTH` is blocked, not parsed.
+    """
+    if depth > _MAX_DEPTH:
+        return f"commands nested more than {_MAX_DEPTH} deep, so it is blocked"
+    if len(command) > _MAX_LENGTH:
+        return f"a command longer than {_MAX_LENGTH} characters, so it is blocked"
     try:
         commands, nested = _commands(command)
     except ValueError as err:
         return f"cannot parse the command ({err}), so it is blocked"
     for words in commands:
-        reason = _check(words)
+        reason = _check(words, depth)
         if reason:
             return reason
     for inner in nested:
-        reason = verdict(inner)
+        reason = verdict(inner, depth + 1)
         if reason:
             return reason
     return None
@@ -124,15 +133,15 @@ def _double_quoted(command: str, i: int) -> tuple[str, int]:
     raise ValueError("unterminated double quote")
 
 
-def _check(words: list[str]) -> str | None:
+def _check(words: list[str], depth: int) -> str | None:
     words = _unwrap(words)
     if not words:
         return None
     program = words[0].rsplit("/", 1)[-1]
     if program in _SHELLS:
-        return _check_shell(words)
+        return _check_shell(words, depth)
     if program == "eval":
-        return verdict(" ".join(words[1:]))
+        return verdict(" ".join(words[1:]), depth + 1)
     if program == "git":
         return _check_git(words[1:])
     if program == "gh":
@@ -158,7 +167,7 @@ def _unwrap(words: list[str]) -> list[str]:
     return words[i:]
 
 
-def _check_shell(words: list[str]) -> str | None:
+def _check_shell(words: list[str], depth: int) -> str | None:
     """Check a `-c` command string, `-c` bundled or not; a shell given none runs unseen code."""
     args, i, has_c = words[1:], 0, False
     while i < len(args) and args[i].startswith(("-", "+")) and args[i] not in {"-", "--"}:
@@ -171,7 +180,7 @@ def _check_shell(words: list[str]) -> str | None:
         i += 1  # end of options: the command string follows
     if i >= len(args):
         return f"`{words[0]} -c` with no command string, so it is blocked"
-    return verdict(args[i])
+    return verdict(args[i], depth + 1)
 
 
 def _subcommand(args: list[str], valued: set[str]) -> list[str]:
@@ -269,7 +278,10 @@ def main(stdin: str) -> tuple[int, str]:
         return 2, f"read-only guard: unreadable hook input ({err!r}), so the call is blocked"
     if not isinstance(command, str):
         return 2, "read-only guard: the command is not a string, so the call is blocked"
-    reason = verdict(command)
+    try:
+        reason = verdict(command)
+    except Exception as err:  # fail closed: any parser or runtime error blocks the call
+        return 2, f"read-only guard: internal error ({err!r}), so the call is blocked"
     return (2, f"read-only guard: {reason}") if reason else (0, "")
 
 
