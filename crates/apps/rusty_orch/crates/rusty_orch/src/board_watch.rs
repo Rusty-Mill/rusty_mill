@@ -165,7 +165,7 @@ pub struct HttpBoard {
 }
 
 impl HttpBoard {
-    fn call(&self, op: &str, args: &Value) -> Result<Value, String> {
+    pub(crate) fn call(&self, op: &str, args: &Value) -> Result<Value, String> {
         let token = match &self.token_file {
             Some(f) => Some(crate::millboard::Token(
                 std::fs::read_to_string(f)
@@ -185,7 +185,7 @@ impl HttpBoard {
     }
 }
 
-fn summary(card: &Value) -> Option<Summary> {
+pub(crate) fn summary(card: &Value) -> Option<Summary> {
     Some(Summary {
         number: card.get("number")?.as_u64()?,
         column: card.get("column")?.as_str()?.to_owned(),
