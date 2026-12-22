@@ -229,3 +229,16 @@ fn chunked_trailers_are_consumed_and_oversized_chunks_rejected() {
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     });
 }
+
+#[test]
+fn chunk_without_crlf_terminator_is_rejected() {
+    block_on(async {
+        let server = MockServer::start().await;
+        let r = send(
+            &server,
+            "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\naXX0\r\n\r\n",
+        );
+        assert!(r.is_empty(), "{r}");
+        assert!(server.received_requests().await.unwrap().is_empty());
+    });
+}

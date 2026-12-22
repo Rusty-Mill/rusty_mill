@@ -28,10 +28,7 @@ const IO_TIMEOUT: Duration = Duration::from_secs(30);
 /// Live connection workers: their sockets (shut down on drop to unblock
 /// reads) and join handles.
 #[derive(Default)]
-struct Workers {
-    sockets: Vec<TcpStream>,
-    handles: Vec<thread::JoinHandle<()>>,
-}
+struct Workers(Vec<(TcpStream, thread::JoinHandle<()>)>);
 
 /// An HTTP method, as sent on the request line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -400,11 +397,16 @@ impl MockServer {
                 let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
                 let (st, sp) = (st.clone(), sp.clone());
                 let mut w = wk.lock().unwrap_or_else(|e| e.into_inner());
-                if let Ok(c) = stream.try_clone() {
-                    w.sockets.push(c);
+                // Reap finished workers so their socket clones are released.
+                let (done, live): (Vec<_>, Vec<_>) =
+                    w.0.drain(..).partition(|(_, h)| h.is_finished());
+                w.0 = live;
+                for (_, h) in done {
+                    let _ = h.join();
                 }
-                w.handles
-                    .push(thread::spawn(move || serve(stream, &st, &sp)));
+                if let Ok(c) = stream.try_clone() {
+                    w.0.push((c, thread::spawn(move || serve(stream, &st, &sp))));
+                }
             }
         });
         Self {
@@ -460,10 +462,10 @@ impl Drop for MockServer {
             let _ = h.join();
         }
         let mut w = std::mem::take(&mut *self.workers.lock().unwrap_or_else(|e| e.into_inner()));
-        for s in &w.sockets {
+        for (s, _) in &w.0 {
             let _ = s.shutdown(Shutdown::Both); // unblock reads and writes
         }
-        for h in w.handles.drain(..) {
+        for (_, h) in w.0.drain(..) {
             let _ = h.join();
         }
         if !thread::panicking() {
@@ -623,6 +625,9 @@ fn read_chunked(stream: &mut TcpStream, pending: &mut Vec<u8>) -> Option<Vec<u8>
         let frame = data + size + 2;
         while pending.len() < frame {
             fill(stream, pending)?;
+        }
+        if &pending[data + size..frame] != b"\r\n" {
+            return None;
         }
         body.extend_from_slice(&pending[data..data + size]);
         pending.drain(..frame);
