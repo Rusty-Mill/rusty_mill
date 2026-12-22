@@ -449,16 +449,31 @@ fn strokes_match_the_cpu() {
     let rot = Transform::translate(60.0, 20.0).after(&Transform::rotate(0.5));
     let scene = Scene {
         items: vec![
-            stroke(vec![vec![(4.0, 4.0), (50.5, 12.0), (30.0, 40.0)]], 2.0, 0xE6E8EC),
-            stroke(vector::path_lines("M2 20C10 2 22 38 30 20", &Transform::translate(10.0, 20.0)), 1.5, 0x4F8CFF),
-            Item::Clip(Some(Rect { x: 0.0, y: 0.0, w: 80.0, h: 30.0 })),
+            stroke(
+                vec![vec![(4.0, 4.0), (50.5, 12.0), (30.0, 40.0)]],
+                2.0,
+                0xE6E8EC,
+            ),
+            stroke(
+                vector::path_lines("M2 20C10 2 22 38 30 20", &Transform::translate(10.0, 20.0)),
+                1.5,
+                0x4F8CFF,
+            ),
+            Item::Clip(Some(Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 80.0,
+                h: 30.0,
+            })),
             stroke(vector::path_lines("M0 0h30v20z", &rot), 3.0, 0xE5484D),
             Item::Clip(None),
         ],
     };
     let mut cpu = Pixmap::new(100, 64, BG);
     scene.paint(&mut cpu, &mut ui);
-    let gpu = g.paint(&scene, &mut ui, (100, 64), Some(BG)).expect("paint");
+    let gpu = g
+        .paint(&scene, &mut ui, (100, 64), Some(BG))
+        .expect("paint");
     let drawn = gpu.pixels().iter().filter(|&&p| p != BG).count();
     assert!(drawn > 200, "only {drawn} pixels drawn");
     let (worst, over) = compare(&cpu, &gpu);
