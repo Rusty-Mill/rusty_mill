@@ -144,10 +144,9 @@ pub(crate) fn parse_cards(text: &str, tag: &str) -> Result<Vec<CardRow>, Error> 
         }
         let column = v
             .get("column")
-            .filter(|c| !c.is_null())
-            .map(|c| c.as_str().ok_or(miss("column")))
-            .transpose()?;
-        if !tagged || column == Some("done") {
+            .and_then(Value::as_str)
+            .ok_or(miss("column"))?;
+        if !tagged || column == "done" {
             continue;
         }
         rows.push(CardRow {
@@ -312,7 +311,7 @@ mod tests {
 
     #[test]
     fn a_bare_array_reads_like_a_wrapped_one() {
-        let bare = r#"[{"number":1,"title":"A","rev":1,"created_ms":1,"tags":["needs-nano"]}]"#;
+        let bare = r#"[{"number":1,"title":"A","rev":1,"created_ms":1,"tags":["needs-nano"],"column":"ready"}]"#;
         assert_eq!(parse_cards(bare, TAG).unwrap().len(), 1);
     }
 
@@ -327,7 +326,7 @@ mod tests {
     fn a_state_of_the_wrong_type_refuses_the_read_but_blank_ones_do_not() {
         let card = |state: &str| {
             format!(
-                "[{{\"number\":1,\"title\":\"A\",\"rev\":1,\"created_ms\":1,\"tags\":[\"needs-nano\"]{state}}}]"
+                "[{{\"number\":1,\"title\":\"A\",\"rev\":1,\"created_ms\":1,\"tags\":[\"needs-nano\"],\"column\":\"ready\"{state}}}]"
             )
         };
         for ok in [
@@ -354,6 +353,9 @@ mod tests {
             ("", "tags"),
             (r#","tags":"needs-nano""#, "tags"),
             (r#","tags":[1]"#, "tags"),
+            (r#","tags":["needs-nano",42]"#, "tags"),
+            (r#","tags":["x"]"#, "column"),
+            (r#","tags":["x"],"column":null"#, "column"),
             (r#","tags":["x"],"column":7"#, "column"),
         ] {
             assert_eq!(
@@ -373,8 +375,8 @@ mod tests {
 
     #[test]
     fn a_repeated_number_refuses_even_when_one_copy_is_filtered_out() {
-        let dup = r#"[{"number":1,"tags":["needs-nano"],"title":"A","rev":1,"created_ms":1},
-                      {"number":1,"tags":["other"]}]"#;
+        let dup = r#"[{"number":1,"tags":["needs-nano"],"column":"ready","title":"A","rev":1,"created_ms":1},
+                      {"number":1,"tags":["other"],"column":"ready"}]"#;
         assert_eq!(parse_cards(dup, TAG), Err(Error::Duplicate(1)));
     }
 
@@ -388,8 +390,8 @@ mod tests {
 
     #[test]
     fn a_repeated_number_refuses_the_read() {
-        let dup = r#"[{"number":1,"title":"A","rev":1,"created_ms":1,"tags":["needs-nano"]},
-                      {"number":1,"title":"B","rev":2,"created_ms":2,"tags":["needs-nano"]}]"#;
+        let dup = r#"[{"number":1,"title":"A","rev":1,"created_ms":1,"tags":["needs-nano"],"column":"ready"},
+                      {"number":1,"title":"B","rev":2,"created_ms":2,"tags":["needs-nano"],"column":"ready"}]"#;
         assert_eq!(parse_cards(dup, TAG), Err(Error::Duplicate(1)));
     }
 
@@ -404,7 +406,7 @@ mod tests {
 
     #[test]
     fn one_bad_card_refuses_the_whole_read() {
-        let bad = r#"[{"number":1,"title":"A","rev":1,"created_ms":1,"tags":["needs-nano"]},{"title":"B","rev":1,"created_ms":2,"tags":["needs-nano"]}]"#;
+        let bad = r#"[{"number":1,"title":"A","rev":1,"created_ms":1,"tags":["needs-nano"],"column":"ready"},{"title":"B","rev":1,"created_ms":2,"tags":["needs-nano"],"column":"ready"}]"#;
         assert_eq!(
             parse_cards(bad, TAG),
             Err(Error::Field {
