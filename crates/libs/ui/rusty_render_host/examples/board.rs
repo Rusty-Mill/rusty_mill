@@ -1,5 +1,5 @@
 //! The Mill Board view on the native host, over fixed sample cards: the second
-//! app on `rusty_render_host` (`cargo run -p rusty_board_ui --example host`).
+//! app on `rusty_render_host` (`cargo run -p rusty_render_host --features softbuffer --example board`).
 //! A click picks a column or a card; there is no board behind it, so nothing
 //! is read or written. The host delivers pointer messages only, so the keys the
 //! header mentions do nothing here.
