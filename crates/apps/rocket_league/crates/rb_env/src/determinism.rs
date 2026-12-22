@@ -305,7 +305,7 @@ impl Tape {
 }
 
 /// The ways a run can fail outright (`RB-SIM-001-FR-012`).
-fn check_finite(tick: u32, frame: &PhysicsFrame) -> Result<(), String> {
+pub fn check_finite(tick: u32, frame: &PhysicsFrame) -> Result<(), String> {
     let finite_vec = |v: Vec3| [v.x, v.y, v.z].iter().all(|c| c.is_finite());
     let unit_quat = |q: Quat| {
         let norm = (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).sqrt();

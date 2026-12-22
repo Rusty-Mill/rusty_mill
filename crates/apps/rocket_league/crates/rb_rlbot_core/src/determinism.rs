@@ -10,10 +10,10 @@
 
 use crate::{bot_match, Simulation};
 use rb_domain::Fnv;
-use rb_env::determinism::{one_step, ulp_up, Perturb};
+use rb_env::determinism::{check_finite, one_step, ulp_up, Perturb};
 use rb_rlbot_wire::{
-    ControllerState, DesiredBallState, DesiredGameState, DesiredPhysics, MatchLengthMutator,
-    PartialVec3,
+    ControllerState, DesiredBallState, DesiredGameState, DesiredPhysics, GamePacket,
+    MatchLengthMutator, PartialVec3,
 };
 
 /// Stream id of the tape, as `rb-hash-streams` prints it.
@@ -78,19 +78,25 @@ fn injection(perturb: Option<Perturb>) -> DesiredGameState {
     }
 }
 
+/// FNV-1a of `packet`'s `Debug` text: every field, floats in exact round-trip form.
+pub fn packet_hash(packet: &GamePacket) -> u64 {
+    let mut hash = Fnv::default();
+    hash.bytes(format!("{packet:?}").as_bytes());
+    hash.finish()
+}
+
 fn hash_of(sim: &Simulation) -> LockstepHash {
-    let mut packet = Fnv::default();
-    packet.bytes(format!("{:?}", sim.packet()).as_bytes());
     LockstepHash {
         state: sim.state_hash(),
-        packet: packet.finish(),
+        packet: packet_hash(&sim.packet()),
     }
 }
 
 /// Runs the lockstep tape for `ticks` frames, returning the hashes before the first frame and
 /// after each. `perturb` nudges one input by one quantisation step (`Steer`: car 0 at that
-/// frame; `BallZ`: the injected ball's height by one ulp).
-pub fn lockstep_stream(ticks: u32, perturb: Option<Perturb>) -> Vec<LockstepHash> {
+/// frame; `BallZ`: the injected ball's height by one ulp). Fails, naming the tape and frame, on
+/// non-finite or non-unit physics state (`RB-SIM-001-FR-012`).
+pub fn lockstep_stream(ticks: u32, perturb: Option<Perturb>) -> Result<Vec<LockstepHash>, String> {
     let config = bot_match(
         &[("a".into(), 0), ("b".into(), 1)],
         MatchLengthMutator::FiveMinutes,
@@ -114,9 +120,11 @@ pub fn lockstep_stream(ticks: u32, perturb: Option<Perturb>) -> Vec<LockstepHash
             let _ = sim.apply_desired(&injection(perturb));
         }
         sim.step();
+        check_finite(frame + 1, sim.physics_frame())
+            .map_err(|e| format!("{LOCKSTEP_TAPE_ID}: {e}"))?;
         stream.push(hash_of(&sim));
     }
-    stream
+    Ok(stream)
 }
 
 /// The stream as text, in the shape of `rb_env::determinism::format_stream`: a `#` header, then
@@ -133,6 +141,7 @@ pub fn format_lockstep(stream: &[LockstepHash]) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -143,8 +152,22 @@ mod tests {
     }
 
     #[test]
+    fn a_packet_only_change_changes_the_packet_hash() {
+        let sim = Simulation::new(bot_match(
+            &[("a".into(), 0), ("b".into(), 1)],
+            MatchLengthMutator::FiveMinutes,
+        ))
+        .unwrap();
+        let packet = sim.packet();
+        let mut edited = packet.clone();
+        edited.players[0].boost += 1.0;
+        assert_eq!(packet_hash(&packet), packet_hash(&packet.clone()));
+        assert_ne!(packet_hash(&packet), packet_hash(&edited));
+    }
+
+    #[test]
     fn the_text_has_one_line_per_frame_and_a_header() {
-        let text = format_lockstep(&lockstep_stream(3, None));
+        let text = format_lockstep(&lockstep_stream(3, None).unwrap());
         assert_eq!(text.lines().count(), 5);
         assert!(text.starts_with("# rlbot-lockstep tick state packet\n"));
     }

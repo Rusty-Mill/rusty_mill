@@ -357,6 +357,11 @@ impl Simulation {
         self.env.state_hash()
     }
 
+    /// The physics observation of the latest step (what `packet` is built from).
+    pub fn physics_frame(&self) -> &PhysicsFrame {
+        &self.frame
+    }
+
     /// The match as it stands, in the shape core sends every tick.
     pub fn packet(&self) -> GamePacket {
         let state = self.env.match_state();

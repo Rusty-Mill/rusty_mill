@@ -145,7 +145,7 @@ fn run(args: Args) -> Result<String, String> {
         out += &format_stream(&tape.id, &hash_stream(tape, args.perturb)?);
     }
     if lockstep {
-        let stream = lockstep_stream(lockstep_ticks(args.profile), args.perturb);
+        let stream = lockstep_stream(lockstep_ticks(args.profile), args.perturb)?;
         out += &format_lockstep(&stream);
     }
     Ok(out)
