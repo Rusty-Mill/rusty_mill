@@ -276,8 +276,6 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | `rusty_h2` | h2, tokio (dev) | h2 oracle | #1370 |
 | `rusty_hyper` | h2, tokio (dev) | hyper/h2 oracle | #1370 |
 | `rusty_tonic` | tonic, tower, tokio, futures-core (dev; tonic also optional) | tonic oracle server | #1370 |
-| `rusty_http` | tokio (optional feature, dev) | Opt-in foreign-executor feature and its tests | #1371 |
-| `rusty_request` | tokio (dev) | `tests/foreign_executor.rs` oracle | #1371 |
 
 ### Done (no tokio-family edge on main)
 

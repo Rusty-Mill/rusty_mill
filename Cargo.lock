@@ -10283,7 +10283,6 @@ dependencies = [
  "rusty_percent",
  "rusty_retry",
  "rusty_tokio",
- "tokio",
 ]
 
 [[package]]
@@ -10900,7 +10899,6 @@ dependencies = [
  "rusty_retry",
  "rusty_tls",
  "rusty_tokio",
- "tokio",
 ]
 
 [[package]]
