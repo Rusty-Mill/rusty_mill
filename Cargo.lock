@@ -10873,6 +10873,7 @@ version = "0.1.0"
 dependencies = [
  "rusty_board_ui",
  "rusty_render",
+ "rusty_render_wgpu",
  "softbuffer",
  "winit",
 ]
