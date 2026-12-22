@@ -4,7 +4,7 @@
 //! the set is UI content.
 
 use rusty_render::paint::icons as p;
-use rusty_render::vector::{Transform, path_lines};
+use rusty_render::vector::{Transform, bounds, path_lines};
 use rusty_render::{Item, Rect};
 use std::sync::Arc;
 
@@ -87,26 +87,28 @@ impl Icon {
         }
     }
 
+    /// The icon's polylines `size` px square at `(x, y)`. A negative `size`
+    /// mirrors the icon, as the vector transform does.
+    fn lines(self, x: f32, y: f32, size: f32) -> Arc<Vec<Vec<(f32, f32)>>> {
+        let k = size / 16.0;
+        let t = Transform::translate(x, y).after(&Transform::scale(k, k));
+        Arc::new(path_lines(self.path(), &t))
+    }
+
     /// The icon as a stroke `size` px square at `(x, y)`, `width` px wide at
     /// that size, with round caps and joins.
     pub fn stroke(self, x: f32, y: f32, size: f32, width: f32, color: u32) -> Item {
-        let k = size / 16.0;
-        let t = Transform::translate(x, y).after(&Transform::scale(k, k));
         Item::Stroke {
-            lines: Arc::new(path_lines(self.path(), &t)),
+            lines: self.lines(x, y, size),
             width,
             color,
         }
     }
 
-    /// The box a [`Self::stroke`] can touch, with its antialiased edge.
-    pub fn bounds(x: f32, y: f32, size: f32, width: f32) -> Rect {
-        Rect {
-            x: x - width,
-            y: y - width,
-            w: size + 2.0 * width,
-            h: size + 2.0 * width,
-        }
+    /// A box holding every pixel [`Self::stroke`] paints, antialiased edge
+    /// included: the vector contract's own bounds of the stroked path.
+    pub fn bounds(self, x: f32, y: f32, size: f32, width: f32) -> Rect {
+        bounds(&self.lines(x, y, size), width)
     }
 }
 
@@ -118,26 +120,50 @@ mod tests {
     const BG: u32 = 0x14161A;
     const FG: u32 = 0xE6E8EB;
 
-    fn inside(r: &Rect, (x, y): (f32, f32)) -> bool {
-        x >= r.x && y >= r.y && x <= r.x + r.w && y <= r.y + r.h
-    }
-
     #[test]
-    fn every_icon_has_a_distinct_path_and_strokes_inside_its_box() {
+    fn every_icon_has_a_distinct_path_and_draws() {
         let mut paths: Vec<&str> = Icon::ALL.iter().map(|i| i.path()).collect();
         paths.sort_unstable();
         paths.dedup();
         assert_eq!(paths.len(), Icon::ALL.len(), "no two icons share a path");
-        let bounds = Icon::bounds(10.0, 20.0, 32.0, 2.0);
         for icon in Icon::ALL {
             let Item::Stroke { lines, .. } = icon.stroke(10.0, 20.0, 32.0, 2.0, FG) else {
                 panic!("{icon:?} is not a stroke");
             };
             assert!(!lines.is_empty(), "{icon:?} draws nothing");
-            assert!(
-                lines.iter().flatten().all(|&p| inside(&bounds, p)),
-                "{icon:?} leaves its box"
-            );
+        }
+    }
+
+    /// Every pixel the stroke paints lies inside `bounds`: fractional and
+    /// tiny sizes, thin and wide strokes, and mirrored (negative) sizes.
+    #[test]
+    fn bounds_hold_every_painted_pixel() {
+        let mut font = UiText::embedded().expect("fonts");
+        let cases = [
+            (10.0, 10.0, 0.1, 0.1),
+            (9.3, 11.7, 13.4, 0.5),
+            (20.0, 20.0, 16.0, 6.0),
+            (30.0, 30.0, -16.0, 1.5),
+            (24.5, 8.25, -7.3, 2.0),
+        ];
+        for icon in Icon::ALL {
+            for (x, y, size, width) in cases {
+                let mut pix = Pixmap::new(48, 48, BG);
+                let scene = Scene {
+                    items: vec![icon.stroke(x, y, size, width, FG)],
+                };
+                scene.paint(&mut pix, &mut font);
+                let b = icon.bounds(x, y, size, width);
+                assert!(b.w >= 0.0 && b.h >= 0.0, "{icon:?}: negative box");
+                for (i, &p) in pix.pixels().iter().enumerate() {
+                    let (px, py) = ((i % 48) as f32 + 0.5, (i / 48) as f32 + 0.5);
+                    let inside = px >= b.x && py >= b.y && px <= b.x + b.w && py <= b.y + b.h;
+                    assert!(
+                        p == BG || inside,
+                        "{icon:?} at ({x}, {y}) size {size} width {width}: pixel ({px}, {py}) painted outside {b:?}"
+                    );
+                }
+            }
         }
     }
 
