@@ -15,7 +15,7 @@ use rusty_agui::{Event, EventKind, Message, Reducer, RunAgentInput, RunOutcome};
 use rusty_json::json;
 use serde_json::json as adk_json;
 use std::sync::Arc;
-use tokio::runtime::Runtime;
+use rusty_tokio::runtime::Runtime;
 
 struct Served {
     client: HttpAgent,
