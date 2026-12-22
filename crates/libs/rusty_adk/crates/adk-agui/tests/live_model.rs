@@ -13,10 +13,10 @@ use adk_sessions::InMemorySessionService;
 use rusty_agui::client::HttpAgent;
 use rusty_agui::serve::AgentHandler;
 use rusty_agui::{EventKind, Message, Reducer, RunAgentInput, RunOutcome};
+use rusty_tokio::runtime::Runtime;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
-use rusty_tokio::runtime::Runtime;
 
 const ANSWER: &str =
     r#"{"content":[{"type":"text","text":"Hello over the wire."}],"stop_reason":"end_turn"}"#;

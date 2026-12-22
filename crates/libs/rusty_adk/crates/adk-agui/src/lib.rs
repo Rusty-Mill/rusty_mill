@@ -78,8 +78,8 @@ use rusty_agui::serve::{Agent, Emitter};
 use rusty_agui::{Error, Message, RunAgentInput};
 use rusty_json::Value;
 use rusty_stream::StreamExt;
-use std::sync::Arc;
 use rusty_tokio::runtime::Handle;
+use std::sync::Arc;
 
 use convert::{resume_payload, to_agui};
 
