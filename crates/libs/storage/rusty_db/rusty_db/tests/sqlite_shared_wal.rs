@@ -22,12 +22,22 @@ async fn sqlx_and_rusqlite_share_patched_bundled_sqlite() -> rusty_db::Result<()
 
     let engine = SqliteDriver::engine(&format!("sqlite://{}", path.display())).await?;
     let mut conn = engine.connect().await?;
-    let version: String = conn.fetch_one("SELECT sqlite_version()", &[]).await?.get(0)?;
+    let version: String = conn
+        .fetch_one("SELECT sqlite_version()", &[])
+        .await?
+        .get(0)?;
     assert_eq!(version, rusty_sqlite::rusqlite::version());
-    let value: String = conn.fetch_one("SELECT value FROM shared", &[]).await?.get(0)?;
+    let value: String = conn
+        .fetch_one("SELECT value FROM shared", &[])
+        .await?
+        .get(0)?;
     assert_eq!(value, "rusqlite");
-    conn.execute("INSERT INTO shared VALUES ('sqlx')", &[]).await?;
-    assert!(conn.execute("INSERT INTO shared VALUES (NULL)", &[]).await.is_err());
+    conn.execute("INSERT INTO shared VALUES ('sqlx')", &[])
+        .await?;
+    assert!(conn
+        .execute("INSERT INTO shared VALUES (NULL)", &[])
+        .await
+        .is_err());
     let count: i64 = rusqlite
         .as_raw()
         .query_row("SELECT COUNT(*) FROM shared", [], |row| row.get(0))
