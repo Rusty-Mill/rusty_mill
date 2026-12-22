@@ -33,7 +33,6 @@ rusty_base64 = { workspace = true, optional = true }
 # The server this client is tested against, in process and as a child process.
 rusty_mcp_server = { workspace = true, features = ["request-state", "http"] }
 rusty_serve = { workspace = true }
-serde_json = "1"
 # `async_client` checks the client on a `rusty_tokio` runtime (#906).
 rusty_tokio = { workspace = true }
 

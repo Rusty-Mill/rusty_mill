@@ -10483,7 +10483,6 @@ dependencies = [
  "rusty_request",
  "rusty_serve",
  "rusty_tokio",
- "serde_json",
 ]
 
 [[package]]
@@ -10511,7 +10510,6 @@ name = "rusty_mcp_proto"
 version = "0.1.0"
 dependencies = [
  "rusty_json",
- "serde",
  "serde_json",
 ]
 
@@ -10532,8 +10530,6 @@ dependencies = [
  "rusty_serve",
  "rusty_time",
  "rusty_tokio",
- "serde",
- "serde_json",
 ]
 
 [[package]]
