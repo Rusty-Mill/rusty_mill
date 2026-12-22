@@ -65,20 +65,23 @@ proof cards). `lens check` must report the provider ready (the no-overage assert
    shows a row with `stored` or `failed`, and `<state>/` has an `acp.log` for it.
 4. `bbp card` / `bbp why --claim <id>` show the posted candidate, if any.
 
-## Hive: what is and is not verified
+## Hive (checked 2026-12-22, read-only)
 
-Not verified from a cloud session: none of the following was run here. Check them on the Hive host
-(read-only) before the first run, and edit this section with what is true.
+- Verified: Linux (Fedora) with cgroup v2, Landlock, node >= 22; the five binaries in `/opt/lel/current/bin`;
+  all flags in this doc exist in `builder run --help`; the gateway listens on `127.0.0.1:18412`.
+- The gateway, lens config, orch state (`/srv/lel/orch-state`), BBP and slots dirs and the signing key
+  (`/home/lel/.config/lel-orch/keys/orch-20261216.pem`, so `--token-kid orch-20261216`) belong to user
+  `lel`, mode 0700/0640. Builders therefore run as `lel`, with `lel`'s lingering user manager
+  (uid 1005): use `sudo -u lel -H env XDG_RUNTIME_DIR=/run/user/1005 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1005/bus ...`.
+- `/srv/lel` is not writable by `lel`. `/srv/lel/lens.json` is a multi-lens config that fails `lens check` for
+  builders (`proposers: at least 3 different providers required`); use a minimal builder config such as
+  `/home/lel/builder-lens.json` (one provider, one lens, `builders` limits), which passes.
+- `claude-agent-acp` (0.119.0) is installed under `/home/lel/.local/bin`, which is not on `sudo`'s PATH:
+  put it on PATH. `claude` is logged in as `lel`.
+- Not verified: the gateway watches `<state>/tokens/revoked.jsonl`, and whether `/srv/lel/orch-state`
+  holds an earlier run's `builders/` or `wt/`. `1894-hive-builder-run.sh` checks both and stops if wrong.
 
-- Hive is a Linux host with cgroup v2 delegated to the user, Landlock, `node` >= 22 and `claude-agent-acp`
-  installed, `claude` logged in (`claude auth status`), `systemd --user` with lingering.
-- Binaries installed: `bbp`, `rusty_orch`, `lel-jail`, `rusty-mux-server`, `rusty-mux-ctl`.
-- The model gateway is running and its address is known (`--gateway`); orch's signing key exists and its
-  kid is in the gateway's JWKS; the gateway watches `<state>/tokens/revoked.jsonl`.
-- `rusty_orch lens check <lens.json>` passes.
-
-Everything else is exactly what `1318-toy-run.sh` does; its steps 3 to 6 are the template for the mux
-unit, task, claim and launch, and `1318-toy-run-walkthrough.md` the order to run them in.
+`1894-hive-builder-run.sh` is the Hive launcher: one builder, a throwaway toy claim, run as `lel`.
 
 ## Example for card #1893 (the first-proof card)
 
