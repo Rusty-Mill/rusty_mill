@@ -8454,6 +8454,7 @@ dependencies = [
  "rb_env",
  "rb_physics_bullet",
  "rb_replay_ingest",
+ "rb_rlbot_core",
  "rb_scenario",
 ]
 

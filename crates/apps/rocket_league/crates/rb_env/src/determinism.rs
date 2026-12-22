@@ -335,12 +335,13 @@ fn check_finite(tick: u32, frame: &PhysicsFrame) -> Result<(), String> {
     Ok(())
 }
 
-fn ulp_up(x: f32) -> f32 {
+/// `x` one ulp up.
+pub fn ulp_up(x: f32) -> f32 {
     f32::from_bits(x.to_bits() + 1)
 }
 
 /// `x` moved one input quantisation step, staying in `-1.0..=1.0`.
-fn one_step(x: f32) -> f32 {
+pub fn one_step(x: f32) -> f32 {
     const STEP: f32 = 1.0 / 127.0;
     if x + STEP <= 1.0 {
         x + STEP
