@@ -11,7 +11,7 @@
 //! window.
 
 use crate::config::{
-    self, ClipboardPolicy, Config, FontWeight, LaunchMode, ReduceMotion, SettingEdit,
+    self, ClipboardPolicy, Config, FontWeight, LaunchMode, Pref, ReduceMotion, SettingEdit,
 };
 use crate::core::{CursorShape, SCROLLBACK_MAX, Theme};
 use crate::shells::DetectedShell;
@@ -102,6 +102,8 @@ pub(crate) enum Field {
     Blink,
     CursorTrail,
     ReduceMotion,
+    ReduceTransparency,
+    HighContrast,
     MinContrast,
     // Terminal
     Shell,
@@ -141,6 +143,8 @@ impl Field {
             Field::Blink => "cursor_blink",
             Field::CursorTrail => "cursor_trail",
             Field::ReduceMotion => "reduce_motion",
+            Field::ReduceTransparency => "reduce_transparency",
+            Field::HighContrast => "high_contrast",
             Field::MinContrast => "minimum_contrast",
             Field::Shell => "shell",
             Field::Scrollback => "scrollback",
@@ -179,6 +183,8 @@ impl Field {
                 Field::Blink,
                 Field::CursorTrail,
                 Field::ReduceMotion,
+                Field::ReduceTransparency,
+                Field::HighContrast,
                 Field::MinContrast,
             ],
             Category::Terminal => &[
@@ -221,6 +227,8 @@ impl Field {
             Field::Blink => "Cursor blink",
             Field::CursorTrail => "Cursor trail",
             Field::ReduceMotion => "Reduce motion",
+            Field::ReduceTransparency => "Reduce transparency",
+            Field::HighContrast => "Increased contrast",
             Field::MinContrast => "Minimum contrast",
             Field::Shell => "Default shell",
             Field::Scrollback => "Scrollback",
@@ -260,6 +268,8 @@ impl Field {
             Field::Blink => "Blink the cursor",
             Field::CursorTrail => "Brief fading trail when the cursor jumps",
             Field::ReduceMotion => "Solid cursor, no trail; system follows the OS setting",
+            Field::ReduceTransparency => "Glass chrome draws opaque; system follows the OS setting",
+            Field::HighContrast => "Glass chrome draws opaque; system follows the OS setting",
             Field::MinContrast => {
                 "Recolors terminal text under this ratio; the interface keeps its colours"
             }
@@ -511,6 +521,10 @@ pub(crate) struct Settings {
     cursor_trail: bool,
     /// `None` = follow the OS ("system").
     reduce_motion: Option<ReduceMotion>,
+    /// `None` = follow the OS ('system').
+    reduce_transparency: Option<Pref>,
+    /// `None` = follow the OS ('system').
+    high_contrast: Option<Pref>,
     /// Index into [`CONTRAST_STEPS`].
     min_contrast: usize,
     /// Detected shells as `(name, launch-path)`. Index `0` of the row's choice
@@ -649,6 +663,8 @@ impl Settings {
             blink: cfg.cursor_blink.unwrap_or(false),
             cursor_trail: cfg.cursor_trail.unwrap_or(false),
             reduce_motion: cfg.reduce_motion,
+            reduce_transparency: cfg.reduce_transparency,
+            high_contrast: cfg.high_contrast,
             min_contrast,
             shells,
             shell,
@@ -1068,6 +1084,8 @@ impl Settings {
             Field::Blink => self.blink,
             Field::CursorTrail => self.cursor_trail,
             Field::ReduceMotion => self.reduce_motion.is_some(),
+            Field::ReduceTransparency => self.reduce_transparency.is_some(),
+            Field::HighContrast => self.high_contrast.is_some(),
             Field::MinContrast => self.min_contrast().is_some(),
             Field::Shell => self.shell != 0,
             Field::Scrollback => self.scrollback != SCROLLBACK_MAX,
@@ -1445,6 +1463,10 @@ impl Settings {
                     .unwrap_or(0);
                 self.reduce_motion = ORDER[wrap(i, ORDER.len(), forward)];
             }
+            Field::ReduceTransparency => {
+                self.reduce_transparency = cycle_pref(self.reduce_transparency, forward)
+            }
+            Field::HighContrast => self.high_contrast = cycle_pref(self.high_contrast, forward),
             Field::MinContrast => {
                 self.min_contrast = wrap(self.min_contrast, CONTRAST_STEPS.len(), forward)
             }
@@ -1639,6 +1661,14 @@ impl Settings {
     pub(crate) fn reduce_motion(&self) -> Option<ReduceMotion> {
         self.reduce_motion
     }
+    /// The reduced-transparency override, `None` to follow the OS.
+    pub(crate) fn reduce_transparency(&self) -> Option<Pref> {
+        self.reduce_transparency
+    }
+    /// The increased-contrast override, `None` to follow the OS.
+    pub(crate) fn high_contrast(&self) -> Option<Pref> {
+        self.high_contrast
+    }
     /// The chosen launch mode, `None` for a normal window.
     pub(crate) fn launch_mode_value(&self) -> Option<LaunchMode> {
         self.launch_mode
@@ -1709,6 +1739,10 @@ impl Settings {
             Field::ReduceMotion => {
                 Widget::Choice(reduce_motion_name(self.reduce_motion).to_string())
             }
+            Field::ReduceTransparency => {
+                Widget::Choice(pref_name(self.reduce_transparency).to_string())
+            }
+            Field::HighContrast => Widget::Choice(pref_name(self.high_contrast).to_string()),
             Field::MinContrast => Widget::Segmented(&CONTRAST_LABELS, self.min_contrast),
             Field::Shell => Widget::Choice(match self.shell {
                 0 => "(default)".to_string(),
@@ -1922,6 +1956,8 @@ impl Settings {
                     insert: false,
                 },
             },
+            pref_edit("reduce_transparency", self.reduce_transparency),
+            pref_edit("high_contrast", self.high_contrast),
             match self.launch_mode {
                 Some(m) => SettingEdit {
                     section: "window",
@@ -2028,6 +2064,33 @@ fn reduce_motion_name(m: Option<ReduceMotion>) -> &'static str {
         None => "system",
         Some(ReduceMotion::On) => "on",
         Some(ReduceMotion::Off) => "off",
+    }
+}
+
+/// The config-file spelling of an accessibility override (also the display
+/// text); `None` shows "system" and persists by removing the key.
+fn pref_name(p: Option<Pref>) -> &'static str {
+    match p {
+        None => "system",
+        Some(Pref::On) => "on",
+        Some(Pref::Off) => "off",
+    }
+}
+
+/// Step system, on, off, wrapping.
+fn cycle_pref(p: Option<Pref>, forward: bool) -> Option<Pref> {
+    const ORDER: [Option<Pref>; 3] = [None, Some(Pref::On), Some(Pref::Off)];
+    let i = ORDER.iter().position(|&m| m == p).unwrap_or(0);
+    ORDER[wrap(i, ORDER.len(), forward)]
+}
+
+/// The `[window]` edit for an accessibility override: "system" removes the key.
+fn pref_edit(key: &'static str, p: Option<Pref>) -> SettingEdit {
+    SettingEdit {
+        section: "window",
+        key,
+        value: p.map(|_| config::toml_string(pref_name(p))),
+        insert: p.is_some(),
     }
 }
 
@@ -2343,7 +2406,7 @@ mod tests {
                 "{f:?} appears exactly once",
             );
         }
-        assert_eq!(all.len(), 31, "all fields are reachable from the sidebar");
+        assert_eq!(all.len(), 33, "all fields are reachable from the sidebar");
     }
 
     #[test]
@@ -2626,6 +2689,31 @@ mod tests {
             "system removes the key"
         );
         assert!(s.reduce_motion().is_none());
+    }
+
+    #[test]
+    fn glass_overrides_cycle_system_on_off_and_system_removes_the_key() {
+        for (field, key) in [
+            (Field::ReduceTransparency, "reduce_transparency"),
+            (Field::HighContrast, "high_contrast"),
+        ] {
+            let mut s = seeded();
+            select_field(&mut s, field);
+            let edit_for = |s: &Settings| s.edits().into_iter().find(|e| e.key == key).unwrap();
+            s.change(true);
+            let edit = edit_for(&s);
+            assert!(edit.section == "window" && edit.insert);
+            assert_eq!(edit.value.as_deref(), Some("\"on\""));
+            s.change(true);
+            assert_eq!(edit_for(&s).value.as_deref(), Some("\"off\""));
+            s.change(true);
+            let edit = edit_for(&s);
+            assert!(edit.value.is_none() && !edit.insert);
+        }
+        let mut s = seeded();
+        select_field(&mut s, Field::ReduceTransparency);
+        s.change(true);
+        assert_eq!(s.reduce_transparency(), Some(Pref::On));
     }
 
     #[test]
@@ -2953,9 +3041,9 @@ mod tests {
 
     #[test]
     fn scroll_by_clamps_to_the_list() {
-        let mut s = seeded(); // 14 rows
+        let mut s = seeded(); // 16 rows
         s.scroll_by(100, 3);
-        assert_eq!(s.scroll, 11, "at most len - visible");
+        assert_eq!(s.scroll, 13, "at most len - visible");
         s.scroll_by(-100, 3);
         assert_eq!(s.scroll, 0);
     }

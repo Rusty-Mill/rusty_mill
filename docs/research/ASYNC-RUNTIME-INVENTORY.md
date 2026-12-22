@@ -138,8 +138,10 @@ edge but does not by itself move either `remind_me` crate out of tier C:
 **#908 status (2026-10-25).** `adk-tools`, `adk-graph`, `adk-agents`,
 `adk-runner`, `adk-macros`, `adk-sessions` and `rusty-adk` have no `tokio`,
 `tokio-test`, `futures` or `async-stream` dependency left. G10 is closed.
-The library half of `adk-a2a` moved too. Its tests keep `tokio` as a
-dev-dependency because they serve `rusty_a2a` over axum. These libraries need no runtime of their own: the SQLite sessions
+`adk-a2a` moved completely in card #1325: its tests serve `rusty_a2a`
+(on `rusty_axum` since #1323) with the in-house client on `#[rusty_tokio::test]`,
+and the `a2a-agent-server` example runs on `#[rusty_tokio::main]`; neither
+has `tokio` left. These libraries need no runtime of their own: the SQLite sessions
 run each query on a thread and return the result on a `rusty_tokio`
 oneshot. `adk-models` moved in card #1282: its live models use
 `rusty_request` and its streams are `rusty_stream`, so `adk-agents` no
@@ -161,9 +163,8 @@ connection lock, held across remote awaits, moved to `rusty_tokio::sync::Mutex`
 once #1066 made it cancellation-safe (#1064); `rk-mcp` no longer depends on tokio. Two tier A rows stay on tokio because
 of the runtime boundary (a third, `agentgateway-tls`, moved with the gateway in #885): `rusty_tokio`'s timers, I/O and processes need a
 `rusty_tokio` runtime, and these crates run on a tokio one. `rk-compose`'s
-checks (`tokio::process`, `time::timeout`) run inside `rk-app` (tier C); and
-`rusty-hister-model`'s tests drive `sqlx` through `rusty-db`. Each moves with
-the tier C crate that holds it.
+checks (`tokio::process`, `time::timeout`) run inside `rk-app` (tier C). Each moves with
+the tier C crate that holds it. `rusty-hister-model` moved in #1307.
 `skillopt-model` and `skillopt-cli` (card #1283) left tokio and `reqwest`: HTTP
 is `rusty_request` (body cap via `max_response_body_len`), subprocesses and timers
 are `rusty_tokio`.
@@ -254,8 +255,8 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | `rusty-db-mysql` | sqlx | sqlx needs tokio; runs on the `rusty-db-bridge` runtime | #413 (done) |
 | `rusty-db-postgres` | sqlx | as above | #413 (done) |
 | `rusty-db-sqlite` | sqlx | as above | #413 (done) |
-| `rusty-hister-model` | tokio (dev) | Tests drive sqlx through `rusty-db` | #1307 |
-| `rusty_sqlite` | sqlx, tokio (dev) | Tests | #1307 |
+| `rusty-hister-model` | none (tests on `rusty_tokio`) | Moved off tokio now that `rusty-db` owns its runtime (#413) | #1307 (done) |
+| `rusty_sqlite` | none | sqlx/tokio compat test moved to `rusty-db` (`tests/sqlite_shared_wal.rs`) | #1307 (done) |
 | `rusty-search-meilisearch` | wiremock (dev) | Test oracle only; meilisearch-sdk and tokio are gone (REST over `rusty_request`, #1309) | #1372 |
 
 ### Test oracles (M6) (15)

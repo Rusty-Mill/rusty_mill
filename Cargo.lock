@@ -8,8 +8,8 @@ version = "0.1.0"
 dependencies = [
  "adk-a2a",
  "rusty-adk",
+ "rusty_tokio",
  "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -154,7 +154,6 @@ dependencies = [
  "rusty_stream",
  "rusty_tokio",
  "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -9301,8 +9300,10 @@ dependencies = [
  "rusty-db-mysql",
  "rusty-db-postgres",
  "rusty-db-sqlite",
+ "rusty_sqlite",
  "rusty_tokio",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -9430,8 +9431,8 @@ dependencies = [
  "argon2",
  "rusty-db",
  "rusty_rand",
+ "rusty_tokio",
  "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -10978,9 +10979,7 @@ name = "rusty_sqlite"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
- "sqlx",
  "tempfile",
- "tokio",
 ]
 
 [[package]]
