@@ -83,6 +83,16 @@ proof cards). `lens check` must report the provider ready (the no-overage assert
 
 `1894-hive-builder-run.sh` is the Hive launcher: one builder, a throwaway toy claim, run as `lel`.
 
+## First Hive run (2026-12-22, `LAUNCH PASS`)
+
+Run by Nano as `lel` with `1894-hive-builder-run.sh` (one builder, toy claim, one paid turn):
+free handshake ok, claim 1, session 1 `stored` with candidate 3, 53665 tokens in and 567 out, about 10 seconds.
+- This proves launch, persistence and the `builder sessions` read-back on Hive. It does not show the
+  candidate is correct: no tests ran on it and no candidate was verified or accepted.
+- The row carried two notes: the mux refused `archive-block` ("this server keeps no state directory") and
+  `release` ("the block's program is no longer running"). The launcher starts its mux with `--no-state`, as the
+  toy run does, so both are expected; the session still ended `stored`.
+
 ## Example for card #1893 (the first-proof card)
 
 #1893's work: add one line to `docs/projects/let-em-loose/README.md`. Its claim text:
