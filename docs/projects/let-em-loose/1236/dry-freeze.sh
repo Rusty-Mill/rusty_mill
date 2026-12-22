@@ -45,8 +45,8 @@ done
 # The root is the four files plus golden/ (the signed-off golden set, staged 2026-12-13); the digest covers both.
 [ "$($R find $HOLDOUT -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ')" = "golden image.py match.py resume.py safety.py " ] \
   || die "$HOLDOUT holds something besides the four files and golden/"
-echo "golden (file count, tree sha256 of the sorted per-file sha256 list):"
-$R sh -c "cd $HOLDOUT/golden && find . -type f | LC_ALL=C sort | xargs sha256sum > /tmp/.golden-$$ && wc -l < /tmp/.golden-$$ && sha256sum < /tmp/.golden-$$ | cut -d' ' -f1; rm -f /tmp/.golden-$$"
+echo "golden (file count, tree sha256):"
+$R bash -s -- $HOLDOUT/golden <"$(dirname "$(readlink -f "$0")")/golden-digest.sh" || die "golden digest failed"
 
 # ---- 1. Stage the open inputs (scratch; container_file_t is the policy default)
 echo "=== 1. stage $ROOT"
