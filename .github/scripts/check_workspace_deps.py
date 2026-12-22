@@ -50,8 +50,6 @@ TOKIO_FAMILY = frozenset(
     "tokio-test reqwest axum eventsource-stream wiremock".split()
 )
 TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
-    "adk-agui": {"tokio": "adapter runtime and tests; #412"},
-    "agui-agent-server": {"tokio": "server runtime; #412"},
     "rk-agui": {"tokio": "session runtime and tests; #1314"},
     "rk-app": {"futures": "optional gateway bridge; #1328", "tokio": "TokioBridge layer; #1328"},
     "rk-compose": {"tokio": "tier C runtime boundary; #1314"},
@@ -64,7 +62,7 @@ TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
     "rusty-search-algolia": {"wiremock": "dev: mock server; #1372"},
     "rusty-search-azure-search": {"wiremock": "dev: mock server; #1372"},
     "rusty-search-elasticsearch": {"wiremock": "dev: mock server; #1372"},
-    "rusty-search-meilisearch": {"tokio": "meilisearch-sdk runtime; #1309", "wiremock": "dev: mock server; #1372"},
+    "rusty-search-meilisearch": {"wiremock": "dev: mock server; #1372"},
     "rusty-search-opensearch": {"wiremock": "dev: mock server; #1372"},
     "rusty-search-solr": {"wiremock": "dev: mock server; #1372"},
     "rusty_a2a": {"futures-core": "grpc client bridge; #1323", "futures-util": "grpc client bridge; #1323", "reqwest": "dev: raw HTTP oracle; #1372", "tokio": "grpc client bridge and tests; #1370"},
@@ -78,7 +76,6 @@ TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
     "rusty_stream": {"futures-core": "optional interop feature; #1201"},
     "rusty_tokio": {"tokio": "dev: parity oracle; #1239"},
     "rusty_tonic": {"futures-core": "dev: oracle; #1370", "tokio": "dev: oracle; #1370"},
-    "weather-agent": {"tokio": "reqwest needs tokio; #412"},
 }
 
 # The facade itself is the one crate allowed to depend on `tracing` for good.
