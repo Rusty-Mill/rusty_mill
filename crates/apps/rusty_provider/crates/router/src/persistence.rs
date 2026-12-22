@@ -571,9 +571,22 @@ impl SqliteBackend {
 /// this needs no hand-rolled writer thread/queue -- writes just spawn a
 /// short-lived task that awaits the query without blocking the caller.
 struct PostgresBackend {
-    client: std::sync::Arc<tokio_postgres::Client>,
-    /// Keeps the private runtime alive for the connection task.
+    client: std::sync::Arc<PgClient>,
+}
+
+/// A client plus the private runtime that drives its connection. Pending
+/// fire-and-forget writes hold a clone of the `Arc`, so the runtime shuts
+/// down only after the last backend handle and the last write are gone.
+struct PgClient {
+    client: tokio_postgres::Client,
     _runtime: PrivateRuntime,
+}
+
+impl std::ops::Deref for PgClient {
+    type Target = tokio_postgres::Client;
+    fn deref(&self) -> &Self::Target {
+        &self.client
+    }
 }
 
 /// A one-thread tokio runtime owned by the Postgres backend (#1305,
@@ -700,8 +713,10 @@ impl PostgresBackend {
             .await?;
         schema_result?;
         Ok(Self {
-            client: std::sync::Arc::new(client),
-            _runtime: runtime,
+            client: std::sync::Arc::new(PgClient {
+                client,
+                _runtime: runtime,
+            }),
         })
     }
 
