@@ -4,7 +4,12 @@ Status: **approved as recommended**, D1229 (mem_d86857614dbe40378c3c21fc4451955f
 Nano tapped option A on decision card `cmsg_01Kb6QkF4682cDRBLBgAVcwZ672bYGKwN28gmbTCRFEzmw`
 (2026-12-22T22:48:27Z, actor `user_017VLiNhKozoDrKfnzzxWqhg`), a harness
 decision-chosen event. This settles what to build, not approval of code:
-review, merge and owner gates still apply. The route itself (re-commit the
+review, merge and owner gates still apply. **Verification limit:** the tap is
+a harness event in the Claude project, not stored in this repository. D1229 in
+remind-me records its card id, option, actor and time, but a reader without
+remind-me or project access cannot re-check it from here; treat the approval
+as the owner's recorded answer, not as something this document proves. If a
+reviewer needs it re-confirmed, Nano can confirm in words. The route itself (re-commit the
 design first) is Q1050, Nano's voice answer of 2026-12-22
 (mem_3f5b3fa5e58b484abf875fe8e66b9d16). The earlier draft named on the card
 (`/mnt/project-files/waiting-on-you/design-2026-12-17.md`) is not readable, so
