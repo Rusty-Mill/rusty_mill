@@ -10044,6 +10044,7 @@ version = "0.1.0"
 dependencies = [
  "rusty_json",
  "rusty_render",
+ "rusty_ui",
 ]
 
 [[package]]
@@ -10052,6 +10053,7 @@ version = "0.1.0"
 dependencies = [
  "rusty_board_ui",
  "rusty_render",
+ "rusty_ui",
 ]
 
 [[package]]
@@ -10994,6 +10996,7 @@ version = "0.1.0"
 dependencies = [
  "rusty_board_ui",
  "rusty_render",
+ "rusty_ui",
  "softbuffer",
  "winit",
 ]
@@ -11005,6 +11008,7 @@ dependencies = [
  "pollster 0.4.0",
  "rusty_board_ui",
  "rusty_render",
+ "rusty_ui",
  "wgpu 31.0.1",
 ]
 
@@ -11154,6 +11158,7 @@ dependencies = [
  "rusty_sha1",
  "rusty_term_core",
  "rusty_tokio",
+ "rusty_ui",
  "rusty_win32",
  "softbuffer",
  "wgpu 22.1.0",
