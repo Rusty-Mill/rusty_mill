@@ -81,6 +81,11 @@ pub(crate) enum Error {
     NotCards,
     /// Card `index` lacks a field, or it has the wrong type.
     Field { index: usize, name: &'static str },
+    /// The reply is one page of more (`next_cursor` is set): showing it would
+    /// hide cards, so the read is refused and the shell must page first.
+    Paged,
+    /// Two cards carry the same number: the reply cannot be trusted.
+    Duplicate(u64),
 }
 
 impl core::fmt::Display for Error {
@@ -89,35 +94,49 @@ impl core::fmt::Display for Error {
             Self::Json(e) => write!(f, "the board reply is not JSON: {e}"),
             Self::NotCards => f.write_str("the board reply is not a list of cards"),
             Self::Field { index, name } => write!(f, "card {index} has no usable `{name}`"),
+            Self::Paged => f.write_str("the board reply is only a page; read the rest first"),
+            Self::Duplicate(n) => write!(f, "card #{n} is listed twice"),
         }
     }
 }
 
 /// Parses a `board_list` summary reply (a bare array, or `{"cards": [...]}`),
-/// oldest card first. Done cards are left out: nothing waits on them. One
-/// malformed card refuses the read, as for the inbox: a half-shown list could
-/// hide a card.
+/// keeping the cards that carry `tag`, oldest first. Done cards are left out:
+/// nothing waits on them. One malformed card, a duplicate number or a paged
+/// reply refuses the read, as for the inbox: a half-shown list could hide a
+/// card.
 ///
 /// # Errors
-/// [`Error`] on text that is not JSON, not cards, or a card missing `number`,
-/// `title`, `rev` or `created_ms`.
-pub(crate) fn parse_cards(text: &str) -> Result<Vec<CardRow>, Error> {
+/// [`Error`] on text that is not JSON, not cards, a paged reply, a repeated
+/// number, or a card missing `number`, `title`, `rev` or `created_ms`.
+pub(crate) fn parse_cards(text: &str, tag: &str) -> Result<Vec<CardRow>, Error> {
     let value = Value::parse(text).map_err(|e| Error::Json(e.to_string()))?;
     let cards = value
         .as_array()
         .or_else(|| value.get("cards").and_then(Value::as_array))
         .ok_or(Error::NotCards)?;
-    let mut rows = Vec::new();
+    if value.get("next_cursor").is_some_and(|c| !c.is_null()) {
+        return Err(Error::Paged);
+    }
+    let mut rows: Vec<CardRow> = Vec::new();
     for (index, v) in cards.iter().enumerate() {
         let miss = |name| Error::Field { index, name };
-        if v.get("column").and_then(Value::as_str) == Some("done") {
+        let tagged = v
+            .get("tags")
+            .and_then(Value::as_array)
+            .is_some_and(|t| t.iter().any(|x| x.as_str() == Some(tag)));
+        if !tagged || v.get("column").and_then(Value::as_str) == Some("done") {
             continue;
         }
+        let number = v
+            .get("number")
+            .and_then(Value::as_u64)
+            .ok_or(miss("number"))?;
+        if rows.iter().any(|r| r.number == number) {
+            return Err(Error::Duplicate(number));
+        }
         rows.push(CardRow {
-            number: v
-                .get("number")
-                .and_then(Value::as_u64)
-                .ok_or(miss("number"))?,
+            number,
             title: v
                 .get("title")
                 .and_then(Value::as_str)
@@ -247,20 +266,22 @@ mod tests {
     const INBOX: &str = include_str!("testdata/lel_inbox.json");
 
     const CARDS: &str = r#"{"cards":[
-        {"number":7,"title":"Pick the colour","rev":3,"created_ms":200,"column":"ready","state":"Two options on the card"},
-        {"number":5,"title":"Old pick","rev":1,"created_ms":100,"column":"ready"},
-        {"number":9,"title":"Shipped","rev":2,"created_ms":50,"column":"done","state":"Done"}
-    ]}"#;
+        {"number":7,"title":"Pick the colour","rev":3,"created_ms":200,"column":"ready","tags":["needs-nano"],"state":"Two options on the card"},
+        {"number":5,"title":"Old pick","rev":1,"created_ms":100,"column":"ready","tags":["needs-nano","gui"]},
+        {"number":9,"title":"Shipped","rev":2,"created_ms":50,"column":"done","tags":["needs-nano"],"state":"Done"},
+        {"number":3,"title":"Other tag","rev":2,"created_ms":10,"column":"ready","tags":["needs-hands-on"]}
+    ],"next_cursor":null}"#;
+    const TAG: &str = "needs-nano";
 
     fn pane() -> Pane {
         let rows = parse(INBOX).unwrap();
-        let cards = parse_cards(CARDS).unwrap();
+        let cards = parse_cards(CARDS, TAG).unwrap();
         Pane::new(&rows, &cards, &cards[..1], None)
     }
 
     #[test]
     fn cards_come_oldest_first_and_done_ones_are_left_out() {
-        let c = parse_cards(CARDS).unwrap();
+        let c = parse_cards(CARDS, TAG).unwrap();
         let [a, b] = &c[..] else { panic!("{c:?}") };
         assert_eq!((a.number, b.number), (5, 7));
         assert_eq!(a.step, None);
@@ -270,22 +291,53 @@ mod tests {
 
     #[test]
     fn a_bare_array_reads_like_a_wrapped_one() {
-        let bare = r#"[{"number":1,"title":"A","rev":1,"created_ms":1}]"#;
-        assert_eq!(parse_cards(bare).unwrap().len(), 1);
+        let bare = r#"[{"number":1,"title":"A","rev":1,"created_ms":1,"tags":["needs-nano"]}]"#;
+        assert_eq!(parse_cards(bare, TAG).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_cards_with_the_groups_tag_are_taken() {
+        let c = parse_cards(CARDS, "needs-hands-on").unwrap();
+        assert_eq!(c.iter().map(|r| r.number).collect::<Vec<_>>(), [3]);
+        assert!(parse_cards(CARDS, "nope").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_paged_reply_is_refused_not_shown_short() {
+        let paged = r#"{"cards":[],"next_cursor":"abc"}"#;
+        assert_eq!(parse_cards(paged, TAG), Err(Error::Paged));
+        let last = r#"{"cards":[],"next_cursor":null}"#;
+        assert!(parse_cards(last, TAG).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_repeated_number_refuses_the_read() {
+        let dup = r#"[{"number":1,"title":"A","rev":1,"created_ms":1,"tags":["needs-nano"]},
+                      {"number":1,"title":"B","rev":2,"created_ms":2,"tags":["needs-nano"]}]"#;
+        assert_eq!(parse_cards(dup, TAG), Err(Error::Duplicate(1)));
+    }
+
+    #[test]
+    fn the_rev_a_later_dismiss_is_fenced_on_is_the_one_read() {
+        let c = parse_cards(CARDS, TAG).unwrap();
+        assert_eq!(
+            c.iter().map(|r| (r.number, r.rev)).collect::<Vec<_>>(),
+            [(5, 1), (7, 3)]
+        );
     }
 
     #[test]
     fn one_bad_card_refuses_the_whole_read() {
-        let bad = r#"[{"number":1,"title":"A","rev":1,"created_ms":1},{"title":"B","rev":1,"created_ms":2}]"#;
+        let bad = r#"[{"number":1,"title":"A","rev":1,"created_ms":1,"tags":["needs-nano"]},{"title":"B","rev":1,"created_ms":2,"tags":["needs-nano"]}]"#;
         assert_eq!(
-            parse_cards(bad),
+            parse_cards(bad, TAG),
             Err(Error::Field {
                 index: 1,
                 name: "number"
             })
         );
-        assert_eq!(parse_cards("{}"), Err(Error::NotCards));
-        assert!(matches!(parse_cards("nope"), Err(Error::Json(_))));
+        assert_eq!(parse_cards("{}", TAG), Err(Error::NotCards));
+        assert!(matches!(parse_cards("nope", TAG), Err(Error::Json(_))));
     }
 
     #[test]
@@ -336,7 +388,7 @@ mod tests {
     #[test]
     fn refresh_keeps_the_selection_on_the_same_row() {
         let rows = parse(INBOX).unwrap();
-        let cards = parse_cards(CARDS).unwrap();
+        let cards = parse_cards(CARDS, TAG).unwrap();
         let mut p = Pane::new(&rows, &cards, &[], None);
         for _ in 0..3 {
             p.step(1);
