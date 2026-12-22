@@ -14854,7 +14854,6 @@ dependencies = [
  "rusty_stream",
  "rusty_tokio",
  "serde_json",
- "tokio",
 ]
 
 [[package]]

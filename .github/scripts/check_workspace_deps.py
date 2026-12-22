@@ -78,7 +78,6 @@ TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
     "rusty_stream": {"futures-core": "optional interop feature; #1201"},
     "rusty_tokio": {"tokio": "dev: parity oracle; #1239"},
     "rusty_tonic": {"futures-core": "dev: oracle; #1370", "tokio": "dev: oracle; #1370"},
-    "weather-agent": {"tokio": "reqwest needs tokio; #412"},
 }
 
 # The facade itself is the one crate allowed to depend on `tracing` for good.
