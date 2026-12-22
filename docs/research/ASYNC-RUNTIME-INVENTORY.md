@@ -249,7 +249,7 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | `rk-agui` | tokio (normal, dev) | Session runtime and tests | #1314 |
 | `rk-feed` | tokio (normal, dev) | fs, process, sync and tests | #1314 |
 | `rk-compose` | tokio (normal, dev) | Runs inside `rk-app`'s tokio runtime | #1314 |
-| `rp-router` | tokio (normal, dev); tokio-postgres; wiremock (dev) | tokio-postgres connection task | #1305, #1372 |
+| `rp-router` | tokio (normal, contained); tokio-postgres; tokio, wiremock (dev) | none for callers: the Postgres backend owns a private one-thread tokio runtime (#1305); wiremock tests stay on tokio | #1372 |
 | `rusty-db-bridge` | tokio | Private runtime that contains sqlx (ADR-0015); ends when sqlx is replaced | #413 (done, PR #2505) |
 | `rusty-db-mysql` | sqlx | sqlx needs tokio; runs on the `rusty-db-bridge` runtime | #413 (done) |
 | `rusty-db-postgres` | sqlx | as above | #413 (done) |
