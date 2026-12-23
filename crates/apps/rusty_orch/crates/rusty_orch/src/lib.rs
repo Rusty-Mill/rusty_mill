@@ -15,6 +15,8 @@
 //!   registry built from the lens config.
 //! - [`millboard`]: the hosting card's execution link, over Millboard's
 //!   HTTP API.
+//! - [`board_watch`]: the keyless standing watcher that starts a run for
+//!   each approved Ready card (#1892).
 //! - [`run`]: the loop around the dispatcher: wall clock, blocked questions,
 //!   interactive answers.
 //! - [`report`]: text and JSON views of the result.
@@ -29,6 +31,7 @@
 
 pub mod agents;
 pub mod args;
+pub mod board_watch;
 pub mod builder;
 pub mod cli;
 pub mod consolidate;
