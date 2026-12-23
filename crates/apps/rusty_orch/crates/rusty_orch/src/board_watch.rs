@@ -685,7 +685,15 @@ mod tests {
         let first = State::open(&dir).unwrap();
         assert!(State::open(&dir).unwrap_err().contains("another watcher"));
         drop(first);
-        assert!(State::open(&dir).is_ok());
+        // A command forked by another test holds a copy of the lock until it
+        // execs (close-on-exec), so the release may take a moment.
+        let freed = (0..100).any(|_| {
+            State::open(&dir).is_ok() || {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                false
+            }
+        });
+        assert!(freed);
         let _ = std::fs::remove_dir_all(dir);
     }
 
