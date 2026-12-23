@@ -246,7 +246,14 @@ impl Pane {
                     title: i.title,
                 }
             })
-            .chain(choose.iter().map(|c| card(Group::Choose, c)))
+            // A card tagged both ways waits on hands-on work: show it once, in
+            // Do, where it cannot be dismissed (design: "A card with both tags").
+            .chain(
+                choose
+                    .iter()
+                    .filter(|c| !todo.iter().any(|t| t.number == c.number))
+                    .map(|c| card(Group::Choose, c)),
+            )
             .chain(todo.iter().map(|c| card(Group::Do, c)))
             .collect();
         let selected = prev
@@ -316,7 +323,8 @@ mod tests {
     fn pane() -> Pane {
         let rows = parse(INBOX).unwrap();
         let cards = parse_cards(CARDS, TAG).unwrap();
-        Pane::new(&rows, &cards, &cards[..1], None)
+        let todo = parse_cards(CARDS, "needs-hands-on").unwrap();
+        Pane::new(&rows, &cards, &todo, None)
     }
 
     #[test]
@@ -572,5 +580,31 @@ mod tests {
     #[test]
     fn the_chip_counts_in_words() {
         assert_eq!(pane().chip(), "6 things waiting on you");
+    }
+
+    #[test]
+    fn a_card_with_both_tags_is_shown_once_in_do_and_cannot_be_dismissed() {
+        let row = |n| CardRow {
+            number: n,
+            title: format!("c{n}"),
+            step: None,
+            rev: 1,
+            created_ms: n,
+        };
+        let pane = Pane::new(&[], &[row(1), row(2)], &[row(2)], None);
+        assert_eq!(pane.len(), 2);
+        assert_eq!(
+            pane.group(Group::Choose)
+                .map(|l| l.id.as_str())
+                .collect::<Vec<_>>(),
+            ["#1"]
+        );
+        assert_eq!(
+            pane.group(Group::Do)
+                .map(|l| l.id.as_str())
+                .collect::<Vec<_>>(),
+            ["#2"]
+        );
+        assert!(!Group::Do.can_dismiss());
     }
 }
