@@ -16,8 +16,8 @@ use rusty_board_ui::paint::{
 };
 use rusty_board_ui::tab::{Key, Shown, Tab};
 use rusty_term::gui::{
-    Chrome, ExternalTab, Focus, Input, Pixmap, Poster, Rect, Skin, TabConfirm, TabKey, TabPointer,
-    UiText, compose,
+    Chrome, ExternalTab, Focus, Input, Pixmap, Poster, Rect, Route, Skin, TabConfirm, TabKey,
+    TabPointer, UiText, compose,
 };
 
 /// The board's answer to a write, as the worker posts it (a read's is `(u64, Reply)`).

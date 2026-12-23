@@ -793,6 +793,28 @@ fn a_rolling_ball_loses_speed_as_the_games_does() -> Result<(), Box<dyn Error>> 
     Ok(())
 }
 
+/// A ball that moves on the first recorded frame is not lagged: the harness's lag
+/// stands for a state set the recording shows repeated, and a moving ball shows none
+/// (board #1762: the rule read only the parked car and picked 3/3/1/3 ticks for
+/// `rest_10/20/40/80`, whose true lag is 0, fitting the bounds to the wrong alignment).
+#[test]
+fn a_ball_that_moves_on_the_first_frame_is_not_lagged() -> Result<(), Box<dyn Error>> {
+    for name in [10, 20, 40, 80, 100, 200, 300] {
+        let case = Case {
+            scenario: Box::leak(
+                format!("experiments/probe_ball_rest_{name}.json").into_boxed_str(),
+            ),
+            fixture: Box::leak(format!("probe_ball_rest_{name}.jsonl").into_boxed_str()),
+            car: (0.0, 0.0),
+            ball: None,
+            other: None,
+        };
+        let lag = compare(&case, |_, _| {})?.lag_ticks;
+        assert_eq!(lag, 0, "probe_ball_rest_{name} was lagged {lag} ticks");
+    }
+    Ok(())
+}
+
 fn bot_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../rusty_bullet/tools/rb_tape_bot")
 }

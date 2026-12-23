@@ -65,6 +65,14 @@ pub enum Item {
     /// It sets the clip rather than nesting it: the tree emits the enclosing
     /// clip again when a scroll box ends.
     Clip(Option<Rect>),
+    /// A `width`-px stroke along polylines (a line, polyline or flattened
+    /// path, already transformed), with round caps and joins. Coverage is
+    /// [`crate::vector::coverage`] on every backend.
+    Stroke {
+        lines: Arc<Vec<Vec<(f32, f32)>>>,
+        width: f32,
+        color: Color,
+    },
     /// Opaque `0xRRGGBB` pixels, `width` per row: drawn unscaled at `rect`'s
     /// origin and clipped to `rect`.
     Image {
