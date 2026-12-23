@@ -46,6 +46,25 @@ Moves the card to Done with a "dismissed" comment; the tag strips on Done
 (#1656). It uses the shared write path: dry run, then confirm (D173). A stale
 `rev` re-reads and never retries. Dismiss is offered on Choose rows only.
 
+### A card with both tags
+
+The wait-tag design (`waiting-on-nano-design.md`, rule 3) says at most one tag,
+but the board's domain test `editing_a_done_card_cannot_bring_the_wait_tags_back`
+accepts both on an open card. The producer invariant wins. A card tagged both
+is shown once, in Do, with no Dismiss: the hands-on step is still required, and
+Done would strip both tags and hide it. This is enforced twice: the pane drops
+the Choose copy of a card that is also in Do, and the Dismiss write (slice 3)
+re-reads the card at the fenced `rev` and refuses while `needs-hands-on` is
+still on it. The UI affordance alone is not the guard.
+
+### Empty is confirmed, not assumed
+
+"Nothing waiting on you" is shown only after every query of the refresh came
+back whole (no `next_cursor`, no refused card). Not yet loaded, failed or
+partial is its own state with its own words; the host (slice 2) must never map
+it to the empty note. Queries of one refresh may race a card's edit, so a card
+whose `rev` differs between two queries refuses that refresh.
+
 ## Where it lives
 
 - A pure controller beside `crates/apps/wheelhouse/src/lel/tab.rs`, same shape:
