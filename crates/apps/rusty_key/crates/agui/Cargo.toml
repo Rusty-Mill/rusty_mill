@@ -25,13 +25,12 @@ rusty_agui = { workspace = true, features = ["serve"] }
 rusty_json = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt", "sync"] }
+rusty_tokio.workspace = true
 
 [dev-dependencies]
 rk-kernel = { workspace = true, features = ["fake"] }
 rusty_agui = { workspace = true, features = ["serve", "client"] }
 rusty_serve.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 # De-inherited from rusty_key's own former `[workspace.lints]`: this
 # workspace root's `[workspace.lints]` is rustils' (`unsafe_code = "warn"`),

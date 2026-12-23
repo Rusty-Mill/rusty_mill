@@ -16,10 +16,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror = "2"
 toml.workspace = true
-tokio = { workspace = true, features = ["process", "time"] }
-
-[dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+rusty_tokio.workspace = true
 
 # De-inherited from rusty_key's own former `[workspace.lints]`: this
 # workspace root's `[workspace.lints]` is rustils' (`unsafe_code = "warn"`),

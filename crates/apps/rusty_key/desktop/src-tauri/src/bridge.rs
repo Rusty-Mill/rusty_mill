@@ -47,7 +47,7 @@ async fn session_send<R: Runtime>(
     // pump tasks emit until the senders drop (turn done), then we drain both
     // before `turn_complete`.
     let (token_tx, mut token_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let (bash_tx, mut bash_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (bash_tx, mut bash_rx) = rusty_tokio::sync::mpsc::unbounded_channel::<String>();
     let token_app = app.clone();
     let bash_app = app.clone();
     let token_pump = tauri::async_runtime::spawn(async move {

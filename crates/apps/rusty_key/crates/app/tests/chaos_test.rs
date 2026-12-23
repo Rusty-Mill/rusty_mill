@@ -61,7 +61,7 @@ async fn run_with_fault(fault: Fault) -> (bool, Vec<String>) {
     (report.verified, categories)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn never_verified_success_on_injected_fault() {
     for (fault, expected) in [
         (Fault::Error, "tool_error"),
@@ -77,7 +77,7 @@ async fn never_verified_success_on_injected_fault() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn baseline_clean_tool_verifies() {
     // A non-faulty tool (Ok) is the baseline: the harness *can* verify when there
     // is no fault — so the chaos failures above are real signal, not a stuck "no".

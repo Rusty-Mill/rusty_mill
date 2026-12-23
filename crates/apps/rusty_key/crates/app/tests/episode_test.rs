@@ -30,11 +30,11 @@ fn read_only_package(dir: &std::path::Path) -> Value {
     serde_json::from_str(&body).unwrap()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn h3_bug_fix_turn_writes_complete_episode_package() {
     let dir = std::env::temp_dir().join(format!("rk-app-h3-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
 
     let config = h3_config(&dir);
     // A canonical bug-fix turn: reproduce → edit → verification_report → reply.
@@ -94,11 +94,11 @@ async fn h3_bug_fix_turn_writes_complete_episode_package() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn registered_checks_drive_verification_trace_and_verdict() {
     let dir = std::env::temp_dir().join(format!("rk-app-h3-checks-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(dir.join(".rustykeys"))
+    rusty_tokio::fs::create_dir_all(dir.join(".rustykeys"))
         .await
         .unwrap();
     // A registered check that fails (output won't contain the expected string).
@@ -151,11 +151,11 @@ async fn registered_checks_drive_verification_trace_and_verdict() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn h3_edit_without_reproduce_is_unverified_and_attributed() {
     let dir = std::env::temp_dir().join(format!("rk-app-h3-fail-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
 
     let config = h3_config(&dir);
     // Edits a file without reproducing first → reproduce_before_edit fails.
