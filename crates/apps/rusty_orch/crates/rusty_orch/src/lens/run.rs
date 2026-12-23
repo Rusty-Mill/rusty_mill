@@ -43,7 +43,7 @@ use orch_lens::context::{Frame, Line};
 use orch_lens::meter::{Meter, Stop};
 use orch_lens::record::{Review, Tally};
 use orch_lens::round::{round, AskEnd, Board, Composing, Halt, Policies, Refusals, View};
-use orch_lens::schedule::{JobKey, State};
+use orch_lens::schedule::{JobKey, Slot, State};
 use orch_lens::shadow::ShadowRow;
 use orch_lens::taint::Taints;
 use orch_lens::value::values;
@@ -730,7 +730,14 @@ pub fn passes(
                 scheduling.asked.push(row.asked());
             }
             keep(state).map_err(|e| format!("lens state not saved: {e}"))?;
-            started += report.ran.len();
+            // A skipped revision spends its round: that is progress, so the
+            // next pass can revise another design or open the fresh round.
+            let spent = report
+                .skipped
+                .iter()
+                .filter(|s| matches!(s.key.slot, Slot::Revise(_)))
+                .count();
+            started += report.ran.len() + spent;
             for (key, provider, dropped) in &report.trimmed {
                 let _ = writeln!(
                     log,
@@ -1108,6 +1115,17 @@ pub fn run(o: &Options) -> Result<String, String> {
         o.max_passes,
         &mut log,
     )?;
+    if matches!(
+        ended,
+        Ended::Quiet | Ended::MaxPasses | Ended::Halted(Halt::Task(_))
+    ) {
+        // The run is over (nothing left to schedule, or its passes or budget
+        // ran out): say where each question without an accepted candidate
+        // stands (1320-followup §3, #1849).
+        for line in orch_lens::schedule::read_back(&task_cards(&seats, &config)) {
+            let _ = writeln!(log, "read-back {line}");
+        }
+    }
     if let Some(kit) = alien.as_mut() {
         if !matches!(ended, Ended::Quiet | Ended::MaxPasses) {
             let _ = writeln!(log, "alien: not run after {ended:?}");

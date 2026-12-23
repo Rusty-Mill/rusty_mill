@@ -160,3 +160,4 @@
 | 2026-12-14 | C15 web client, window resize (card #284) (Proposed), rusty_term D1103 (mem_badd1f6f8557400ba822318926daf88d) | | Proposed |
 | 2026-12-14 | C15 web client, mouse reporting (card #284) (Proposed), rusty_term D1104 (mem_2b483b088cd9413d87889f436b058366) | | Proposed |
 | 2026-12-14 | C15 web client, scrollback (card #284) (Proposed), rusty_term D1106 (mem_910460b6d6254407bd4ae769b73d9fd6) | | Proposed |
+| 2026-12-22 | C45 session store on SQLite (card #1912) (Proposed), rusty_term D1217 (mem_b178374f30ee44db98cbada552ae94ef) | | Proposed |

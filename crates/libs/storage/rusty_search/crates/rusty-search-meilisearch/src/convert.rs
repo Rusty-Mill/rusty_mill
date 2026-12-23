@@ -8,8 +8,7 @@ pub(crate) use rusty_search_core::serde_json_bridge::{
     json_to_value as json_value_to_rusty, value_to_json as rusty_value_to_json,
 };
 
-// The official `meilisearch-sdk` crate's document methods take/return real
-// `serde_json::Value`, so `serde_json::Value` stays this crate's wire type
+// Meilisearch speaks JSON, so `serde_json::Value` stays this crate's wire type
 // throughout `lib.rs`/`query_map.rs`. `rusty_serde::Value` is only
 // `Document::fields`'s type; these two functions convert at exactly that
 // boundary.

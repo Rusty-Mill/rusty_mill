@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use meilisearch_sdk::settings::Settings;
 use rusty_search_core::{FieldType as CoreFieldType, Schema as CoreSchema};
+use serde_json::{json, Value};
 
 /// Per-field metadata kept alongside the settings we sent Meilisearch, so
 /// query translation knows how to render a `Query`'s string/JSON values as
@@ -26,7 +26,7 @@ pub type FieldMap = HashMap<String, FieldMeta>;
 ///   filterable.
 /// - Fields with `FieldOptions::fast` also become sortable attributes -
 ///   Meilisearch's equivalent of a "fast field" for sort/range performance.
-pub fn build_settings_and_fields(schema: &CoreSchema) -> (Settings, FieldMap) {
+pub fn build_settings_and_fields(schema: &CoreSchema) -> (Value, FieldMap) {
     let mut searchable = Vec::new();
     let mut filterable = Vec::new();
     let mut sortable = Vec::new();
@@ -52,10 +52,11 @@ pub fn build_settings_and_fields(schema: &CoreSchema) -> (Settings, FieldMap) {
         );
     }
 
-    let settings = Settings::new()
-        .with_searchable_attributes(searchable)
-        .with_filterable_attributes(filterable)
-        .with_sortable_attributes(sortable);
+    let settings = json!({
+        "searchableAttributes": searchable,
+        "filterableAttributes": filterable,
+        "sortableAttributes": sortable,
+    });
 
     (settings, fields)
 }
@@ -74,12 +75,11 @@ mod tests {
             .build();
         let (settings, fields) = build_settings_and_fields(&schema);
 
+        assert_eq!(settings["searchableAttributes"], json!(["title"]));
         assert_eq!(
-            settings.searchable_attributes.as_deref(),
-            Some(&["title".to_string()][..])
+            settings["filterableAttributes"].as_array().unwrap().len(),
+            2
         );
-        let filterable = settings.filterable_attributes.unwrap();
-        assert_eq!(filterable.len(), 2);
         assert_eq!(fields["views"].field_type, CoreFieldType::I64);
     }
 
@@ -90,9 +90,6 @@ mod tests {
             .i64_field_with("rank", FieldOptions::new().fast(true))
             .build();
         let (settings, _) = build_settings_and_fields(&schema);
-        assert_eq!(
-            settings.sortable_attributes.as_deref(),
-            Some(&["rank".to_string()][..])
-        );
+        assert_eq!(settings["sortableAttributes"], json!(["rank"]));
     }
 }

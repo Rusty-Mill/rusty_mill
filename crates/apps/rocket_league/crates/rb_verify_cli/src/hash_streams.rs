@@ -14,11 +14,19 @@
 use rb_capture_ingest::CaptureFileSource;
 use rb_domain::PhysicsStateSource;
 use rb_env::determinism::{first_divergence, format_stream, hash_stream, Perturb, Profile, Tape};
+use rb_rlbot_core::determinism::{format_lockstep, lockstep_stream, LOCKSTEP_TAPE_ID};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// Ticks of a capture tape in the PR profile.
 const PR_CAPTURE_TICKS: usize = 300;
+/// Frames of the RLBot lockstep tape per profile (the first countdown alone is 850).
+fn lockstep_ticks(profile: Profile) -> u32 {
+    match profile {
+        Profile::Pr => 1500,
+        Profile::Nightly => 3000,
+    }
+}
 /// How many tape-bot fixtures the PR profile takes (sorted by name).
 const PR_FIXTURES: usize = 4;
 
@@ -125,12 +133,20 @@ fn run(args: Args) -> Result<String, String> {
     if !args.only.is_empty() {
         tapes.retain(|tape| args.only.contains(&tape.id));
     }
+    // The lockstep tape is not an `rb_env` tape (it runs `rb_rlbot_core::Simulation`), so it is
+    // filtered by the same ids and printed in the same format.
+    let lockstep = args.only.is_empty() || args.only.iter().any(|id| id == LOCKSTEP_TAPE_ID);
     if args.list {
-        return Ok(tapes.iter().map(|t| format!("{}\n", t.id)).collect());
+        let ids: String = tapes.iter().map(|t| format!("{}\n", t.id)).collect();
+        return Ok(ids + &format!("{LOCKSTEP_TAPE_ID}\n"));
     }
     let mut out = String::new();
     for tape in &tapes {
         out += &format_stream(&tape.id, &hash_stream(tape, args.perturb)?);
+    }
+    if lockstep {
+        let stream = lockstep_stream(lockstep_ticks(args.profile), args.perturb)?;
+        out += &format_lockstep(&stream);
     }
     Ok(out)
 }

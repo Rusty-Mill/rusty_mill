@@ -333,10 +333,19 @@ async fn wait_within(
     }
 }
 
-/// Kills the child and waits for it, so it leaves no zombie behind.
+/// How long a killed child gets to exit before the tool gives up on reaping it.
+const REAP_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Kills the child and reaps it so it leaves no zombie behind, bounded by
+/// [`REAP_LIMIT`]: a failed kill or a child stuck in uninterruptible I/O
+/// must not hold up the timeout error. Polls `try_wait`, so the child stays
+/// owned here and a later drop can still clean up.
 async fn kill_and_reap(child: &mut rusty_tokio::process::Child) {
+    // Best effort: the caller reports `ToolError::Timeout` either way, and a
+    // child that outlives the limit is still owned here, so dropping it later
+    // cleans up as far as the OS allows.
     let _ = child.kill();
-    let _ = child.wait().await;
+    let _ = wait_within(child, REAP_LIMIT).await;
 }
 
 async fn bash_impl(

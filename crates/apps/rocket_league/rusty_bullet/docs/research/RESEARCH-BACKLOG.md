@@ -688,6 +688,23 @@ author-reported with no exact capture-build provenance established. This is not 
   wall, a chaotic moment. A pure coasting wall ride is modelled to 6 to 14 uu.
   Next for the wall: the engine and the steered wheels on a wall (powered minus coasting).
 
+- **Wheel-ray seam normals (2026-12-22, card #1327, PARITY-PLAN A.3 step 3)**: tried
+  turning the static-mesh wheel-ray hit normal toward the neighbouring facet's,
+  half way on the shared edge and the facet's own at a band's edge (continuous
+  across the seam; the ball's `adjust_edge_normal` cannot be reused, it returns the
+  facet's own normal on flat and concave seams, which is what the ray already
+  reads). Gated golden `probe_wall_ride_45` (bound mean 0.7 / max 1.9 uu): band 5 uu
+  gives 4.97 / 15.17 and `probe_turn_fast` 3.57 / 17.01 (bound 3.8 / 13.7); band 1 uu
+  gives 0.57 / 2.19, still over on max, others unchanged. Rejected on the gate; no
+  code kept. Not scored: `wallg_*` / `wallgm_*` (their recordings are not on BEAST;
+  `batch_20261006-221954` and `batch_20261008-041030` need copying to
+  `rusty_bullet/replays/`), so the spike under 0.2 uu/s and the pooled k-step slope are
+  unmeasured. RocketSim's `btVehicleRL::rayCast` reads the raw triangle normal, so
+  smoothing departs from the game; the 1 uu/s spike is more likely the suspension
+  length or pushback step at a crossing than the normal. **Next hypothesis**: read
+  the one-step force at a crossing with `--wheel-trace` and split it into normal,
+  suspension length and pushback terms once the batches are back.
+
 ### RB-RESEARCH-O013 — Powerslide: a long reverse slide loses speed too fast
 
 - **Evidence (2026-10-07)**: `probe_powerslide` (1400 uu/s, handbrake, full

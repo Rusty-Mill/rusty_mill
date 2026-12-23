@@ -1,6 +1,7 @@
 use crate::event::HostEvent;
 use crate::frames::Frames;
-use rusty_render::{Flags, Focus, Frame, Msg};
+use rusty_render::{Flags, Frame};
+use rusty_ui::{Focus, Msg, Route};
 
 /// The state a window shell keeps for one window.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,7 +64,8 @@ mod tests {
     use super::*;
     use crate::event::HostKey;
     use crate::frames::Next;
-    use rusty_render::{Act, Node, Rect, UiText, compose};
+    use rusty_render::{Node, Rect, UiText, compose};
+    use rusty_ui::Act;
     use std::time::Duration;
 
     const T0: Duration = Duration::ZERO;

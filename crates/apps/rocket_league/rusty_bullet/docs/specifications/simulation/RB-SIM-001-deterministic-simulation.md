@@ -192,8 +192,12 @@ gate Phase 3 netcode against a heterogeneous fleet and are tracked, not enforced
    The compared value is the hash of the `GamePacket` for every frame (every field the wire
    type carries, hashed in declaration order by the same FNV-1a), plus `Env::state_hash` of
    the inner `Env`. Includes one `DesiredGameState` injection mid-run (the one input a client
-   can change besides controls) at a fixed frame. Proof: `rb_rlbot_core/tests/determinism.rs`,
-   two `Simulation`s in process and in two child processes.
+   can change besides controls) at a fixed frame. Proof: `rb_rlbot_core/tests/determinism.rs`
+   (two `Simulation`s in process, negative controls) and `rb_verify_cli/tests/determinism_processes.rs`
+   (the `rlbot-lockstep` stream of `rb-hash-streams` in two child processes). The packet is hashed
+   through its `Debug` text, which names every field and prints floats exactly. Built by card #1914:
+   1500 frames on the PR profile, 3000 nightly, the injection at frame 1000 (after the 850-tick
+   first countdown).
 
 Coverage rule: a tape is added to the list by adding it to the harness's table; a new capture
 fixture or fuzz seed range is not included automatically, so CI time stays bounded and known.
@@ -294,6 +298,9 @@ See [docs/traceability/TRACEABILITY.md](../../traceability/TRACEABILITY.md).
 - 0.3.0 (2026-12-21): card #1345: harness and CI built. FR-010 perturbs by one quantisation
   step (an ulp does not survive input quantisation). FR-002's hidden set confirmed and extended.
   Release and debug streams equal on the PR profile. Open: FR-008, input 5 (RLBot lockstep).
+
+- 0.3.1 (2026-12-22): card #1914: input 5 (RLBot lockstep) built into `rb-hash-streams`.
+  Open: FR-008.
 
 - 0.2.0 (2026-12-20): full spec: bitwise definition, the hash, axes with now/later, inputs,
   FR-001 to FR-015, CI. Withdraws the "close enough per the divergence metric" fallback.

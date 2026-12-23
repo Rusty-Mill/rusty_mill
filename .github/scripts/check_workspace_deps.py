@@ -50,21 +50,16 @@ TOKIO_FAMILY = frozenset(
     "tokio-test reqwest axum eventsource-stream wiremock".split()
 )
 TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
-    "a2a-agent-server": {"tokio": "server runtime; #1325"},
-    "adk-a2a": {"tokio": "dev: test runtime; #1325"},
-    "adk-agui": {"tokio": "adapter runtime and tests; #412"},
-    "agui-agent-server": {"tokio": "server runtime; #412"},
     "rk-app": {"futures": "optional gateway bridge; #1328", "tokio": "TokioBridge layer; #1328"},
     "rp-providers": {"tokio": "dev: test runtime; #1372", "wiremock": "dev: mock server; #1372"},
     "rp-router": {"tokio": "tokio-postgres connection task and tests; #1305", "wiremock": "dev: mock server; #1372"},
-    "rp-server": {"reqwest": "JWKS fetch; #1284", "tokio": "TokioBridge layer; #1326", "wiremock": "dev: mock server; #1372"},
+    "rp-server": {"reqwest": "JWKS fetch; #1284", "tokio": "dev: wiremock and the reqwest test client need it; #1372", "wiremock": "dev: mock server; #1372"},
     "rusty-db-bridge": {"tokio": "private runtime that contains sqlx (ADR-0015); ends when sqlx is replaced"},
-    "rusty-hister-model": {"tokio": "dev: sqlx tests; #1307"},
     "rusty-mcp-demo": {"tokio": "dev: test oracle; #1369"},
     "rusty-search-algolia": {"wiremock": "dev: mock server; #1372"},
     "rusty-search-azure-search": {"wiremock": "dev: mock server; #1372"},
     "rusty-search-elasticsearch": {"wiremock": "dev: mock server; #1372"},
-    "rusty-search-meilisearch": {"tokio": "meilisearch-sdk runtime; #1309", "wiremock": "dev: mock server; #1372"},
+    "rusty-search-meilisearch": {"wiremock": "dev: mock server; #1372"},
     "rusty-search-opensearch": {"wiremock": "dev: mock server; #1372"},
     "rusty-search-solr": {"wiremock": "dev: mock server; #1372"},
     "rusty_a2a": {"futures-core": "grpc client bridge; #1323", "futures-util": "grpc client bridge; #1323", "reqwest": "dev: raw HTTP oracle; #1372", "tokio": "grpc client bridge and tests; #1370"},
@@ -75,11 +70,9 @@ TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
     "rusty_mcp_client_native": {"tokio": "dev: test oracle; #1369"},
     "rusty_mcp_server": {"tokio": "dev: test oracle; #1369"},
     "rusty_request": {"tokio": "dev: foreign-executor test; #1371"},
-    "rusty_sqlite": {"tokio": "dev: tests; #1307"},
     "rusty_stream": {"futures-core": "optional interop feature; #1201"},
     "rusty_tokio": {"tokio": "dev: parity oracle; #1239"},
     "rusty_tonic": {"futures-core": "dev: oracle; #1370", "tokio": "dev: oracle; #1370"},
-    "weather-agent": {"tokio": "reqwest needs tokio; #412"},
 }
 
 # The facade itself is the one crate allowed to depend on `tracing` for good.
