@@ -5,9 +5,9 @@ use std::io::Write;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use rusty_orch::board_watch::{poll, CommandLauncher, Event, HttpBoard, State};
+use rusty_orch::board_watch::{poll, CommandLauncher, Event, HttpBoard, State, LIVE};
 
-const USAGE: &str = "usage: rusty_orch_board_watch --board <http://host:port> --project <name> --state <dir> [--token-file <path>]\n           [--every <secs>] [--once] [--dry-run] -- COMMAND [ARG]...\n\nPoll the board's Ready column and, for the lowest-numbered approved card (tag design-approved,\nunclaimed, project not paused or archived, no needs-nano/gate:owner/parked/blocked tag, every dependency Done), run COMMAND with\nthe card number in RUSTY_BOARD_CARD. One run at a time. The watcher only reads the board; COMMAND\nis the orchestrator, which claims the card and holds every key (#1892). The token is read from\n--token-file for each poll and is not passed to COMMAND. --dry-run prints the cards it would\nstart. --state holds the one-watcher lock, the cards already started (delete a line to retry one) and the running command's pid. Prints one JSON line per event. Opt-in per machine: run it by hand or from systemd.";
+const USAGE: &str = "usage: rusty_orch_board_watch --board <http://host:port> --project <name> --state <dir> [--token-file <path>]\n           [--every <secs>] [--once] [--dry-run] -- COMMAND [ARG]...\n\nPoll the board's Ready column and, for the lowest-numbered approved card (tag design-approved,\nunclaimed, project not paused or archived, no needs-nano/gate:owner/parked/blocked tag, every dependency Done), run COMMAND with\nthe card number in RUSTY_BOARD_CARD. One run at a time. The watcher only reads the board; COMMAND\nis the orchestrator, which claims the card and holds every key (#1892). The token is read from\n--token-file for each poll and is not passed to COMMAND. --dry-run prints the cards it would\nstart. --state holds the one-watcher lock, the cards already started (delete a line to retry one) and the running command's pid. Prints one JSON line per event. Live launches are Linux only (restarts are proven through /proc). Opt-in per machine: run it by hand or from systemd.";
 
 struct Opts {
     board: String,
@@ -86,6 +86,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if !opts.dry_run && !LIVE {
+        eprintln!("rusty_orch_board_watch: live launches are Linux only; use --dry-run here");
+        return ExitCode::from(2);
+    }
     let mut board = HttpBoard {
         url: opts.board,
         project: opts.project,

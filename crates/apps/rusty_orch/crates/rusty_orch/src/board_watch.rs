@@ -20,7 +20,9 @@
 //! Restarts. [`State`] keeps one watcher per state directory (an exclusive
 //! lock), records every card it starts (a card is never started twice; delete
 //! its line to retry) and the running command's pid, so a restarted watcher
-//! waits for a command its predecessor started. Linux only (`/proc`).
+//! waits for a command its predecessor started. A record that cannot prove
+//! the command exited keeps the watcher blocked. Live launches are Linux only
+//! (`/proc`); [`LIVE`] says so and the binary refuses elsewhere.
 
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
@@ -30,6 +32,9 @@ use std::process::{Child, Command, Stdio};
 
 use orch_cli::BOARD_TOKEN_ENV;
 use rusty_json::Value;
+
+/// Whether this platform can prove a restarted watcher's predecessor exited.
+pub const LIVE: bool = cfg!(target_os = "linux");
 
 /// The tag that records Nano's go on a card.
 pub const APPROVED: &str = "design-approved";
@@ -178,11 +183,17 @@ impl State {
     }
 
     fn record(&self, card: u64, pid: u32) -> Result<(), String> {
+        self.record_with(card, pid, identity(pid))
+    }
+
+    /// An identity that cannot be read is recorded as `unknown`, which
+    /// blocks every later launch until an operator clears the `pid` file:
+    /// a command that may still run is never forgotten.
+    fn record_with(&self, card: u64, pid: u32, id: Option<String>) -> Result<(), String> {
         let fail = |e: std::io::Error| format!("state: {e}");
         // The pid first: a crash between the two files still blocks a second run.
-        if let Some(id) = identity(pid) {
-            std::fs::write(self.dir.join("pid"), id).map_err(fail)?;
-        }
+        let line = id.unwrap_or_else(|| format!("unknown {pid}"));
+        std::fs::write(self.dir.join("pid"), line).map_err(fail)?;
         let mut f = OpenOptions::new()
             .create(true)
             .append(true)
@@ -191,22 +202,52 @@ impl State {
         writeln!(f, "{card}").map_err(fail)
     }
 
-    /// Whether the command last recorded is still alive: the same process,
-    /// not a later one that reused its pid (start time and boot id match).
+    /// Whether the command last recorded may still be running. Only a
+    /// confirmed exit, or a pid that now belongs to another process (start
+    /// time or boot id differs), frees the watcher; an unreadable or
+    /// malformed record, or an identity that cannot be read, blocks.
     fn alive(&self) -> bool {
-        let Ok(recorded) = std::fs::read_to_string(self.dir.join("pid")) else {
-            return false;
-        };
-        let pid = recorded
-            .split_whitespace()
-            .next()
-            .and_then(|p| p.parse().ok());
-        pid.and_then(identity).is_some_and(|now| now == recorded)
+        match std::fs::read_to_string(self.dir.join("pid")) {
+            Ok(recorded) => !matches!(check(&recorded), Check::Gone),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        }
+    }
+}
+
+/// What a recorded identity says about its process now.
+#[derive(Debug, PartialEq, Eq)]
+enum Check {
+    Same,
+    Gone,
+    Unknown,
+}
+
+fn check(recorded: &str) -> Check {
+    let Some(pid) = recorded
+        .split_whitespace()
+        .next()
+        .and_then(|p| p.parse::<u32>().ok())
+    else {
+        return Check::Unknown;
+    };
+    if recorded.split_whitespace().count() != 3 {
+        return Check::Unknown;
+    }
+    match std::fs::metadata(format!("/proc/{pid}")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Check::Gone,
+        Err(_) => Check::Unknown,
+        Ok(_) => match identity(pid) {
+            Some(now) if now == recorded => Check::Same,
+            Some(_) => Check::Gone,
+            // Gone between the two reads, or unreadable: only the first is an exit.
+            None if std::fs::metadata(format!("/proc/{pid}")).is_err() => Check::Gone,
+            None => Check::Unknown,
+        },
     }
 }
 
 /// `pid`, its start time (clock ticks since boot) and the boot id, or `None`
-/// when there is no such process or the platform has no `/proc`.
+/// when either cannot be read.
 fn identity(pid: u32) -> Option<String> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The command name is in parentheses and may hold spaces: count from its end.
@@ -636,5 +677,25 @@ mod tests {
         assert!(summary(&v).unwrap().startable());
         let v = Value::parse(r#"{"number":5,"column":"ready","claim":"x","tags":[]}"#).unwrap();
         assert!(summary(&v).unwrap().claimed);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unreadable_or_malformed_identity_keeps_the_watcher_blocked() {
+        let dir = std::env::temp_dir().join(format!("bw-unknown-{}", std::process::id()));
+        let state = State::open(&dir).unwrap();
+        assert!(!state.alive(), "nothing recorded: nothing running");
+        // No identity could be read at launch: recorded as unknown, blocks.
+        state.record_with(9, 4_000_000, None).unwrap();
+        assert!(state.alive());
+        assert_eq!(state.started(), HashSet::from([9]));
+        for junk in ["", "garbage", "12 34", "x 1 b"] {
+            std::fs::write(dir.join("pid"), junk).unwrap();
+            assert!(state.alive(), "{junk:?}");
+        }
+        // A confirmed exit (no such process) frees it.
+        std::fs::write(dir.join("pid"), "4000000 1 boot").unwrap();
+        assert!(!state.alive());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
