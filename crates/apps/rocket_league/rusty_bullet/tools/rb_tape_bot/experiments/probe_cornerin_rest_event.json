@@ -1,0 +1,63 @@
+{
+  "name": "probe_cornerin_rest_event: the 22.133 s state with the recorded inputs held (cards #1906, #208; from onewheellanding06)",
+  "settle_ticks": 0,
+  "car": {
+    "location": [
+      3740.54,
+      -2639.75,
+      41.99
+    ],
+    "rotation": [
+      -0.03229197,
+      0.49547037,
+      -1.1661385
+    ],
+    "velocity": [
+      845.511,
+      134.791,
+      13.791
+    ],
+    "angular_velocity": [
+      -2.34191,
+      -0.40921,
+      1.07131
+    ],
+    "boost": 100.0
+  },
+  "ball": {
+    "location": [
+      3500,
+      3500,
+      93.15
+    ],
+    "velocity": [
+      0,
+      0,
+      0
+    ]
+  },
+  "steps": [
+    {
+      "ticks": 13,
+      "throttle": 1.0,
+      "steer": 0.0,
+      "pitch": -1.0,
+      "yaw": 0.0,
+      "roll": -1.0,
+      "jump": false,
+      "boost": false,
+      "handbrake": false
+    },
+    {
+      "throttle": 1.0,
+      "steer": 0.0,
+      "pitch": -1.0,
+      "yaw": 0.0,
+      "roll": -1.0,
+      "jump": false,
+      "boost": false,
+      "handbrake": false,
+      "ticks": 137
+    }
+  ]
+}
