@@ -64,7 +64,6 @@ TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
     "rusty-search-solr": {"wiremock": "dev: mock server; #1372"},
     "rusty_a2a": {"futures-core": "grpc client bridge; #1323", "futures-util": "grpc client bridge; #1323", "reqwest": "dev: raw HTTP oracle; #1372", "tokio": "grpc client bridge and tests; #1370"},
     "rusty_axum_tokio": {"tokio": "bridge crate; #1330"},
-    "rusty_http": {"tokio": "optional foreign-executor feature and tests; #1371"},
     "rusty_mcp_client_native": {"tokio": "dev: test oracle; #1369"},
     "rusty_mcp_server": {"tokio": "dev: test oracle; #1369"},
     "rusty_stream": {"futures-core": "optional interop feature; #1201"},
