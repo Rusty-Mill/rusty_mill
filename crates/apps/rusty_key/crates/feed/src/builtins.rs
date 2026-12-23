@@ -605,9 +605,14 @@ mod tests {
             .spawn()
             .unwrap();
         let proc_dir = std::path::PathBuf::from(format!("/proc/{}", child.id()));
-        // A zero limit takes the expiry path as far as the caller can tell:
-        // it returns at once and the child is dropped as `bash_impl` does.
-        kill_and_reap(&mut child, std::time::Duration::ZERO).await;
+        // The expiry path with an unreaped handle, deterministically: the child
+        // is alive, so a zero-limit wait must return `None` (nothing killed it
+        // yet, so `try_wait` cannot race an exit), and the caller then drops it
+        // exactly as `bash_impl` does.
+        assert!(wait_within(&mut child, std::time::Duration::ZERO)
+            .await
+            .unwrap()
+            .is_none());
         drop(child);
         for _ in 0..200 {
             if !proc_dir.exists() {
