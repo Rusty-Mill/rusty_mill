@@ -25,9 +25,7 @@ socket. Head parsing consumes exactly the head and no further, so a caller
 mid-protocol-upgrade (Noise, DERP, WebSocket-style flows) can take the
 underlying connection over byte-exact. Sync and async I/O are thin adapters
 above the core — one async adapter feature-gated on `rusty_tokio`,
-mirroring [`rusty_tls`](https://github.com/baileyrd/rusty_tls)'s layout,
-and a second feature-gated on real crates.io `tokio` for a consumer built
-on that runtime instead.
+mirroring [`rusty_tls`](https://github.com/baileyrd/rusty_tls)'s layout.
 
 ## Dependencies
 
@@ -41,26 +39,21 @@ justification of anything added.
 **Built and tested:** `Url` (`url`), the header map (`header`), `Method`/
 `StatusCode`/`Version`, the sans-IO message core (`head`/`body`), three
 transport adapters — `sync::SyncTransport` over any `std::io::Read +
-Write`, `async_tokio::AsyncTransport` over `rusty_tokio`'s
-`AsyncRead`/`AsyncWrite` (behind `rusty-tokio`), and
-`tokio_native::AsyncTransport` over real tokio's `AsyncRead`/`AsyncWrite`
-(behind `tokio`) — and `cookie::CookieJar` (behind the `cookies` feature,
-RFC 6265, client-only). All three adapters support eager (`read_body`,
-whole body in memory) and incremental (`into_body_reader`/
-`BodyReader::next_chunk`, one chunk at a time) body reads, and all three
-expose `into_parts()` to reclaim any bytes already buffered but not yet
-consumed when handing a connection off to a different protocol after a
-head parse (`tokio_native` additionally has `Replay<T>`, a small
-`AsyncRead`/`AsyncWrite` wrapper for replaying those bytes into code
-that's generic only over the async I/O traits).
+Write` and `async_tokio::AsyncTransport` over `rusty_tokio`'s
+`AsyncRead`/`AsyncWrite` (behind `rusty-tokio`) — and `cookie::CookieJar`
+(behind the `cookies` feature, RFC 6265, client-only). Both adapters
+support eager (`read_body`, whole body in memory) and incremental
+(`into_body_reader`/`BodyReader::next_chunk`, one chunk at a time) body
+reads, and both expose `into_parts()` to reclaim any bytes already
+buffered but not yet consumed when handing a connection off to a different
+protocol after a head parse.
 
 **Migrated:** `rusty_request` (deleted its own `http1`/`url`/`cookie`/
 `header`/`method`/`status`, in its own repo) and `rusty_tail` (all four
-of `ts-control`/`ts-derp`/`ts-cli`/`ts-localapi`, in its own repo) — the
-`tokio` adapter above was built specifically to unblock the latter (its
-call sites are async over real tokio, which fit neither of the first two
-adapters). See `ARCHITECTURE.md` for the boundary table and that
-finding's full record.
+of `ts-control`/`ts-derp`/`ts-cli`/`ts-localapi`, in its own repo) 
+(both now on `async_tokio`; the real-tokio adapter built for them was
+removed in #1371). See `ARCHITECTURE.md` for the boundary table and the
+historical record.
 
 ## Getting Started
 

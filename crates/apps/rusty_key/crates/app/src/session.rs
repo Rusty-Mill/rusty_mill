@@ -372,7 +372,7 @@ where
     /// chunks for subsequent turns. An adapter sets this before a turn so the
     /// `bash` tool streams output (the desktop mirrors it as `rk://bash_output`),
     /// then clears it afterwards.
-    pub fn set_bash_sink(&self, tx: Option<tokio::sync::mpsc::UnboundedSender<String>>) {
+    pub fn set_bash_sink(&self, tx: Option<rusty_tokio::sync::mpsc::UnboundedSender<String>>) {
         self.bash_stream.set(tx);
     }
 
@@ -1293,7 +1293,7 @@ mod tests {
     use super::*;
     use rk_kernel::fake::FakeLanguageModel;
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn agent_factory_blocks_beyond_max_depth() {
         let config = Config::resolve(|k| match k {
             "RUSTYKEYS_MODEL" => Some("fake".into()),

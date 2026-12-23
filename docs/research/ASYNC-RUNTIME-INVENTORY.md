@@ -160,11 +160,15 @@ runtime, and `serve_stream` takes `rusty_tokio::io` readers and writers.
 #911 tier A (2026-10-25): `skillopt-core`, `agentgateway-agui` and
 `rusty_mill_board` are on `rusty_tokio`, and `rk-mcp`'s tests are. `rk-mcp`'s
 connection lock, held across remote awaits, moved to `rusty_tokio::sync::Mutex`
-once #1066 made it cancellation-safe (#1064); `rk-mcp` no longer depends on tokio. Two tier A rows stay on tokio because
-of the runtime boundary (a third, `agentgateway-tls`, moved with the gateway in #885): `rusty_tokio`'s timers, I/O and processes need a
-`rusty_tokio` runtime, and these crates run on a tokio one. `rk-compose`'s
-checks (`tokio::process`, `time::timeout`) run inside `rk-app` (tier C). Each moves with
-the tier C crate that holds it. `rusty-hister-model` moved in #1307.
+once #1066 made it cancellation-safe (#1064); `rk-mcp` no longer depends on tokio. No tier A row stays on tokio: `agentgateway-tls` moved with the gateway in #885, `rusty-hister-model` in #1307 and `rk-compose` in card #1314
+(`rusty_tokio`'s timers, I/O and processes need a `rusty_tokio` runtime or the fallback).
+`rk-compose`, `rk-feed` and `rk-agui` (card #1314) are on `rusty_tokio` with their
+tests. `rk-agui`'s `KeyAgent::new` takes a `rusty_tokio` `Handle`; `rk-feed`'s
+`ToolExecutor::build` returns a `rusty_tokio` `Command` and `BashStream::set` takes a
+`rusty_tokio` sender (so `Session::set_bash_sink` does too). `rk-app`'s own tokio
+use (runtime, `acp`, gateway bridge, and the tests of those) stays for #1328; its
+other tests moved. The tool code reaches `rusty_tokio` from a tokio runtime through
+`install_fallback()` (called in `main` and the desktop shell).
 `skillopt-model` and `skillopt-cli` (card #1283) left tokio and `reqwest`: HTTP
 is `rusty_request` (body cap via `max_response_body_len`), subprocesses and timers
 are `rusty_tokio`.
@@ -243,13 +247,10 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | `agui-agent-server` | tokio | Takes `adk-agui`'s tokio `Handle` | #412 |
 | `weather-agent` | tokio | Example: reqwest needs tokio; waits on `adk-agui` change | #412 |
 
-### SDKs (tier C) (13)
+### SDKs (tier C) (8)
 
 | Crate | Direct deps | Blocker | Card |
 |---|---|---|---|
-| `rk-agui` | tokio (normal, dev) | Session runtime and tests | #1314 |
-| `rk-feed` | tokio (normal, dev) | fs, process, sync and tests | #1314 |
-| `rk-compose` | tokio (normal, dev) | Runs inside `rk-app`'s tokio runtime | #1314 |
 | `rp-router` | tokio (normal, contained); tokio-postgres; tokio, wiremock (dev) | none for callers: the Postgres backend owns a private one-thread tokio runtime (#1305); wiremock tests stay on tokio | #1372 |
 | `rusty-db-bridge` | tokio | Private runtime that contains sqlx (ADR-0015); ends when sqlx is replaced | #413 (done, PR #2505) |
 | `rusty-db-mysql` | sqlx | sqlx needs tokio; runs on the `rusty-db-bridge` runtime | #413 (done) |

@@ -414,7 +414,7 @@ mod tests {
 
     /// A caller on a plain tokio runtime (the CLI and desktop shell today) has
     /// no rusty_tokio runtime of its own: the fetch must still work.
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn fetch_works_from_a_plain_tokio_runtime() {
         let url = spawn_raw_http_server(http_response_with_length(b"<p>hi</p>"));
         let text = fetch_and_strip(&url).await.expect("fetch should not error");

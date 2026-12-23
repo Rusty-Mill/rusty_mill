@@ -166,7 +166,7 @@ impl ToolFn for VerificationReportTool {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn tools_populate_scratch() {
         let scratch = Arc::new(H3Scratch::new());
         let repro = ReproduceTool {
