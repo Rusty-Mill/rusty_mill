@@ -174,11 +174,23 @@ impl State {
     }
 
     /// The cards already started.
-    pub fn started(&self) -> HashSet<u64> {
-        std::fs::read_to_string(self.dir.join("started"))
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| l.trim().parse().ok())
+    ///
+    /// # Errors
+    ///
+    /// When the history cannot be read or holds a line that is not a card
+    /// number: a history that may hide a started card must not be trusted.
+    pub fn started(&self) -> Result<HashSet<u64>, String> {
+        let text = match std::fs::read_to_string(self.dir.join("started")) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+            Err(e) => return Err(format!("state: started: {e}")),
+        };
+        text.lines()
+            .map(|l| {
+                l.trim()
+                    .parse()
+                    .map_err(|_| format!("state: started: bad line {l:?}"))
+            })
             .collect()
     }
 
@@ -196,18 +208,21 @@ impl State {
         std::fs::remove_file(self.dir.join("pid")).map_err(|e| format!("state: {e}"))
     }
 
-    /// After a spawn: replace the mark by the command's identity and record
-    /// the card as started. An identity that cannot be read leaves the mark.
+    /// After a spawn: record the card as started, then replace the mark by
+    /// the command's identity. The mark stays until both are durable, so a
+    /// failure or crash in between leaves the watcher blocked, never able to
+    /// launch the card again.
     fn commit(&self, card: u64, id: Option<String>) -> Result<(), String> {
         let fail = |e: std::io::Error| format!("state: {e}");
         let id = id.ok_or("state: cannot read the command's identity; watcher stays blocked")?;
-        std::fs::write(self.dir.join("pid"), id).map_err(fail)?;
         let mut f = OpenOptions::new()
             .create(true)
             .append(true)
             .open(self.dir.join("started"))
             .map_err(fail)?;
-        writeln!(f, "{card}").map_err(fail)
+        writeln!(f, "{card}").map_err(fail)?;
+        f.sync_all().map_err(fail)?;
+        std::fs::write(self.dir.join("pid"), id).map_err(fail)
     }
 
     /// Whether the command last recorded may still be running. Only a
@@ -230,13 +245,21 @@ enum Check {
     Unknown,
 }
 
-/// A strict `pid start boot-id`: numbers, then a boot id of hex and dashes.
+/// A strict `pid start boot-id`: a non-zero pid, a start time, and the boot
+/// id as a canonical lowercase UUID (8-4-4-4-12 hex digits).
 fn parse(recorded: &str) -> Option<u32> {
     let mut it = recorded.split(' ');
-    let pid = it.next()?.parse::<u32>().ok()?;
+    let pid = it.next()?.parse::<u32>().ok().filter(|p| *p > 0)?;
     it.next()?.parse::<u64>().ok()?;
     let boot = it.next()?;
-    let ok = !boot.is_empty() && boot.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    let groups: Vec<&str> = boot.split('-').collect();
+    let shape = [8, 4, 4, 4, 12];
+    let ok = groups.len() == 5
+        && groups.iter().zip(shape).all(|(g, n)| {
+            g.len() == n
+                && g.bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        });
     (ok && it.next().is_none()).then_some(pid)
 }
 
@@ -264,6 +287,7 @@ fn check(
         Ok(true) => {}
     }
     match ident(pid) {
+        Some(now) if parse(&now).is_none() => Check::Unknown,
         Some(now) if now == recorded => Check::Same,
         Some(_) => Check::Gone,
         // Unreadable now: an exit only if the process is provably gone.
@@ -317,6 +341,9 @@ impl Launcher for CommandLauncher {
     fn start(&mut self, card: u64) -> Result<(), String> {
         if !LIVE {
             return Err("live launches are Linux only".into());
+        }
+        if self.busy() {
+            return Err("a command may still be running; not starting another".into());
         }
         let (exe, args) = self.program.split_first().ok_or("no command")?;
         self.state.begin(card)?;
@@ -622,7 +649,7 @@ mod tests {
         l.start(42).unwrap();
         while l.busy() {}
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "42|");
-        assert_eq!(l.state.started(), HashSet::from([42]));
+        assert_eq!(l.state.started().unwrap(), HashSet::from([42]));
         let _ = std::fs::remove_file(out);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -708,7 +735,7 @@ mod tests {
         drop(first);
         let mut second = CommandLauncher::new(vec!["true".into()], State::open(&dir).unwrap());
         assert!(second.busy());
-        assert_eq!(second.state.started(), HashSet::from([5]));
+        assert_eq!(second.state.started().unwrap(), HashSet::from([5]));
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(!second.busy());
@@ -809,7 +836,7 @@ mod tests {
         state.begin(9).unwrap();
         assert!(state.commit(9, None).is_err());
         assert!(state.alive());
-        assert!(state.started().is_empty());
+        assert!(state.started().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -837,7 +864,56 @@ mod tests {
         );
         assert!(l.start(3).is_err());
         assert!(!l.busy());
-        assert!(l.state.started().is_empty());
+        assert!(l.state.started().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_history_append_keeps_the_fence_and_the_card_never_relaunches() {
+        let dir = std::env::temp_dir().join(format!("bw-append-{}", std::process::id()));
+        let state = State::open(&dir).unwrap();
+        // A directory where the history belongs: the append fails.
+        std::fs::create_dir(dir.join("started")).unwrap();
+        state.begin(4).unwrap();
+        assert!(state.commit(4, Some(ID.to_owned())).is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("pid")).unwrap(),
+            "pending 4"
+        );
+        assert!(state.alive(), "still fenced: the identity was not released");
+        assert!(
+            state.started().is_err(),
+            "an unreadable history is not trusted"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_malformed_history_is_refused() {
+        let dir = std::env::temp_dir().join(format!("bw-history-{}", std::process::id()));
+        let state = State::open(&dir).unwrap();
+        for bad in ["7\nx\n", "7 8\n", "-1\n"] {
+            std::fs::write(dir.join("started"), bad).unwrap();
+            assert!(state.started().is_err(), "{bad:?}");
+        }
+        std::fs::write(dir.join("started"), "7\n8\n").unwrap();
+        assert_eq!(state.started().unwrap(), HashSet::from([7, 8]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn start_refuses_over_a_pending_fence_and_leaves_it_alone() {
+        let dir = std::env::temp_dir().join(format!("bw-fence-{}", std::process::id()));
+        let state = State::open(&dir).unwrap();
+        state.begin(9).unwrap();
+        let mut l = CommandLauncher::new(vec!["true".into()], state);
+        if LIVE {
+            assert!(l.start(5).unwrap_err().contains("may still be running"));
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.join("pid")).unwrap(),
+            "pending 9"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

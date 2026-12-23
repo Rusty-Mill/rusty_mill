@@ -102,7 +102,13 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let mut seen: HashSet<u64> = state.started();
+    let mut seen: HashSet<u64> = match state.started() {
+        Ok(seen) => seen,
+        Err(m) => {
+            eprintln!("rusty_orch_board_watch: {m}");
+            return ExitCode::from(1);
+        }
+    };
     let mut launcher = CommandLauncher::new(opts.command, state);
     loop {
         match poll(&mut board, &mut launcher, &mut seen, opts.dry_run) {
