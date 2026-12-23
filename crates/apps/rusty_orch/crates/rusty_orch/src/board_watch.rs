@@ -20,7 +20,9 @@
 //! Restarts. [`State`] keeps one watcher per state directory (an exclusive
 //! lock), records every card it starts (a card is never started twice; delete
 //! its line to retry) and the running command's pid, so a restarted watcher
-//! waits for a command its predecessor started. Linux only (`/proc`).
+//! waits for a command its predecessor started. A record that cannot prove
+//! the command exited keeps the watcher blocked. Live launches are Linux only
+//! (`/proc`); [`LIVE`] says so and the binary refuses elsewhere.
 
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
@@ -30,6 +32,9 @@ use std::process::{Child, Command, Stdio};
 
 use orch_cli::BOARD_TOKEN_ENV;
 use rusty_json::Value;
+
+/// Whether this platform can prove a restarted watcher's predecessor exited.
+pub const LIVE: bool = cfg!(target_os = "linux");
 
 /// The tag that records Nano's go on a card.
 pub const APPROVED: &str = "design-approved";
@@ -169,50 +174,140 @@ impl State {
     }
 
     /// The cards already started.
-    pub fn started(&self) -> HashSet<u64> {
-        std::fs::read_to_string(self.dir.join("started"))
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| l.trim().parse().ok())
+    ///
+    /// # Errors
+    ///
+    /// When the history cannot be read or holds a line that is not a card
+    /// number: a history that may hide a started card must not be trusted.
+    pub fn started(&self) -> Result<HashSet<u64>, String> {
+        let text = match std::fs::read_to_string(self.dir.join("started")) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+            Err(e) => return Err(format!("state: started: {e}")),
+        };
+        text.lines()
+            .map(|l| {
+                l.trim()
+                    .parse()
+                    .map_err(|_| format!("state: started: bad line {l:?}"))
+            })
             .collect()
     }
 
-    fn record(&self, card: u64, pid: u32) -> Result<(), String> {
+    /// Before a spawn: durably mark a command as possibly running. From
+    /// here a crash, a failed write or an unreadable identity all leave the
+    /// watcher blocked. No spawn happens when this fails.
+    fn begin(&self, card: u64) -> Result<(), String> {
+        std::fs::write(self.dir.join("pid"), format!("pending {card}"))
+            .map_err(|e| format!("state: {e}"))
+    }
+
+    /// The spawn failed, so nothing runs: lift the mark. If that fails the
+    /// watcher stays blocked.
+    fn abort(&self) -> Result<(), String> {
+        std::fs::remove_file(self.dir.join("pid")).map_err(|e| format!("state: {e}"))
+    }
+
+    /// After a spawn: record the card as started, then replace the mark by
+    /// the command's identity. The mark stays until both are durable, so a
+    /// failure or crash in between leaves the watcher blocked, never able to
+    /// launch the card again.
+    fn commit(&self, card: u64, id: Option<String>) -> Result<(), String> {
         let fail = |e: std::io::Error| format!("state: {e}");
-        // The pid first: a crash between the two files still blocks a second run.
-        if let Some(id) = identity(pid) {
-            std::fs::write(self.dir.join("pid"), id).map_err(fail)?;
-        }
+        let id = id.ok_or("state: cannot read the command's identity; watcher stays blocked")?;
         let mut f = OpenOptions::new()
             .create(true)
             .append(true)
             .open(self.dir.join("started"))
             .map_err(fail)?;
-        writeln!(f, "{card}").map_err(fail)
+        writeln!(f, "{card}").map_err(fail)?;
+        f.sync_all().map_err(fail)?;
+        std::fs::write(self.dir.join("pid"), id).map_err(fail)
     }
 
-    /// Whether the command last recorded is still alive: the same process,
-    /// not a later one that reused its pid (start time and boot id match).
+    /// Whether the command last recorded may still be running. Only a
+    /// confirmed exit, or a pid now owned by another process (start time or
+    /// boot id differs), frees the watcher; a `pending` mark, an unreadable
+    /// or malformed record, and any error short of "no such process" block.
     fn alive(&self) -> bool {
-        let Ok(recorded) = std::fs::read_to_string(self.dir.join("pid")) else {
-            return false;
-        };
-        let pid = recorded
-            .split_whitespace()
-            .next()
-            .and_then(|p| p.parse().ok());
-        pid.and_then(identity).is_some_and(|now| now == recorded)
+        match std::fs::read_to_string(self.dir.join("pid")) {
+            Ok(recorded) => check(&recorded, proc_exists, identity) != Check::Gone,
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        }
+    }
+}
+
+/// What a recorded identity says about its process now.
+#[derive(Debug, PartialEq, Eq)]
+enum Check {
+    Same,
+    Gone,
+    Unknown,
+}
+
+/// A strict `pid start boot-id`: a non-zero pid, a start time, and the boot
+/// id as a canonical lowercase UUID (8-4-4-4-12 hex digits).
+fn parse(recorded: &str) -> Option<u32> {
+    let mut it = recorded.split(' ');
+    let pid = it.next()?.parse::<u32>().ok().filter(|p| *p > 0)?;
+    it.next()?.parse::<u64>().ok()?;
+    let boot = it.next()?;
+    let groups: Vec<&str> = boot.split('-').collect();
+    let shape = [8, 4, 4, 4, 12];
+    let ok = groups.len() == 5
+        && groups.iter().zip(shape).all(|(g, n)| {
+            g.len() == n
+                && g.bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        });
+    (ok && it.next().is_none()).then_some(pid)
+}
+
+/// `Ok(true)` when `/proc/<pid>` exists, `Ok(false)` only on "not found".
+fn proc_exists(pid: u32) -> std::io::Result<bool> {
+    match std::fs::metadata(format!("/proc/{pid}")) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Probes are injected so every outcome is testable offline.
+fn check(
+    recorded: &str,
+    exists: impl Fn(u32) -> std::io::Result<bool>,
+    ident: impl Fn(u32) -> Option<String>,
+) -> Check {
+    let Some(pid) = parse(recorded) else {
+        return Check::Unknown;
+    };
+    match exists(pid) {
+        Ok(false) => return Check::Gone,
+        Err(_) => return Check::Unknown,
+        Ok(true) => {}
+    }
+    match ident(pid) {
+        Some(now) if parse(&now).is_none() => Check::Unknown,
+        Some(now) if now == recorded => Check::Same,
+        Some(_) => Check::Gone,
+        // Unreadable now: an exit only if the process is provably gone.
+        None => match exists(pid) {
+            Ok(false) => Check::Gone,
+            _ => Check::Unknown,
+        },
     }
 }
 
 /// `pid`, its start time (clock ticks since boot) and the boot id, or `None`
-/// when there is no such process or the platform has no `/proc`.
+/// when either cannot be read.
 fn identity(pid: u32) -> Option<String> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The command name is in parentheses and may hold spaces: count from its end.
     let start = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?;
+    start.parse::<u64>().ok()?;
     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
-    Some(format!("{pid} {start} {}", boot.trim()))
+    let id = format!("{pid} {start} {}", boot.trim());
+    parse(&id).map(|_| id)
 }
 
 /// Runs `program args... ` with the card number in `RUSTY_BOARD_CARD`. The
@@ -236,26 +331,43 @@ impl CommandLauncher {
 impl Launcher for CommandLauncher {
     fn busy(&mut self) -> bool {
         match self.child.as_mut().map(Child::try_wait) {
-            Some(Ok(None)) => return true,
-            Some(_) => self.child = None,
+            Some(Ok(None) | Err(_)) => return true,
+            Some(Ok(Some(_))) => self.child = None,
             None => {}
         }
         self.state.alive()
     }
 
     fn start(&mut self, card: u64) -> Result<(), String> {
+        if !LIVE {
+            return Err("live launches are Linux only".into());
+        }
+        if self.busy() {
+            return Err("a command may still be running; not starting another".into());
+        }
         let (exe, args) = self.program.split_first().ok_or("no command")?;
-        let child = Command::new(exe)
+        self.state.begin(card)?;
+        let child = match Command::new(exe)
             .args(args)
             .env("RUSTY_BOARD_CARD", card.to_string())
             .env_remove(BOARD_TOKEN_ENV)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .spawn()
-            .map_err(|e| format!("{exe}: {e}"))?;
-        let recorded = self.state.record(card, child.id());
+        {
+            Ok(child) => child,
+            Err(e) => {
+                // Nothing runs; if the mark cannot be lifted the watcher stays blocked.
+                let lifted = self.state.abort();
+                return Err(format!(
+                    "{exe}: {e}{}",
+                    lifted.err().map_or(String::new(), |l| format!(" ({l})"))
+                ));
+            }
+        };
+        let id = child.id();
         self.child = Some(child);
-        recorded
+        self.state.commit(card, identity(id))
     }
 }
 
@@ -520,7 +632,7 @@ mod tests {
         assert!(spy.started.is_empty());
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_launcher_drops_the_board_token_and_passes_the_card() {
         std::env::set_var(BOARD_TOKEN_ENV, "secret");
@@ -537,7 +649,7 @@ mod tests {
         l.start(42).unwrap();
         while l.busy() {}
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "42|");
-        assert_eq!(l.state.started(), HashSet::from([42]));
+        assert_eq!(l.state.started().unwrap(), HashSet::from([42]));
         let _ = std::fs::remove_file(out);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -600,7 +712,15 @@ mod tests {
         let first = State::open(&dir).unwrap();
         assert!(State::open(&dir).unwrap_err().contains("another watcher"));
         drop(first);
-        assert!(State::open(&dir).is_ok());
+        // A command forked by another test holds a copy of the lock until it
+        // execs (close-on-exec), so the release may take a moment.
+        let freed = (0..100).any(|_| {
+            State::open(&dir).is_ok() || {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                false
+            }
+        });
+        assert!(freed);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -610,11 +730,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bw-restart-{}", std::process::id()));
         let first = State::open(&dir).unwrap();
         let mut child = Command::new("sleep").arg("30").spawn().unwrap();
-        first.record(5, child.id()).unwrap();
+        first.begin(5).unwrap();
+        first.commit(5, identity(child.id())).unwrap();
         drop(first);
         let mut second = CommandLauncher::new(vec!["true".into()], State::open(&dir).unwrap());
         assert!(second.busy());
-        assert_eq!(second.state.started(), HashSet::from([5]));
+        assert_eq!(second.state.started().unwrap(), HashSet::from([5]));
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(!second.busy());
@@ -636,5 +757,163 @@ mod tests {
         assert!(summary(&v).unwrap().startable());
         let v = Value::parse(r#"{"number":5,"column":"ready","claim":"x","tags":[]}"#).unwrap();
         assert!(summary(&v).unwrap().claimed);
+    }
+
+    const ID: &str = "42 777 8f0c1d2e-0000-4000-8000-123456789abc";
+
+    fn live(_: u32) -> std::io::Result<bool> {
+        Ok(true)
+    }
+
+    fn denied(_: u32) -> std::io::Result<bool> {
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    }
+
+    fn gone(_: u32) -> std::io::Result<bool> {
+        Ok(false)
+    }
+
+    #[test]
+    fn only_a_proven_exit_or_another_process_frees_the_watcher() {
+        let same = |_: u32| Some(ID.to_owned());
+        assert_eq!(check(ID, live, same), Check::Same);
+        assert_eq!(check(ID, gone, same), Check::Gone);
+        // The pid now belongs to another process: other start time, other boot.
+        let reused = |_: u32| Some("42 888 8f0c1d2e-0000-4000-8000-123456789abc".to_owned());
+        assert_eq!(check(ID, live, reused), Check::Gone);
+        // Any error but "no such process" is not an exit.
+        assert_eq!(check(ID, denied, same), Check::Unknown);
+        // Identity unreadable while the process is there, or errors on re-probe.
+        assert_eq!(check(ID, live, |_| None), Check::Unknown);
+        let flaky = std::cell::Cell::new(0);
+        let then_denied = |_: u32| {
+            flaky.set(flaky.get() + 1);
+            if flaky.get() == 1 {
+                Ok(true)
+            } else {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            }
+        };
+        assert_eq!(check(ID, then_denied, |_| None), Check::Unknown);
+    }
+
+    #[test]
+    fn identity_parsing_is_strict() {
+        for bad in [
+            "",
+            "garbage",
+            "42 777",
+            "x 777 abc",
+            "42 y abc",
+            "42 777 not hex!",
+            "42 777 abc extra",
+            "42  777 abc",
+            "42 777 ",
+            "-1 777 abc",
+            "42 -5 abc",
+            "pending 42",
+            "unknown 42",
+        ] {
+            assert_eq!(
+                check(bad, live, |_| Some(bad.to_owned())),
+                Check::Unknown,
+                "{bad:?}"
+            );
+        }
+        assert_eq!(parse(ID), Some(42));
+    }
+
+    #[test]
+    fn a_pending_mark_blocks_until_the_spawn_is_known() {
+        let dir = std::env::temp_dir().join(format!("bw-pending-{}", std::process::id()));
+        let state = State::open(&dir).unwrap();
+        assert!(!state.alive(), "nothing recorded: nothing running");
+        state.begin(9).unwrap();
+        assert!(state.alive(), "a crash after begin leaves it blocked");
+        state.abort().unwrap();
+        assert!(!state.alive(), "a failed spawn lifts the mark");
+        // The identity cannot be read after a spawn: the mark stays, the card is not recorded.
+        state.begin(9).unwrap();
+        assert!(state.commit(9, None).is_err());
+        assert!(state.alive());
+        assert!(state.started().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_state_that_cannot_be_written_stops_the_launch_before_the_spawn() {
+        let dir = std::env::temp_dir().join(format!("bw-nowrite-{}", std::process::id()));
+        let state = State::open(&dir).unwrap();
+        // A directory where the mark belongs: the first write fails.
+        std::fs::create_dir(dir.join("pid")).unwrap();
+        let out = dir.join("ran");
+        let script = format!("touch {}", out.display());
+        let mut l = CommandLauncher::new(vec!["sh".into(), "-c".into(), script], state);
+        assert!(l.start(3).is_err());
+        assert!(!out.exists(), "nothing was spawned");
+        assert!(l.busy(), "an unreadable record blocks");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_spawn_leaves_no_mark() {
+        let dir = std::env::temp_dir().join(format!("bw-nospawn-{}", std::process::id()));
+        let mut l = CommandLauncher::new(
+            vec!["/nonexistent/bw-command".into()],
+            State::open(&dir).unwrap(),
+        );
+        assert!(l.start(3).is_err());
+        assert!(!l.busy());
+        assert!(l.state.started().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_history_append_keeps_the_fence_and_the_card_never_relaunches() {
+        let dir = std::env::temp_dir().join(format!("bw-append-{}", std::process::id()));
+        let state = State::open(&dir).unwrap();
+        // A directory where the history belongs: the append fails.
+        std::fs::create_dir(dir.join("started")).unwrap();
+        state.begin(4).unwrap();
+        assert!(state.commit(4, Some(ID.to_owned())).is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("pid")).unwrap(),
+            "pending 4"
+        );
+        assert!(state.alive(), "still fenced: the identity was not released");
+        assert!(
+            state.started().is_err(),
+            "an unreadable history is not trusted"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_malformed_history_is_refused() {
+        let dir = std::env::temp_dir().join(format!("bw-history-{}", std::process::id()));
+        let state = State::open(&dir).unwrap();
+        for bad in ["7\nx\n", "7 8\n", "-1\n"] {
+            std::fs::write(dir.join("started"), bad).unwrap();
+            assert!(state.started().is_err(), "{bad:?}");
+        }
+        std::fs::write(dir.join("started"), "7\n8\n").unwrap();
+        assert_eq!(state.started().unwrap(), HashSet::from([7, 8]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn start_refuses_over_a_pending_fence_and_leaves_it_alone() {
+        let dir = std::env::temp_dir().join(format!("bw-fence-{}", std::process::id()));
+        let state = State::open(&dir).unwrap();
+        state.begin(9).unwrap();
+        let mut l = CommandLauncher::new(vec!["true".into()], state);
+        if LIVE {
+            assert!(l.start(5).unwrap_err().contains("may still be running"));
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.join("pid")).unwrap(),
+            "pending 9"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -56,7 +56,7 @@ TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
     "rk-feed": {"tokio": "fs, process, sync and tests; #1314"},
     "rp-providers": {"tokio": "dev: test runtime; #1372", "wiremock": "dev: mock server; #1372"},
     "rp-router": {"tokio": "tokio-postgres connection task and tests; #1305", "wiremock": "dev: mock server; #1372"},
-    "rp-server": {"reqwest": "JWKS fetch; #1284", "tokio": "TokioBridge layer; #1326", "wiremock": "dev: mock server; #1372"},
+    "rp-server": {"reqwest": "JWKS fetch; #1284", "tokio": "dev: wiremock and the reqwest test client need it; #1372", "wiremock": "dev: mock server; #1372"},
     "rusty-db-bridge": {"tokio": "private runtime that contains sqlx (ADR-0015); ends when sqlx is replaced"},
     "rusty-mcp-demo": {"tokio": "dev: test oracle; #1369"},
     "rusty-search-algolia": {"wiremock": "dev: mock server; #1372"},
