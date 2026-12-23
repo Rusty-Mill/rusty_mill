@@ -183,6 +183,13 @@ pub fn prepare(
     if summary(card).as_ref() != Some(&now) {
         return Err(format!("card #{number} read twice with different evidence"));
     }
+    // The shared reader takes a missing `claim` for unclaimed; here only an
+    // explicit `claim: null` is proof.
+    if !card.get("claim").is_some_and(Value::is_null) {
+        return Err(format!(
+            "card #{number} does not show an explicit null claim"
+        ));
+    }
     let text = CardText::read(card).ok_or("card_get: the card has no title or number")?;
     if text.number != number {
         return Err(format!(
@@ -364,6 +371,12 @@ mod tests {
         // The text read answers for another project.
         let other = Value::parse(r#"{"card":{"number":7,"project":"q","title":"T","column":"ready","claim":null,"tags":["design-approved"]}}"#).unwrap();
         assert!(go(other).unwrap_err().contains("not \"p\""));
+        // Identical replies that omit `claim` prove nothing.
+        let bare = Value::parse(
+            r#"{"card":{"number":7,"project":"p","title":"T","column":"ready","tags":["design-approved"]}}"#,
+        )
+        .unwrap();
+        assert!(go(bare).unwrap_err().contains("explicit null claim"));
         // A card with no tags list is unreadable, not startable.
         let bare = Value::parse(r#"{"card":{"number":7,"column":"ready"}}"#).unwrap();
         assert!(go(bare).is_err());
