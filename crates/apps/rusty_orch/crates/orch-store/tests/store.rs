@@ -583,7 +583,21 @@ mod lens_states {
                 rebel_failures: 1,
                 attacks: vec![(11, 1, 2)],
             }],
+            revisions: vec![(3, vec![10, 12], true)],
         }
+    }
+
+    #[test]
+    fn revision_state_is_kept_beside_the_memory_and_cleared_with_it() {
+        let d = dir("lens_state_revisions");
+        let mut s = Store::open(&d).expect("open");
+        s.save_lens_state("task-1", &saved()).expect("save");
+        s.save_lens_state("task-2", &saved()).expect("save other");
+        let mut none = saved();
+        none.revisions.clear();
+        s.save_lens_state("task-1", &none).expect("clear");
+        assert_eq!(s.load_lens_state("task-1").expect("load"), Some(none));
+        assert_eq!(s.load_lens_state("task-2").expect("load"), Some(saved()));
     }
 
     #[test]

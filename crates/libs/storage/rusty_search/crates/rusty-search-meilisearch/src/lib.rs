@@ -1,8 +1,6 @@
 //! A [`SearchBackend`] implementation backed by a remote
-//! [Meilisearch](https://www.meilisearch.com) instance, via the official
-//! [`meilisearch-sdk`](https://docs.rs/meilisearch-sdk) crate (its default
-//! transport is `reqwest` with `rustls`, matching this workspace's other
-//! HTTP-based backend, `rusty-search-elasticsearch`).
+//! [Meilisearch](https://www.meilisearch.com) instance, talked to over its
+//! REST API via [`rusty_request`] (like `rusty-search-elasticsearch`).
 //!
 //! Unlike Elasticsearch, Meilisearch's write operations (index creation,
 //! settings updates, document indexing/deletion) are all asynchronous:
@@ -44,28 +42,34 @@ mod schema_map;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use meilisearch_sdk::client::Client;
-use meilisearch_sdk::errors::{Error as MeiliError, ErrorCode, MeilisearchError};
-use meilisearch_sdk::task_info::TaskInfo;
-use meilisearch_sdk::tasks::Task;
-use serde_json::Value;
-use tokio::sync::RwLock;
+use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
+use rusty_request::{Client, Method, RequestBuilder, Response};
+use rusty_tokio::sync::RwLock;
+use serde_json::{json, Value};
 
 use rusty_search_core::{
-    Document, Hit, Result, Schema as CoreSchema, SearchBackend, SearchError, SearchRequest,
-    SearchResults, Sort, SortOrder,
+    BoxError, Document, Hit, Result, Schema as CoreSchema, SearchBackend, SearchError,
+    SearchRequest, SearchResults, Sort, SortOrder,
 };
 
 use convert::{document_to_json, json_to_document, PRIMARY_KEY};
 use schema_map::{build_settings_and_fields, FieldMap};
+
+/// How often a pending task is polled, and how long to wait for it before
+/// giving up (the same defaults the official SDK used).
+const TASK_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const TASK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A Meilisearch-backed [`SearchBackend`]. Cheaply cloneable - clones share
 /// the same HTTP client and index registry.
 #[derive(Clone)]
 pub struct MeilisearchBackend {
     client: Client,
+    base_url: String,
+    api_key: Option<String>,
     indices: Arc<RwLock<HashMap<String, FieldMap>>>,
 }
 
@@ -82,12 +86,49 @@ impl MeilisearchBackend {
         base_url: impl Into<String>,
         api_key: Option<impl Into<String>>,
     ) -> Result<Self> {
-        let client =
-            Client::new(base_url, api_key).map_err(|e| SearchError::backend_msg(e.to_string()))?;
         Ok(Self {
-            client,
+            client: Client::new(),
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+            api_key: api_key.map(Into::into),
             indices: Arc::new(RwLock::new(HashMap::new())),
         })
+    }
+
+    fn request(&self, method: Method, path: &str) -> Result<RequestBuilder> {
+        let builder = self
+            .client
+            .request(method, &format!("{}/{path}", self.base_url))
+            .map_err(backend_err)?;
+        match &self.api_key {
+            Some(key) => builder
+                .header("Authorization", &format!("Bearer {key}"))
+                .map_err(backend_err),
+            None => Ok(builder),
+        }
+    }
+
+    /// Sends a request (with an optional JSON body) and returns the parsed
+    /// JSON response, mapping an HTTP error onto [`SearchError`].
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        index: &str,
+    ) -> Result<Value> {
+        let mut builder = self.request(method, path)?;
+        if let Some(value) = body {
+            let bytes = serde_json::to_vec(value).map_err(backend_err)?;
+            builder = builder
+                .header("Content-Type", "application/json")
+                .map_err(backend_err)?
+                .body(bytes);
+        }
+        let resp = builder.send().await.map_err(backend_err)?;
+        if !resp.status().is_success() {
+            return Err(error_for_status(resp, index));
+        }
+        serde_json::from_slice(resp.bytes()).map_err(backend_err)
     }
 
     async fn require_known(&self, index: &str) -> Result<FieldMap> {
@@ -99,33 +140,81 @@ impl MeilisearchBackend {
             .ok_or_else(|| SearchError::IndexNotFound(index.to_string()))
     }
 
-    /// Waits for a Meilisearch task to finish, mapping a failed task's
-    /// error onto [`SearchError`] the same way an immediate HTTP error
-    /// would be.
-    async fn wait(&self, task_info: TaskInfo, index: &str) -> Result<()> {
-        let task = task_info
-            .wait_for_completion(&self.client, None, None)
-            .await
-            .map_err(|e| classify_error(e, index))?;
-        match task {
-            Task::Failed { content } => Err(classify_meili_error(&content.error, index)),
-            _ => Ok(()),
+    /// Waits for the Meilisearch task described by a write's response to
+    /// finish, mapping a failed task's error onto [`SearchError`] the same
+    /// way an immediate HTTP error would be.
+    async fn wait(&self, task_info: &Value, index: &str) -> Result<()> {
+        let uid = task_info
+            .get("taskUid")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| SearchError::backend_msg("malformed meilisearch task: no `taskUid`"))?;
+        let deadline = Instant::now() + TASK_TIMEOUT;
+        loop {
+            let task = self
+                .call(Method::Get, &format!("tasks/{uid}"), None, index)
+                .await?;
+            match task.get("status").and_then(Value::as_str) {
+                Some("succeeded") => return Ok(()),
+                Some("failed") => return Err(classify_meili_error(&task["error"], index)),
+                Some("canceled") => {
+                    return Err(SearchError::backend_msg(format!(
+                        "meilisearch task {uid} was canceled"
+                    )))
+                }
+                _ if Instant::now() >= deadline => {
+                    return Err(SearchError::backend_msg(format!(
+                        "meilisearch task {uid} timed out"
+                    )))
+                }
+                _ => rusty_tokio::time::sleep(TASK_POLL_INTERVAL).await,
+            }
         }
     }
 }
 
-fn classify_meili_error(e: &MeilisearchError, index: &str) -> SearchError {
-    match e.error_code {
-        ErrorCode::IndexAlreadyExists => SearchError::IndexAlreadyExists(index.to_string()),
-        ErrorCode::IndexNotFound => SearchError::IndexNotFound(index.to_string()),
+fn backend_err(e: impl std::error::Error + Send + Sync + 'static) -> SearchError {
+    SearchError::Backend(BoxError::new(e))
+}
+
+/// Characters percent-encoded when a caller-supplied string is spliced into
+/// one path segment of a request URL (same set as
+/// `rusty-search-elasticsearch`): keeps `index`/`id` confined to one segment.
+const PATH_SEGMENT: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'/')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'`')
+    .add(b'\\')
+    .add(b'{')
+    .add(b'}');
+
+fn seg(segment: &str) -> String {
+    utf8_percent_encode(segment, PATH_SEGMENT).to_string()
+}
+
+/// Maps a Meilisearch error object (`{"message", "code", ..}`), from an
+/// HTTP error body or a failed task, onto [`SearchError`].
+fn classify_meili_error(e: &Value, index: &str) -> SearchError {
+    match e.get("code").and_then(Value::as_str) {
+        Some("index_already_exists") => SearchError::IndexAlreadyExists(index.to_string()),
+        Some("index_not_found") => SearchError::IndexNotFound(index.to_string()),
         _ => SearchError::backend_msg(format!("meilisearch error: {e}")),
     }
 }
 
-fn classify_error(e: MeiliError, index: &str) -> SearchError {
-    match e {
-        MeiliError::Meilisearch(me) => classify_meili_error(&me, index),
-        other => SearchError::backend_msg(format!("meilisearch request failed: {other}")),
+fn error_for_status(resp: Response, index: &str) -> SearchError {
+    let status = resp.status();
+    match serde_json::from_slice::<Value>(resp.bytes()) {
+        Ok(e) if e.get("code").is_some() => classify_meili_error(&e, index),
+        _ => SearchError::backend_msg(format!(
+            "meilisearch returned {status}: {}",
+            resp.text().unwrap_or_default()
+        )),
     }
 }
 
@@ -138,19 +227,17 @@ impl SearchBackend for MeilisearchBackend {
 
         let (settings, fields) = build_settings_and_fields(&schema);
 
-        let task_info = self
-            .client
-            .create_index(name, Some(PRIMARY_KEY))
-            .await
-            .map_err(|e| classify_error(e, name))?;
-        self.wait(task_info, name).await?;
+        let body = json!({ "uid": name, "primaryKey": PRIMARY_KEY });
+        let task = self
+            .call(Method::Post, "indexes", Some(&body), name)
+            .await?;
+        self.wait(&task, name).await?;
 
-        let index = self.client.index(name);
-        let task_info = index
-            .set_settings(&settings)
-            .await
-            .map_err(|e| classify_error(e, name))?;
-        self.wait(task_info, name).await?;
+        let path = format!("indexes/{}/settings", seg(name));
+        let task = self
+            .call(Method::Patch, &path, Some(&settings), name)
+            .await?;
+        self.wait(&task, name).await?;
 
         self.indices.write().await.insert(name.to_string(), fields);
         Ok(())
@@ -159,12 +246,15 @@ impl SearchBackend for MeilisearchBackend {
     async fn delete_index(&self, name: &str) -> Result<()> {
         self.require_known(name).await?;
 
-        let task_info = self
-            .client
-            .delete_index(name)
-            .await
-            .map_err(|e| classify_error(e, name))?;
-        self.wait(task_info, name).await?;
+        let task = self
+            .call(
+                Method::Delete,
+                &format!("indexes/{}", seg(name)),
+                None,
+                name,
+            )
+            .await?;
+        self.wait(&task, name).await?;
 
         self.indices.write().await.remove(name);
         Ok(())
@@ -180,30 +270,25 @@ impl SearchBackend for MeilisearchBackend {
             return Ok(());
         }
 
-        let json_docs: Vec<Value> = documents
-            .into_iter()
-            .map(|doc| document_to_json(doc).1)
-            .collect();
-
-        let idx = self.client.index(index);
-        let task_info = idx
-            .add_documents(&json_docs, Some(PRIMARY_KEY))
-            .await
-            .map_err(|e| classify_error(e, index))?;
-        self.wait(task_info, index).await
+        let docs = Value::Array(
+            documents
+                .into_iter()
+                .map(|doc| document_to_json(doc).1)
+                .collect(),
+        );
+        let path = format!("indexes/{}/documents?primaryKey={PRIMARY_KEY}", seg(index));
+        let task = self.call(Method::Post, &path, Some(&docs), index).await?;
+        self.wait(&task, index).await
     }
 
     async fn delete(&self, index: &str, id: &str) -> Result<()> {
         self.require_known(index).await?;
 
-        let idx = self.client.index(index);
-        let task_info = idx
-            .delete_document(id)
-            .await
-            .map_err(|e| classify_error(e, index))?;
+        let path = format!("indexes/{}/documents/{}", seg(index), seg(id));
+        let task = self.call(Method::Delete, &path, None, index).await?;
         // Deleting a nonexistent document is itself a successful (no-op)
         // Meilisearch task, so no special not-found handling is needed here.
-        self.wait(task_info, index).await
+        self.wait(&task, index).await
     }
 
     async fn search(&self, index: &str, request: SearchRequest) -> Result<SearchResults> {
@@ -215,47 +300,43 @@ impl SearchBackend for MeilisearchBackend {
         let fields = self.require_known(index).await?;
         let params = query_map::build_search_params(&request.query, &fields)?;
 
-        let idx = self.client.index(index);
-        let mut search_query = idx.search();
-        search_query.with_offset(request.offset);
-        search_query.with_limit(request.limit);
-        search_query.with_show_ranking_score(true);
-
-        let full_text_value = params.full_text.as_ref().map_or("", |(_, v)| v.as_str());
-        search_query.with_query(full_text_value);
-
-        let search_fields: Vec<&str> = params
-            .full_text
-            .as_ref()
-            .map(|(f, _)| vec![f.as_str()])
-            .unwrap_or_default();
-        if !search_fields.is_empty() {
-            search_query.with_attributes_to_search_on(&search_fields);
+        let mut body = json!({
+            "q": params.full_text.as_ref().map_or("", |(_, v)| v.as_str()),
+            "offset": request.offset,
+            "limit": request.limit,
+            "showRankingScore": true,
+        });
+        if let Some((field, _)) = &params.full_text {
+            body["attributesToSearchOn"] = json!([field]);
+        }
+        if let Some(filter) = &params.filter {
+            body["filter"] = json!(filter);
+        }
+        let sort: Vec<String> = request.sort.iter().filter_map(sort_to_meili).collect();
+        if !sort.is_empty() {
+            body["sort"] = json!(sort);
         }
 
-        if let Some(filter) = params.filter.as_deref() {
-            search_query.with_filter(filter);
-        }
+        let path = format!("indexes/{}/search", seg(index));
+        let parsed = self.call(Method::Post, &path, Some(&body), index).await?;
 
-        let sort_strings: Vec<String> = request.sort.iter().filter_map(sort_to_meili).collect();
-        let sort_refs: Vec<&str> = sort_strings.iter().map(String::as_str).collect();
-        if !sort_refs.is_empty() {
-            search_query.with_sort(&sort_refs);
-        }
-
-        let results: meilisearch_sdk::search::SearchResults<Value> =
-            search_query
-                .execute()
-                .await
-                .map_err(|e| classify_error(e, index))?;
-
-        let total = results.estimated_total_hits.unwrap_or(0);
-        let hits = results
-            .hits
+        let total = parsed
+            .get("estimatedTotalHits")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        let hits = parsed
+            .get("hits")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
             .into_iter()
-            .map(|hit| {
-                let score = hit.ranking_score.unwrap_or(0.0) as f32;
-                let document = json_to_document(hit.result);
+            .map(|mut hit| {
+                let score = hit
+                    .as_object_mut()
+                    .and_then(|o| o.remove("_rankingScore"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0) as f32;
+                let document = json_to_document(hit);
                 let id = document.id.clone().unwrap_or_default();
                 Hit {
                     id,
@@ -367,7 +448,7 @@ mod tests {
             .build()
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn create_index_sends_settings_and_registers_locally() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -391,7 +472,7 @@ mod tests {
         assert!(backend.index_exists("articles").await.unwrap());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn create_index_rejects_duplicates_without_a_second_request() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -420,7 +501,7 @@ mod tests {
         assert!(matches!(err, SearchError::IndexAlreadyExists(name) if name == "articles"));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn create_index_maps_a_failed_task_conflict_to_already_exists() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -438,7 +519,7 @@ mod tests {
         assert!(matches!(err, SearchError::IndexAlreadyExists(name) if name == "articles"));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn operations_on_unknown_index_error_without_any_http_call() {
         let server = MockServer::start().await;
         let backend = MeilisearchBackend::new(server.uri()).unwrap();
@@ -482,7 +563,7 @@ mod tests {
         backend
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn index_batch_sends_documents_and_waits_for_the_task() {
         let server = MockServer::start().await;
         let backend = backend_with_articles_index(&server).await;
@@ -513,7 +594,7 @@ mod tests {
         assert_eq!(body[0]["title"], "Rust async search");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn delete_and_commit_round_trip() {
         let server = MockServer::start().await;
         let backend = backend_with_articles_index(&server).await;
@@ -528,7 +609,7 @@ mod tests {
         backend.commit("articles").await.unwrap();
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn search_sends_translated_filter_and_parses_hits() {
         let server = MockServer::start().await;
         let backend = backend_with_articles_index(&server).await;
@@ -569,7 +650,7 @@ mod tests {
         assert_eq!(body["filter"], "status = \"published\"");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn search_maps_an_immediate_404_to_index_not_found() {
         let server = MockServer::start().await;
         let backend = backend_with_articles_index(&server).await;

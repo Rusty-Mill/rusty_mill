@@ -27,12 +27,14 @@ pub fn key(row: &ShadowRow) -> i64 {
 }
 
 /// A slot as stored: 0 review, 1 look-harder, 2 rebel, 256 + n proposal n,
-/// 512 + the gap's code for an ask (lel:596:ask-slot).
+/// 512 + the gap's code for an ask (lel:596:ask-slot), 768 + n for revision n
+/// (#1849).
 fn slot_code(slot: Slot) -> u16 {
     match slot {
         Slot::Review => 0,
         Slot::LookHarder => 1,
         Slot::Rebel => 2,
+        Slot::Revise(n) => 768 + u16::from(n),
         Slot::Propose(n) => 256 + u16::from(n),
         Slot::Ask(g) => 512 + u16::from(g.code()),
     }
@@ -49,6 +51,7 @@ fn slot_of(code: u16) -> Result<Slot, StoreError> {
             .and_then(Gap::of_code)
             .map(Slot::Ask)
             .ok_or_else(|| StoreError::Corrupt(format!("shadow slot code {code}"))),
+        768..=1023 => Ok(Slot::Revise((code - 768) as u8)),
         _ => Err(StoreError::Corrupt(format!("shadow slot code {code}"))),
     }
 }

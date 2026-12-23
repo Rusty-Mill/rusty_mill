@@ -25,6 +25,10 @@ pub enum PersistenceError {
     Postgres(#[from] tokio_postgres::Error),
     #[error("failed to set up TLS for the postgres connection: {0}")]
     Tls(String),
+    #[error("failed to start the postgres runtime: {0}")]
+    Runtime(std::io::Error),
+    #[error("postgres connect task failed: {0}")]
+    Join(tokio::task::JoinError),
 }
 
 /// Where `Persistence::open` should connect to. Decoupled from
@@ -567,7 +571,58 @@ impl SqliteBackend {
 /// this needs no hand-rolled writer thread/queue -- writes just spawn a
 /// short-lived task that awaits the query without blocking the caller.
 struct PostgresBackend {
-    client: std::sync::Arc<tokio_postgres::Client>,
+    client: std::sync::Arc<PgClient>,
+}
+
+/// A client plus the private runtime that drives its connection. Pending
+/// fire-and-forget writes hold a clone of the `Arc`, so the runtime shuts
+/// down only after the last backend handle and the last write are gone.
+struct PgClient {
+    client: tokio_postgres::Client,
+    _runtime: PrivateRuntime,
+}
+
+impl std::ops::Deref for PgClient {
+    type Target = tokio_postgres::Client;
+    fn deref(&self) -> &Self::Target {
+        &self.client
+    }
+}
+
+/// A one-thread tokio runtime owned by the Postgres backend (#1305,
+/// ADR-0015 keep-contained). `tokio-postgres` does its socket I/O on
+/// tokio, so connecting and the connection task run here and callers
+/// never need a tokio runtime of their own. Queries through the client
+/// are channel sends, awaitable from any executor.
+struct PrivateRuntime(Option<tokio::runtime::Runtime>);
+
+impl PrivateRuntime {
+    fn start() -> std::io::Result<Self> {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("rp-router-pg")
+            .enable_all()
+            .build()
+            .map(|rt| Self(Some(rt)))
+    }
+
+    fn handle(&self) -> &tokio::runtime::Handle {
+        // `Some` until `drop`.
+        self.0
+            .as_ref()
+            .map(|rt| rt.handle())
+            .expect("runtime is live until drop")
+    }
+}
+
+impl Drop for PrivateRuntime {
+    fn drop(&mut self) {
+        // Dropping a runtime blocks, which tokio forbids inside an async
+        // context; `shutdown_background` is safe from anywhere.
+        if let Some(rt) = self.0.take() {
+            rt.shutdown_background();
+        }
+    }
 }
 
 /// Builds a `rustls::ClientConfig` trusting the host's native root
@@ -629,15 +684,19 @@ impl PostgresBackend {
         T::Stream: Send,
         <T::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
     {
-        let (client, connection) = config.connect(tls).await?;
-        // The connection does tokio I/O, so it alone runs on the caller's
-        // tokio runtime; queries through `client` are channel sends and can
-        // be awaited from any executor, so the writes below use rusty_tokio.
-        tokio::spawn(async move {
-            if let Err(e) = connection.await {
-                rusty_log::error!("postgres persistence connection closed with an error: {e}");
-            }
+        let runtime = PrivateRuntime::start().map_err(PersistenceError::Runtime)?;
+        // Connecting does tokio I/O, so it runs on the private runtime;
+        // awaiting its join handle from any executor is fine.
+        let connecting = runtime.handle().spawn(async move {
+            let (client, connection) = config.connect(tls).await?;
+            tokio::spawn(async move {
+                if let Err(e) = connection.await {
+                    rusty_log::error!("postgres persistence connection closed with an error: {e}");
+                }
+            });
+            Ok::<_, tokio_postgres::Error>(client)
         });
+        let client = connecting.await.map_err(PersistenceError::Join)??;
         // `CREATE TABLE IF NOT EXISTS` isn't safe against concurrent first
         // creation -- two sessions can both pass the existence check and
         // then race inserting into pg_catalog, one losing with a spurious
@@ -654,7 +713,10 @@ impl PostgresBackend {
             .await?;
         schema_result?;
         Ok(Self {
-            client: std::sync::Arc::new(client),
+            client: std::sync::Arc::new(PgClient {
+                client,
+                _runtime: runtime,
+            }),
         })
     }
 
@@ -874,7 +936,7 @@ mod tests {
             .unwrap()
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn open_creates_the_file_and_an_empty_table() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("open");
@@ -883,7 +945,7 @@ mod tests {
         assert!(persistence.load_all().await.unwrap().is_empty());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn ping_succeeds_against_a_reachable_sqlite_file() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("ping");
@@ -891,7 +953,7 @@ mod tests {
         persistence.ping().await.unwrap();
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_persists_a_new_key() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("record_new");
@@ -918,7 +980,7 @@ mod tests {
         assert_eq!(entry.cost_usd, 0.5);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_accumulates_across_multiple_calls() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("record_accumulate");
@@ -943,7 +1005,7 @@ mod tests {
         assert!((entry.cost_usd - 0.2).abs() < 1e-9);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_with_no_cost_leaves_cost_usd_at_zero() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("record_no_cost");
@@ -966,7 +1028,7 @@ mod tests {
         assert_eq!(stats["anthropic/m1"].cost_usd, 0.0);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_keys_are_independent() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("record_independent");
@@ -989,7 +1051,7 @@ mod tests {
         assert_eq!(stats["openai/m2"].cost_usd, 2.0);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn a_fresh_process_reopening_the_same_file_sees_prior_writes() {
         crate::http::install_fallback_for_test();
         // Simulates a restart (or a second process): a brand new
@@ -1019,7 +1081,7 @@ mod tests {
         assert_eq!(stats["anthropic/m1"].prompt_tokens, 42);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn snapshot_reflects_the_same_data_as_load_all() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("snapshot");
@@ -1042,7 +1104,7 @@ mod tests {
         assert_eq!(snapshot["anthropic/m1"].cost_usd, 0.3);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn open_fails_when_the_parent_directory_does_not_exist() {
         // SQLite can create the database file itself, but not the
         // directories leading up to it.
@@ -1056,7 +1118,7 @@ mod tests {
 
     // --- client_spend (sqlite) ----------------------------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn client_spend_is_none_for_an_unrecorded_client() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("client_spend_none");
@@ -1064,7 +1126,7 @@ mod tests {
         assert_eq!(persistence.client_spend("acme").await.unwrap(), None);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_client_spend_persists_a_new_client() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("client_spend_new");
@@ -1077,7 +1139,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_client_spend_accumulates_within_the_same_period() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("client_spend_accumulate");
@@ -1091,7 +1153,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_client_spend_resets_on_a_new_period_key() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("client_spend_rollover");
@@ -1105,7 +1167,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn client_spend_is_independent_per_client() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("client_spend_independent");
@@ -1123,7 +1185,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn reset_client_spend_zeroes_an_existing_balance() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("client_spend_reset");
@@ -1138,7 +1200,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn reset_client_spend_creates_a_zeroed_row_for_an_unrecorded_client() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("client_spend_reset_new");
@@ -1151,7 +1213,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn reset_client_spend_does_not_affect_other_clients() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("client_spend_reset_independent");
@@ -1179,7 +1241,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn client_usage_history_is_empty_for_an_unrecorded_client() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("daily_usage_none");
@@ -1191,7 +1253,7 @@ mod tests {
             .is_empty());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_daily_client_usage_persists_a_new_day() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("daily_usage_new");
@@ -1215,7 +1277,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_daily_client_usage_accumulates_within_the_same_day() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("daily_usage_accumulate");
@@ -1235,7 +1297,7 @@ mod tests {
         assert!((history[0].cost_usd - 0.2).abs() < 1e-9);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_daily_client_usage_keeps_separate_days_separate() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("daily_usage_separate_days");
@@ -1253,7 +1315,7 @@ mod tests {
         assert_eq!(history[1].day, 19_724);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn client_usage_history_excludes_days_before_since_day() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("daily_usage_since_day");
@@ -1278,7 +1340,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_daily_client_usage_is_independent_per_client() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("daily_usage_independent_clients");
@@ -1295,7 +1357,7 @@ mod tests {
         assert_eq!(acme[0].cost_usd, 1.0);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_daily_client_usage_with_no_cost_leaves_cost_usd_at_zero() {
         crate::http::install_fallback_for_test();
         let path = unique_temp_path("daily_usage_no_cost");
@@ -1350,7 +1412,7 @@ mod tests {
         )
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn postgres_ping_succeeds_against_a_reachable_database() {
         let Some(persistence) = open_postgres_for_test("ping").await else {
             eprintln!("skipping: TEST_POSTGRES_URL not set");
@@ -1359,7 +1421,7 @@ mod tests {
         persistence.ping().await.unwrap();
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn postgres_record_and_load_all_round_trip() {
         let Some(persistence) = open_postgres_for_test("round_trip").await else {
             eprintln!("skipping: TEST_POSTGRES_URL not set");
@@ -1377,9 +1439,9 @@ mod tests {
             },
             Some(0.25),
         );
-        // Postgres writes are fire-and-forget via tokio::spawn, not a
+        // Postgres writes are fire-and-forget via rusty_tokio::spawn, not a
         // background thread -- give the spawned task a moment to land.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(Duration::from_millis(200)).await;
 
         let stats = persistence.load_all().await.unwrap();
         let entry = &stats[&key];
@@ -1389,7 +1451,7 @@ mod tests {
         assert_eq!(entry.cost_usd, 0.25);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn postgres_record_accumulates_across_multiple_calls() {
         let Some(persistence) = open_postgres_for_test("accumulate").await else {
             eprintln!("skipping: TEST_POSTGRES_URL not set");
@@ -1405,7 +1467,7 @@ mod tests {
         };
         persistence.record(&key, &usage, Some(0.1));
         persistence.record(&key, &usage, Some(0.1));
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(Duration::from_millis(200)).await;
 
         let stats = persistence.load_all().await.unwrap();
         let entry = &stats[&key];
@@ -1414,7 +1476,7 @@ mod tests {
         assert!((entry.cost_usd - 0.2).abs() < 1e-9);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn postgres_two_handles_to_the_same_database_see_each_others_writes() {
         // Simulates two hosts/processes sharing one Postgres database.
         let Some(url) = test_postgres_url() else {
@@ -1446,14 +1508,14 @@ mod tests {
             },
             Some(0.4),
         );
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(Duration::from_millis(200)).await;
 
         let snapshot = handle_b.snapshot().await.unwrap();
         assert_eq!(snapshot[&key].requests, 1);
         assert_eq!(snapshot[&key].cost_usd, 0.4);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn postgres_client_spend_round_trips_and_rolls_over() {
         let Some(persistence) = open_postgres_for_test("client_spend").await else {
             eprintln!("skipping: TEST_POSTGRES_URL not set");
@@ -1465,21 +1527,21 @@ mod tests {
 
         persistence.record_client_spend(&client_name, 100, 5.0);
         persistence.record_client_spend(&client_name, 100, 3.0);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(
             persistence.client_spend(&client_name).await.unwrap(),
             Some((100, 8.0))
         );
 
         persistence.record_client_spend(&client_name, 101, 1.5);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(
             persistence.client_spend(&client_name).await.unwrap(),
             Some((101, 1.5))
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn postgres_reset_client_spend_zeroes_an_existing_balance() {
         let Some(persistence) = open_postgres_for_test("client_spend_reset").await else {
             eprintln!("skipping: TEST_POSTGRES_URL not set");
@@ -1488,16 +1550,16 @@ mod tests {
         let client_name = unique_key("client_reset");
 
         persistence.record_client_spend(&client_name, 100, 5.0);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(Duration::from_millis(200)).await;
         persistence.reset_client_spend(&client_name, 100);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(
             persistence.client_spend(&client_name).await.unwrap(),
             Some((100, 0.0))
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn postgres_daily_client_usage_round_trips_and_accumulates() {
         let Some(persistence) = open_postgres_for_test("daily_usage").await else {
             eprintln!("skipping: TEST_POSTGRES_URL not set");
@@ -1508,7 +1570,7 @@ mod tests {
 
         persistence.record_daily_client_usage(&client_name, day, &usage(10, 5), Some(1.0));
         persistence.record_daily_client_usage(&client_name, day, &usage(10, 5), Some(1.0));
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(Duration::from_millis(200)).await;
 
         let history = persistence
             .client_usage_history(&client_name, day)
@@ -1522,7 +1584,7 @@ mod tests {
         assert!((history[0].cost_usd - 2.0).abs() < 1e-9);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn postgres_client_usage_history_excludes_days_before_since_day() {
         let Some(persistence) = open_postgres_for_test("daily_usage_since_day").await else {
             eprintln!("skipping: TEST_POSTGRES_URL not set");
@@ -1532,7 +1594,7 @@ mod tests {
 
         persistence.record_daily_client_usage(&client_name, 19_723, &usage(10, 5), Some(1.0));
         persistence.record_daily_client_usage(&client_name, 19_724, &usage(20, 10), Some(2.0));
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(Duration::from_millis(200)).await;
 
         let history = persistence
             .client_usage_history(&client_name, 19_724)
@@ -1550,7 +1612,7 @@ mod tests {
     // ask of a CI service container than the plaintext tests above, so
     // this stays opt-in even where TEST_POSTGRES_URL is provided.
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn postgres_require_tls_round_trip() {
         let Ok(url) = std::env::var("TEST_POSTGRES_TLS_URL") else {
             eprintln!("skipping: TEST_POSTGRES_TLS_URL not set");
@@ -1575,7 +1637,7 @@ mod tests {
             },
             Some(0.05),
         );
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        rusty_tokio::time::sleep(Duration::from_millis(200)).await;
 
         let stats = persistence.load_all().await.unwrap();
         let entry = &stats[&key];

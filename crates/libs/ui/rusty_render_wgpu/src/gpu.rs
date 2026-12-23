@@ -527,11 +527,12 @@ impl Gpu {
     /// emptied and the scene tried once more when it fills.
     fn prepare(&mut self, scene: &Scene, text: &mut UiText) -> Result<Batch, Error> {
         let glass = self.quality == Quality::Glass;
-        let batch = match batch::build_with(scene, text, &mut self.atlas, glass) {
+        let extent = self.device.limits().max_texture_dimension_2d;
+        let batch = match batch::build_with(scene, text, &mut self.atlas, glass, extent) {
             Some(b) => b,
             None => {
                 self.atlas.reset();
-                match batch::build_with(scene, text, &mut self.atlas, glass) {
+                match batch::build_with(scene, text, &mut self.atlas, glass, extent) {
                     Some(b) => b,
                     None => {
                         // Slots were reserved for glyphs never uploaded: forget them.

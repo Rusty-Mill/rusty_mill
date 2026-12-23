@@ -159,7 +159,7 @@ mod tests {
         assert_eq!(WebSession::TABLE_NAME, "web_sessions");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn round_trips_through_sqlite() {
         let engine = migrated_engine().await;
         let session = WebSession {
@@ -180,7 +180,7 @@ mod tests {
         assert_eq!(fetched.data, vec![1, 2, 3, 4]);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn duplicate_token_hash_is_rejected() {
         let engine = migrated_engine().await;
         let session = WebSession {
@@ -197,7 +197,7 @@ mod tests {
         assert!(engine.execute(&duplicate.insert()).await.is_err());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn create_assigns_an_id_and_is_retrievable_by_token_hash() {
         let engine = migrated_engine().await;
         let expires_at: DateTime<Utc> = "2099-02-01T00:00:00Z".parse().unwrap();
@@ -216,7 +216,7 @@ mod tests {
         assert_eq!(fetched.expires_at, expires_at);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn create_assigns_distinct_ids_to_separate_sessions() {
         let engine = migrated_engine().await;
         let expires_at = now();
@@ -230,7 +230,7 @@ mod tests {
         assert_ne!(first, second);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn get_returns_none_for_an_unknown_token_hash() {
         let engine = migrated_engine().await;
         assert_eq!(
@@ -239,7 +239,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn get_returns_none_for_an_expired_session() {
         let engine = migrated_engine().await;
         let expired_at: DateTime<Utc> = "2024-01-01T00:00:00Z".parse().unwrap();
@@ -253,7 +253,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn refresh_changes_data_and_expiry_for_a_known_session() {
         let engine = migrated_engine().await;
         WebSession::create(&engine, "token-hash-1", b"old-data", now())
@@ -274,7 +274,7 @@ mod tests {
         assert_eq!(fetched.expires_at, new_expires_at);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn refresh_reports_false_for_an_unknown_token_hash() {
         let engine = migrated_engine().await;
         let updated = WebSession::refresh(&engine, "no-such-hash", b"data", now())
@@ -283,7 +283,7 @@ mod tests {
         assert!(!updated);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn delete_removes_a_session() {
         let engine = migrated_engine().await;
         WebSession::create(&engine, "token-hash-1", b"data", now())
@@ -298,7 +298,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn delete_is_a_no_op_for_an_unknown_token_hash() {
         let engine = migrated_engine().await;
         WebSession::delete(&engine, "no-such-hash").await.unwrap();

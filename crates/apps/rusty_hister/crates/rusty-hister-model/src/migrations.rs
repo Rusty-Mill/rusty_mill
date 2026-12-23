@@ -268,7 +268,7 @@ pub const POSTGRES_MIGRATIONS: &[Migration] = &[Migration {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn sqlite_migrations_apply_and_are_tracked() {
         let engine = rusty_db::sqlite::SqliteDriver::engine("sqlite::memory:")
             .await
@@ -287,7 +287,7 @@ mod tests {
         assert!(applied_again.is_empty());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn sqlite_migrations_create_every_table() {
         let engine = rusty_db::sqlite::SqliteDriver::engine("sqlite::memory:")
             .await
@@ -313,7 +313,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn sqlite_migrations_are_reversible() {
         let engine = rusty_db::sqlite::SqliteDriver::engine("sqlite::memory:")
             .await

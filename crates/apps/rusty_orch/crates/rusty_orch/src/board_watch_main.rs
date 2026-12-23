@@ -5,13 +5,14 @@ use std::io::Write;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use rusty_orch::board_watch::{poll, CommandLauncher, Event, HttpBoard};
+use rusty_orch::board_watch::{poll, CommandLauncher, Event, HttpBoard, State};
 
-const USAGE: &str = "usage: rusty_orch_board_watch --board <http://host:port> --project <name> [--token-file <path>]\n           [--every <secs>] [--once] [--dry-run] -- COMMAND [ARG]...\n\nPoll the board's Ready column and, for the lowest-numbered approved card (tag design-approved,\nunclaimed, no needs-nano/gate:owner/parked/blocked tag, every dependency Done), run COMMAND with\nthe card number in RUSTY_BOARD_CARD. One run at a time. The watcher only reads the board; COMMAND\nis the orchestrator, which claims the card and holds every key (#1892). The token is read from\n--token-file for each poll and is not passed to COMMAND. --dry-run prints the cards it would\nstart. Prints one JSON line per event. Opt-in per machine: run it by hand or from systemd.";
+const USAGE: &str = "usage: rusty_orch_board_watch --board <http://host:port> --project <name> --state <dir> [--token-file <path>]\n           [--every <secs>] [--once] [--dry-run] -- COMMAND [ARG]...\n\nPoll the board's Ready column and, for the lowest-numbered approved card (tag design-approved,\nunclaimed, project not paused or archived, no needs-nano/gate:owner/parked/blocked tag, every dependency Done), run COMMAND with\nthe card number in RUSTY_BOARD_CARD. One run at a time. The watcher only reads the board; COMMAND\nis the orchestrator, which claims the card and holds every key (#1892). The token is read from\n--token-file for each poll and is not passed to COMMAND. --dry-run prints the cards it would\nstart. --state holds the one-watcher lock, the cards already started (delete a line to retry one) and the running command's pid. Prints one JSON line per event. Opt-in per machine: run it by hand or from systemd.";
 
 struct Opts {
     board: String,
     project: String,
+    state: std::path::PathBuf,
     token_file: Option<std::path::PathBuf>,
     every: u64,
     once: bool,
@@ -20,7 +21,7 @@ struct Opts {
 }
 
 fn options(args: Vec<String>) -> Result<Opts, String> {
-    let (mut board, mut project, mut token_file) = (None, None, None);
+    let (mut board, mut project, mut token_file, mut state) = (None, None, None, None);
     let (mut every, mut once, mut dry_run) = (60, false, false);
     let mut it = args.into_iter();
     let mut command = Vec::new();
@@ -29,6 +30,7 @@ fn options(args: Vec<String>) -> Result<Opts, String> {
         match a.as_str() {
             "--board" => board = Some(value("--board")?),
             "--project" => project = Some(value("--project")?),
+            "--state" => state = Some(value("--state")?.into()),
             "--token-file" => token_file = Some(value("--token-file")?.into()),
             "--every" => {
                 every = value("--every")?
@@ -50,6 +52,7 @@ fn options(args: Vec<String>) -> Result<Opts, String> {
     Ok(Opts {
         board: board.ok_or("--board is required")?,
         project: project.ok_or("--project is required")?,
+        state: state.ok_or("--state is required")?,
         token_file,
         every: every.max(1),
         once,
@@ -88,8 +91,15 @@ fn main() -> ExitCode {
         project: opts.project,
         token_file: opts.token_file,
     };
-    let mut launcher = CommandLauncher::new(opts.command);
-    let mut seen = HashSet::new();
+    let state = match State::open(&opts.state) {
+        Ok(s) => s,
+        Err(m) => {
+            eprintln!("rusty_orch_board_watch: {m}");
+            return ExitCode::from(1);
+        }
+    };
+    let mut seen: HashSet<u64> = state.started();
+    let mut launcher = CommandLauncher::new(opts.command, state);
     loop {
         match poll(&mut board, &mut launcher, &mut seen, opts.dry_run) {
             Ok(events) => {
