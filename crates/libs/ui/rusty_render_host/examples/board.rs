@@ -9,9 +9,10 @@ use std::sync::Arc;
 use rusty_board_ui::Read;
 use rusty_board_ui::paint::{extra, scroll, view, visible};
 use rusty_board_ui::tab::Tab;
-use rusty_render::{Chrome, Frame, Msg, Node, Skin, Theme, UiText};
+use rusty_render::{Chrome, Frame, Node, Theme, UiText};
 use rusty_render_host::cpu::CpuPresenter;
 use rusty_render_host::shell::{App, Config, Cx, run};
+use rusty_ui::{Msg, Skin};
 use winit::window::Window;
 
 const PROJECTS: &str = r#"{"projects":{"wheelhouse":{}}}"#;

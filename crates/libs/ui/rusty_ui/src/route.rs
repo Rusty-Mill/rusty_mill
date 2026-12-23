@@ -3,7 +3,7 @@
 //! [`Input`]; the controller gets a [`Msg`] and stays a pure `update`.
 
 use crate::focus::Focus;
-use crate::tree::{Frame, Id};
+use rusty_render::{Frame, Id};
 
 /// The keys the tree understands; the host maps its own to these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +45,9 @@ pub struct Msg {
     pub act: Act,
 }
 
-impl Frame {
+/// Input routing over a laid-out [`Frame`], which `rusty_render` leaves to the
+/// UI layer.
+pub trait Route {
     /// Route `input` through this frame, moving `focus` as a side effect.
     ///
     /// - A click activates the topmost target under it; focus goes to it when
@@ -53,7 +55,11 @@ impl Frame {
     /// - `Key::Next` and `Key::Prev` move focus and say nothing.
     /// - `Key::Activate` activates the focused target if the frame still has it.
     /// - A wheel turn scrolls the innermost scroll box with an id under it.
-    pub fn route(&self, focus: &mut Focus, input: Input) -> Option<Msg> {
+    fn route(&self, focus: &mut Focus, input: Input) -> Option<Msg>;
+}
+
+impl Route for Frame {
+    fn route(&self, focus: &mut Focus, input: Input) -> Option<Msg> {
         match input {
             Input::Click { x, y } => {
                 let id = self.hit_test(x, y);
@@ -99,9 +105,7 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::paint::Rect;
-    use crate::text::UiText;
-    use crate::tree::{Node, compose};
+    use rusty_render::{Node, Rect, UiText, compose};
 
     /// Two focusable buttons stacked, and a scroll box with a button inside,
     /// itself inside an outer scroll box.

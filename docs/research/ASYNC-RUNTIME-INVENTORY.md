@@ -235,7 +235,7 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 |---|---|---|---|
 | `rusty_axum_tokio` | tokio (`rt`, normal+dev) | Bridge crate to a foreign tokio `Handle`; deleted when its last consumers go | #1330 |
 | `rusty_a2a` | futures-core, futures-util, tokio (optional `grpc`); reqwest, tokio, tonic (dev) | `server` feature is clean (#1323); the `grpc` client bridge and the tests still use tokio | #1370, #1372 |
-| `rp-server` | tokio; reqwest, rmcp, wiremock (dev) | `TokioBridge` layer, dev test client and mock | #1326, #1372 |
+| `rp-server` | tokio, reqwest, rmcp, wiremock (dev only) | none in production: #1326 dropped the `TokioBridge` layer, `rusty_axum_tokio` and `install_fallback()`; `main` is `#[rusty_tokio::main]`. Dev test client and mock stay on tokio | #1372 |
 | `rk-app` | tokio; futures (opt) | `TokioBridge` layer and optional gateway bridge | #1328 |
 | `a2a-agent-server` | tokio | Example server runtime on axum | #1325 |
 | `adk-a2a` | tokio (dev) | Tests serve `rusty_a2a` over axum | #1325 |

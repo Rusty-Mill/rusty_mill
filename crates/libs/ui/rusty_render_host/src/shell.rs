@@ -7,7 +7,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rusty_render::{Flags, Frame, Id, Msg, Node, Rect, UiText, compose};
+use rusty_render::{Flags, Frame, Id, Node, Rect, UiText, compose};
+use rusty_ui::Msg;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};

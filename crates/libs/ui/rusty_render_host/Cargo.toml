@@ -2,7 +2,7 @@
 name = "rusty_render_host"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.90"
 license = "MIT"
 description = "The pure core of a native UI host for rusty_render: window events to Input, on-demand frame scheduling and OS flags. No windowing, no GPU, no I/O."
 
@@ -17,8 +17,13 @@ winit = ["dep:winit"]
 # The CPU presenter: a `Frame` rasterized and shown through softbuffer.
 softbuffer = ["winit", "dep:softbuffer"]
 
+# The GPU presenter: a `Frame` drawn by `rusty_render_wgpu` onto a window surface.
+gpu = ["winit", "dep:rusty_render_wgpu"]
+
 [dependencies]
 rusty_render = { workspace = true }
+rusty_ui = { workspace = true }
+rusty_render_wgpu = { workspace = true, optional = true }
 # D1184: the one third-party dependency, and the version rusty_term already uses.
 winit = { version = "0.30", optional = true }
 # The CPU presenter's surface; the version rusty_term already uses.
@@ -30,4 +35,8 @@ rusty_board_ui = { workspace = true }
 
 [[example]]
 name = "board"
+required-features = ["softbuffer"]
+
+[[example]]
+name = "gallery"
 required-features = ["softbuffer"]
