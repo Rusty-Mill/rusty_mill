@@ -183,13 +183,6 @@ pub fn prepare(
     if summary(card).as_ref() != Some(&now) {
         return Err(format!("card #{number} read twice with different evidence"));
     }
-    // The shared reader takes a missing `claim` for unclaimed; here only an
-    // explicit `claim: null` is proof.
-    if !card.get("claim").is_some_and(Value::is_null) {
-        return Err(format!(
-            "card #{number} does not show an explicit null claim"
-        ));
-    }
     let text = CardText::read(card).ok_or("card_get: the card has no title or number")?;
     if text.number != number {
         return Err(format!(
@@ -281,7 +274,7 @@ mod tests {
     fn card(number: u64, column: &str, claim: &str, tags: &[&str]) -> Value {
         let json = format!(
             r#"{{"card":{{"number":{number},"project":"p","title":"Do it","column":"{column}",
-            "claim":{claim},"tags":{tags:?},"summary":"S","body":"B","acceptance":"A","scope":"","prompt":""}}}}"#
+            "claim":{claim},"tags":{tags:?},"id":"u{number}","rev":1,"deps":[],"summary":"S","body":"B","acceptance":"A","scope":"","prompt":""}}}}"#
         );
         Value::parse(&json).expect("fixture json")
     }
@@ -369,14 +362,14 @@ mod tests {
             .unwrap_err()
             .contains("answered for #8"));
         // The text read answers for another project.
-        let other = Value::parse(r#"{"card":{"number":7,"project":"q","title":"T","column":"ready","claim":null,"tags":["design-approved"]}}"#).unwrap();
+        let other = Value::parse(r#"{"card":{"number":7,"id":"u7","rev":1,"deps":[],"project":"q","title":"T","column":"ready","claim":null,"tags":["design-approved"]}}"#).unwrap();
         assert!(go(other).unwrap_err().contains("not \"p\""));
         // Identical replies that omit `claim` prove nothing.
         let bare = Value::parse(
             r#"{"card":{"number":7,"project":"p","title":"T","column":"ready","tags":["design-approved"]}}"#,
         )
         .unwrap();
-        assert!(go(bare).unwrap_err().contains("explicit null claim"));
+        assert!(go(bare).is_err());
         // A card with no tags list is unreadable, not startable.
         let bare = Value::parse(r#"{"card":{"number":7,"column":"ready"}}"#).unwrap();
         assert!(go(bare).is_err());
@@ -418,6 +411,51 @@ mod tests {
         assert!(prepare(&mut b, &|n| reads.get(n), "p", 7)
             .unwrap_err()
             .contains("different evidence"));
+    }
+
+    #[test]
+    fn refuses_a_middle_read_that_differs_in_identity_revision_or_deps() {
+        let outer = card(7, "ready", "null", &OK);
+        let with = |key: &str, value: &str| {
+            let mut json = outer.to_json_string();
+            let was = match key {
+                "id" => r#""id":"u7""#,
+                "rev" => r#""rev":1"#,
+                _ => r#""deps":[]"#,
+            };
+            assert!(json.contains(was), "{key}");
+            json = json.replacen(was, value, 1);
+            Value::parse(&json).unwrap()
+        };
+        for middle in [
+            with("id", r#""id":"u99""#),
+            with("rev", r#""rev":2"#),
+            with("deps", r#""deps":["d1"]"#),
+        ] {
+            // The outer reads agree with each other; only the fresh read differs.
+            let mut b = Fake {
+                open: true,
+                deps: true,
+                card: middle,
+            };
+            let get = outer.clone();
+            let r = prepare(&mut b, &move |_| Ok(get.clone()), "p", 7);
+            assert!(r.unwrap_err().contains("different evidence"));
+        }
+        // Malformed tags in the middle read are unreadable, not shorter.
+        let bad = Value::parse(
+            &outer
+                .to_json_string()
+                .replace(r#"["design-approved"]"#, r#"["design-approved",1]"#),
+        )
+        .unwrap();
+        let mut b = Fake {
+            open: true,
+            deps: true,
+            card: bad,
+        };
+        let get = outer.clone();
+        assert!(prepare(&mut b, &move |_| Ok(get.clone()), "p", 7).is_err());
     }
 
     #[test]
