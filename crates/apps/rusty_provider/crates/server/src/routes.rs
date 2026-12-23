@@ -391,7 +391,7 @@ mod tests {
     /// Design review 3.1: with no auth method configured — at startup, or
     /// after the admin API removed the last client — callers get `401`
     /// unless `server.allow_unauthenticated` opted in.
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn no_configured_auth_fails_closed_unless_explicitly_allowed() {
         let mut state = test_state_with_jwt(vec![], None, None).await;
         state.allow_unauthenticated = false;
@@ -416,28 +416,28 @@ mod tests {
 
     // --- resolve_rate_limit ----------------------------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn resolve_rate_limit_is_none_with_no_client_match_and_no_default() {
         let state = test_state(vec![], None).await;
         let result = resolve_rate_limit(&state, None, addr());
         assert_eq!(result, None);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn resolve_rate_limit_falls_back_to_ip_bucket_when_default_is_configured() {
         let state = test_state(vec![], Some(60)).await;
         let result = resolve_rate_limit(&state, None, addr());
         assert_eq!(result, Some(("ip:127.0.0.1".to_string(), 60)));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn resolve_rate_limit_uses_client_bucket_when_an_identity_is_resolved() {
         let state = test_state(vec![("secret-key", "acme", 30)], None).await;
         let result = resolve_rate_limit(&state, Some("acme"), addr());
         assert_eq!(result, Some(("client:acme".to_string(), 30)));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn resolve_rate_limit_prefers_client_bucket_over_ip_fallback() {
         let state = test_state(vec![("secret-key", "acme", 30)], Some(60)).await;
         let result = resolve_rate_limit(&state, Some("acme"), addr());
@@ -448,21 +448,21 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn resolve_rate_limit_falls_back_to_ip_when_no_identity_was_resolved() {
         let state = test_state(vec![("secret-key", "acme", 30)], Some(60)).await;
         let result = resolve_rate_limit(&state, None, addr());
         assert_eq!(result, Some(("ip:127.0.0.1".to_string(), 60)));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn resolve_rate_limit_is_none_when_no_identity_was_resolved_and_no_default() {
         let state = test_state(vec![("secret-key", "acme", 30)], None).await;
         let result = resolve_rate_limit(&state, None, addr());
         assert_eq!(result, None);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn resolve_rate_limit_is_none_when_the_resolved_identity_has_no_matching_client() {
         // Defensive: `client_name` came from `resolve_client_identity`, which
         // only ever returns a name backed by a real `[[clients]]` entry, but
@@ -474,7 +474,7 @@ mod tests {
         assert_eq!(result, Some(("ip:127.0.0.1".to_string(), 60)));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn resolve_rate_limit_ip_bucket_key_reflects_the_caller_address() {
         let state = test_state(vec![], Some(60)).await;
         let other_addr = SocketAddr::from(([10, 0, 0, 5], 8080));
@@ -498,7 +498,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn rate_limited_response_returns_429_with_a_rounded_up_retry_after_header() {
         let state = test_state(vec![], None).await;
         let resp = rate_limited_response(&state, "ip:127.0.0.1", &status(60, 0, 0.2, 0.2));
@@ -510,14 +510,14 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn rate_limited_response_retry_after_ceils_fractional_seconds() {
         let state = test_state(vec![], None).await;
         let resp = rate_limited_response(&state, "ip:127.0.0.1", &status(60, 0, 4.1, 4.1));
         assert_eq!(resp.headers.get("retry-after"), Some("5"));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn rate_limited_response_sets_x_ratelimit_headers() {
         let state = test_state(vec![], None).await;
         let resp = rate_limited_response(&state, "ip:127.0.0.1", &status(60, 0, 4.1, 4.6));
@@ -530,7 +530,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn rate_limited_response_records_the_rejection_under_the_given_identity() {
         let state = test_state(vec![], None).await;
         rate_limited_response(&state, "client:acme", &status(60, 0, 1.0, 1.0));
@@ -539,7 +539,7 @@ mod tests {
         assert!(metrics.contains(r#"identity="client:acme""#));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn rate_limited_response_body_reports_the_rounded_retry_after_in_the_message() {
         let state = test_state(vec![], None).await;
         let resp = rate_limited_response(&state, "ip:127.0.0.1", &status(60, 0, 4.1, 4.1));
@@ -554,7 +554,7 @@ mod tests {
 
     // --- resolve_client_identity -----------------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn resolve_client_identity_is_none_with_no_bearer_token() {
         let state = test_state(vec![("secret-key", "acme", 30)], None).await;
         assert_eq!(
@@ -563,7 +563,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn resolve_client_identity_is_none_for_an_unmatched_token() {
         let state = test_state(vec![("secret-key", "acme", 30)], None).await;
         assert_eq!(
@@ -572,7 +572,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn resolve_client_identity_returns_the_name_for_a_matching_client_token() {
         let state = test_state(vec![("secret-key", "acme", 30)], None).await;
         assert_eq!(
@@ -611,7 +611,7 @@ mod tests {
             .as_secs() as i64
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn resolve_client_identity_maps_a_jwt_claim_to_a_matching_client() {
         let cfg = hs256_jwt_config(Some("sub"));
         let jwt = Arc::new(JwtVerifier::new(&cfg, Some("jwt-secret".to_string())).unwrap());
@@ -626,7 +626,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn resolve_client_identity_is_none_when_the_jwt_claim_matches_no_client() {
         let cfg = hs256_jwt_config(Some("sub"));
         let jwt = Arc::new(JwtVerifier::new(&cfg, Some("jwt-secret".to_string())).unwrap());
@@ -641,7 +641,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn resolve_client_identity_is_none_when_client_claim_is_not_configured() {
         // `[jwt].client_claim` unset (the default) -- a valid JWT whose
         // `sub` happens to match a client name still resolves to no
@@ -659,7 +659,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn resolve_client_identity_is_none_when_the_configured_claim_is_absent() {
         let cfg = hs256_jwt_config(Some("email"));
         let jwt = Arc::new(JwtVerifier::new(&cfg, Some("jwt-secret".to_string())).unwrap());
@@ -674,7 +674,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn resolve_client_identity_prefers_a_static_key_match_over_jwt_mapping() {
         let cfg = hs256_jwt_config(Some("sub"));
         let jwt = Arc::new(JwtVerifier::new(&cfg, Some("jwt-secret".to_string())).unwrap());
@@ -706,14 +706,14 @@ mod tests {
 
     // --- check_admin_auth ------------------------------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn check_admin_auth_is_404_when_admin_key_is_not_configured() {
         let state = test_state(vec![], None).await;
         let resp = check_admin_auth(&state, &HeaderMap::new()).unwrap_err();
         assert_eq!(resp.status.as_u16(), 404);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn check_admin_auth_is_401_with_no_bearer_token_when_configured() {
         let state = AppState {
             admin_key: Some("admin-secret".to_string()),
@@ -723,7 +723,7 @@ mod tests {
         assert_eq!(resp.status.as_u16(), 401);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn check_admin_auth_is_401_with_a_wrong_token() {
         let state = AppState {
             admin_key: Some("admin-secret".to_string()),
@@ -733,7 +733,7 @@ mod tests {
         assert_eq!(resp.status.as_u16(), 401);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn check_admin_auth_rejects_a_regular_client_key() {
         // A client key that authenticates chat completions must not also
         // unlock the admin API -- they're deliberately separate trust
@@ -751,7 +751,7 @@ mod tests {
         assert_eq!(resp.status.as_u16(), 401);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn check_admin_auth_accepts_an_admin_role_clients_own_key_as_scoped() {
         let state = AppState {
             clients: Arc::new(std::sync::RwLock::new(vec![client_config(
@@ -770,7 +770,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn check_admin_auth_is_reachable_via_an_admin_role_client_with_no_global_key_configured()
     {
         // admin_api_enabled must consider role="admin" clients even when
@@ -811,7 +811,7 @@ mod tests {
         assert_eq!(audit_identity_fields(&identity), ("scoped", ""));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn check_admin_auth_passes_with_the_correct_token() {
         let state = AppState {
             admin_key: Some("admin-secret".to_string()),
@@ -822,7 +822,7 @@ mod tests {
 
     // --- budget_exceeded_response ----------------------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn budget_exceeded_response_returns_402() {
         let state = test_state(vec![], None).await;
         let resp = budget_exceeded_response(
@@ -836,7 +836,7 @@ mod tests {
         assert_eq!(resp.status.as_u16(), 402);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn budget_exceeded_response_records_the_rejection_under_the_client_name() {
         let state = test_state(vec![], None).await;
         budget_exceeded_response(
@@ -852,7 +852,7 @@ mod tests {
         assert!(metrics.contains(r#"client="acme""#));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn budget_exceeded_response_body_reports_the_client_and_amounts() {
         let state = test_state(vec![], None).await;
         let resp = budget_exceeded_response(

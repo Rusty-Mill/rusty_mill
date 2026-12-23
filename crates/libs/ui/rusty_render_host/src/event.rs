@@ -1,4 +1,5 @@
-use rusty_render::{Flags, Input, Key};
+use rusty_render::Flags;
+use rusty_ui::{Input, Key};
 
 /// The keys the host understands; the shell maps its own to these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

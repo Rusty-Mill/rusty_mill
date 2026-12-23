@@ -106,7 +106,8 @@ impl HttpMillboard {
         self.call(op, &args)
     }
 
-    fn call(&self, op: &str, args: &Value) -> Result<Value, String> {
+    /// One `POST /api/<op>` with `args` as the body, no actor or role added.
+    pub fn call(&self, op: &str, args: &Value) -> Result<Value, String> {
         let fail = |e: &dyn fmt::Display| format!("millboard {op}: {e}");
         let url = Url::parse(&format!(
             "{}/api/{op}",
