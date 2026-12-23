@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use rusty_json::Value;
 
 use crate::args::ArgsError;
-use crate::board_watch::{Board, HttpBoard};
+use crate::board_watch::{summary, Board, HttpBoard};
 
 pub const USAGE: &str = "usage: rusty_orch builder start --card <n> --board <http://host:port> --project <name> [--token-file <path>] --dry-run\n\nRead Ready card <n> and print the plan for its run as one JSON line: the BBP task (`card-<n>`), the brief\nmade from the card's text and the claim to post. Refuses when the project is paused or archived, when the board answers for a different card, or for a card that is not Ready, is claimed, lacks the\n`design-approved` tag, carries `needs-nano`, `gate:owner`, `parked` or `blocked`, or has a dependency not Done\n(#1892). Writes nothing. Only --dry-run is built: opening the task and the paid run wait for Nano's go.";
 
@@ -157,6 +157,9 @@ pub fn prepare(
     if !board.project_open()? {
         return Err("the project is paused or archived".into());
     }
+    // The card is read before and after the fresh check; both reads and the
+    // check must show one card, or the plan could rest on stale evidence.
+    let first = get(number)?;
     let (now, deps_done) = board.fresh(number)?;
     if now.number != number {
         return Err(format!(
@@ -173,8 +176,13 @@ pub fn prepare(
     if !deps_done {
         return Err(format!("card #{number} has a dependency that is not Done"));
     }
-    let reply = get(number)?;
-    let card = reply.get("card").ok_or("card_get: no card in the reply")?;
+    if get(number)? != first {
+        return Err(format!("card #{number} changed while it was being read"));
+    }
+    let card = first.get("card").ok_or("card_get: no card in the reply")?;
+    if summary(card).as_ref() != Some(&now) {
+        return Err(format!("card #{number} read twice with different evidence"));
+    }
     let text = CardText::read(card).ok_or("card_get: the card has no title or number")?;
     if text.number != number {
         return Err(format!(
@@ -227,13 +235,26 @@ pub fn run(o: &Options) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board_watch::{summary, Summary};
+    use crate::board_watch::Summary;
 
     /// A fake board answering from one card's JSON.
     struct Fake {
         open: bool,
         deps: bool,
         card: Value,
+    }
+    /// `get` answers: the first read, then every later one.
+    struct Reads(std::cell::Cell<u32>, Value, Value);
+    impl Reads {
+        fn get(&self, _: u64) -> Result<Value, String> {
+            let n = self.0.get();
+            self.0.set(n + 1);
+            Ok(if n == 0 {
+                self.1.clone()
+            } else {
+                self.2.clone()
+            })
+        }
     }
     impl Board for Fake {
         fn project_open(&mut self) -> Result<bool, String> {
@@ -346,6 +367,44 @@ mod tests {
         // A card with no tags list is unreadable, not startable.
         let bare = Value::parse(r#"{"card":{"number":7,"column":"ready"}}"#).unwrap();
         assert!(go(bare).is_err());
+    }
+
+    #[test]
+    fn refuses_a_card_that_changes_between_reads() {
+        let ready = card(7, "ready", "null", &OK);
+        let mut variants = vec![
+            card(7, "ready", r#""someone""#, &OK),
+            card(7, "ready", "null", &["design-approved", "blocked"]),
+            card(7, "building", "null", &OK),
+        ];
+        // Same eligibility fields, but the card's text changed.
+        let mut edited = ready.clone();
+        edited.get_mut("card").unwrap().insert("body", "changed");
+        variants.push(edited);
+        for later in variants {
+            let reads = Reads(Default::default(), ready.clone(), later);
+            let mut b = Fake {
+                open: true,
+                deps: true,
+                card: ready.clone(),
+            };
+            let r = prepare(&mut b, &|n| reads.get(n), "p", 7);
+            assert!(r.unwrap_err().contains("changed while"));
+        }
+        // The first read differs from the board's fresh answer.
+        let reads = Reads(
+            Default::default(),
+            card(7, "ready", r#""x""#, &OK),
+            card(7, "ready", r#""x""#, &OK),
+        );
+        let mut b = Fake {
+            open: true,
+            deps: true,
+            card: ready,
+        };
+        assert!(prepare(&mut b, &|n| reads.get(n), "p", 7)
+            .unwrap_err()
+            .contains("different evidence"));
     }
 
     #[test]
