@@ -269,7 +269,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     /// `rusty_request` needs a `rusty_tokio` runtime; `main` installs the
-    /// fallback once at startup, so tests under `#[tokio::test]` do too.
+    /// fallback once at startup, so the wiremock tests under `#[tokio::test]` do too.
     fn install_fallback() {
         rusty_tokio::runtime::install_fallback().expect("fallback runtime");
     }
@@ -358,7 +358,7 @@ mod tests {
 
     // --- verify: HS256 ---------------------------------------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_accepts_a_validly_signed_hs256_token() {
         let verifier = JwtVerifier::new(&hs256_config(), Some("s3cret".to_string())).unwrap();
         let token = hs256_token("s3cret", &json!({"sub": "alice", "exp": future_exp()}));
@@ -366,7 +366,7 @@ mod tests {
         assert_eq!(claims["sub"], "alice");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_rejects_a_token_signed_with_the_wrong_secret() {
         let verifier = JwtVerifier::new(&hs256_config(), Some("s3cret".to_string())).unwrap();
         let token = hs256_token(
@@ -376,7 +376,7 @@ mod tests {
         assert!(verifier.verify(&token).await.is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_rejects_an_expired_token() {
         let verifier = JwtVerifier::new(&hs256_config(), Some("s3cret".to_string())).unwrap();
         let expired = json!({"sub": "alice", "exp": 1}); // 1970, long expired
@@ -384,13 +384,13 @@ mod tests {
         assert!(verifier.verify(&token).await.is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_rejects_a_malformed_token() {
         let verifier = JwtVerifier::new(&hs256_config(), Some("s3cret".to_string())).unwrap();
         assert!(verifier.verify("not.a.jwt").await.is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_checks_issuer_when_configured() {
         let mut cfg = hs256_config();
         cfg.issuer = Some("https://issuer.example.com".to_string());
@@ -409,7 +409,7 @@ mod tests {
         assert!(verifier.verify(&right_issuer).await.is_some());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_checks_audience_when_configured() {
         let mut cfg = hs256_config();
         cfg.audience = Some("rusty-provider".to_string());
@@ -428,7 +428,7 @@ mod tests {
         assert!(verifier.verify(&right_audience).await.is_some());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_rejects_a_token_whose_header_claims_a_different_algorithm() {
         // Hand-built rather than jsonwebtoken::encode()'d -- there's no
         // valid EncodingKey/Algorithm combination that would let a real
@@ -472,7 +472,7 @@ mod tests {
 
     // --- verify: JWKS ------------------------------------------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_fails_closed_when_the_jwks_endpoint_is_unreachable() {
         let cfg = JwtConfig {
             jwks_url: Some("http://127.0.0.1:1/jwks.json".to_string()), // nothing listens here
@@ -605,7 +605,7 @@ mod tests {
             .is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_fails_closed_when_the_token_has_no_kid() {
         let cfg = JwtConfig {
             jwks_url: Some("http://127.0.0.1:1/jwks.json".to_string()),
