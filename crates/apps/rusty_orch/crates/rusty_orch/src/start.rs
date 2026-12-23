@@ -11,15 +11,16 @@ use std::path::PathBuf;
 use rusty_json::Value;
 
 use crate::args::ArgsError;
-use crate::board_watch::{summary, Board, HttpBoard};
+use crate::board_watch::{Board, HttpBoard};
 
-pub const USAGE: &str = "usage: rusty_orch builder start --card <n> --board <http://host:port> [--token-file <path>] --dry-run\n\nRead Ready card <n> and print the plan for its run as one JSON line: the BBP task (`card-<n>`), the brief\nmade from the card's text and the claim to post. Refuses a card that is not Ready, is claimed, lacks the\n`design-approved` tag, carries `needs-nano`, `gate:owner`, `parked` or `blocked`, or has a dependency not Done\n(#1892). Writes nothing. Only --dry-run is built: opening the task and the paid run wait for Nano's go.";
+pub const USAGE: &str = "usage: rusty_orch builder start --card <n> --board <http://host:port> --project <name> [--token-file <path>] --dry-run\n\nRead Ready card <n> and print the plan for its run as one JSON line: the BBP task (`card-<n>`), the brief\nmade from the card's text and the claim to post. Refuses when the project is paused or archived, when the board answers for a different card, or for a card that is not Ready, is claimed, lacks the\n`design-approved` tag, carries `needs-nano`, `gate:owner`, `parked` or `blocked`, or has a dependency not Done\n(#1892). Writes nothing. Only --dry-run is built: opening the task and the paid run wait for Nano's go.";
 
 /// What `builder start` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     pub card: u64,
     pub board: String,
+    pub project: String,
     pub token_file: Option<PathBuf>,
     pub dry_run: bool,
 }
@@ -36,7 +37,8 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
         Some("start") => {}
         _ => return Err(ArgsError::Help),
     }
-    let (mut card, mut board, mut token_file, mut dry_run) = (None, None, None, false);
+    let (mut card, mut board, mut project, mut token_file, mut dry_run) =
+        (None, None, None, None, false);
     while let Some(a) = it.next() {
         if a == "-h" || a == "--help" {
             return Err(ArgsError::Help);
@@ -54,6 +56,7 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
                 card = Some(n.map_err(|_| usage(format!("--card {v:?} is not a number")))?);
             }
             "--board" => board = Some(v),
+            "--project" => project = Some(v),
             "--token-file" => token_file = Some(PathBuf::from(v)),
             other => return Err(usage(format!("unknown argument {other}"))),
         }
@@ -61,6 +64,7 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
     Ok(Options {
         card: card.ok_or_else(|| usage("--card is required".into()))?,
         board: board.ok_or_else(|| usage("--board is required".into()))?,
+        project: project.ok_or_else(|| usage("--project is required".into()))?,
         token_file,
         dry_run,
     })
@@ -70,6 +74,7 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardText {
     pub number: u64,
+    pub project: String,
     pub title: String,
     pub sections: Vec<(&'static str, String)>,
 }
@@ -90,6 +95,7 @@ impl CardText {
         .collect();
         Some(Self {
             number: card.get("number")?.as_u64()?,
+            project: field("project")?,
             title: field("title")?,
             sections,
         })
@@ -135,26 +141,9 @@ impl Plan {
     }
 }
 
-/// Fail unless `card` may start: the watcher's own rules, checked again here.
-fn check(board: &mut dyn Board, card: &Value) -> Result<(), String> {
-    let s = summary(card).ok_or("card_get: unreadable card")?;
-    if !s.startable() {
-        return Err(format!(
-            "card #{} is not startable: it must be ready, unclaimed, tagged design-approved and free of \
-             needs-nano, gate:owner, parked and blocked",
-            s.number
-        ));
-    }
-    match board.deps_done(s.number)? {
-        true => Ok(()),
-        false => Err(format!(
-            "card #{} has a dependency that is not Done",
-            s.number
-        )),
-    }
-}
-
-/// Read, check and plan one card; the board is only read.
+/// Read, check and plan one card; the board is only read. Missing or
+/// contradictory evidence refuses: a closed project, a reply for another
+/// card, a card that is not startable now, or a dependency not Done.
 ///
 /// # Errors
 ///
@@ -162,12 +151,43 @@ fn check(board: &mut dyn Board, card: &Value) -> Result<(), String> {
 pub fn prepare(
     board: &mut dyn Board,
     get: &dyn Fn(u64) -> Result<Value, String>,
+    project: &str,
     number: u64,
 ) -> Result<Plan, String> {
+    if !board.project_open()? {
+        return Err("the project is paused or archived".into());
+    }
+    let (now, deps_done) = board.fresh(number)?;
+    if now.number != number {
+        return Err(format!(
+            "asked for card #{number}, the board answered for #{}",
+            now.number
+        ));
+    }
+    if !now.startable() {
+        return Err(format!(
+            "card #{number} is not startable: it must be ready, unclaimed, tagged design-approved and free of \
+             needs-nano, gate:owner, parked and blocked"
+        ));
+    }
+    if !deps_done {
+        return Err(format!("card #{number} has a dependency that is not Done"));
+    }
     let reply = get(number)?;
     let card = reply.get("card").ok_or("card_get: no card in the reply")?;
-    check(board, card)?;
     let text = CardText::read(card).ok_or("card_get: the card has no title or number")?;
+    if text.number != number {
+        return Err(format!(
+            "asked for card #{number}, card_get answered for #{}",
+            text.number
+        ));
+    }
+    if text.project != project {
+        return Err(format!(
+            "card #{number} is in project {:?}, not {project:?}",
+            text.project
+        ));
+    }
     Ok(plan(&text))
 }
 
@@ -185,12 +205,12 @@ pub fn run(o: &Options) -> Result<String, String> {
     }
     let mut board = HttpBoard {
         url: o.board.clone(),
-        project: String::new(),
+        project: o.project.clone(),
         token_file: o.token_file.clone(),
     };
     let reader = HttpBoard {
         url: o.board.clone(),
-        project: String::new(),
+        project: o.project.clone(),
         token_file: o.token_file.clone(),
     };
     let get = |n: u64| {
@@ -198,54 +218,94 @@ pub fn run(o: &Options) -> Result<String, String> {
         args.insert("id", n.to_string());
         reader.call("card_get", &args)
     };
-    Ok(format!("{}\n", prepare(&mut board, &get, o.card)?.json()))
+    Ok(format!(
+        "{}\n",
+        prepare(&mut board, &get, &o.project, o.card)?.json()
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board_watch::Summary;
+    use crate::board_watch::{summary, Summary};
 
-    struct Deps(bool);
-    impl Board for Deps {
+    /// A fake board answering from one card's JSON.
+    struct Fake {
+        open: bool,
+        deps: bool,
+        card: Value,
+    }
+    impl Board for Fake {
+        fn project_open(&mut self) -> Result<bool, String> {
+            Ok(self.open)
+        }
         fn ready(&mut self) -> Result<Vec<Summary>, String> {
             Ok(vec![])
         }
-        fn deps_done(&mut self, _: u64) -> Result<bool, String> {
-            Ok(self.0)
+        fn fresh(&mut self, _: u64) -> Result<(Summary, bool), String> {
+            Ok((
+                summary(self.card.get("card").unwrap()).ok_or("unreadable")?,
+                self.deps,
+            ))
         }
     }
 
-    fn card(column: &str, claim: &str, tags: &[&str]) -> Value {
+    fn card(number: u64, column: &str, claim: &str, tags: &[&str]) -> Value {
         let json = format!(
-            r#"{{"card":{{"number":7,"title":"Do it","column":"{column}","claim":{claim},
-            "tags":{tags:?},"summary":"S","body":"B","acceptance":"A","scope":"","prompt":""}}}}"#
+            r#"{{"card":{{"number":{number},"project":"p","title":"Do it","column":"{column}",
+            "claim":{claim},"tags":{tags:?},"summary":"S","body":"B","acceptance":"A","scope":"","prompt":""}}}}"#
         );
         Value::parse(&json).expect("fixture json")
     }
 
-    fn go(c: Value, deps: bool) -> Result<Plan, String> {
-        prepare(&mut Deps(deps), &move |_| Ok(c.clone()), 7)
+    fn run_with(open: bool, deps: bool, c: Value) -> Result<Plan, String> {
+        let get = c.clone();
+        let mut b = Fake {
+            open,
+            deps,
+            card: c,
+        };
+        prepare(&mut b, &move |_| Ok(get.clone()), "p", 7)
     }
 
+    fn go(c: Value) -> Result<Plan, String> {
+        run_with(true, true, c)
+    }
+
+    const OK: [&str; 1] = ["design-approved"];
+
     #[test]
-    fn options_need_card_and_board() {
+    fn options_need_card_board_and_project() {
         let a = |s: &[&str]| options(s.iter().map(|s| (*s).to_owned()));
         assert!(matches!(
-            a(&["start", "--board", "http://x"]),
+            a(&["start", "--board", "http://x", "--project", "p"]),
             Err(ArgsError::Usage(_))
         ));
         assert!(matches!(
-            a(&["start", "--card", "x", "--board", "b"]),
+            a(&["start", "--card", "7", "--board", "http://x"]),
             Err(ArgsError::Usage(_))
         ));
-        let o = a(&["start", "--card", "#12", "--board", "http://x", "--dry-run"]).unwrap();
-        assert_eq!((o.card, o.dry_run), (12, true));
+        assert!(matches!(
+            a(&["start", "--card", "x", "--board", "b", "--project", "p"]),
+            Err(ArgsError::Usage(_))
+        ));
+        let o = a(&[
+            "start",
+            "--card",
+            "#12",
+            "--board",
+            "http://x",
+            "--project",
+            "p",
+            "--dry-run",
+        ])
+        .unwrap();
+        assert_eq!((o.card, o.dry_run, o.project.as_str()), (12, true, "p"));
     }
 
     #[test]
     fn approved_ready_card_becomes_task_and_claim() {
-        let p = go(card("ready", "null", &["design-approved"]), true).unwrap();
+        let p = go(card(7, "ready", "null", &OK)).unwrap();
         assert_eq!(p.task, "card-7");
         assert!(p.brief.starts_with("# Card #7: Do it\n"));
         assert!(p.brief.contains("## Acceptance\n\nA\n") && !p.brief.contains("## Scope"));
@@ -254,18 +314,38 @@ mod tests {
 
     #[test]
     fn refuses_a_card_that_may_not_start() {
-        let ok = ["design-approved"];
         for c in [
-            card("building", "null", &ok),
-            card("ready", r#""someone""#, &ok),
-            card("ready", "null", &[]),
-            card("ready", "null", &["design-approved", "needs-nano"]),
-            card("ready", "null", &["design-approved", "blocked"]),
+            card(7, "building", "null", &OK),
+            card(7, "ready", r#""someone""#, &OK),
+            card(7, "ready", "null", &[]),
+            card(7, "ready", "null", &["design-approved", "needs-nano"]),
+            card(7, "ready", "null", &["design-approved", "gate:owner"]),
+            card(7, "ready", "null", &["design-approved", "parked"]),
+            card(7, "ready", "null", &["design-approved", "blocked"]),
         ] {
-            assert!(go(c, true).unwrap_err().contains("not startable"));
+            assert!(go(c).unwrap_err().contains("not startable"));
         }
-        let e = go(card("ready", "null", &ok), false).unwrap_err();
-        assert!(e.contains("dependency"));
+    }
+
+    #[test]
+    fn refuses_missing_or_contradictory_evidence() {
+        let ready = || card(7, "ready", "null", &OK);
+        assert!(run_with(true, false, ready())
+            .unwrap_err()
+            .contains("dependency"));
+        assert!(run_with(false, true, ready())
+            .unwrap_err()
+            .contains("paused or archived"));
+        // The board answers for another card.
+        assert!(go(card(8, "ready", "null", &OK))
+            .unwrap_err()
+            .contains("answered for #8"));
+        // The text read answers for another project.
+        let other = Value::parse(r#"{"card":{"number":7,"project":"q","title":"T","column":"ready","claim":null,"tags":["design-approved"]}}"#).unwrap();
+        assert!(go(other).unwrap_err().contains("not \"p\""));
+        // A card with no tags list is unreadable, not startable.
+        let bare = Value::parse(r#"{"card":{"number":7,"column":"ready"}}"#).unwrap();
+        assert!(go(bare).is_err());
     }
 
     #[test]
@@ -273,6 +353,7 @@ mod tests {
         let o = Options {
             card: 1,
             board: "http://x".into(),
+            project: "p".into(),
             token_file: None,
             dry_run: false,
         };
