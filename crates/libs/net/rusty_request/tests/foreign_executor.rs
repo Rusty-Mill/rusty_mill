@@ -1,16 +1,45 @@
-//! Requests made from tasks a real tokio runtime drives, with no
+//! Requests made from tasks a foreign executor drives, with no
 //! `rusty_tokio` runtime of their own: `rusty_tokio`'s fallback runtime
-//! (`runtime::install_fallback`) serves their sockets, timers and DNS. Covers
+//! (`runtime::install_fallback`) serves their sockets, timers and DNS. The
+//! foreign executor is a minimal park/unpark `block_on` (`block_on` below),
+//! not tokio (oracle policy #1239). Covers
 //! `http://`, `https://` and connection pooling; `tests/client.rs` and
 //! `tests/https.rs` cover the client itself in depth on `rusty_tokio`.
 //!
 //! Each server here is a blocking `std::net::TcpListener` on its own OS
-//! thread: only the client side runs on tokio.
+//! thread: only the client side runs on the foreign executor.
 
 use rusty_request::Client;
+use std::future::Future;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
+use std::pin::pin;
 use std::sync::mpsc;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, Thread};
+
+struct Unpark(Thread);
+
+impl Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// The foreign executor: polls `fut` on the calling thread, parking until
+/// its waker fires. Nothing here knows about `rusty_tokio`.
+fn block_on<F: Future>(fut: F) -> F::Output {
+    let mut fut = pin!(fut);
+    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(out) = fut.as_mut().poll(&mut cx) {
+            return out;
+        }
+        thread::park();
+    }
+}
 
 /// Reads one full request (head, then exactly `Content-Length` body
 /// bytes, if any -- so the client is never left writing into a socket
@@ -57,22 +86,24 @@ fn serve_one_http_response(listener: TcpListener, body: &'static [u8]) -> mpsc::
     rx
 }
 
-#[tokio::test]
-async fn http_request_completes_on_a_real_tokio_runtime() {
+#[test]
+fn http_request_completes_on_a_foreign_executor() {
     fallback();
-    let listener = TcpListener::bind("127.0.0.1:0").expect("failed to bind test server");
-    let addr: SocketAddr = listener.local_addr().unwrap();
-    serve_one_http_response(listener, b"hello from real tokio");
+    block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("failed to bind test server");
+        let addr: SocketAddr = listener.local_addr().unwrap();
+        serve_one_http_response(listener, b"hello from a foreign executor");
 
-    let resp = rusty_request::get(&format!("http://{addr}/"))
-        .await
-        .expect("request failed");
-    assert_eq!(resp.status().as_u16(), 200);
-    assert_eq!(resp.text().unwrap(), "hello from real tokio");
+        let resp = rusty_request::get(&format!("http://{addr}/"))
+            .await
+            .expect("request failed");
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(resp.text().unwrap(), "hello from a foreign executor");
+    });
 }
 
 /// Serves this test's `rusty_tokio` I/O from the fallback runtime; the
-/// test's own task runs on tokio.
+/// test's own task runs on `block_on`.
 fn fallback() {
     rusty_tokio::runtime::install_fallback().expect("fallback runtime");
 }
@@ -139,24 +170,29 @@ fn serve_one_https_response(listener: TcpListener, body: &'static [u8]) -> Vec<u
     ca_cert.der().to_vec()
 }
 
-#[tokio::test]
-async fn https_request_completes_on_a_real_tokio_runtime() {
+#[test]
+fn https_request_completes_on_a_foreign_executor() {
     fallback();
-    let listener = TcpListener::bind("127.0.0.1:0").expect("failed to bind test server");
-    let addr: SocketAddr = listener.local_addr().unwrap();
-    let ca_der = serve_one_https_response(listener, b"hello over tls, over real tokio");
+    block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("failed to bind test server");
+        let addr: SocketAddr = listener.local_addr().unwrap();
+        let ca_der = serve_one_https_response(listener, b"hello over tls, over a foreign executor");
 
-    let client = Client::builder()
-        .trust_policy(rusty_request::pinned_anchors([ca_der]))
-        .build();
-    let resp = client
-        .get(&format!("https://{addr}/"))
-        .expect("failed to build request")
-        .send()
-        .await
-        .expect("request failed");
-    assert_eq!(resp.status().as_u16(), 200);
-    assert_eq!(resp.text().unwrap(), "hello over tls, over real tokio");
+        let client = Client::builder()
+            .trust_policy(rusty_request::pinned_anchors([ca_der]))
+            .build();
+        let resp = client
+            .get(&format!("https://{addr}/"))
+            .expect("failed to build request")
+            .send()
+            .await
+            .expect("request failed");
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(
+            resp.text().unwrap(),
+            "hello over tls, over a foreign executor"
+        );
+    });
 }
 
 /// A blocking server that answers bodiless GETs with `ok`, keeping each
@@ -210,22 +246,26 @@ async fn two_drained_gets(addr: SocketAddr) {
         assert_eq!(resp.status().as_u16(), 200);
         while resp.chunk().await.unwrap().is_some() {}
         // Long enough for a one-request server to have hung up.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
-#[tokio::test]
-async fn streamed_responses_reuse_a_pooled_connection_on_real_tokio() {
+#[test]
+fn streamed_responses_reuse_a_pooled_connection_on_a_foreign_executor() {
     fallback();
-    let (addr, accepted) = serve_keep_alive(false);
-    two_drained_gets(addr).await;
-    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+    block_on(async {
+        let (addr, accepted) = serve_keep_alive(false);
+        two_drained_gets(addr).await;
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+    });
 }
 
-#[tokio::test]
-async fn a_connection_closed_while_idle_is_redialed_on_real_tokio() {
+#[test]
+fn a_connection_closed_while_idle_is_redialed_on_a_foreign_executor() {
     fallback();
-    let (addr, accepted) = serve_keep_alive(true);
-    two_drained_gets(addr).await;
-    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
+    block_on(async {
+        let (addr, accepted) = serve_keep_alive(true);
+        two_drained_gets(addr).await;
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
+    });
 }
