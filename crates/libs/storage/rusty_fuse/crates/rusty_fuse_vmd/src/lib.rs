@@ -45,6 +45,7 @@
 
 #![forbid(unsafe_code)]
 
+mod adr;
 mod health;
 mod journal;
 #[cfg(test)]
@@ -57,6 +58,7 @@ mod table;
 mod tree;
 mod write;
 
+pub use adr::{spawn_adr_sync, VmdAccess};
 pub use save::{Kept, Rejected};
 pub use write::{journal_beside, WritableVmdFs};
 

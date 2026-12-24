@@ -5,8 +5,8 @@ use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::SystemTime;
 
 use rusty_fuse::{
-    Attr, Cookie, DirEntry, DirSink, Entry, Errno, Filesystem, Handle, Name, NodeId, NodeKind, Ttl,
-    Verifier, Writable,
+    Attr, Cookie, DirEntry, DirSink, Entry, Errno, Filesystem, Handle, Name, NodeId, NodeKind,
+    SetMode, Ttl, Verifier, Writable, Xattrs, NAME_MAX,
 };
 
 use crate::FixtureItem;
@@ -21,6 +21,8 @@ struct Node {
     /// Bumped on every change to `children`; never zero.
     version: u64,
     mtime: SystemTime,
+    /// Extended attributes.
+    xattrs: BTreeMap<Vec<u8>, Vec<u8>>,
 }
 
 impl Node {
@@ -31,6 +33,7 @@ impl Node {
             children: BTreeMap::new(),
             version: 1,
             mtime: SystemTime::now(),
+            xattrs: BTreeMap::new(),
         }
     }
 
@@ -55,6 +58,8 @@ impl Node {
 
 /// The largest file a write may make, so a wild offset cannot take all memory.
 const FILE_MAX: usize = 16 * 1024 * 1024;
+/// The largest attribute value, as on ext4 (one block).
+pub const XATTR_VALUE_MAX: usize = 64 * 1024;
 
 /// An in-memory backend. Built with `add_*`; existing files take writes through
 /// [`Writable`], which needs no handle state.
@@ -323,10 +328,67 @@ impl Writable for MemFs {
     }
 }
 
+impl Xattrs for MemFs {
+    fn get_xattr(&self, id: NodeId, name: &[u8]) -> Result<Vec<u8>, Errno> {
+        check_xattr_name(name)?;
+        let nodes = self.read_lock()?;
+        node(&nodes, id)?
+            .xattrs
+            .get(name)
+            .cloned()
+            .ok_or(Errno::NoAttr)
+    }
+
+    fn set_xattr(&self, id: NodeId, name: &[u8], value: &[u8], mode: SetMode) -> Result<(), Errno> {
+        check_xattr_name(name)?;
+        if value.len() > XATTR_VALUE_MAX {
+            return Err(Errno::FileTooLarge);
+        }
+        let mut nodes = self.write_lock()?;
+        let index = usize::try_from(id.get() - 1).map_err(|_| Errno::Stale)?;
+        let xattrs = &mut nodes.get_mut(index).ok_or(Errno::Stale)?.xattrs;
+        match (mode, xattrs.contains_key(name)) {
+            (SetMode::Create, true) => return Err(Errno::Exists),
+            (SetMode::Replace, false) => return Err(Errno::NoAttr),
+            _ => {}
+        }
+        xattrs.insert(name.to_vec(), value.to_vec());
+        Ok(())
+    }
+
+    fn list_xattrs(&self, id: NodeId) -> Result<Vec<Vec<u8>>, Errno> {
+        Ok(node(&self.read_lock()?, id)?
+            .xattrs
+            .keys()
+            .cloned()
+            .collect())
+    }
+
+    fn remove_xattr(&self, id: NodeId, name: &[u8]) -> Result<(), Errno> {
+        check_xattr_name(name)?;
+        let mut nodes = self.write_lock()?;
+        let index = usize::try_from(id.get() - 1).map_err(|_| Errno::Stale)?;
+        let removed = nodes
+            .get_mut(index)
+            .ok_or(Errno::Stale)?
+            .xattrs
+            .remove(name);
+        removed.map(drop).ok_or(Errno::NoAttr)
+    }
+}
+
+/// A name is 1 to [`NAME_MAX`] bytes with no NUL: the kernel lists names NUL-separated.
+fn check_xattr_name(name: &[u8]) -> Result<(), Errno> {
+    if name.is_empty() || name.len() > NAME_MAX || name.contains(&0) {
+        return Err(Errno::Inval);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{assert_fixture, assert_symlink, assert_writable, collect_dir};
+    use crate::{assert_fixture, assert_symlink, assert_writable, assert_xattrs, collect_dir};
 
     fn name(s: &str) -> Name<'_> {
         Name::try_from(s).expect("valid test name")
@@ -336,6 +398,19 @@ mod tests {
     fn memfs_passes_the_shared_assertions() {
         let fs = MemFs::with_fixture().expect("fixture loads");
         assert_fixture(&fs);
+    }
+
+    #[test]
+    fn memfs_passes_the_xattr_assertions() {
+        assert_xattrs(&MemFs::with_fixture().expect("fixture loads"));
+    }
+
+    #[test]
+    fn memfs_refuses_an_oversized_xattr_value() {
+        let fs = MemFs::with_fixture().expect("fixture loads");
+        let big = vec![0u8; XATTR_VALUE_MAX + 1];
+        let r = fs.set_xattr(NodeId::ROOT, b"user.k", &big, SetMode::Any);
+        assert_eq!(r, Err(Errno::FileTooLarge));
     }
 
     #[test]

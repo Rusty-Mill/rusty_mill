@@ -25,8 +25,11 @@ use super::paint::{Pixmap, Rect, icons};
 use super::render::blend;
 use super::ribbon::{self, Cap, Ribbon, keycap, keycap_width};
 use super::source::{BlockInfo, Gate, Link, Refusal, State, Take, Wait};
+use super::strip::{WASH_LIFT, WASH_PEAK, WASH_STRIPS};
 use super::text::{UiText, Weight};
 use crate::core::contrast_ratio;
+use rusty_render::paint::mix;
+use rusty_render::{Flags, Material};
 
 /// Space between blocks, and around them but above.
 const GAP: f32 = 8.0;
@@ -448,6 +451,9 @@ pub(crate) struct Look {
     pub scale: f32,
     pub hover: Option<Spot>,
     pub pressed: Option<Spot>,
+    /// Glass for the block frames' headers, shaped by these flags; `None`
+    /// keeps them opaque (card #1950, D1132). The grid is never glass.
+    pub glass: Option<Flags>,
 }
 
 /// What a spot on the body does when clicked.
@@ -873,7 +879,10 @@ fn paint_block(
         ..r
     };
     out.fill(r, radius, look.bg);
-    out.fill_part(r, radius, head, c.base);
+    match header_material(look) {
+        Some(m) => glass_header(out, r, radius, head, &m, look),
+        None => out.fill_part(r, radius, head, c.base),
+    }
     out.fill(
         Rect {
             x: r.x + border + 1.0,
@@ -890,6 +899,44 @@ fn paint_block(
     };
     out.border(r, radius, width, edge);
     paint_header(out, spots, head, block, look, font);
+}
+
+/// How much of the strip's wash a header takes: enough to read as glass, not
+/// so much that its muted text falls under 4.5:1 (D27).
+const HEADER_WASH: f32 = 0.5;
+
+/// The glass material of a block header under `look`, `None` when it stays
+/// opaque: no flags, or flags that make glass opaque (reduced transparency,
+/// high contrast). The tint is the header's own `base`, so it keeps its look.
+fn header_material(look: &Look) -> Option<Material> {
+    let c = &look.chrome;
+    let m = Material {
+        tint: c.base,
+        ..c.glass(look.glass?)
+    };
+    (m.opacity < 1.0).then_some(m)
+}
+
+/// The header as glass: the translucent `base` tint over a soft accent wash,
+/// brightest a quarter across (as the strip's, D1186). Nothing is behind a
+/// block to blur, so there is no blur, only the tint over the wash (D1132).
+/// The tint over each strip of the wash is one opaque colour, clipped to the
+/// frame's rounded top. Only the header: the grid below stays `bg`.
+fn glass_header(out: &mut Pixmap, r: Rect, radius: f32, head: Rect, m: &Material, look: &Look) {
+    let c = &look.chrome;
+    let strip = head.w / WASH_STRIPS as f32;
+    let peak = WASH_STRIPS as f32 * 0.25;
+    let glow = mix(c.accent, 0xFFFFFF, WASH_LIFT);
+    for i in 0..WASH_STRIPS {
+        let near = 1.0 - ((i as f32 + 0.5 - peak).abs() / (WASH_STRIPS as f32 - peak)).min(1.0);
+        let wash = mix(c.base, glow, HEADER_WASH * WASH_PEAK * near);
+        let part = Rect {
+            x: head.x + i as f32 * strip,
+            w: strip + 1.0,
+            ..head
+        };
+        out.fill_part(r, radius, part, mix(wash, m.tint, m.opacity));
+    }
 }
 
 /// The focused border: the accent at 70% over the frame, or whole when that
@@ -1696,6 +1743,7 @@ mod tests {
             scale: 1.0,
             hover: None,
             pressed: None,
+            glass: None,
         }
     }
 
@@ -1739,6 +1787,69 @@ mod tests {
         assert_eq!(at(150, 120), look.bg, "the grid's place");
         assert_eq!(at(8, 0), c.frame, "a rounded corner");
         assert_eq!(at(150, 249), c.sunk, "the ribbon along the bottom");
+    }
+
+    /// A lone block painted with `glass` flags.
+    fn painted_with(glass: Option<Flags>) -> Pixmap {
+        let mut font = UiText::embedded().expect("the embedded faces parse");
+        let look = Look { glass, ..look() };
+        let r = Cells::new(8, 0, 600, 200);
+        paint(620, 250, &scene(vec![block(7, r)]), &look, &mut font).pixmap
+    }
+
+    /// Rows `0..FRAME` hold the header (its top border, 38 px and the hairline).
+    const FRAME: usize = (BORDER + HEADER) as usize + 1;
+
+    #[test]
+    fn glass_changes_the_header_and_nothing_below_it() {
+        let (plain, glass) = (painted_with(None), painted_with(Some(Flags::default())));
+        let w = plain.width;
+        let moved = |i: usize| plain.pixels()[i] != glass.pixels()[i];
+        let below = (FRAME * w..plain.pixels().len())
+            .filter(|&i| moved(i))
+            .count();
+        assert_eq!(
+            below, 0,
+            "the grid and the frame under the header stay opaque"
+        );
+        let header = (0..FRAME * w).filter(|&i| moved(i)).count();
+        assert!(header > 0, "the glass header drew nothing different");
+    }
+
+    #[test]
+    fn reduced_transparency_and_contrast_keep_the_header_opaque() {
+        let plain = painted_with(None);
+        for f in [
+            Flags {
+                reduce_transparency: true,
+                ..Flags::default()
+            },
+            Flags {
+                high_contrast: true,
+                ..Flags::default()
+            },
+        ] {
+            assert_eq!(painted_with(Some(f)).pixels(), plain.pixels());
+        }
+    }
+
+    /// Text on the glass header keeps the 4.5:1 floor over the whole wash.
+    #[test]
+    fn the_glass_header_keeps_text_readable() {
+        let c = look().chrome;
+        let glass = painted_with(Some(Flags::default()));
+        // A row inside the header, above any text, across the block.
+        let row = &glass.pixels()[2 * glass.width + 20..2 * glass.width + 590];
+        let worst = row
+            .iter()
+            .map(|&p| contrast_ratio(c.muted, p & 0xFF_FFFF))
+            .fold(f32::MAX, f32::min);
+        assert!(worst >= 4.5, "muted on the glass header: {worst}");
+        let worst = row
+            .iter()
+            .map(|&p| contrast_ratio(c.text, p & 0xFF_FFFF))
+            .fold(f32::MAX, f32::min);
+        assert!(worst >= 4.5, "text on the glass header: {worst}");
     }
 
     #[test]

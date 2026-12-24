@@ -479,6 +479,68 @@ fn readdir_resumes_and_notices_a_changed_folder() {
 }
 
 #[test]
+fn staging_fires_an_event_and_the_prompt_lists_and_places() {
+    let (tx, rx) = std::sync::mpsc::sync_channel(4);
+    let (tmp, fs) = sample();
+    let fs = fs.with_staged_events(tx);
+    assert_eq!(fs.prompt("list"), "none");
+    let (entry, fh) = fs.create(NodeId::ROOT, name("new.md")).expect("create");
+    let event = rx.try_recv().expect("an event on staging");
+    assert_eq!(
+        (event.id, event.name.as_slice()),
+        (entry.id, &b"new.md"[..])
+    );
+    assert_eq!(fs.write(entry.id, fh, 0, b"draft"), Ok(5));
+    fs.release(entry.id, fh);
+    assert_eq!(fs.prompt("list"), format!("{}\t5\tnew.md", entry.id.get()));
+
+    assert!(fs.prompt("place 0 real").starts_with("error: bad id"));
+    assert!(
+        fs.prompt("place 9999 real").starts_with("error:"),
+        "not staged"
+    );
+    assert!(fs
+        .prompt(&format!("place {} left", entry.id.get()))
+        .starts_with("error: bad side"));
+    assert!(fs.prompt("nope").starts_with("error: expected"));
+    assert_eq!(
+        fs.prompt(&format!("place {} real", entry.id.get())),
+        format!("placed {} real", entry.id.get())
+    );
+    assert_eq!(fs::read(tmp.path().join("new.md")).expect("host"), b"draft");
+    assert_eq!(fs.prompt("list"), "none");
+}
+
+#[test]
+fn a_dropped_event_receiver_never_fails_a_save() {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    drop(rx);
+    let (_tmp, fs) = sample();
+    let fs = fs.with_staged_events(tx);
+    assert!(fs.create(NodeId::ROOT, name("x.md")).is_ok());
+}
+
+// Unix only: a Windows host cannot hold the non-UTF-8 names this creates.
+#[cfg(unix)]
+#[test]
+fn a_full_event_channel_drops_events_and_list_escapes_odd_names() {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let (_tmp, fs) = sample();
+    let fs = fs.with_staged_events(tx);
+    for n in [&b"a\nb\t.md"[..], b"\xff.md", b"\xfe.md"] {
+        let n = Name::new(n).expect("name");
+        assert!(
+            fs.create(NodeId::ROOT, n).is_ok(),
+            "a full channel never fails a save"
+        );
+    }
+    assert_eq!(rx.try_iter().count(), 1, "bounded: the rest were dropped");
+    let list = fs.prompt("list");
+    assert_eq!(list.lines().count(), 3, "one row per file: {list}");
+    assert!(list.contains("a\\nb\\t.md") && list.contains("\\xff.md") && list.contains("\\xfe.md"));
+}
+
+#[test]
 fn drain_places_staged_files_at_unmount() {
     let (tmp, fs) = sample();
     let (entry, fh) = fs.create(NodeId::ROOT, name("late.md")).expect("create");
@@ -508,4 +570,47 @@ fn drain_names_what_it_cannot_place_instead_of_losing_it_silently() {
     assert!(!tmp.path().join("open.md").exists());
     fs.release(entry.id, fh);
     assert_eq!(fs.drain(Placement::Real), Ok(()), "a retry places it");
+}
+
+#[test]
+fn a_saturated_event_channel_never_hides_a_staged_file_from_pending_or_drain() {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let (tmp, fs) = sample();
+    let fs = fs.with_staged_events(tx);
+    // Saturate, then drop the receiver: every later event is lost.
+    let (a, fa) = fs.create(NodeId::ROOT, name("a1.md")).expect("create");
+    assert_eq!(fs.write(a.id, fa, 0, b"one"), Ok(3));
+    fs.release(a.id, fa);
+    drop(rx);
+    let (b, fb) = fs.create(NodeId::ROOT, name("b1.md")).expect("create");
+    assert_eq!(fs.write(b.id, fb, 0, b"two"), Ok(3));
+    // `b1.md` stays open, so it cannot be placed.
+    let mut listed: Vec<_> = fs
+        .pending()
+        .expect("pending")
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    listed.sort();
+    assert_eq!(
+        listed,
+        [a.id, b.id],
+        "pending is authoritative, events or not"
+    );
+
+    let left = fs
+        .drain(Placement::Real)
+        .expect_err("an open file is reported");
+    assert_eq!(left.files.len(), 1);
+    assert_eq!(left.files[0].id, b.id);
+    assert_eq!(fs::read(tmp.path().join("a1.md")).expect("host"), b"one");
+    assert!(
+        !tmp.path().join("b1.md").exists(),
+        "never claimed as placed"
+    );
+
+    fs.release(b.id, fb);
+    assert_eq!(fs.drain(Placement::Real), Ok(()));
+    assert_eq!(fs::read(tmp.path().join("b1.md")).expect("host"), b"two");
+    assert_eq!(fs.prompt("list"), "none");
 }
