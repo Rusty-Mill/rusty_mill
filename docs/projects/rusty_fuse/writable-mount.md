@@ -136,7 +136,8 @@ the replaced version stays in history. Usage and limits:
 - A durable journal of drafts: ending the process without unmounting loses what is still open.
 - A durable home for union-mount staged files (`rusty_fuse_union`). They are held in memory (16 MiB
   cap, `stage.rs`) until placed, and `Writable::flush` and `finish` return Ok for them (`write.rs`), so
-  `close(2)` succeeds and the content is lost on a crash, or at unmount unless the host calls
-  `UnionFs::drain` (`write.rs`), which places staged files and names any it cannot. D1241 settles the
-  policy: `flush` and `finish` keep returning Ok, there is no journal, and unmount drain or refuse
-  stays.
+  `close(2)` succeeds. **Today the content is lost on a crash, and on unmount**: `Mount::unmount` in
+  `rusty_fuse_linux` detaches without checking staged files, and `UnionFs` offers only `pending()` and
+  `decide()`. Desired policy, D1241 (answers Q1052): `flush` and `finish` keep returning Ok, there is
+  no journal, and unmount drains or refuses. The drain (`UnionFs::drain`, PR #2587) and the host
+  integration are **not on this branch**; this note does not describe them as behaviour.
