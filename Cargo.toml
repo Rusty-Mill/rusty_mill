@@ -810,7 +810,6 @@ rusty_hyper = { path = "crates/libs/net/rusty_hyper" }
 rusty_mcp_middleware = { path = "crates/libs/protocol/rusty_mcp_middleware", default-features = false }
 rusty-mcp-client = { path = "crates/libs/protocol/rusty_mcp/crates/rusty-mcp-client" }
 prometheus = { version = "0.13", default-features = false }
-wiremock = "0.6"
 tokio-postgres = "0.7"
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring", "native-certs"] }
 # `std` is nexus's (TLS pinning in nexus-security); a no-op for the other

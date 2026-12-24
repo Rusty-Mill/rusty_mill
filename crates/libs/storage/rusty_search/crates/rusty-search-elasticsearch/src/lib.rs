@@ -420,8 +420,8 @@ fn parse_search_response(parsed: Value) -> Result<SearchResults> {
 mod tests {
     use super::*;
     use rusty_search_core::{Query, Schema};
-    use wiremock::matchers::{body_json, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use rusty_wiremock::mock::{body_json, method, path};
+    use rusty_wiremock::mock::{Mock, MockServer, ResponseTemplate};
 
     fn articles_schema() -> Schema {
         Schema::builder()
@@ -702,7 +702,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("PUT"))
             .and(path("/articles"))
-            .and(wiremock::matchers::basic_auth("user", "pass"))
+            .and(rusty_wiremock::mock::basic_auth("user", "pass"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "acknowledged": true })))
             .mount(&server)
             .await;

@@ -6,6 +6,8 @@
 //! it. This crate holds no adapter, makes no OS call and contains no `unsafe`
 //! (design.md § Port, DECISIONS D6, D9).
 //!
+//! `Xattrs` is the optional capability for extended attributes (card #1945).
+//!
 //! `Writable` covers changing existing files only; creating, removing and
 //! renaming arrive with the slices that need them, as do `Projected` and the
 //! `mount_*` functions.
@@ -215,4 +217,45 @@ pub trait Writable: Filesystem {
         let _ = (parent, name, new_parent, new_name, replace);
         Err(Errno::NotSupported)
     }
+}
+
+/// How [`Xattrs::set`] treats an attribute that already exists (`setxattr(2)` flags).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetMode {
+    /// Create or replace.
+    Any,
+    /// Fail with `Exists` if the attribute is there (`XATTR_CREATE`).
+    Create,
+    /// Fail with `NoAttr` if it is not there (`XATTR_REPLACE`).
+    Replace,
+}
+
+/// Optional capability: extended attributes (name to bytes) on nodes. An adapter
+/// serves it only where the OS has the concept (FUSE); others leave it unsupported
+/// (divergences.md). Names are raw bytes, non-empty and at most [`NAME_MAX`] long.
+pub trait Xattrs: Filesystem {
+    /// The value of attribute `name` on `id`.
+    ///
+    /// # Errors
+    /// `NoAttr`, `Stale`, `Inval` (empty or oversized name), `Io`.
+    fn get_xattr(&self, id: NodeId, name: &[u8]) -> Result<Vec<u8>, Errno>;
+
+    /// Sets attribute `name` to `value` as `mode` says.
+    ///
+    /// # Errors
+    /// `Exists` (`Create`), `NoAttr` (`Replace`), `FileTooLarge` (value over the
+    /// backend's limit), `ReadOnly`, `Stale`, `Inval`, `Io`.
+    fn set_xattr(&self, id: NodeId, name: &[u8], value: &[u8], mode: SetMode) -> Result<(), Errno>;
+
+    /// The names of all attributes on `id`, in a stable order.
+    ///
+    /// # Errors
+    /// `Stale`, `Io`.
+    fn list_xattrs(&self, id: NodeId) -> Result<Vec<Vec<u8>>, Errno>;
+
+    /// Removes attribute `name` from `id`.
+    ///
+    /// # Errors
+    /// `NoAttr`, `ReadOnly`, `Stale`, `Inval`, `Io`.
+    fn remove_xattr(&self, id: NodeId, name: &[u8]) -> Result<(), Errno>;
 }

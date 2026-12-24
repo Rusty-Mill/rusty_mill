@@ -42,6 +42,10 @@ const INTERRUPT: u32 = 36;
 const DESTROY: u32 = 38;
 const BATCH_FORGET: u32 = 42;
 const RENAME2: u32 = 45;
+const SETXATTR: u32 = 21;
+const GETXATTR: u32 = 22;
+const LISTXATTR: u32 = 23;
+const REMOVEXATTR: u32 = 24;
 
 /// `FATTR_SIZE`, `FATTR_FH` of `struct fuse_setattr_in`.
 const FATTR_SIZE: u32 = 1 << 3;
@@ -134,6 +138,23 @@ pub enum Request<'a> {
         flags: u32,
         name: &'a [u8],
         new_name: &'a [u8],
+    },
+    /// `flags` is `XATTR_CREATE` (1) or `XATTR_REPLACE` (2), or zero.
+    SetXattr {
+        flags: u32,
+        name: &'a [u8],
+        value: &'a [u8],
+    },
+    /// `size` is the caller's buffer, zero to ask for the length only.
+    GetXattr {
+        size: u32,
+        name: &'a [u8],
+    },
+    ListXattr {
+        size: u32,
+    },
+    RemoveXattr {
+        name: &'a [u8],
     },
     Other(u32),
 }
@@ -274,6 +295,27 @@ pub fn parse<'a>(h: Header, body: &'a [u8]) -> Option<Request<'a>> {
                 new_name: new_name?,
             }
         }
+        SETXATTR => {
+            // fuse_setxattr_in is 8 bytes: FUSE_SETXATTR_EXT is never negotiated.
+            let size = u32_at(body, 0)? as usize;
+            let rest = body.get(8..)?;
+            let end = rest.iter().position(|&b| b == 0)?;
+            Request::SetXattr {
+                flags: u32_at(body, 4)?,
+                name: &rest[..end],
+                value: rest.get(end + 1..end + 1 + size)?,
+            }
+        }
+        GETXATTR => Request::GetXattr {
+            size: u32_at(body, 0)?,
+            name: names(body.get(8..)?)?.0,
+        },
+        LISTXATTR => Request::ListXattr {
+            size: u32_at(body, 0)?,
+        },
+        REMOVEXATTR => Request::RemoveXattr {
+            name: names(body)?.0,
+        },
         other => Request::Other(other),
     })
 }
@@ -434,6 +476,15 @@ pub fn open_out(fh: u64) -> Vec<u8> {
     let mut v = Vec::with_capacity(16);
     put64(&mut v, fh);
     put32(&mut v, FOPEN_DIRECT_IO);
+    put32(&mut v, 0);
+    v
+}
+
+/// `struct fuse_getxattr_out`: the length a caller's size-0 query needs.
+#[must_use]
+pub fn xattr_size_out(len: usize) -> Vec<u8> {
+    let mut v = Vec::with_capacity(8);
+    put32(&mut v, len as u32);
     put32(&mut v, 0);
     v
 }
@@ -722,6 +773,38 @@ mod tests {
         assert_eq!(parsed(GETATTR, &b), Some(Request::GetAttr { fh: None }));
         b[0..4].copy_from_slice(&GETATTR_FH.to_le_bytes());
         assert_eq!(parsed(GETATTR, &b), Some(Request::GetAttr { fh: Some(5) }));
+    }
+
+    #[test]
+    fn xattr_requests_carry_names_values_and_sizes() {
+        let mut set = Vec::new();
+        put32(&mut set, 2);
+        put32(&mut set, 1);
+        set.extend_from_slice(b"user.k\0vv");
+        let want = Request::SetXattr {
+            flags: 1,
+            name: b"user.k",
+            value: b"vv",
+        };
+        assert_eq!(parsed(SETXATTR, &set), Some(want));
+        set.truncate(set.len() - 1); // value shorter than its size
+        assert_eq!(parsed(SETXATTR, &set), None);
+        let mut get = vec![0u8; 8];
+        get[0] = 9;
+        get.extend_from_slice(b"user.k\0");
+        let want = Request::GetXattr {
+            size: 9,
+            name: b"user.k",
+        };
+        assert_eq!(parsed(GETXATTR, &get), Some(want));
+        assert_eq!(
+            parsed(LISTXATTR, &get[..8]),
+            Some(Request::ListXattr { size: 9 })
+        );
+        let want = Request::RemoveXattr { name: b"user.k" };
+        assert_eq!(parsed(REMOVEXATTR, b"user.k\0"), Some(want));
+        assert_eq!(parsed(REMOVEXATTR, b"user.k"), None);
+        assert_eq!(xattr_size_out(5), [5, 0, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]

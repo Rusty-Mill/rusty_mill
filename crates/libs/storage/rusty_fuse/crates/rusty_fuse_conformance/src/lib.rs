@@ -17,7 +17,8 @@ mod fixture;
 mod memfs;
 
 pub use assertions::{
-    assert_fixture, assert_symlink, assert_text_fixture, assert_writable, collect_dir, CappedSink,
+    assert_fixture, assert_symlink, assert_text_fixture, assert_writable, assert_xattrs,
+    collect_dir, CappedSink,
 };
 pub use fixture::{big_contents, fixture, text_big_contents, FixtureItem, BIG_LEN, HELLO};
 pub use memfs::MemFs;

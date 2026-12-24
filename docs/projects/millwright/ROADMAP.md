@@ -56,6 +56,28 @@ Totals: 13 done, 5 open or blocked (G1, B3, R3, L3, P2), 12 not started. Before 
 P1, P3, P4 and S2 to S4 no work was found, so it is not started rather than unlabelled. Work
 that ran ahead of its gate: R2, R3, B2 and the L3 cards.
 
+### Decision status marks (2026-12-02)
+
+Where a decision in [DECISIONS.md](DECISIONS.md) has been carried out, or its premise has moved.
+No decision changes here; milestone evidence is in the table above. Moved unedited from
+DECISIONS.md when it became generated (D1236); lel-freeze is since superseded by
+lel-freeze-lifted.
+
+| Key | Mark |
+| --- | --- |
+| name | Reviewed 2026-12-02: Nano kept it as is |
+| M-merge | Still not in effect: G1 accepted 2026-11-30; Apps built per Nano, ruleset not yet applied (#24) |
+| m1-role-fix, m2-design-role | Built as `record` (#1654), labels (#1658), `agent_enrol` (#1664), `agent_register` (#1667); the AGENTS.md merge rule is unchanged |
+| o2-claude-github-app | Accepted with g1-identity.md options a and b on 2026-11-30; Apps built per Nano 2026-12-02 |
+| b0-triage-approved, close-ledger, pause-conflux, archive-swarm-os | Carried out (S0, S1 done; #928 and #847 closed by Nano) |
+| paused-project-status, project-status-order | Carried out (PR #1643). apprentice_ai was set back to active on 2026-11-20 |
+| project-priorities | In force; open cards in paused and archived projects were parked on 2026-11-29 (#1447) |
+| board-store-design-start | B2 done: ADR-0007 merged (PR #1637) and Accepted 2026-11-18 (`mem_573093b1e0b143c1986f9da69f09c13e`); `SqliteStore` merged (PR #1811). B3 cutover reported by Nano 2026-12-02 (b3-board-migrated); B3 stays open until the Tick adapter is removed |
+| remind-me-order | Seams and port done (#1617); benchmark run, SQLite chosen 2026-11-25 (remind-me-store-sqlite); R4 migration not authorised |
+| l2-baileyai-host, lel-m1-commit | Carried out: deploy and smoke runs done 2026-11-17 to 2026-11-24 |
+| lel-freeze | Smoke runs done; the dedup cards (#1234 to #1322) are Ready |
+| triage-close-won't-do | Carried out for Ledger and Conflux; the board refuses to close started cards (handoff Q11) |
+
 ### Phase gates now
 
 | Gate | Passable now? | Why |

@@ -51,16 +51,9 @@ TOKIO_FAMILY = frozenset(
 )
 TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
     "rk-app": {"futures": "optional gateway SSE channel; M2"},
-    "rp-providers": {"tokio": "dev: test runtime; #1372", "wiremock": "dev: mock server; #1372"},
-    "rp-router": {"tokio": "tokio-postgres connection task and tests; #1305", "wiremock": "dev: mock server; #1372"},
-    "rp-server": {"reqwest": "JWKS fetch; #1284", "tokio": "dev: wiremock and the reqwest test client need it; #1372", "wiremock": "dev: mock server; #1372"},
+    "rp-router": {"tokio": "tokio-postgres connection task and tests; #1305"},
+    "rp-server": {"reqwest": "JWKS fetch; #1284", "tokio": "dev: the reqwest test client needs it; #1372"},
     "rusty-db-bridge": {"tokio": "private runtime that contains sqlx (ADR-0015); ends when sqlx is replaced"},
-    "rusty-search-algolia": {"wiremock": "dev: mock server; #1372"},
-    "rusty-search-azure-search": {"wiremock": "dev: mock server; #1372"},
-    "rusty-search-elasticsearch": {"wiremock": "dev: mock server; #1372"},
-    "rusty-search-meilisearch": {"wiremock": "dev: mock server; #1372"},
-    "rusty-search-opensearch": {"wiremock": "dev: mock server; #1372"},
-    "rusty-search-solr": {"wiremock": "dev: mock server; #1372"},
     "rusty_a2a": {"futures-core": "grpc client bridge; #1323", "futures-util": "grpc client bridge; #1323", "reqwest": "dev: raw HTTP oracle; #1372", "tokio": "grpc client bridge and tests; #1370"},
     "rusty_axum_tokio": {"tokio": "bridge crate; #1330"},
     "rusty_stream": {"futures-core": "optional interop feature; #1201"},

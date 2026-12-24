@@ -46,7 +46,7 @@ deny = [
     # axum left the graph with tonic (#1370); it stays banned so it cannot come back.
     { crate = "axum" },
     # #1389: third-party HTTP clients and tonic; each goes as its user moves to rusty_request.
-    { crate = "hyper", wrappers = ["hyper-rustls", "hyper-timeout", "hyper-tls", "hyper-util", "reqwest", "wiremock"] },
+    { crate = "hyper", wrappers = ["hyper-rustls", "hyper-timeout", "hyper-tls", "hyper-util", "reqwest"] },
     # #1389: third-party stacks that bring tower in.
     { crate = "tower", wrappers = ["axum", "reqwest", "tower-http"] },
 ]

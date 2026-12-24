@@ -1,7 +1,7 @@
 # RB-SIM-001 — Deterministic Simulation
 
-- Version: 0.3.0
-- Status: Draft (card #1345 implements FR-001 to FR-007, FR-009 (inputs 1 to 4), FR-010 to FR-012 and FR-015; FR-008 and input 5 are open)
+- Version: 0.4.0
+- Status: Draft (card #1345 implements FR-001 to FR-007, FR-009 (inputs 1 to 4), FR-010 to FR-012 and FR-015; card #1913 builds FR-008; input 5 is open)
 - Owners: baileyrd
 - Depends on: RB-PHYSICS-001
 - Supersedes: none
@@ -129,15 +129,22 @@ gate Phase 3 netcode against a heterogeneous fleet and are tracked, not enforced
   that. Proof: CI job builds both profiles, each run prints its streams, a script compares
   them. The workspace sets no `target-cpu`; a `RUSTFLAGS` containing `target-cpu` or
   `target-feature=+fma` in any workflow touching `rb_env` fails the job (grep step).
-- `RB-SIM-001-FR-008` (open, **now**): the sim crates (`rb_domain`, `rb_physics_bullet`,
+- `RB-SIM-001-FR-008` (built, card #1913, **now**): the sim crates (`rb_domain`, `rb_physics_bullet`,
   `rb_env`) contain none of these, enforced by a test or lint, not by review: wall clock
   (`Instant`, `SystemTime`), `thread::spawn`/rayon, unseeded randomness, `HashMap`/`HashSet`
   *iteration* (`iter`, `keys`, `values`, `drain`, `into_iter`, `for` over one) whose order can
   reach state, `f32::mul_add`, `static mut`, environment variables. Lookups (`get`, `entry`,
   `insert`) on a `HashMap` are fine; `mesh.rs` and `solver.rs` use them that way today.
-  Proof: clippy `disallowed-methods`/`disallowed-types` entries scoped to these crates where
-  clippy can express it, plus a small test that greps their `src/` for the rest and fails with
-  file and line.
+  Proof: one std-only test, `rb_env/tests/banned_nondeterminism.rs`, scans their `src/` and fails
+  with file and line (clippy `disallowed-*` cannot express hash-map iteration, so one scanner
+  covers the whole list). A line whose order is erased carries `// fr008-allow: <reason>`
+  (`PhysicsWorld::hash_sections` sorts the warm-start cache before hashing). Fixtures prove each
+  banned token and each iteration form fails.
+  The scan is a line heuristic, not a parser: it covers qualified paths (`std::env::vars_os`,
+  `std::collections::HashMap::new()`), but a hash container is tracked by the name it is
+  declared with, so one returned from a call, held in a tuple or aliased under a new name is not
+  seen, and tokens in string literals or block comments are not told apart. Review still owns
+  those.
 - `RB-SIM-001-FR-009` (open, **now**): the inputs below all run in every **now** FR.
 - `RB-SIM-001-FR-010` (open, **now**): the checks can fail. A perturbed run (one car's `steer`
   changed by one input quantisation step, 1/127, at one tick; one ulp is erased by
@@ -295,6 +302,7 @@ See [docs/traceability/TRACEABILITY.md](../../traceability/TRACEABILITY.md).
 
 ## Change history
 
+- 0.4.0 (2026-12-22): card #1913: FR-008 built as a source scan test run in the determinism CI job.
 - 0.3.0 (2026-12-21): card #1345: harness and CI built. FR-010 perturbs by one quantisation
   step (an ulp does not survive input quantisation). FR-002's hidden set confirmed and extended.
   Release and debug streams equal on the PR profile. Open: FR-008, input 5 (RLBot lockstep).

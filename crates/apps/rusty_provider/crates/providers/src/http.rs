@@ -209,11 +209,10 @@ fn map_request_error(err: rusty_request::Error) -> ProviderError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wiremock::matchers::method;
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use rusty_wiremock::mock::method;
+    use rusty_wiremock::mock::{Mock, MockServer, ResponseTemplate};
 
     fn client(timeout: Duration) -> HttpClient {
-        rusty_tokio::runtime::install_fallback().expect("fallback runtime should start");
         HttpClient::new(timeout)
     }
 
@@ -225,7 +224,7 @@ mod tests {
 
     // --- HttpClient ------------------------------------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn post_json_times_out_a_request_that_outlasts_the_configured_timeout() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -240,7 +239,7 @@ mod tests {
         assert!(matches!(err, ProviderError::Timeout), "got {err:?}");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn post_json_succeeds_within_the_configured_timeout() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -298,7 +297,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn the_timeout_also_bounds_reading_a_body_that_stalls() {
         let head = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc".to_string();
         let (url, server) = raw_server(head, Duration::from_millis(500));
@@ -320,7 +319,7 @@ mod tests {
         )
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn read_capped_body_rejects_a_response_with_an_oversized_declared_content_length() {
         let (url, server) = raw_server(oversized_head("HTTP/1.1 200 OK"), Duration::ZERO);
         let resp = post(&client(Duration::from_secs(5)), &url).await.unwrap();
@@ -333,7 +332,7 @@ mod tests {
         let _ = server.join();
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn map_error_response_rejects_an_oversized_body_instead_of_buffering_it() {
         let head = oversized_head("HTTP/1.1 500 Internal Server Error");
         let (url, server) = raw_server(head, Duration::ZERO);
@@ -347,7 +346,7 @@ mod tests {
         let _ = server.join();
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn map_error_response_reads_retry_after_on_a_429() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -415,7 +414,7 @@ mod tests {
 
     // --- map_request_error ------------------------------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn a_connection_failure_does_not_leak_the_api_key_in_the_url() {
         let client = client(Duration::from_secs(5));
         let err = client

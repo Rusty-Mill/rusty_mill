@@ -28,4 +28,4 @@ rusty_uuid.workspace = true
 percent-encoding = "2"
 
 [dev-dependencies]
-wiremock = { workspace = true }
+rusty_wiremock = { workspace = true, features = ["server"] }

@@ -14,7 +14,9 @@
 //!   `GETATTR`, `OPENDIR`, `READDIR`, `RELEASEDIR`, `OPEN`, `READ`, `RELEASE`,
 //!   `READLINK`, `STATFS`, `INTERRUPT`. Write: `WRITE`, `SETATTR` (size only),
 //!   `FLUSH`, `FSYNC`, `CREATE`, `MKDIR`, `UNLINK`, `RMDIR`, `RENAME`,
-//!   `RENAME2` (`RENAME_NOREPLACE` only). Every other opcode answers `ENOSYS`.
+//!   `RENAME2` (`RENAME_NOREPLACE` only; `RENAME_EXCHANGE` is `EINVAL`). `SETXATTR`,
+//!   `GETXATTR`, `LISTXATTR`, `REMOVEXATTR` only through [`mount_rw_xattrs`]. Every other
+//!   opcode, `FALLOCATE` included, answers `ENOSYS`: unsupported by design (divergences LX-1 to LX-3).
 //! - **Read-only.** [`mount_ro`] mounts with `MS_RDONLY`, so changes fail with
 //!   `EROFS` before they reach the backend.
 //! - **Saves.** The backend commits on `FLUSH` (one `close(2)` of a descriptor,
@@ -52,7 +54,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use rusty_fuse::{Filesystem, Name, NodeId, Writable};
+use rusty_fuse::{Filesystem, Name, NodeId, Writable, Xattrs};
 use session::Session;
 
 /// Worker threads serving one mount.
@@ -99,6 +101,26 @@ where
     W: Writable + 'static,
 {
     start(Session::writable(fs), point, mounter, false)
+}
+
+/// As [`mount_rw`], and serves extended attributes (`setxattr(2)` and friends) from `fs`.
+///
+/// # Errors
+/// [`MountError`] when the mounter fails; nothing is left mounted then.
+pub fn mount_rw_xattrs<W>(
+    fs: Arc<W>,
+    point: &Path,
+    mounter: impl Mounter + 'static,
+) -> Result<Mount, MountError>
+where
+    W: Writable + Xattrs + 'static,
+{
+    start(
+        Session::writable(fs.clone()).with_xattrs(fs),
+        point,
+        mounter,
+        false,
+    )
 }
 
 fn start(

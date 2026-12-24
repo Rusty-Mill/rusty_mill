@@ -1404,7 +1404,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn chat_errs_on_audio_content_without_making_any_http_request() {
         // No mock server is started at all -- if this somehow tried to make
         // a real HTTP call it would fail with a connection error, not
@@ -1460,7 +1460,7 @@ mod tests {
         assert!(matches!(err, ProviderError::UnsupportedContent(_)));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn embeddings_always_errs_with_unsupportedfeature_without_making_any_http_request() {
         // No mock server started -- proves this rejects locally rather
         // than attempting (and failing to reach) a nonexistent endpoint.

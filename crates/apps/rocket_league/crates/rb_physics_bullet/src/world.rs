@@ -1746,6 +1746,7 @@ impl PhysicsWorld {
             goal_walls: _,
             bounded_walls: _,
         } = self;
+        // fr008-allow: sorted by key on the next line, so the map's order cannot reach the hash
         let mut caches: Vec<_> = dynamic_manifold_caches.iter().collect();
         caches.sort_by_key(|(key, _)| **key);
         let group = |name, text: String| {
