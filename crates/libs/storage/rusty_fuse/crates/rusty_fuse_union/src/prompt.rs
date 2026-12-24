@@ -9,6 +9,8 @@ impl<R: Writable, V: Writable> UnionFs<R, V> {
     /// Runs one prompt line and returns the text to show.
     ///
     /// - `list`: one `id<TAB>bytes<TAB>name` row per staged file, or `none`.
+    ///   Names are escaped (`\n`, `\t`, `\\`, `\xNN` for control and
+    ///   non-ASCII bytes), so one file is always one unambiguous row.
     /// - `place <id> real|virtual`: places that staged file.
     ///
     /// Anything else, or a refused placement, answers `error: ...`.
@@ -37,14 +39,7 @@ impl<R: Writable, V: Writable> UnionFs<R, V> {
         rows.sort_by_key(|p| p.id);
         let lines: Vec<String> = rows
             .iter()
-            .map(|p| {
-                format!(
-                    "{}\t{}\t{}",
-                    p.id.get(),
-                    p.len,
-                    String::from_utf8_lossy(&p.name)
-                )
-            })
+            .map(|p| format!("{}\t{}\t{}", p.id.get(), p.len, p.name.escape_ascii()))
             .collect();
         Ok(lines.join("\n"))
     }

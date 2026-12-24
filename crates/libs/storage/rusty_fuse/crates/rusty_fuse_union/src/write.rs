@@ -1,7 +1,7 @@
 //! Changes: routing to the side that holds a node, placing new files, and
 //! deciding where staged ones go.
 
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::SyncSender;
 
 use rusty_fuse::{Entry, Errno, Handle, Name, NodeId, Writable};
 
@@ -79,10 +79,13 @@ impl<R: Writable, V: Writable> UnionFs<R, V> {
         self
     }
 
-    /// Sends each file to `events` as it is staged, so a prompt can ask about
-    /// it. Never blocks a save; a dropped receiver is ignored.
+    /// Offers each file to `events` as it is staged, so a prompt can ask about
+    /// it. Never blocks a save: when the channel is full or its receiver is
+    /// gone the event is dropped, so a slow prompt holds at most the channel's
+    /// bound. [`UnionFs::pending`] stays the source of truth; an event may
+    /// name a file since placed or removed.
     #[must_use]
-    pub fn with_staged_events(self, events: Sender<Pending>) -> Self {
+    pub fn with_staged_events(self, events: SyncSender<Pending>) -> Self {
         if let Ok(mut state) = self.state.lock() {
             state.events = Some(events);
         }
@@ -233,8 +236,8 @@ impl<R: Writable, V: Writable> UnionFs<R, V> {
             let mut state = self.state()?;
             state.files.insert(id, staged);
             if let Some(events) = &state.events {
-                // A gone receiver just means nobody is listening.
-                let _ = events.send(event);
+                // Full or gone: nobody can act on it now; `pending` has it.
+                let _ = events.try_send(event);
             }
         }
         Ok((self.staged_entry(id)?, Handle::NONE))

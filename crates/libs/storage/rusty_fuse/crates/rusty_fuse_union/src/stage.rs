@@ -3,7 +3,7 @@
 //! like any file, and wait for a decision made off the save path.
 
 use std::collections::HashMap;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::SyncSender;
 use std::time::SystemTime;
 
 use rusty_fuse::{Attr, Errno, NodeId, NodeKind};
@@ -115,7 +115,7 @@ pub(crate) struct State {
     /// The mount-wide answer when a folder has none; `None` stages.
     pub(crate) default: Option<Placement>,
     /// Told of each file as it is staged.
-    pub(crate) events: Option<Sender<Pending>>,
+    pub(crate) events: Option<SyncSender<Pending>>,
 }
 
 impl State {

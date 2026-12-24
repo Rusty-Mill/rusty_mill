@@ -480,7 +480,7 @@ fn readdir_resumes_and_notices_a_changed_folder() {
 
 #[test]
 fn staging_fires_an_event_and_the_prompt_lists_and_places() {
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = std::sync::mpsc::sync_channel(4);
     let (tmp, fs) = sample();
     let fs = fs.with_staged_events(tx);
     assert_eq!(fs.prompt("list"), "none");
@@ -513,9 +513,27 @@ fn staging_fires_an_event_and_the_prompt_lists_and_places() {
 
 #[test]
 fn a_dropped_event_receiver_never_fails_a_save() {
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
     drop(rx);
     let (_tmp, fs) = sample();
     let fs = fs.with_staged_events(tx);
     assert!(fs.create(NodeId::ROOT, name("x.md")).is_ok());
+}
+
+#[test]
+fn a_full_event_channel_drops_events_and_list_escapes_odd_names() {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let (_tmp, fs) = sample();
+    let fs = fs.with_staged_events(tx);
+    for n in [&b"a\nb\t.md"[..], b"\xff.md", b"\xfe.md"] {
+        let n = Name::new(n).expect("name");
+        assert!(
+            fs.create(NodeId::ROOT, n).is_ok(),
+            "a full channel never fails a save"
+        );
+    }
+    assert_eq!(rx.try_iter().count(), 1, "bounded: the rest were dropped");
+    let list = fs.prompt("list");
+    assert_eq!(list.lines().count(), 3, "one row per file: {list}");
+    assert!(list.contains("a\\nb\\t.md") && list.contains("\\xff.md") && list.contains("\\xfe.md"));
 }
