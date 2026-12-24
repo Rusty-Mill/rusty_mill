@@ -19,6 +19,10 @@ panic = "warn"
 [dependencies]
 # `Simulation` backs `SimGameLink`, a game that is rb_env.
 rb_rlbot_core = { path = "../rb_rlbot_core" }
+# The capture recorder: `observation` (packet to frame) and the capture file writer.
+rb_domain = { path = "../rb_domain" }
+rb_rlbot_bridge = { path = "../rb_rlbot_bridge" }
+rb_capture_ingest = { path = "../rb_capture_ingest" }
 rb_rlbot_wire = { path = "../rb_rlbot_wire" }
 rusty_flatbuffers = { workspace = true }
 

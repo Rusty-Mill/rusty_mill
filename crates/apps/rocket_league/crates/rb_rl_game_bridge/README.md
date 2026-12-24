@@ -45,6 +45,18 @@ a Steam install. Not ported: forcing a loaded map to `Paused` (spawning does not
 queue's batching, rendering, the stat and Rumble/Dropshot events, boost interpolation between
 `PlayerBoostChange`s, and human players being spawned (a human's car takes the next free index).
 
+## Capture recorder (no BakkesMod)
+
+`rb_rl_capture --out FILE [--port N] [--seconds S] [--launch RocketLeague.exe]` records an
+**offline** session in the ADR-0005 capture format (the one `rb_capture_ingest` reads and the
+BakkesMod plugin writes), from the `-rlbot` socket alone. `Recorder` is the pure part: one frame per
+physics tick, rotators as quaternions, timestamps from 0 and strictly increasing. The socket does not
+carry a human car's input (`PlayerInputChange` is not decoded), so it is written as unrecovered
+(sticks 0, buttons up, `pitch`/`yaw`/`roll` unset); a caller that sends inputs reports them with
+`Recorder::set_input`. Offline only, no player names written, no game-client reverse engineering
+(RB-RESEARCH-O002 stays blocked). Checked on the committed live Freeplay slice; not yet compared
+with a plugin capture (parity run, sibling card).
+
 ## Bots in the real game
 
 `LinkBackend` is a `rb_rlbot_core::MatchBackend` over a game stream: it reads the game

@@ -20,9 +20,12 @@
 //! - [`decode_game_packet`] and friends: Rocket League's `-rlbot` socket format, recovered from
 //!   `Bridge.dll` under ADR-0083 and documented in `RL-GAME-SOCKET-FORMAT.md`.
 //!
+//! - [`Recorder`]: the game's ticks as capture-format frames, with no BakkesMod (offline only).
+//!
 //! Run against a live Rocket League (Epic, Freeplay) on 2026-10-11; see the README for what that
 //! covered and what it did not.
 
+mod capture;
 mod census;
 mod game_wire;
 mod launch;
@@ -33,6 +36,7 @@ mod rl_link;
 mod sim_link;
 mod tick;
 
+pub use capture::Recorder;
 pub use census::{Census, CONTROLLER_COMMANDS, GAME_MESSAGES};
 pub use game_wire::{
     carries_state, decode_controller_packet, decode_game_packet, decode_game_packet_strict,

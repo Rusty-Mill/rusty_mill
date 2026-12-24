@@ -8181,7 +8181,10 @@ dependencies = [
 name = "rb_rl_game_bridge"
 version = "0.1.0"
 dependencies = [
+ "rb_capture_ingest",
+ "rb_domain",
  "rb_physics_bullet",
+ "rb_rlbot_bridge",
  "rb_rlbot_client",
  "rb_rlbot_core",
  "rb_rlbot_wire",
