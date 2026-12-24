@@ -374,3 +374,16 @@ fn the_journal_folder_is_beside_the_recovery_folder_not_inside_it() {
     assert!(fx.dir.path().join("docs.db.recovery.journal").is_dir());
     assert!(!recovery.exists(), "nothing the health report would list");
 }
+
+#[test]
+fn a_trailing_separator_gives_the_same_sibling() {
+    use crate::journal_beside;
+    let want = Path::new("/d/x.recovery.journal");
+    assert_eq!(journal_beside(Path::new("/d/x.recovery")), want);
+    assert_eq!(journal_beside(Path::new("/d/x.recovery/")), want);
+    assert_eq!(
+        journal_beside(Path::new("x.recovery/")),
+        Path::new("x.recovery.journal")
+    );
+    assert_eq!(journal_beside(Path::new("/")), Path::new("/journal"));
+}

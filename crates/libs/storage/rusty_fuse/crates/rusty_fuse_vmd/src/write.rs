@@ -2,7 +2,7 @@
 //! handles open for writing it and committed by compare-and-set.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -163,6 +163,21 @@ where
     }
 }
 
+/// The journal folder for `recovery`: a sibling named like it with `.journal`
+/// added, so `/d/x.recovery/` and `/d/x.recovery` both give `/d/x.recovery.journal`.
+/// A path with no final component (a root) gets `journal` inside it.
+#[must_use]
+pub fn journal_beside(recovery: &Path) -> PathBuf {
+    match (recovery.parent(), recovery.file_name()) {
+        (Some(parent), Some(name)) => {
+            let mut name = name.to_owned();
+            name.push(".journal");
+            parent.join(name)
+        }
+        _ => recovery.join("journal"),
+    }
+}
+
 /// One change to a draft, as the journal records it.
 enum Op<'a> {
     Write(u64, &'a [u8]),
@@ -201,9 +216,8 @@ where
     /// mount-health listing of recovery files would count it.
     #[must_use]
     pub fn with_journal_beside_recovery(self) -> Self {
-        let mut dir = self.recovery.clone().into_os_string();
-        dir.push(".journal");
-        self.with_journal(PathBuf::from(dir))
+        let dir = journal_beside(&self.recovery);
+        self.with_journal(dir)
     }
 
     /// Records `op`, which `open.draft` has already undergone.

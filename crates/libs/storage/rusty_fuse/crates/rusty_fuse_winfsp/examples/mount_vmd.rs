@@ -144,8 +144,11 @@ fn mount(
     // where `SqliteStore::open` would create one.
     let (mut docs, reports) = open_stores(documents, reports)?;
     if let Some(recovery) = write {
-        if inside(recovery, point)? {
-            return Err("the recovery folder must be outside the mount point".to_owned());
+        if inside(recovery, point)? || inside(&rusty_fuse_vmd::journal_beside(recovery), point)? {
+            return Err(
+                "the recovery folder and its journal folder must be outside the mount point"
+                    .to_owned(),
+            );
         }
         std::fs::create_dir_all(recovery).map_err(|e| format!("{}: {e}", recovery.display()))?;
         drop(docs);

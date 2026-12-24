@@ -122,7 +122,10 @@ mod app {
     fn recovery_outside(folder: &Path, point: &Path) -> Result<PathBuf, String> {
         let folder = resolved(folder)?;
         match folder.starts_with(resolved(point)?) {
-            true => Err("the recovery folder must be outside the mount point".to_owned()),
+            true => Err(
+                "the recovery folder and its journal folder must be outside the mount point"
+                    .to_owned(),
+            ),
             false => Ok(folder),
         }
     }
@@ -238,6 +241,8 @@ mod app {
         let mut command = parse(args)?;
         if let Some(recovery) = &command.write {
             let recovery = recovery_outside(recovery, &command.point)?;
+            // The journal is written through the same filesystem calls as the recovery folder.
+            recovery_outside(&rusty_fuse_vmd::journal_beside(&recovery), &command.point)?;
             std::fs::create_dir_all(&recovery)
                 .map_err(|e| format!("{}: {e}", recovery.display()))?;
             command.write = Some(recovery);
@@ -312,6 +317,17 @@ mod app {
                 failed.contains("2 unsaved") && failed.contains("a.md, b/c.md"),
                 "{failed}"
             );
+        }
+
+        #[test]
+        fn a_journal_folder_that_is_the_mount_point_is_noticed() {
+            let dir =
+                std::env::temp_dir().join(format!("mount_vmd_journal-{}", std::process::id()));
+            let mnt = dir.join("x.recovery.journal");
+            std::fs::create_dir_all(&mnt).expect("scratch");
+            let journal = rusty_fuse_vmd::journal_beside(&dir.join("x.recovery"));
+            assert!(recovery_outside(&journal, &mnt).is_err());
+            std::fs::remove_dir_all(&dir).expect("clean up");
         }
 
         #[test]

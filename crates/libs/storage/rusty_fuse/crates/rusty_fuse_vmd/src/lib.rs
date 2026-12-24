@@ -58,7 +58,7 @@ mod tree;
 mod write;
 
 pub use save::{Kept, Rejected};
-pub use write::WritableVmdFs;
+pub use write::{journal_beside, WritableVmdFs};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
