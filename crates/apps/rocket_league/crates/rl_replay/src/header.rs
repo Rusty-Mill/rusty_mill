@@ -93,6 +93,7 @@ impl Property {
 /// Parse a whole header section. Fails on an unsupported version, an unknown
 /// property kind, or bytes left after the property map.
 pub(crate) fn parse(r: &mut Reader<'_>) -> Result<Header, Error> {
+    let version_offset = r.offset();
     let engine_version = r.i32("engine version")?;
     let licensee_version = r.i32("licensee version")?;
     let net_version = if engine_version > 865 && licensee_version > 17 {
@@ -105,12 +106,14 @@ pub(crate) fn parse(r: &mut Reader<'_>) -> Result<Header, Error> {
             engine: engine_version,
             licensee: licensee_version,
             net: net_version,
+            offset: version_offset,
         });
     }
     let game_type = r.text("game type")?;
     let properties = properties(r, 0)?;
     if r.remaining() > 0 {
         return Err(Error::TrailingHeaderData {
+            offset: r.offset(),
             bytes: r.remaining(),
         });
     }
@@ -262,19 +265,31 @@ mod tests {
         header_start(&mut data, 868, 17, None);
         assert!(matches!(
             parse(&mut Reader::new(&data, 0)),
-            Err(Error::UnsupportedVersion { net: None, .. })
+            Err(Error::UnsupportedVersion {
+                net: None,
+                offset: 0,
+                ..
+            })
         ));
         let mut data = Vec::new();
         header_start(&mut data, 868, 22, Some(9));
         assert!(matches!(
             parse(&mut Reader::new(&data, 0)),
-            Err(Error::UnsupportedVersion { net: Some(9), .. })
+            Err(Error::UnsupportedVersion {
+                net: Some(9),
+                offset: 0,
+                ..
+            })
         ));
         let mut data = Vec::new();
         header_start(&mut data, 868, 23, Some(7));
         assert!(matches!(
             parse(&mut Reader::new(&data, 0)),
-            Err(Error::UnsupportedVersion { net: Some(7), .. })
+            Err(Error::UnsupportedVersion {
+                net: Some(7),
+                offset: 0,
+                ..
+            })
         ));
         let mut data = Vec::new();
         header_start(&mut data, 868, 23, Some(8));
@@ -321,8 +336,11 @@ mod tests {
         name(&mut data, "None");
         data.push(0);
         assert_eq!(
-            parse(&mut Reader::new(&data, 0)),
-            Err(Error::TrailingHeaderData { bytes: 1 })
+            parse(&mut Reader::new(&data, 8)),
+            Err(Error::TrailingHeaderData {
+                offset: 8 + data.len() - 1,
+                bytes: 1
+            })
         );
     }
 }
