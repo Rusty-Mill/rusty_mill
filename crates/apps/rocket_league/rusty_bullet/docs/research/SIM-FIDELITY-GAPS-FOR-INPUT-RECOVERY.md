@@ -1,9 +1,8 @@
 # Sim fidelity gaps that bound input recovery (card #211)
 
 Status: measured 2026-12-24 on `main` at `9a3094975`. Read-only report: no sim, crate or fixture
-changed. Feeds the input recovery design,
-[`../design/INPUT-RECOVERY.md`](../design/INPUT-RECOVERY.md) (card #228), section 4, which
-takes its floors from here.
+changed. Feeds the input recovery design note (card #228, PR #2629, `design/INPUT-RECOVERY.md`;
+not on `main` when this was written), section 4.
 
 Question: when the port is fed a recorded car state and asked what one window of controller
 input produced the next recorded state, how big is the port's own error, and how large is the
@@ -20,10 +19,13 @@ Short answer.
   sample. The one-step error, and its four-tick version (the actual window), is what bounds it.
 - On the ground and in free flight the four-tick floor is small: about 0.6 uu/s of velocity
   and 0.033 rad/s of yaw rate on the ground, and 0.0002 rad/s median in free flight.
-- Boost, throttle and the three air axes: a 0.1 step changes the end state by more than the
-  measured four-tick error in most free-flight windows (exploratory sensitivity, section 4). For
-  steer the 0.1 step exceeds that error but one byte step does not, and the ground floor is a
-  constant-magnitude residual (a bias that could be calibrated out is an unverified hypothesis,
+- Boost and the three air axes: switching boost, or a 0.1 air-axis step, changes the end state by
+  more than the measured four-tick error in most free-flight windows (exploratory sensitivity,
+  section 4).
+- Throttle and steer are varied on the ground only. A 0.1 throttle step exceeds the error in 37
+  percent of human-excerpt windows and 74 to 79 percent of bot and raw windows; a 0.1 steer step in
+  86 percent and 32 to 43 percent. One byte step of either rarely does. The ground floor is a
+  near-constant-magnitude residual (a bias that could be calibrated out is an unverified hypothesis,
   section 2). Handbrake exceeds it only when the car
   actually slides.
 - Four regimes are not usable as they are: wheels on the ball, corner and wall bounces
@@ -114,9 +116,10 @@ air v4 0.036 / 2.6; dodge v4 0.033 / 12; wall v4 0.52 / 3.2.
 
 What the tables say.
 
-- **Ground has a constant floor, not noise.** The same 0.23 uu/s per tick and 0.015 rad/s per tick,
-  to two digits, in all three sets, and 0.59 uu/s and 0.033 rad/s over four ticks. The median
-  equals the p95. The magnitude is systematic, but this appendix records only Euclidean
+- **Ground has a near-constant floor, not noise.** Median one-step error is 0.23 uu/s (excerpts) and
+  0.22 (bot), with 0.015 rad/s in both; raw-clip one-step figures are not reported here. Over four
+  ticks the medians are 0.53 uu/s (excerpts) and 0.59 (bot and raw), and 0.033, 0.033 and 0.032
+  rad/s. The p95 is close to the median (at most 0.27 uu/s per tick, 0.74 over four). The magnitude is systematic, but this appendix records only Euclidean
   residual magnitudes. A magnitude cannot show that the residual has a fixed sign and direction,
   so it does not establish a subtractable bias; it is equally consistent with a residual whose
   direction varies. `FIDELITY-SCOREBOARD.md` attributes the resting 0.2 uu/s per tick to "the
@@ -268,7 +271,7 @@ board card numbers for them in the repo, so "proposed" means a card to be opened
 | 3 | Bounces on geometry: corner, wall, ceiling | `probe_corner_bounce_*`, `probe_cornerin_*` head the air, dodge and wall tails; wall four-tick p95 3 to 7 uu/s | O012, O015, O017 | any window containing a landing or a geometry hit; widen to `degraded` |
 | 4 | Wall and ramp climbing | wall v4 p95 3 to 7 uu/s, w4 p95 0.14 to 0.31 rad/s | O012, O019 (gap 1 in PARITY-PLAN) | steer, throttle on a wall: `degraded` |
 | 5 | Powerslide on the ground | `probe_powerslide`, `probe_ps_slow`, `probe_ps_boost`: 269 of 665 ground windows above 1 uu/s | none found in the backlog; the scoreboard says powerslides agree under 8 uu mean | handbrake and steer while sliding |
-| 6 | Constant ground residual magnitude (0.23 uu/s, 0.015 rad/s per tick) | same value in all sets, median equals p95 | scoreboard: "the game's resting velocity report" (linear velocity only; angular unexplained) | sets the ground floor and caps steer and throttle resolution; whether it is a calibratable bias is unverified (needs signed components); proposed G1 would test it |
+| 6 | Near-constant ground residual magnitude (about 0.22 to 0.23 uu/s, 0.015 rad/s per tick) | close in the excerpt and bot sets, p95 close to the median | scoreboard: "the game's resting velocity report" (linear velocity only; angular unexplained) | sets the ground floor and caps steer and throttle resolution; whether it is a calibratable bias is unverified (needs signed components); proposed G1 would test it |
 | 7 | Dodge direction not separated | not measured here | none | pitch / yaw / roll at the dodge press (proposed G2: a rollout study of the dodge impulse versus stick) |
 | 8 | Hidden drive state is not in a replay | `snap_to_frame` keeps jump and flip timers from the run, a replay has none | #228 section 2 | the windows after a jump press; needs the hypothesis beam described there |
 | 9 | Two-car contact | the game itself is not repeatable once two cars touch (scoreboard) | O018 | any two-car window, bounded by the game's own spread |
