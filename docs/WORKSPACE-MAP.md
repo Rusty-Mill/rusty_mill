@@ -185,6 +185,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | libs | rusty_vulkan | rusty_vulkan | A #![no_std] + alloc sovereign raw Vulkan / Metal hardware command buffer and GPU surface layer |
 | libs | rusty_whisper | rusty-whisper | A pure-Rust port of whisper.cpp (OpenAI Whisper speech recognition) |
 | libs | rusty_wiremock | rusty_wiremock | A blocking std::net HTTP mock server that answers canned responses, for Rusty Mill test suites |
+| libs | rusty_workbench | rusty_workbench | The workbench above rusty_ui: a command registry and keybindings with user overrides (layout and settings follow). Pure computation: no I/O, no windowing, no dependencies; builds native and wasm. |
 | libs | rusty_worktree | rusty_worktree | Git worktrees that share one repository's object store, driven through the git CLI with hooks off and the git directory always named explicitly |
 | libs | ts-control | ts-control | ts2021 control-plane client: Noise IK channel, registration, netmap long-poll |
 | libs | ts-derp | ts-derp | DERP relay client: framing, keepalive, region selection |
