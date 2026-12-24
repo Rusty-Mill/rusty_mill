@@ -25,7 +25,12 @@ pub enum Access {
 /// through its directory.
 pub(crate) fn identity(path: &Path) -> Result<PathBuf, Error> {
     if let Ok(real) = path.canonicalize() {
+        refuse_hard_links(&real)?;
         return Ok(real);
+    }
+    // A dangling symlink would be created through, changing its identity.
+    if path.symlink_metadata().is_ok() {
+        return Err(io(format!("{}: dangling symlink", path.display())));
     }
     let name = path
         .file_name()
@@ -35,6 +40,20 @@ pub(crate) fn identity(path: &Path) -> Result<PathBuf, Error> {
         _ => Path::new("."),
     };
     Ok(dir.canonicalize().map_err(io)?.join(name))
+}
+
+/// A file with several names has no single lock path, so it is refused
+/// (Unix; other platforms do not expose the link count on stable Rust).
+fn refuse_hard_links(real: &Path) -> Result<(), Error> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if real.metadata().map_err(io)?.nlink() > 1 {
+            return Err(io(format!("{}: hard-linked database", real.display())));
+        }
+    }
+    let _ = real;
+    Ok(())
 }
 
 /// Takes the lease for the database at `path`; `None` when someone holds it.
@@ -131,6 +150,24 @@ mod tests {
         let (w, how) = SqliteStore::open_leased(&db).unwrap();
         assert_eq!(how, Access::Writer);
         assert_eq!(w.read(&doc("n.md"), None).unwrap().body, "committed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hard_links_and_dangling_symlinks_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("d.db");
+        let (_a, _) = SqliteStore::open_leased(&db).unwrap();
+        let hard = dir.path().join("hard.db");
+        std::fs::hard_link(&db, &hard).unwrap();
+        assert!(SqliteStore::open_leased(&hard).is_err());
+        assert!(SqliteStore::open_leased(&db).is_err());
+
+        let target = dir.path().join("later.db");
+        let dangling = dir.path().join("dangling.db");
+        std::os::unix::fs::symlink(&target, &dangling).unwrap();
+        assert!(SqliteStore::open_leased(&dangling).is_err());
+        assert!(!target.exists());
     }
 
     #[cfg(unix)]
