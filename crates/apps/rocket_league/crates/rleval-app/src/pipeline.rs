@@ -13,7 +13,7 @@ use std::path::Path;
 use replay_analyzer::analyze::bcstats::{ballchasing_stats, BcPlayerStats};
 use replay_analyzer::analyze::build_canonical;
 use replay_analyzer::analyze::coords::{coordinate_report, CoordinateIssue};
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_analyzer::field::is_standard_geometry;
 
@@ -232,7 +232,7 @@ pub fn analyze(
     xg: &XgModel,
 ) -> Result<Analysis, Box<dyn Error>> {
     // 1. Decode + reconstruct the neutral canonical model — the shared contract.
-    let decoded = BoxcarsParser::new().parse(bytes)?;
+    let decoded = RlReplayParser::new().parse(bytes)?;
     let canonical = build_canonical(&decoded, replay_id.to_string());
     let standard_map = is_standard_geometry(canonical.map.as_deref());
     let coordinate_warnings = coordinate_report(&canonical)

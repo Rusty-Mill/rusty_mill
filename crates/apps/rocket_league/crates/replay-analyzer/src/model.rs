@@ -1,6 +1,6 @@
 //! The **canonical match model**: the parser-agnostic contract every downstream
 //! consumer (scoring, heatmaps, validation) depends on. Nothing here references
-//! `boxcars` or any decoder type, and nothing here knows about scoring.
+//! any decoder type, and nothing here knows about scoring.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -449,7 +449,7 @@ pub struct PlayerFeatures {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CanonicalMatch {
     pub replay_id: String,
-    /// Real decoder version, e.g. `boxcars-0.11.3` (pinned for reproducibility).
+    /// Real decoder version, e.g. `rl_replay-1` (bumped when decoded output changes).
     pub parser_version: String,
     /// This analyzer crate's version.
     pub analyzer_version: String,

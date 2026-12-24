@@ -13,7 +13,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use replay_analyzer::analyze::build_canonical;
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_analyzer::model::CanonicalMatch;
 use replay_skills::{detect_all, skill_values, Skill, SkillConfig, SkillReport, TouchDv};
@@ -119,7 +119,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
 
     let replay = args.replay.clone().ok_or(USAGE)?;
     let data = std::fs::read(&replay)?;
-    let decoded = BoxcarsParser::new().parse(&data)?;
+    let decoded = RlReplayParser::new().parse(&data)?;
     let replay_id = Path::new(&replay)
         .file_stem()
         .and_then(|s| s.to_str())

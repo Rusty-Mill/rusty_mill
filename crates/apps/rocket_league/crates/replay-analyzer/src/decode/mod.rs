@@ -1,13 +1,13 @@
 //! Decode port (ports-and-adapters boundary).
 //!
-//! The analyzer never touches `boxcars` types directly. A [`ReplayParser`]
+//! The analyzer never touches decoder types directly. A [`ReplayParser`]
 //! adapter translates a raw `.replay` into a neutral [`DecodedReplay`]: header
 //! metadata plus a normalized per-frame event stream containing only the facts
 //! reconstruction needs. Swapping decoders (carball, ballchasing) means writing
-//! another adapter — the analyze layer is unaffected and stays unit-testable
+//! another adapter (the oracle `boxcars` one lives in `tests/support`) — the analyze layer is unaffected and stays unit-testable
 //! against hand-built event streams.
 
-pub mod boxcars_adapter;
+pub mod rl_replay_adapter;
 
 use crate::model::PlayerMeta;
 use std::collections::BTreeMap;
@@ -24,7 +24,7 @@ pub enum ActorClass {
 /// Header-derived match metadata, decoder-agnostic.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReplayMeta {
-    /// `boxcars-<resolved version>`.
+    /// The decoder's identity, e.g. `rl_replay-1`.
     pub parser_version: String,
     pub map: Option<String>,
     pub team_size: Option<i32>,

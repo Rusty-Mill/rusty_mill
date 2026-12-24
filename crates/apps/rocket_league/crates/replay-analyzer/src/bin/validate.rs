@@ -21,7 +21,7 @@ use std::process::ExitCode;
 
 use replay_analyzer::analyze::build_canonical;
 use replay_analyzer::analyze::validate::{evaluate, pair_replay, Agreement, GroundTruth, Samples};
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_analyzer::model::CanonicalMatch;
 
@@ -147,7 +147,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
 
 fn analyze_one(path: &Path, id: &str) -> Result<CanonicalMatch, Box<dyn Error>> {
     let data = std::fs::read(path)?;
-    let decoded = BoxcarsParser::new().parse(&data)?;
+    let decoded = RlReplayParser::new().parse(&data)?;
     Ok(build_canonical(&decoded, id.to_string()))
 }
 

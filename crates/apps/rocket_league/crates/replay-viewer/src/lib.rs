@@ -13,11 +13,11 @@
 //!
 //! # Example
 //! ```no_run
-//! use replay_analyzer::{analyze::build_canonical, decode::{ReplayParser, boxcars_adapter::BoxcarsParser}};
+//! use replay_analyzer::{analyze::build_canonical, decode::{ReplayParser, rl_replay_adapter::RlReplayParser}};
 //! use replay_skills::{detect_all, SkillConfig};
 //! use replay_viewer::{build_scene, html};
 //! let data = std::fs::read("match.replay").unwrap();
-//! let decoded = BoxcarsParser::new().parse(&data).unwrap();
+//! let decoded = RlReplayParser::new().parse(&data).unwrap();
 //! let canonical = build_canonical(&decoded, "match");
 //! let skills = detect_all(&canonical, &SkillConfig::default());
 //! let scene = build_scene(&canonical, &skills.instances);
