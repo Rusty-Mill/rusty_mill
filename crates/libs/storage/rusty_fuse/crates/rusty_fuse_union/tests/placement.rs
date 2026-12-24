@@ -139,7 +139,11 @@ fn union() -> (TempDir, TempDir, UnionFs<Hooked, Hooked>) {
 
 /// Stages `n.md` holding `content` and closes it.
 fn stage(fs: &UnionFs<Hooked, Hooked>, content: &[u8]) -> NodeId {
-    let (entry, fh) = fs.create(NodeId::ROOT, name("n.md")).expect("create");
+    stage_as(fs, "n.md", content)
+}
+
+fn stage_as(fs: &UnionFs<Hooked, Hooked>, file: &str, content: &[u8]) -> NodeId {
+    let (entry, fh) = fs.create(NodeId::ROOT, name(file)).expect("create");
     assert_eq!(fs.write(entry.id, fh, 0, content), Ok(content.len()));
     fs.release(entry.id, fh);
     entry.id
@@ -325,4 +329,49 @@ fn a_lookup_during_placement_keeps_the_references_balanced() {
     fs.forget(id, 3);
     assert_eq!(refs(fs.real_side()), 0);
     assert!(real.path().join("n.md").exists());
+}
+
+#[test]
+fn drain_ignores_a_file_placed_by_someone_else_while_it_runs() {
+    let (real, _virt, fs) = union();
+    let (a, b) = (stage_as(&fs, "a.md", b"A"), stage_as(&fs, "b.md", b"B"));
+    let (entered, gate) = fs.real_side().pause_next_create();
+    thread::scope(|scope| {
+        let draining = scope.spawn(|| fs.drain(Placement::Real));
+        entered.recv().expect("drain reached the backend");
+        // One of the two is being placed (Conflict); place the other ourselves,
+        // so drain's snapshot entry for it is gone when it gets there.
+        let results = [fs.decide(a, Placement::Real), fs.decide(b, Placement::Real)];
+        assert_eq!(
+            results.iter().filter(|r| **r == Ok(())).count(),
+            1,
+            "{results:?}"
+        );
+        gate.send(()).expect("open the gate");
+        assert_eq!(draining.join().expect("drain thread"), Ok(()));
+    });
+    assert_eq!(fs::read(real.path().join("a.md")).expect("host"), b"A");
+    assert_eq!(fs::read(real.path().join("b.md")).expect("host"), b"B");
+}
+
+#[test]
+fn drain_reports_a_file_staged_while_it_runs() {
+    let (real, _virt, fs) = union();
+    stage_as(&fs, "a.md", b"A");
+    let (entered, gate) = fs.real_side().pause_next_create();
+    thread::scope(|scope| {
+        let draining = scope.spawn(|| fs.drain(Placement::Real));
+        entered.recv().expect("drain reached the backend");
+        let late = stage_as(&fs, "late.md", b"LATE");
+        gate.send(()).expect("open the gate");
+        let left = draining
+            .join()
+            .expect("drain thread")
+            .expect_err("late file is left");
+        assert_eq!(left.files.len(), 1);
+        assert_eq!(left.files[0].id, late);
+        assert_eq!(staged_bytes(&fs, late), b"LATE", "content kept");
+    });
+    assert!(real.path().join("a.md").exists());
+    assert!(!real.path().join("late.md").exists());
 }

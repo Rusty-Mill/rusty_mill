@@ -537,3 +537,78 @@ fn a_full_event_channel_drops_events_and_list_escapes_odd_names() {
     assert_eq!(list.lines().count(), 3, "one row per file: {list}");
     assert!(list.contains("a\\nb\\t.md") && list.contains("\\xff.md") && list.contains("\\xfe.md"));
 }
+
+#[test]
+fn drain_places_staged_files_at_unmount() {
+    let (tmp, fs) = sample();
+    let (entry, fh) = fs.create(NodeId::ROOT, name("late.md")).expect("create");
+    assert_eq!(fs.write(entry.id, fh, 0, b"kept"), Ok(4));
+    fs.release(entry.id, fh);
+    assert_eq!(fs.drain(Placement::Real), Ok(()));
+    assert_eq!(fs::read(tmp.path().join("late.md")).expect("host"), b"kept");
+    assert!(fs.pending().expect("pending").is_empty());
+}
+
+#[test]
+fn drain_names_what_it_cannot_place_instead_of_losing_it_silently() {
+    let (tmp, fs) = sample();
+    let (entry, fh) = fs.create(NodeId::ROOT, name("open.md")).expect("create");
+    assert_eq!(fs.write(entry.id, fh, 0, b"held"), Ok(4));
+    // Still open: it cannot be placed, and drain must say so.
+    let err = fs
+        .drain(Placement::Real)
+        .expect_err("an open file is not placed");
+    assert_eq!(err.cause, Errno::Conflict);
+    assert_eq!(err.files.len(), 1);
+    assert_eq!(
+        (err.files[0].name.as_slice(), err.files[0].len),
+        (&b"open.md"[..], 4)
+    );
+    assert!(err.to_string().contains("open.md (4 bytes)"));
+    assert!(!tmp.path().join("open.md").exists());
+    fs.release(entry.id, fh);
+    assert_eq!(fs.drain(Placement::Real), Ok(()), "a retry places it");
+}
+
+#[test]
+fn a_saturated_event_channel_never_hides_a_staged_file_from_pending_or_drain() {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let (tmp, fs) = sample();
+    let fs = fs.with_staged_events(tx);
+    // Saturate, then drop the receiver: every later event is lost.
+    let (a, fa) = fs.create(NodeId::ROOT, name("a1.md")).expect("create");
+    assert_eq!(fs.write(a.id, fa, 0, b"one"), Ok(3));
+    fs.release(a.id, fa);
+    drop(rx);
+    let (b, fb) = fs.create(NodeId::ROOT, name("b1.md")).expect("create");
+    assert_eq!(fs.write(b.id, fb, 0, b"two"), Ok(3));
+    // `b1.md` stays open, so it cannot be placed.
+    let mut listed: Vec<_> = fs
+        .pending()
+        .expect("pending")
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    listed.sort();
+    assert_eq!(
+        listed,
+        [a.id, b.id],
+        "pending is authoritative, events or not"
+    );
+
+    let left = fs
+        .drain(Placement::Real)
+        .expect_err("an open file is reported");
+    assert_eq!(left.files.len(), 1);
+    assert_eq!(left.files[0].id, b.id);
+    assert_eq!(fs::read(tmp.path().join("a1.md")).expect("host"), b"one");
+    assert!(
+        !tmp.path().join("b1.md").exists(),
+        "never claimed as placed"
+    );
+
+    fs.release(b.id, fb);
+    assert_eq!(fs.drain(Placement::Real), Ok(()));
+    assert_eq!(fs::read(tmp.path().join("b1.md")).expect("host"), b"two");
+    assert_eq!(fs.prompt("list"), "none");
+}

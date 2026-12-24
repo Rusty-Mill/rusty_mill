@@ -22,6 +22,33 @@ pub struct Pending {
     pub len: u64,
 }
 
+/// Staged files that were still unplaced at unmount: their content would be
+/// lost, so the caller must say so instead of reporting a clean unmount.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unplaced {
+    /// Why the last placement failed; `Io` when the state could not be read.
+    pub cause: Errno,
+    /// The files left, by name, with their sizes.
+    pub files: Vec<Pending>,
+}
+
+impl std::fmt::Display for Unplaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} staged file(s) not placed ({:?}):",
+            self.files.len(),
+            self.cause
+        )?;
+        for p in &self.files {
+            write!(f, " {} ({} bytes)", String::from_utf8_lossy(&p.name), p.len)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for Unplaced {}
+
 /// Which side a rename or removal acts on.
 enum Side {
     Real,
@@ -119,6 +146,38 @@ impl<R: Writable, V: Writable> UnionFs<R, V> {
                 len: s.data.len() as u64,
             })
             .collect())
+    }
+
+    /// Places every staged file on `placement`, for unmount: staged content
+    /// lives only in memory, so what stays unplaced is lost with the mount.
+    /// Creates are not blocked: stop the mount first, or a file staged after
+    /// the final check is lost. A file staged during the drain is reported.
+    ///
+    /// # Errors
+    /// [`Unplaced`], naming each file left (open ones included), with the
+    /// last cause; the files stay staged.
+    pub fn drain(&self, placement: Placement) -> Result<(), Unplaced> {
+        let mut cause = Errno::Conflict;
+        for file in self.pending().map_err(|cause| Unplaced {
+            cause,
+            files: vec![],
+        })? {
+            // `NoEnt`: placed by someone else meanwhile; the final check decides.
+            if let Err(e) = self.decide(file.id, placement) {
+                cause = e;
+            }
+        }
+        // Success is what is left staged now, not how the attempts went: it
+        // also catches files created while draining.
+        let files = self.pending().map_err(|cause| Unplaced {
+            cause,
+            files: vec![],
+        })?;
+        if files.is_empty() {
+            Ok(())
+        } else {
+            Err(Unplaced { cause, files })
+        }
     }
 
     /// Places the staged file `id`: creates it on the chosen side with its
@@ -263,7 +322,7 @@ impl<R: Writable, V: Writable> Writable for UnionFs<R, V> {
 
     fn flush(&self, id: NodeId, fh: Handle) -> Result<(), Errno> {
         match self.target(id)? {
-            // Staged content is held, not stored: it is saved when placed.
+            // Held, not stored: saved when placed. Unmount must `drain` it (D1182).
             Target::Staged => Ok(()),
             Target::Real(r) => self.real.flush(r, fh),
             Target::Virt(v) => self.virt.flush(v, fh),
