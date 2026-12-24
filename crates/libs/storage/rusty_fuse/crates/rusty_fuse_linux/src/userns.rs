@@ -12,7 +12,6 @@ use std::net::Shutdown;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rusty_libc::mount::{
@@ -23,13 +22,14 @@ use rusty_libc::{fd, process, socket, wait, Errno};
 use crate::mounter::{c_path, Fusermount3, MountError, MountOptions, Mounter};
 
 /// Why the helper failed, in the order it tries: byte 0 of its reply.
-const STAGES: [&str; 6] = [
+const STAGES: [&str; 7] = [
     "unshare(CLONE_NEWUSER|CLONE_NEWNS)",
     "write /proc/self/setgroups",
     "write /proc/self/uid_map",
     "write /proc/self/gid_map",
     "open /dev/fuse",
     "mount(2) in the user namespace",
+    "close_range",
 ];
 
 /// The helper process and the socket that controls it.
@@ -127,10 +127,6 @@ struct Plan {
 /// on failure, or `[0, 0]` with the new `/dev/fuse` descriptor on success, then
 /// waits on `ctl` for `U` (unmount) or end of file (exit).
 fn helper(plan: &Plan, ctl: i32) -> ! {
-    // Keep stdio and `ctl`: the caller's other descriptors, and its end of
-    // `ctl`, would otherwise keep this process alive after the caller dies.
-    let _ = fd::close_range(3, (ctl - 1) as u32, 0);
-    let _ = fd::close_range((ctl + 1) as u32, u32::MAX, 0);
     let reply = |stage: u8, errno: Errno, device: &[i32]| {
         let _ = socket::send_with_fds(ctl, &[stage, errno.code() as u8], device, 0);
     };
@@ -140,6 +136,12 @@ fn helper(plan: &Plan, ctl: i32) -> ! {
             process::exit_group(1);
         }
     };
+    // Keep stdio and `ctl`: the caller's other descriptors, and its end of
+    // `ctl`, would otherwise keep this process alive after the caller dies.
+    // Without `close_range` (before Linux 5.9, or denied) that cannot be
+    // guaranteed, so the helper refuses to go on.
+    step(6, fd::close_range(3, (ctl - 1) as u32, 0));
+    step(6, fd::close_range((ctl + 1) as u32, u32::MAX, 0));
     step(0, unshare(CLONE_NEWUSER | CLONE_NEWNS));
     step(1, put(plan.setgroups, b"deny"));
     step(2, put(plan.uid_map, &plan.uid_text));
@@ -273,7 +275,8 @@ impl Mounter for UserNs {
 #[derive(Clone, Default)]
 pub struct Auto {
     userns: UserNs,
-    fell_back: Arc<AtomicBool>,
+    /// While mounted: whether `fusermount3` made the mount.
+    active: Arc<Mutex<Option<bool>>>,
 }
 
 impl Auto {
@@ -283,24 +286,38 @@ impl Auto {
         &self.userns
     }
 
-    /// Whether the last mount used `fusermount3`.
+    /// Whether the current mount was made by `fusermount3`.
     #[must_use]
     pub fn fell_back(&self) -> bool {
-        self.fell_back.load(Ordering::Acquire)
+        let active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        *active == Some(true)
     }
 }
 
 impl Mounter for Auto {
     fn mount(&self, point: &Path, options: MountOptions) -> Result<File, MountError> {
-        let tried = self.userns.mount(point, options);
-        self.fell_back.store(tried.is_err(), Ordering::Release);
-        tried.or_else(|_| Fusermount3.mount(point, options))
+        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        if active.is_some() {
+            return Err(MountError::Helper("already mounted".to_owned()));
+        }
+        let (device, fell_back) = match self.userns.mount(point, options) {
+            Ok(device) => (device, false),
+            Err(_) => (Fusermount3.mount(point, options)?, true),
+        };
+        *active = Some(fell_back);
+        Ok(device)
     }
 
     fn unmount(&self, point: &Path) -> Result<(), MountError> {
-        match self.fell_back() {
+        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(fell_back) = *active else {
+            return Ok(());
+        };
+        match fell_back {
             true => Fusermount3.unmount(point),
             false => self.userns.unmount(point),
-        }
+        }?;
+        *active = None;
+        Ok(())
     }
 }

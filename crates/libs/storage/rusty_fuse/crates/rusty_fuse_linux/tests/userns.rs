@@ -98,7 +98,7 @@ fn auto_falls_back_to_fusermount3_when_the_namespace_path_fails() {
     let err = auto
         .mount(&file, MountOptions { read_only: true })
         .expect_err("a file cannot be a mount point");
-    assert!(auto.fell_back());
+    assert!(!auto.fell_back(), "nothing is mounted");
     assert!(matches!(err, MountError::Helper(_)), "{err}");
     fs::remove_dir_all(&dir).expect("cleanup");
 }
@@ -124,5 +124,29 @@ fn auto_keeps_the_namespace_path_when_it_works() {
     };
     assert!(auto.userns().root().is_some());
     m.unmount().expect("unmount");
+    fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[test]
+fn a_second_mount_through_one_auto_is_refused_and_the_first_still_unmounts() {
+    let dir = scratch("auto-twice");
+    let auto = Auto::default();
+    let fs_ = Arc::new(MemFs::with_fixture().expect("fixture"));
+    let Ok(m) = mount_ro(fs_, &dir.join("mnt"), auto.clone()) else {
+        println!("SKIPPED: nothing can mount here");
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    };
+    let before = auto.fell_back();
+    let err = auto
+        .clone()
+        .mount(&dir.join("mnt"), MountOptions { read_only: true })
+        .expect_err("already mounted");
+    assert!(
+        matches!(err, MountError::Helper(ref m) if m == "already mounted"),
+        "{err}"
+    );
+    assert_eq!(auto.fell_back(), before, "the active backend is kept");
+    m.unmount().expect("unmount through the original backend");
     fs::remove_dir_all(&dir).expect("cleanup");
 }
