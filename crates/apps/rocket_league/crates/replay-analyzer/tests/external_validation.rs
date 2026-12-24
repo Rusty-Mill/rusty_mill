@@ -23,17 +23,7 @@ use replay_analyzer::model::PlayerFeatures;
 /// boxcars is slow; the full 180-replay gate lives in the `validate` binary).
 const CORPUS_TEST_LIMIT: usize = 16;
 
-/// A corpus replay that is actually on disk: absent files and un-fetched Git LFS
-/// pointers (a checkout without `git lfs pull`) both count as "not present".
-fn is_real_replay(path: &std::path::Path) -> bool {
-    use std::io::Read;
-    let Ok(mut f) = std::fs::File::open(path) else {
-        return false;
-    };
-    let mut head = [0u8; 24];
-    let n = f.read(&mut head).unwrap_or(0);
-    !head[..n].starts_with(b"version https://git-")
-}
+use replay_analyzer::corpus::{is_real_replay, should_run};
 
 fn feat(pri: i32, player: &str, team: i32, sup: f32, dist: f32, boost: f32) -> PlayerFeatures {
     PlayerFeatures {
@@ -255,14 +245,17 @@ fn bcstats_agrees_with_ballchasing() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../rleval/assets/corpus/ballchasing_stats.json"
     ));
-    if !fixture.exists() {
-        eprintln!("skip bcstats gate: no ground-truth fixture");
-        return;
-    }
     let corpus = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../rleval/assets/corpus"
     ));
+    if !fixture.exists() {
+        eprintln!("skip bcstats gate: no ground-truth fixture");
+        return;
+    }
+    if !should_run("bcstats gate", corpus) {
+        return;
+    }
     let truth: GroundTruth =
         serde_json::from_slice(&std::fs::read(fixture).expect("read fixture")).expect("parse");
     let mut ids: Vec<&String> = truth.replays.keys().collect();
@@ -406,14 +399,17 @@ fn bcstats_full_agrees_with_ballchasing() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../rleval/assets/corpus/ballchasing_bcstats.json"
     ));
-    if !fixture.exists() {
-        eprintln!("skip bcstats-full gate: no fixture");
-        return;
-    }
     let corpus = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../rleval/assets/corpus"
     ));
+    if !fixture.exists() {
+        eprintln!("skip bcstats-full gate: no fixture");
+        return;
+    }
+    if !should_run("bcstats-full gate", corpus) {
+        return;
+    }
     let truth: FullGt =
         serde_json::from_slice(&std::fs::read(fixture).expect("read")).expect("parse");
 
@@ -686,6 +682,9 @@ fn corpus_agrees_with_ballchasing() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../rleval/assets/corpus"
     ));
+    if !should_run("corpus gate", corpus) {
+        return;
+    }
     let raw = std::fs::read(fixture).expect("read fixture");
     let truth: GroundTruth = serde_json::from_slice(&raw).expect("parse fixture");
 
