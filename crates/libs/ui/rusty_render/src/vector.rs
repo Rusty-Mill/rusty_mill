@@ -3,7 +3,7 @@
 //! CPU painter and the wgpu batch draw the same pixels, and one distance
 //! test serves hit-testing.
 
-use crate::paint::{Rect, flatten, segment_distance};
+use crate::paint::{Rect, flatten_at, segment_distance};
 
 /// Polylines in scene px.
 pub type Lines = Vec<Vec<(f32, f32)>>;
@@ -28,6 +28,11 @@ impl Transform {
         e: 0.0,
         f: 0.0,
     };
+
+    /// The factor an area grows by, square-rooted: the mean linear scale.
+    pub fn scale_factor(&self) -> f32 {
+        (self.a * self.d - self.b * self.c).abs().sqrt()
+    }
 
     pub fn translate(x: f32, y: f32) -> Self {
         Self {
@@ -79,8 +84,9 @@ impl Transform {
 }
 
 /// The polylines of an SVG `path` (the commands [`flatten`] reads), mapped by `t`.
+/// Curves take more segments the larger `t` scales them.
 pub fn path_lines(path: &str, t: &Transform) -> Lines {
-    transform(&flatten(path), t)
+    transform(&flatten_at(path, t.scale_factor()), t)
 }
 
 /// `lines` mapped by `t`.
@@ -106,6 +112,43 @@ pub fn distance(lines: &[Vec<(f32, f32)>], p: (f32, f32)) -> f32 {
 /// Share of the pixel centred at `p` that a `width`-px stroke covers.
 pub fn coverage(lines: &[Vec<(f32, f32)>], width: f32, p: (f32, f32)) -> f32 {
     (width / 2.0 + 0.5 - distance(lines, p)).clamp(0.0, 1.0)
+}
+
+/// Non-zero winding number of `lines` around `p`, each subpath closed.
+fn winding(lines: &[Vec<(f32, f32)>], p: (f32, f32)) -> i32 {
+    let mut w = 0;
+    for l in lines.iter().filter(|l| l.len() > 1) {
+        let edges = l.iter().zip(l.iter().cycle().skip(1));
+        for (&(x0, y0), &(x1, y1)) in edges {
+            if (y0 <= p.1) == (y1 <= p.1) {
+                continue;
+            }
+            let cross = (x1 - x0) * (p.1 - y0) - (p.0 - x0) * (y1 - y0);
+            if y1 > y0 && cross > 0.0 {
+                w += 1;
+            } else if y1 < y0 && cross < 0.0 {
+                w -= 1;
+            }
+        }
+    }
+    w
+}
+
+/// `lines` with each subpath's closing edge written out.
+pub fn close(lines: &[Vec<(f32, f32)>]) -> Lines {
+    lines
+        .iter()
+        .map(|l| l.iter().chain(l.first()).copied().collect())
+        .collect()
+}
+
+/// Share of the pixel centred at `p` that the filled `lines` cover: inside
+/// by the non-zero rule, faded across the last half pixel at the outline.
+/// `closed` is [`close`]d once by the caller, not per pixel.
+pub fn fill_coverage(closed: &[Vec<(f32, f32)>], p: (f32, f32)) -> f32 {
+    let d = distance(closed, p);
+    let signed = if winding(closed, p) != 0 { d } else { -d };
+    (signed + 0.5).clamp(0.0, 1.0)
 }
 
 /// Whether a stroke of `width` px over `lines` is under `p`.
@@ -177,6 +220,72 @@ mod tests {
         let l = path_lines("M0 0C0 10 10 10 10 0", &Transform::IDENTITY);
         assert!(hit(&l, 2.0, (5.0, 7.5)));
         assert!(!hit(&l, 2.0, (5.0, 1.0)));
+    }
+
+    fn square() -> Lines {
+        vec![vec![(2.0, 2.0), (8.0, 2.0), (8.0, 8.0), (2.0, 8.0)]]
+    }
+
+    #[test]
+    fn a_fill_covers_inside_fades_at_the_edge_and_misses_outside() {
+        let s = square();
+        assert_eq!(fill_coverage(&close(&s), (5.0, 5.0)), 1.0);
+        assert_eq!(fill_coverage(&close(&s), (20.0, 5.0)), 0.0);
+        assert!(
+            (fill_coverage(&close(&s), (2.0, 5.0)) - 0.5).abs() < 1e-6,
+            "on the edge"
+        );
+        assert!((fill_coverage(&close(&s), (2.25, 5.0)) - 0.75).abs() < 1e-6);
+        assert!((fill_coverage(&close(&s), (1.75, 5.0)) - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_fill_is_non_zero_so_an_inner_subpath_the_same_way_round_stays_filled() {
+        let mut two = square();
+        two.push(vec![(4.0, 4.0), (6.0, 4.0), (6.0, 6.0), (4.0, 6.0)]);
+        assert_eq!(fill_coverage(&close(&two), (5.0, 5.0)), 1.0);
+        let mut hole = square();
+        hole.push(vec![(4.0, 4.0), (4.0, 6.0), (6.0, 6.0), (6.0, 4.0)]);
+        assert_eq!(
+            fill_coverage(&close(&hole), (5.0, 5.0)),
+            0.0,
+            "opposite winding cuts a hole"
+        );
+        assert_eq!(fill_coverage(&close(&hole), (3.0, 5.0)), 1.0);
+    }
+
+    #[test]
+    fn open_and_degenerate_subpaths_fill_nothing_wrong() {
+        assert_eq!(fill_coverage(&close(&[]), (1.0, 1.0)), 0.0);
+        assert_eq!(fill_coverage(&close(&[vec![(1.0, 1.0)]]), (5.0, 5.0)), 0.0);
+        let open = vec![vec![(2.0, 2.0), (8.0, 2.0), (8.0, 8.0)]];
+        assert_eq!(
+            fill_coverage(&close(&open), (6.0, 4.0)),
+            1.0,
+            "closed implicitly"
+        );
+        assert_eq!(fill_coverage(&close(&open), (3.0, 6.0)), 0.0);
+    }
+
+    #[test]
+    fn a_filled_curve_follows_the_curve_and_zoom_adds_segments() {
+        let t = Transform::scale(8.0, 8.0);
+        let small = path_lines("M0 0C0 10 10 10 10 0z", &Transform::IDENTITY);
+        let big = path_lines("M0 0C0 10 10 10 10 0z", &t);
+        assert!(
+            big[0].len() > small[0].len(),
+            "{} vs {}",
+            big[0].len(),
+            small[0].len()
+        );
+        assert_eq!(fill_coverage(&close(&big), (40.0, 40.0)), 1.0);
+        assert_eq!(
+            fill_coverage(&close(&big), (40.0, 70.0)),
+            0.0,
+            "below the dome, outside the curve"
+        );
+        let steep = path_lines("M0 0C0 10 10 10 10 0z", &Transform::scale(1e6, 1e6));
+        assert!(steep[0].len() <= 100, "capped");
     }
 
     #[test]

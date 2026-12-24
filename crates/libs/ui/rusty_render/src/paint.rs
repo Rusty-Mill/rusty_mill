@@ -324,6 +324,16 @@ impl Pixmap {
         });
     }
 
+    /// Fill the closed polylines `lines` (non-zero winding, each subpath
+    /// closed implicitly) with `color`, antialiased at the edge.
+    pub fn fill_path(&mut self, lines: &[Vec<(f32, f32)>], color: u32) {
+        let bounds = crate::vector::bounds(lines, 0.0);
+        let closed = crate::vector::close(lines);
+        self.shade(&bounds, &bounds, color, Inner::None, |px, py| {
+            crate::vector::fill_coverage(&closed, (px, py))
+        });
+    }
+
     /// Stroke the pack icon `path` (a 16-unit SVG path) at `(x, y)`, `size`
     /// px square, `width` px wide at that size, with round caps and joins.
     pub fn icon(&mut self, path: &str, x: f32, y: f32, size: f32, width: f32, color: u32) {
@@ -433,9 +443,20 @@ pub mod icons {
 /// Segments per curve or arc when flattening.
 const CURVE_STEPS: usize = 12;
 
+/// The most segments a curve takes at any scale.
+const MAX_STEPS: usize = 96;
+
 /// The polylines an SVG path draws. Takes the commands the pack's icons
 /// use: M L H V Z C S A, absolute and relative.
 pub fn flatten(path: &str) -> Vec<Vec<(f32, f32)>> {
+    flatten_at(path, 1.0)
+}
+
+/// [`flatten`] for a path that will be drawn `scale` times larger: a curve
+/// takes `sqrt(scale)` times the segments (a flat error shrinks with the
+/// square of the step count), capped, so a zoomed curve stays smooth.
+pub fn flatten_at(path: &str, scale: f32) -> Vec<Vec<(f32, f32)>> {
+    let steps = ((CURVE_STEPS as f32 * scale.max(1.0).sqrt()).ceil() as usize).min(MAX_STEPS);
     let mut lines: Vec<Vec<(f32, f32)>> = Vec::new();
     let mut toks = Tokens::new(path);
     let (mut cur, mut start) = ((0.0f32, 0.0f32), (0.0f32, 0.0f32));
@@ -484,8 +505,8 @@ pub fn flatten(path: &str) -> Vec<Vec<(f32, f32)>> {
                 let (Some(c2), Some(p)) = (toks.point(base), toks.point(base)) else {
                     break;
                 };
-                for i in 1..=CURVE_STEPS {
-                    let t = i as f32 / CURVE_STEPS as f32;
+                for i in 1..=steps {
+                    let t = i as f32 / steps as f32;
                     let u = 1.0 - t;
                     let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
                     let x = w[0] * cur.0 + w[1] * c1.0 + w[2] * c2.0 + w[3] * p.0;
@@ -506,7 +527,7 @@ pub fn flatten(path: &str) -> Vec<Vec<(f32, f32)>> {
                     break;
                 };
                 let Some(p) = toks.point(base) else { break };
-                for q in arc(cur, p, rx, ry, rot, large, sweep) {
+                for q in arc(cur, p, rx, ry, rot, large, sweep, steps) {
                     push(&mut lines, q);
                 }
                 cur = p;
@@ -528,6 +549,7 @@ fn push(lines: &mut Vec<Vec<(f32, f32)>>, p: (f32, f32)) {
 
 /// Points along an SVG elliptical arc from `a` to `b` (SVG 1.1 F.6.5),
 /// ending at `b`; a straight line when a radius is zero.
+#[allow(clippy::too_many_arguments)]
 fn arc(
     a: (f32, f32),
     b: (f32, f32),
@@ -536,6 +558,7 @@ fn arc(
     rot_deg: f32,
     large: bool,
     sweep: bool,
+    base_steps: usize,
 ) -> Vec<(f32, f32)> {
     let (mut rx, mut ry) = (rx.abs(), ry.abs());
     if rx == 0.0 || ry == 0.0 || a == b {
@@ -569,7 +592,7 @@ fn arc(
     } else if !sweep && dt > 0.0 {
         dt -= tau;
     }
-    let steps = (CURVE_STEPS as f32 * (dt.abs() / tau * 4.0).max(1.0)).ceil() as usize;
+    let steps = (base_steps as f32 * (dt.abs() / tau * 4.0).max(1.0)).ceil() as usize;
     (1..=steps)
         .map(|i| {
             if i == steps {
@@ -766,6 +789,18 @@ mod tests {
         assert_eq!(at(&p, 0, 0), BG);
         assert_eq!(at(&p, 2, 2), BG, "the corner is cut by the radius");
         assert_eq!(at(&p, 2, 10), FG, "an edge pixel inside is covered");
+    }
+
+    #[test]
+    fn fill_path_paints_a_triangle_and_leaves_the_rest_alone() {
+        let mut p = Pixmap::new(20, 20, BG);
+        p.fill_path(&[vec![(2.0, 2.0), (18.0, 2.0), (2.0, 18.0)]], FG);
+        assert_eq!(at(&p, 4, 4), FG, "inside");
+        assert_eq!(at(&p, 16, 16), BG, "past the hypotenuse");
+        assert_eq!(at(&p, 19, 1), BG, "outside the box");
+        let mut q = Pixmap::new(20, 20, BG);
+        q.fill_path(&[], FG);
+        assert!(q.pixels().iter().all(|&c| c == BG), "nothing to fill");
     }
 
     #[test]
