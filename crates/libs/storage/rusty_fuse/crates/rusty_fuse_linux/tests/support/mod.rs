@@ -59,6 +59,10 @@ impl Mounted {
         self.dir.join("mnt").join(rest)
     }
 
+    pub fn invalidator(&self) -> rusty_fuse_linux::Invalidator {
+        self.mount.as_ref().expect("mounted").invalidator()
+    }
+
     pub fn unmount(mut self) {
         self.mount
             .take()
