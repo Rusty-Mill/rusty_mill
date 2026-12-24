@@ -23,7 +23,8 @@ Short answer.
 - Boost, throttle and the three air axes: a 0.1 step changes the end state by more than the
   measured four-tick error in most free-flight windows (exploratory sensitivity, section 4). For
   steer the 0.1 step exceeds that error but one byte step does not, and the ground floor is a
-  constant bias, not noise (so it could be calibrated out). Handbrake exceeds it only when the car
+  constant-magnitude residual (a bias that could be calibrated out is an unverified hypothesis,
+  section 2). Handbrake exceeds it only when the car
   actually slides.
 - Four regimes are not usable as they are: wheels on the ball, corner and wall bounces
   (geometry contact in a window), powerslide, and anything with a car-ball contact in the window.
@@ -115,10 +116,18 @@ What the tables say.
 
 - **Ground has a constant floor, not noise.** The same 0.23 uu/s per tick and 0.015 rad/s per tick,
   to two digits, in all three sets, and 0.59 uu/s and 0.033 rad/s over four ticks. The median
-  equals the p95. This is a systematic offset. `FIDELITY-SCOREBOARD.md` attributes the
-  resting 0.2 uu/s per tick to "the game's resting velocity report". A fixed offset can be
-  measured and subtracted by a recovery; that would lower the ground floor (proposed card G1,
-  section 5).
+  equals the p95. The magnitude is systematic, but this appendix records only Euclidean
+  residual magnitudes. A magnitude cannot show that the residual has a fixed sign and direction,
+  so it does not establish a subtractable bias; it is equally consistent with a residual whose
+  direction varies. `FIDELITY-SCOREBOARD.md` attributes the resting 0.2 uu/s per tick to "the
+  game's resting velocity report"; that explains a resting linear velocity at best, and does not
+  establish an angular-velocity bias (the 0.015 rad/s per tick figure has no stated source).
+  **Unverified hypothesis:** a fixed offset exists, could be measured and subtracted by a
+  recovery, and would lower the ground floor (proposed card G1, section 5). Testing it needs
+  signed per-component residuals (velocity and angular velocity in the car frame, per window),
+  which are not in the repo or tooling output cited here and were not produced for this note (no
+  new runs). Until they exist, the raw magnitudes above are the measurement and the floor is not
+  lowered by G1.
 - **Free flight is nearly exact.** Median four-tick spin error 0.0002 rad/s, velocity 0.03 uu/s.
   The tails (p95 and up) come from events, not from the model of flight (section 5).
 - **Dodge is good where nothing else happens**: human excerpts p95 0.039 uu/s over four ticks.
@@ -259,7 +268,7 @@ board card numbers for them in the repo, so "proposed" means a card to be opened
 | 3 | Bounces on geometry: corner, wall, ceiling | `probe_corner_bounce_*`, `probe_cornerin_*` head the air, dodge and wall tails; wall four-tick p95 3 to 7 uu/s | O012, O015, O017 | any window containing a landing or a geometry hit; widen to `degraded` |
 | 4 | Wall and ramp climbing | wall v4 p95 3 to 7 uu/s, w4 p95 0.14 to 0.31 rad/s | O012, O019 (gap 1 in PARITY-PLAN) | steer, throttle on a wall: `degraded` |
 | 5 | Powerslide on the ground | `probe_powerslide`, `probe_ps_slow`, `probe_ps_boost`: 269 of 665 ground windows above 1 uu/s | none found in the backlog; the scoreboard says powerslides agree under 8 uu mean | handbrake and steer while sliding |
-| 6 | Constant ground offset (0.23 uu/s, 0.015 rad/s per tick) | same value in all sets, median equals p95 | scoreboard: "the game's resting velocity report" | sets the ground floor and caps steer and throttle resolution; calibrating it out is cheap (proposed G1) |
+| 6 | Constant ground residual magnitude (0.23 uu/s, 0.015 rad/s per tick) | same value in all sets, median equals p95 | scoreboard: "the game's resting velocity report" (linear velocity only; angular unexplained) | sets the ground floor and caps steer and throttle resolution; whether it is a calibratable bias is unverified (needs signed components); proposed G1 would test it |
 | 7 | Dodge direction not separated | not measured here | none | pitch / yaw / roll at the dodge press (proposed G2: a rollout study of the dodge impulse versus stick) |
 | 8 | Hidden drive state is not in a replay | `snap_to_frame` keeps jump and flip timers from the run, a replay has none | #228 section 2 | the windows after a jump press; needs the hypothesis beam described there |
 | 9 | Two-car contact | the game itself is not repeatable once two cars touch (scoreboard) | O018 | any two-car window, bounded by the game's own spread |
