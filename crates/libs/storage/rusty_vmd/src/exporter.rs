@@ -1,4 +1,4 @@
-use crate::{DocPath, DocStore, Error, Rev, Ts};
+use crate::{conflicts, DocPath, DocStore, Error, Rev, Ts};
 use rusty_json::Value;
 use std::collections::BTreeMap;
 
@@ -31,8 +31,9 @@ pub struct Ingested {
 /// store untouched. The exporter pairs markdown placeholders with embeds by order
 /// and caption, so two *different* widgets with one caption may have been
 /// swapped without anyone noticing; such an export is refused ([`Error::Export`]),
-/// as are an unsafe node ID, a manifest file that was not supplied, and a widget
-/// that `doc.md` does not link. One widget embedded twice is fine.
+/// as are an unsafe node ID, a manifest file that was not supplied or is not at the exporter's
+/// `widgets/<id>.jsx` (`.svg`), a widget node listed twice, and a widget that
+/// `doc.md` does not link as `](widgets/<id>.jsx)`. One widget embedded twice is fine.
 ///
 /// A re-import writes a new revision only for a body that changed; the rest are
 /// reported as unchanged. The writes are not one transaction: a store that
@@ -54,7 +55,10 @@ pub fn ingest_export<D: DocStore + ?Sized>(
         ("manifest.json".to_owned(), bundle.manifest),
     ];
     for entry in widgets(bundle.manifest)? {
-        if !bundle.doc_md.contains(&format!("widgets/{}.jsx", entry.id)) {
+        if !bundle
+            .doc_md
+            .contains(&format!("](widgets/{}.jsx)", entry.id))
+        {
             return Err(bad(format!(
                 "doc.md does not link widget node/{}",
                 entry.id
@@ -71,6 +75,17 @@ pub fn ingest_export<D: DocStore + ?Sized>(
         .into_iter()
         .map(|(name, body)| Ok((DocPath::parse(&format!("{dir}/{name}"))?, body)))
         .collect::<Result<Vec<_>, Error>>()?;
+    for existing in store.list("")? {
+        if let Some((path, _)) = docs
+            .iter()
+            .find(|(p, _)| p != &existing && conflicts(p.as_str(), existing.as_str()))
+        {
+            return Err(Error::PathConflict {
+                path: path.to_string(),
+                with: existing.to_string(),
+            });
+        }
+    }
     let mut done = Ingested::default();
     for (path, body) in docs {
         let base = match store.read(&path, None) {
@@ -106,6 +121,9 @@ fn widgets(manifest: &str) -> Result<Vec<Entry>, Error> {
         .get("widgets")
         .and_then(Value::as_object)
         .ok_or_else(malformed)?;
+    if key_count(manifest, 2) != map.len() {
+        return Err(bad("manifest.json names a widget node twice".into()));
+    }
     let mut captions: BTreeMap<String, String> = BTreeMap::new();
     let mut out = Vec::new();
     for (id, w) in map.iter() {
@@ -121,6 +139,12 @@ fn widgets(manifest: &str) -> Result<Vec<Entry>, Error> {
             .and_then(Value::as_str)
             .ok_or_else(malformed)?];
         files.extend(w.get("svg").and_then(Value::as_str));
+        let want = [format!("widgets/{id}.jsx"), format!("widgets/{id}.svg")];
+        if let Some((got, want)) = files.iter().zip(&want).find(|(got, want)| got != want) {
+            return Err(bad(format!(
+                "node/{id} lists {got:?}, the exporter writes {want:?}"
+            )));
+        }
         for caption in w
             .get("captions")
             .and_then(Value::as_array)
@@ -141,4 +165,29 @@ fn widgets(manifest: &str) -> Result<Vec<Entry>, Error> {
         });
     }
     Ok(out)
+}
+
+/// How many object keys sit at nesting `depth` of `json` (the root's members are
+/// depth 1). [`Value::parse`] keeps only the last of a repeated key, so a
+/// count above the parsed map's length means a widget definition was dropped.
+fn key_count(json: &str, depth: usize) -> usize {
+    let (mut level, mut keys, mut in_str, mut escaped) = (0, 0, false, false);
+    let mut chars = json.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (in_str, c) {
+            (true, _) if escaped => escaped = false,
+            (true, '\\') => escaped = true,
+            (true, '"') => {
+                in_str = false;
+                let rest = chars.clone().find(|c| !c.is_whitespace());
+                keys += usize::from(rest == Some(':') && level == depth);
+            }
+            (true, _) => {}
+            (false, '"') => in_str = true,
+            (false, '{' | '[') => level += 1,
+            (false, '}' | ']') => level -= 1,
+            _ => {}
+        }
+    }
+    keys
 }

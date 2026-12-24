@@ -114,3 +114,55 @@ fn refuses_a_malformed_manifest_and_a_bad_dir() {
     assert!(matches!(err, Error::BadPath(_)));
     assert!(s.list("").unwrap().is_empty());
 }
+
+#[test]
+fn refuses_manifest_paths_other_than_the_exporters() {
+    let mut s = MemStore::new();
+    let man = manifest(r#""aa-1":{"file":"doc.md","captions":["A"]}"#);
+    let files = [("doc.md", "x")];
+
+    let err = ingest_export(&mut s, "d", bundle(MD, &man, &files), 1).unwrap_err();
+
+    assert!(matches!(err, Error::Export(_)), "{err}");
+    assert!(s.list("").unwrap().is_empty());
+}
+
+#[test]
+fn a_link_must_be_a_real_destination() {
+    let mut s = MemStore::new();
+    let man = manifest(r#""aa-1":{"file":"widgets/aa-1.jsx","captions":["A"]}"#);
+    let files = [FILES[0]];
+    for md in ["see `widgets/aa-1.jsx`\n", "[x](widgets/aa-1.jsx.bak)\n"] {
+        let err = ingest_export(&mut s, "d", bundle(md, &man, &files), 1).unwrap_err();
+        assert!(matches!(err, Error::Export(_)), "{md}: {err}");
+    }
+}
+
+#[test]
+fn a_node_listed_twice_is_refused() {
+    let mut s = MemStore::new();
+    let man = manifest(
+        r#""aa-1":{"file":"widgets/aa-1.jsx","captions":["A"]},
+           "aa-1":{"file":"widgets/aa-1.jsx","captions":["B"]}"#,
+    );
+    let files = [FILES[0]];
+
+    let err = ingest_export(&mut s, "d", bundle(MD, &man, &files), 1).unwrap_err();
+
+    assert!(
+        matches!(&err, Error::Export(m) if m.contains("twice")),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_file_directory_clash_is_refused_before_any_write() {
+    let mut s = MemStore::new();
+    s.write(&p("d/widgets"), "a file", None, 1).unwrap();
+    let man = manifest(TWO);
+
+    let err = ingest_export(&mut s, "d", bundle(MD, &man, &FILES), 2).unwrap_err();
+
+    assert!(matches!(err, Error::PathConflict { .. }), "{err}");
+    assert_eq!(s.list("").unwrap(), [p("d/widgets")]);
+}
