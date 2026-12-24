@@ -42,6 +42,15 @@ pub(crate) fn identity(path: &Path) -> Result<PathBuf, Error> {
     Ok(dir.canonicalize().map_err(io)?.join(name))
 }
 
+/// Fails when `real` no longer resolves to itself: the name changed (for
+/// example became an alias) between taking the lease and opening the database.
+pub(crate) fn still_the_same(real: &Path) -> Result<(), Error> {
+    match identity(real) {
+        Ok(now) if now == real => Ok(()),
+        _ => Err(io(format!("{}: changed while opening", real.display()))),
+    }
+}
+
 /// A file with several names has no single lock path, so it is refused
 /// (Unix; other platforms do not expose the link count on stable Rust).
 fn refuse_hard_links(real: &Path) -> Result<(), Error> {
@@ -56,9 +65,12 @@ fn refuse_hard_links(real: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Takes the lease for the database at `path`; `None` when someone holds it.
-pub(crate) fn acquire(path: &Path) -> Result<Option<File>, Error> {
-    let mut name = OsString::from(identity(path)?);
+/// Takes the lease for the database at `path`. Returns the resolved database
+/// path, which the caller must open instead of `path`, and the lock, `None`
+/// when someone holds it.
+pub(crate) fn acquire(path: &Path) -> Result<(PathBuf, Option<File>), Error> {
+    let real = identity(path)?;
+    let mut name = OsString::from(&real);
     name.push(".lock");
     let file = OpenOptions::new()
         .create(true)
@@ -67,8 +79,8 @@ pub(crate) fn acquire(path: &Path) -> Result<Option<File>, Error> {
         .open(&name)
         .map_err(io)?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(TryLockError::WouldBlock) => Ok(None),
+        Ok(()) => Ok((real, Some(file))),
+        Err(TryLockError::WouldBlock) => Ok((real, None)),
         Err(TryLockError::Error(e)) => Err(io(e)),
     }
 }
@@ -150,6 +162,19 @@ mod tests {
         let (w, how) = SqliteStore::open_leased(&db).unwrap();
         assert_eq!(how, Access::Writer);
         assert_eq!(w.read(&doc("n.md"), None).unwrap().body, "committed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_becomes_an_alias_is_detected() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, _) = (dir.path().join("a.db"), ());
+        let real = super::identity(&a).unwrap();
+        super::still_the_same(&real).unwrap();
+        let target = dir.path().join("t.db");
+        std::fs::write(&target, b"").unwrap();
+        std::os::unix::fs::symlink(&target, &a).unwrap();
+        assert!(super::still_the_same(&real).is_err());
     }
 
     #[cfg(unix)]

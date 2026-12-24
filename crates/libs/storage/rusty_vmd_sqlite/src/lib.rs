@@ -449,10 +449,14 @@ impl SqliteStore {
     /// lease is held and the database cannot be read.
     pub fn open_leased(path: impl AsRef<Path>) -> Result<(Self, Access), Error> {
         let path = path.as_ref();
-        let Some(lease) = lease::acquire(path)? else {
-            return Ok((Self::open_read_only(path)?, Access::ReadOnly));
+        // Open the resolved path, never `path` again, and check the name still
+        // resolves to it once the database exists.
+        let (real, lease) = lease::acquire(path)?;
+        let Some(lease) = lease else {
+            return Ok((Self::open_read_only(&real)?, Access::ReadOnly));
         };
-        let mut store = Self::open(path)?;
+        let mut store = Self::open(&real)?;
+        lease::still_the_same(&real)?;
         store._lease = Some(lease);
         Ok((store, Access::Writer))
     }
