@@ -8224,6 +8224,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rb_rlbot_launch"
+version = "0.1.0"
+dependencies = [
+ "rb_rlbot_match",
+]
+
+[[package]]
 name = "rb_rlbot_match"
 version = "0.1.0"
 
