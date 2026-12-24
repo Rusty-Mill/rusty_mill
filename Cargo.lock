@@ -10054,6 +10054,7 @@ dependencies = [
  "rusty_fuse_conformance",
  "rusty_fuse_vmd",
  "rusty_vmd",
+ "rusty_vmd_remind_me",
  "rusty_vmd_sqlite",
  "rusty_win32",
 ]

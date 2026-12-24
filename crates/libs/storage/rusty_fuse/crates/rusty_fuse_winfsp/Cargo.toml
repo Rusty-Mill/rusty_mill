@@ -22,6 +22,7 @@ rusty_fuse = { path = "../rusty_fuse" }
 rusty_fuse_conformance = { path = "../rusty_fuse_conformance" }
 rusty_fuse_vmd = { path = "../rusty_fuse_vmd" }
 rusty_vmd = { path = "../../../rusty_vmd" }
+rusty_vmd_remind_me = { path = "../../../rusty_vmd_remind_me" }
 rusty_vmd_sqlite = { path = "../../../rusty_vmd_sqlite" }
 
 # The smallest way to mount a SQLite document store (card #1590); `test` runs its checks.
