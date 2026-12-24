@@ -11,7 +11,7 @@ use rusty_render_host::cpu::CpuPresenter;
 #[cfg(feature = "gpu")]
 use rusty_render_host::gpu::GpuPresenter;
 use rusty_render_host::shell::{App, Config, Cx, run};
-use rusty_ui::{Act, Msg};
+use rusty_ui::{Act, Icon, Msg};
 use winit::window::Window;
 
 const BG: u32 = 0x0018_1A1F;
@@ -143,6 +143,11 @@ impl App for Gallery {
     fn present(&mut self, window: &Arc<Window>, frame: &Frame, font: &mut UiText) {
         self.frames += 1;
         let size = window.inner_size();
+        let frame = &with_icons(
+            frame,
+            (size.width as f32, size.height as f32),
+            window.scale_factor() as f32,
+        );
         eprintln!("present {} {}x{}", self.frames, size.width, size.height);
         #[cfg(feature = "gpu")]
         if self.present_gpu(window, frame, font) {
@@ -162,6 +167,49 @@ impl App for Gallery {
             eprintln!("present failed: {e}");
         }
     }
+}
+
+/// Where each of `count` icons goes: left to right from `margin`, wrapping
+/// to a new row above the last when the next would pass `width`, the last
+/// row's bottom `margin` above `height`. Cells are `size` px with `gap`
+/// between. At least one icon fits a row however narrow the window is.
+fn icon_cells(
+    count: usize,
+    (width, height): (f32, f32),
+    (size, gap, margin): (f32, f32, f32),
+) -> Vec<(f32, f32)> {
+    let pitch = size + gap;
+    let per_row = (((width - 2.0 * margin + gap) / pitch).floor() as usize).max(1);
+    let rows = count.div_ceil(per_row);
+    (0..count)
+        .map(|n| {
+            let (col, row) = (n % per_row, n / per_row);
+            let from_bottom = rows - 1 - row;
+            (
+                margin + col as f32 * pitch,
+                height - margin - size - from_bottom as f32 * pitch,
+            )
+        })
+        .collect()
+}
+
+/// `frame` with the whole icon set along its bottom edge, wrapped to fit
+/// the window (card #1891).
+fn with_icons(frame: &Frame, (width, height): (f32, f32), scale: f32) -> Frame {
+    let size = 16.0 * scale;
+    let cells = icon_cells(
+        Icon::ALL.len(),
+        (width, height),
+        (size, 8.0 * scale, 16.0 * scale),
+    );
+    let mut out = frame.clone();
+    out.scene.items.extend(
+        Icon::ALL
+            .iter()
+            .zip(cells)
+            .map(|(icon, (x, y))| icon.stroke(x, y, size, 1.5 * scale, TEXT)),
+    );
+    out
 }
 
 fn main() {
@@ -186,5 +234,29 @@ mod tests {
         let tries = (0..1000).filter(|_| retry(&mut skipped)).count();
         assert_eq!(tries, usize::from(SKIPS));
         assert_eq!(skipped, SKIPS);
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_fits_the_window_at_the_default_width_and_when_narrowed() {
+        for scale in [1.0, 1.5, 2.0] {
+            let size = 16.0 * scale;
+            for width in [480.0 * scale, 300.0 * scale, 120.0 * scale] {
+                let height = 420.0 * scale;
+                let cells = icon_cells(21, (width, height), (size, 8.0 * scale, 16.0 * scale));
+                assert_eq!(cells.len(), 21);
+                for (x, y) in cells {
+                    assert!(
+                        x >= 0.0 && y >= 0.0 && y + size <= height,
+                        "({x}, {y}) off the window"
+                    );
+                    assert!(x + size <= width, "({x}, {y}) past width {width}");
+                }
+            }
+        }
     }
 }

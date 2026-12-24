@@ -1,0 +1,44 @@
+{
+  "name": "probe_corner_bounce_120: car falls corner-first at 120 uu/s, corner 6 uu above the floor (cards #1906, #208; from onewheellanding06)",
+  "settle_ticks": 0,
+  "car": {
+    "location": [
+      3186.68,
+      -3374.15,
+      53.734
+    ],
+    "rotation": [
+      0.14666621,
+      -2.2333624,
+      -3.1107795
+    ],
+    "velocity": [
+      -104.921,
+      -189.441,
+      -120.0
+    ],
+    "angular_velocity": [
+      1.53,
+      -1.775,
+      1.134
+    ],
+    "boost": 0
+  },
+  "ball": {
+    "location": [
+      3500,
+      3500,
+      93.15
+    ],
+    "velocity": [
+      0,
+      0,
+      0
+    ]
+  },
+  "steps": [
+    {
+      "ticks": 150
+    }
+  ]
+}

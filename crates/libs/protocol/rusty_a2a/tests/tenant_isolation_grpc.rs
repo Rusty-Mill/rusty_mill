@@ -4,18 +4,17 @@
 //! `src/server/grpc/convert.rs`'s `non_empty` helper).
 
 mod common;
-use common::tonic_oracle as pb;
+use common::grpc_client as pb;
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use common::grpc_client::Channel;
+use common::grpc_client::{Request, Status};
 use rusty_a2a::error::Result;
 use rusty_a2a::server::{AgentExecutor, AgentServer, EventSink, RequestContext};
 use rusty_a2a::types::{AgentCard, AgentInterface, Message, TaskState};
-use tonic::service::interceptor::InterceptedService;
-use tonic::transport::Channel;
-use tonic::{Request, Status};
 
 struct EchoAgent;
 
@@ -48,9 +47,7 @@ async fn spawn_test_server() -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-type VersionedClient = pb::a2a_service_client::A2aServiceClient<
-    InterceptedService<Channel, fn(Request<()>) -> std::result::Result<Request<()>, Status>>,
->;
+type VersionedClient = pb::a2a_service_client::A2aServiceClient;
 
 /// Every request through this client carries `a2a-version: 1.0` gRPC
 /// metadata - matching what `client::GrpcClient` always sends, and what
@@ -121,7 +118,7 @@ async fn grpc_task_created_under_one_tenant_is_invisible_to_another() {
         })
         .await
         .unwrap_err();
-    assert_eq!(other_tenant.code(), tonic::Code::NotFound);
+    assert_eq!(other_tenant.code(), pb::Code::NotFound);
 
     // No tenant at all: also NotFound - the task only exists under
     // "tenant-a", not in the default/no-tenant namespace.
@@ -132,5 +129,5 @@ async fn grpc_task_created_under_one_tenant_is_invisible_to_another() {
         })
         .await
         .unwrap_err();
-    assert_eq!(no_tenant.code(), tonic::Code::NotFound);
+    assert_eq!(no_tenant.code(), pb::Code::NotFound);
 }

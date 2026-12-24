@@ -44,10 +44,17 @@ pub const HOLDS: &[&str] = &["needs-nano", "gate:owner", "parked", "blocked"];
 /// What the board lists about a card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Summary {
+    /// The card's UUID.
+    pub id: String,
     pub number: u64,
+    pub project: String,
+    /// The card's revision.
+    pub rev: u64,
     pub column: String,
     pub claimed: bool,
     pub tags: Vec<String>,
+    /// The UUIDs of the cards it depends on.
+    pub deps: Vec<String>,
 }
 
 impl Summary {
@@ -380,7 +387,7 @@ pub struct HttpBoard {
 }
 
 impl HttpBoard {
-    fn call(&self, op: &str, args: &Value) -> Result<Value, String> {
+    pub(crate) fn call(&self, op: &str, args: &Value) -> Result<Value, String> {
         let token = match &self.token_file {
             Some(f) => Some(crate::millboard::Token(
                 std::fs::read_to_string(f)
@@ -400,29 +407,35 @@ impl HttpBoard {
     }
 }
 
-fn summary(card: &Value) -> Option<Summary> {
+/// The strings of a JSON list, or `None` when it is not a list of strings.
+fn strings(v: Option<&Value>) -> Option<Vec<String>> {
+    v?.as_array()?
+        .iter()
+        .map(|t| t.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// A card as the board states it. Strict: a missing or mistyped field is
+/// `None`, never a default. `claim` must be present, and only `null` means
+/// unclaimed.
+pub(crate) fn summary(card: &Value) -> Option<Summary> {
+    let text = |k: &str| card.get(k)?.as_str().map(str::to_owned);
     Some(Summary {
+        id: text("id")?,
         number: card.get("number")?.as_u64()?,
-        column: card.get("column")?.as_str()?.to_owned(),
-        claimed: card.get("claim").is_some_and(|c| !c.is_null()),
-        tags: card
-            .get("tags")?
-            .as_array()?
-            .iter()
-            .filter_map(|t| t.as_str().map(str::to_owned))
-            .collect(),
+        project: text("project")?,
+        rev: card.get("rev")?.as_u64()?,
+        column: text("column")?,
+        claimed: !card.get("claim")?.is_null(),
+        tags: strings(card.get("tags"))?,
+        deps: strings(card.get("deps"))?,
     })
 }
 
 impl Board for HttpBoard {
     fn project_open(&mut self) -> Result<bool, String> {
         let reply = self.call("board_projects", &Value::object())?;
-        let status = reply
-            .get("status")
-            .and_then(|s| s.get(self.project.as_str()))
-            .and_then(Value::as_str);
-        // An absent entry is an active project.
-        Ok(matches!(status, None | Some("active" | "experiment")))
+        project_open(&reply, &self.project)
     }
 
     fn ready(&mut self) -> Result<Vec<Summary>, String> {
@@ -433,6 +446,7 @@ impl Board for HttpBoard {
             args.insert("project", self.project.as_str())
                 .insert("column", "ready")
                 .insert("tag", APPROVED)
+                .insert("view", "full")
                 .insert("limit", 500u64);
             if let Some(c) = &cursor {
                 args.insert("cursor", c.as_str());
@@ -453,31 +467,77 @@ impl Board for HttpBoard {
     }
 
     fn fresh(&mut self, card: u64) -> Result<(Summary, bool), String> {
-        let get = |this: &Self, id: &str| {
+        fresh(card, &mut |id| {
             let mut args = Value::object();
             args.insert("id", id);
-            this.call("card_get", &args)
-        };
-        let reply = get(self, &card.to_string())?;
-        let card = reply.get("card").ok_or("card_get: no card in the reply")?;
-        let now = summary(card).ok_or("card_get: unreadable card")?;
-        let deps = card
-            .get("deps")
-            .and_then(Value::as_array)
-            .ok_or("card_get: no deps in the reply")?;
-        for dep in deps {
-            let id = dep.as_str().ok_or("card_get: unreadable dep")?;
-            let reply = get(self, id)?;
-            let column = reply
-                .get("card")
-                .and_then(|c| c.get("column"))
-                .and_then(Value::as_str);
-            if column != Some("done") {
-                return Ok((now, false));
-            }
-        }
-        Ok((now, true))
+            self.call("card_get", &args)
+        })
     }
+}
+
+/// Whether `project` takes work, from a `board_projects` reply. The project
+/// must be listed, and `status` (only the projects that are not active) must
+/// be an object whose entry for it, if any, is a known status. An absent
+/// entry for a listed project is an active one; anything else unreadable is
+/// an error, never a default.
+fn project_open(reply: &Value, project: &str) -> Result<bool, String> {
+    let known = reply
+        .get("projects")
+        .and_then(Value::as_object)
+        .ok_or("board_projects: no projects in the reply")?;
+    if known.get(project).is_none() {
+        return Err(format!("board_projects: unknown project {project:?}"));
+    }
+    let status = reply
+        .get("status")
+        .and_then(Value::as_object)
+        .ok_or("board_projects: no status in the reply")?;
+    match status.get(project) {
+        None => Ok(true),
+        Some(s) => match s.as_str() {
+            Some("experiment") => Ok(true),
+            Some("paused" | "archived") => Ok(false),
+            _ => Err(format!("board_projects: unreadable status for {project:?}")),
+        },
+    }
+}
+
+/// `card` read afresh through `get` (`card_get` by id or number), with
+/// whether every dependency is Done. Each answer must be for the card asked
+/// for: a dependency reply that names another card is an error, not a Done.
+fn fresh(
+    card: u64,
+    get: &mut dyn FnMut(&str) -> Result<Value, String>,
+) -> Result<(Summary, bool), String> {
+    let reply = get(&card.to_string())?;
+    let now = reply
+        .get("card")
+        .and_then(summary)
+        .ok_or("card_get: unreadable card")?;
+    if now.number != card {
+        return Err(format!(
+            "asked for card #{card}, card_get answered for #{}",
+            now.number
+        ));
+    }
+    let mut all_done = true;
+    for dep in &now.deps {
+        let reply = get(dep)?;
+        let dep_card = reply
+            .get("card")
+            .ok_or("card_get: no card in the dependency reply")?;
+        if dep_card.get("id").and_then(Value::as_str) != Some(dep.as_str()) {
+            return Err(format!(
+                "card_get: asked for dependency {dep}, got another card"
+            ));
+        }
+        match dep_card.get("column").and_then(Value::as_str) {
+            Some("done") => {}
+            Some(_) => all_done = false,
+            None => return Err(format!("card_get: dependency {dep} has no column")),
+        }
+    }
+    Ok((now, all_done))
 }
 
 #[cfg(test)]
@@ -542,10 +602,14 @@ mod tests {
 
     fn card(number: u64, tags: &[&str]) -> Summary {
         Summary {
+            id: format!("id-{number}"),
             number,
+            project: "p".into(),
+            rev: 1,
             column: "ready".into(),
             claimed: false,
             tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+            deps: Vec::new(),
         }
     }
 
@@ -750,13 +814,115 @@ mod tests {
 
     #[test]
     fn summaries_read_the_board_list_shape() {
-        let v = Value::parse(
-            r#"{"number":5,"column":"ready","claim":null,"tags":["design-approved"]}"#,
+        let full = |claim: &str, tags: &str| {
+            Value::parse(&format!(
+                r#"{{"id":"u5","number":5,"project":"p","rev":3,"column":"ready","claim":{claim},"tags":{tags},"deps":["u1"]}}"#
+            ))
+            .unwrap()
+        };
+        let s = summary(&full("null", r#"["design-approved"]"#)).unwrap();
+        assert!(s.startable());
+        assert_eq!((s.id.as_str(), s.rev, s.project.as_str()), ("u5", 3, "p"));
+        assert_eq!(s.deps, ["u1"]);
+        assert!(summary(&full(r#""x""#, "[]")).unwrap().claimed);
+        // Malformed tags are unreadable, not shorter.
+        assert!(summary(&full("null", r#"["design-approved", 7]"#)).is_none());
+        // A missing field is unreadable, never a default.
+        for gone in ["id", "project", "rev", "claim", "tags", "deps", "column"] {
+            let mut v = full("null", r#"["design-approved"]"#);
+            let m = v.as_object_mut().unwrap();
+            let keep: Vec<_> = m
+                .iter()
+                .filter(|(k, _)| k.as_str() != gone)
+                .map(|(k, x)| (k.clone(), x.clone()))
+                .collect();
+            let mut o = Value::object();
+            for (k, x) in keep {
+                o.insert(k.as_str(), x);
+            }
+            assert!(summary(&o).is_none(), "{gone} missing");
+        }
+    }
+
+    fn reply(json: &str) -> Value {
+        Value::parse(json).unwrap()
+    }
+
+    fn card_reply(id: &str, number: u64, column: &str, deps: &str) -> String {
+        format!(
+            r#"{{"card":{{"id":"{id}","number":{number},"project":"p","rev":1,"column":"{column}","claim":null,"tags":["design-approved"],"deps":{deps}}}}}"#
         )
-        .unwrap();
-        assert!(summary(&v).unwrap().startable());
-        let v = Value::parse(r#"{"number":5,"column":"ready","claim":"x","tags":[]}"#).unwrap();
-        assert!(summary(&v).unwrap().claimed);
+    }
+
+    /// `fresh` over canned replies by requested id.
+    fn run_fresh(card: u64, answers: &[(&str, String)]) -> Result<(Summary, bool), String> {
+        fresh(card, &mut |id| {
+            answers
+                .iter()
+                .find(|(k, _)| *k == id)
+                .map(|(_, v)| reply(v))
+                .ok_or_else(|| format!("no answer for {id}"))
+        })
+    }
+
+    #[test]
+    fn fresh_checks_each_dependency_is_the_one_asked_for() {
+        let own = card_reply("u7", 7, "ready", r#"["d1","d2"]"#);
+        let done = |id: &str| card_reply(id, 1, "done", "[]");
+        let ok = [("7", own.clone()), ("d1", done("d1")), ("d2", done("d2"))];
+        assert!(run_fresh(7, &ok).unwrap().1);
+        // An unfinished dependency is not Done.
+        let open = [
+            ("7", own.clone()),
+            ("d1", done("d1")),
+            ("d2", card_reply("d2", 2, "building", "[]")),
+        ];
+        assert!(!run_fresh(7, &open).unwrap().1);
+        // The unfinished one asked for, answered with another card that is Done.
+        let swapped = [
+            ("7", own.clone()),
+            ("d1", done("d1")),
+            ("d2", done("other")),
+        ];
+        assert!(run_fresh(7, &swapped)
+            .unwrap_err()
+            .contains("got another card"));
+        // A dependency reply with no column or no card is an error.
+        let nocol = [
+            ("7", own.clone()),
+            ("d1", done("d1")),
+            ("d2", r#"{"card":{"id":"d2"}}"#.into()),
+        ];
+        assert!(run_fresh(7, &nocol).unwrap_err().contains("no column"));
+        let nocard = [("7", own.clone()), ("d1", done("d1")), ("d2", "{}".into())];
+        assert!(run_fresh(7, &nocard).is_err());
+        // The board answers for another card number.
+        let other = [("7", card_reply("u8", 8, "ready", "[]"))];
+        assert!(run_fresh(7, &other)
+            .unwrap_err()
+            .contains("answered for #8"));
+        // Malformed tags on the card itself.
+        let bad = own.replace(r#"["design-approved"]"#, r#"["design-approved",1]"#);
+        assert!(run_fresh(7, &[("7", bad)])
+            .unwrap_err()
+            .contains("unreadable card"));
+    }
+
+    #[test]
+    fn project_status_is_read_strictly() {
+        let r = |status: &str| reply(&format!(r#"{{"projects":{{"p":{{}}}},"status":{status}}}"#));
+        // Control: a listed project with no status entry is active.
+        assert!(project_open(&r("{}"), "p").unwrap());
+        assert!(project_open(&r(r#"{"p":"experiment"}"#), "p").unwrap());
+        assert!(!project_open(&r(r#"{"p":"paused"}"#), "p").unwrap());
+        assert!(!project_open(&r(r#"{"p":"archived"}"#), "p").unwrap());
+        // Unknown value, wrong type, wrong envelope, unknown project.
+        assert!(project_open(&r(r#"{"p":"sleepy"}"#), "p").is_err());
+        assert!(project_open(&r(r#"{"p":3}"#), "p").is_err());
+        assert!(project_open(&r("[]"), "p").is_err());
+        assert!(project_open(&reply(r#"{"projects":{"p":{}}}"#), "p").is_err());
+        assert!(project_open(&reply(r#"{"status":{}}"#), "p").is_err());
+        assert!(project_open(&r("{}"), "other").is_err());
     }
 
     const ID: &str = "42 777 8f0c1d2e-0000-4000-8000-123456789abc";
