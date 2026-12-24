@@ -11,10 +11,7 @@
 
 #![cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "the view model lands first; slice 2 hosts it (card #1871)"
-    )
+    expect(dead_code, reason = "the window paints the rows next (card #1871)")
 )]
 
 use rusty_json::Value;
