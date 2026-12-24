@@ -11,6 +11,8 @@
 //! written.
 
 use std::fs::File;
+use std::io::{self, ErrorKind, Write};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -50,9 +52,53 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     })
 }
 
+/// How long the game may take to send its first message; it needs about 45 s after dialling.
+const FIRST_MESSAGE_WAIT: Duration = Duration::from_secs(180);
+
+/// Writes frames until `length` has passed since the first message or the game closes.
+///
+/// A read timeout is only silence (boot, menus, loading), so it is retried. The output is
+/// opened at the first message, so a run that never hears the game leaves no file behind.
+fn record<W: Write>(
+    link: &mut impl GameLink,
+    open: impl FnOnce() -> io::Result<W>,
+    length: Duration,
+    first_wait: Duration,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let (mut recorder, mut frames) = (Recorder::new(), 0u64);
+    let (mut open, mut out) = (Some(open), None);
+    let mut end = Instant::now() + first_wait;
+    while Instant::now() < end {
+        let clump = match link.next_clump() {
+            Ok(Some(clump)) => clump,
+            Ok(None) => {
+                println!("the game closed the socket");
+                break;
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if let Some(open) = open.take() {
+            out = Some(open()?);
+            end = Instant::now() + length;
+        }
+        if let (Some(out), Some(frame)) = (out.as_mut(), recorder.on_clump(&clump)) {
+            write_frames(&[frame], out)?;
+            frames += 1;
+        }
+    }
+    if out.is_none() {
+        return Err("the game sent no message".into());
+    }
+    Ok(frames)
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = parse(std::env::args().skip(1))?;
-    let mut out = File::create_new(&args.out)?;
+    // Fail before waiting on the game; `create_new` below still never overwrites.
+    if Path::new(&args.out).exists() {
+        return Err(format!("{} already exists", args.out).into());
+    }
     let listener = GameListener::bind(args.port)?;
     println!(
         "listening on 127.0.0.1:{}; start the game with: {}",
@@ -70,18 +116,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     println!("the game connected; recording for {}s", args.seconds);
 
-    let (mut link, mut recorder) = (RocketLeagueLink::new(stream), Recorder::new());
-    let (end, mut frames) = (Instant::now() + Duration::from_secs(args.seconds), 0u64);
-    while Instant::now() < end {
-        let Some(clump) = link.next_clump()? else {
-            println!("the game closed the socket");
-            break;
-        };
-        if let Some(frame) = recorder.on_clump(&clump) {
-            write_frames(&[frame], &mut out)?;
-            frames += 1;
-        }
-    }
+    let frames = record(
+        &mut RocketLeagueLink::new(stream),
+        || File::create_new(&args.out),
+        Duration::from_secs(args.seconds),
+        FIRST_MESSAGE_WAIT,
+    )?;
     println!("{frames} frames written to {}", args.out);
     Ok(())
 }
@@ -93,5 +133,56 @@ fn main() -> ExitCode {
             eprintln!("rb_rl_capture: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rb_rl_game_bridge::{Clump, GameCommand};
+
+    /// Replays scripted reads, then reports the socket closed.
+    struct Script(Vec<io::Result<Option<Clump>>>);
+
+    impl GameLink for Script {
+        fn next_clump(&mut self) -> io::Result<Option<Clump>> {
+            if self.0.is_empty() {
+                return Ok(None);
+            }
+            self.0.remove(0)
+        }
+
+        fn send(&mut self, _: GameCommand) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn silent(script: Vec<io::Result<Option<Clump>>>) -> (bool, bool) {
+        let mut opened = false;
+        let ran = record(
+            &mut Script(script),
+            || {
+                opened = true;
+                Ok(Vec::new())
+            },
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        (ran.is_ok(), opened)
+    }
+
+    #[test]
+    fn silence_before_the_first_message_is_not_fatal_and_creates_no_file() {
+        let script = vec![
+            Err(ErrorKind::TimedOut.into()),
+            Err(ErrorKind::WouldBlock.into()),
+        ];
+        assert_eq!(silent(script), (false, false));
+    }
+
+    #[test]
+    fn another_read_error_is_fatal() {
+        let script = vec![Err(ErrorKind::ConnectionReset.into())];
+        assert_eq!(silent(script), (false, false));
     }
 }
