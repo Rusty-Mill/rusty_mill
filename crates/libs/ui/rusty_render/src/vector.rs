@@ -148,14 +148,16 @@ pub fn close(lines: &[Vec<(f32, f32)>]) -> Lines {
         .collect()
 }
 
-/// Distance, closest point and unit normal of a nearest segment.
-type Nearest = (f32, (f32, f32), (f32, f32));
+/// How far either side of an edge the fill probes for a real boundary, px.
+const PROBE: f32 = 0.01;
 
-/// The nearest non-degenerate segment to `p`: its distance, the closest
-/// point on it and the unit normal.
-fn nearest(lines: &[Vec<(f32, f32)>], p: (f32, f32)) -> Option<Nearest> {
-    let mut best: Option<Nearest> = None;
-    for w in lines.iter().flat_map(|l| l.windows(2)) {
+/// Distance to the nearest edge within half a pixel of `p` that bounds the
+/// filled region (the fill state differs across it), if any. Internal edges
+/// of overlapping or nested contours, slivers and cancelling contours are
+/// not boundaries.
+fn boundary_distance(closed: &[Vec<(f32, f32)>], p: (f32, f32)) -> Option<f32> {
+    let mut best: Option<f32> = None;
+    for w in closed.iter().flat_map(|l| l.windows(2)) {
         let (a, b) = (w[0], w[1]);
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let len2 = dx * dx + dy * dy;
@@ -165,35 +167,29 @@ fn nearest(lines: &[Vec<(f32, f32)>], p: (f32, f32)) -> Option<Nearest> {
         let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0);
         let q = (a.0 + t * dx, a.1 + t * dy);
         let d = ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt();
-        if best.is_none_or(|(bd, _, _)| d < bd) {
-            let len = len2.sqrt();
-            best = Some((d, q, (-dy / len, dx / len)));
+        if d >= 0.5 || best.is_some_and(|bd| d >= bd) {
+            continue;
+        }
+        let len = len2.sqrt();
+        let n = (-dy / len * PROBE, dx / len * PROBE);
+        let side = |k: f32| winding(closed, (q.0 + n.0 * k, q.1 + n.1 * k)) != 0;
+        if side(1.0) != side(-1.0) {
+            best = Some(d);
         }
     }
     best
 }
 
-/// How far either side of an edge the fill probes for a real boundary, px.
-const PROBE: f32 = 0.01;
-
 /// Share of the pixel centred at `p` that the filled `lines` cover: inside
-/// by the non-zero rule, faded across the last half pixel at the outline.
-/// An edge with the same fill state on both sides (a zero-area sliver, or
-/// contours that cancel) is no outline and gets no fade. `closed` is
-/// [`close`]d once by the caller, not per pixel.
+/// by the non-zero rule, faded across the last half pixel at the outline of
+/// the filled region (see [`boundary_distance`]). `closed` is [`close`]d
+/// once by the caller, not per pixel.
 pub fn fill_coverage(closed: &[Vec<(f32, f32)>], p: (f32, f32)) -> f32 {
     let inside = winding(closed, p) != 0;
-    let Some((d, q, n)) = nearest(closed, p) else {
-        return 0.0;
-    };
-    if d >= 0.5 {
-        return f32::from(inside);
+    match boundary_distance(closed, p) {
+        Some(d) => (if inside { d } else { -d } + 0.5).clamp(0.0, 1.0),
+        None => f32::from(inside),
     }
-    let side = |k: f32| winding(closed, (q.0 + n.0 * k, q.1 + n.1 * k)) != 0;
-    if side(PROBE) == side(-PROBE) {
-        return f32::from(inside);
-    }
-    (if inside { d } else { -d } + 0.5).clamp(0.0, 1.0)
 }
 
 /// Whether a stroke of `width` px over `lines` is under `p`.
@@ -362,6 +358,36 @@ mod tests {
         assert!(
             (at(twice, (2.0, 5.0)) - 0.5).abs() < 1e-6,
             "same-way contours keep the edge"
+        );
+    }
+
+    #[test]
+    fn edges_inside_the_filled_region_leave_no_seam() {
+        let mut nested = square();
+        nested.push(vec![(4.5, 4.0), (6.0, 4.0), (6.0, 6.0), (4.5, 6.0)]);
+        let c = close(&nested);
+        assert_eq!(fill_coverage(&c, (4.5, 5.5)), 1.0, "on an inner edge");
+        assert_eq!(fill_coverage(&c, (5.0, 5.0)), 1.0);
+        assert!(
+            (fill_coverage(&c, (2.25, 5.0)) - 0.75).abs() < 1e-6,
+            "the outer edge still fades"
+        );
+        let mut overlap = square();
+        overlap.push(vec![(5.0, 5.0), (12.0, 5.0), (12.0, 12.0), (5.0, 12.0)]);
+        let c = close(&overlap);
+        assert_eq!(
+            fill_coverage(&c, (6.0, 5.0)),
+            1.0,
+            "an edge inside the other square"
+        );
+        assert_eq!(
+            fill_coverage(&c, (8.0, 6.0)),
+            1.0,
+            "the other's edge inside this one"
+        );
+        assert!(
+            (fill_coverage(&c, (12.0, 8.0)) - 0.5).abs() < 1e-6,
+            "the union's outline"
         );
     }
 
