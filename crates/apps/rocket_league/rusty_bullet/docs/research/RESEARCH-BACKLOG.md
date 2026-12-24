@@ -1244,17 +1244,21 @@ author-reported with no exact capture-build provenance established. This is not 
 - **Fit**: the error shrinks linearly as the car's position used in `extra_ball_hit_velocity` moves
   ahead along its velocity, 0.12 tick (about 1.7 uu): one-step error (0.8, 0.3, -0.4) uu/s, and the
   full capture goes 25.43 / 113.93 -> 4.63 / 20.13 uu (before FR-164: 7.6 / 26.2).
-- **Rejected**: with that shift, `golden_captures` fails: `probe_hit_offset` ball over its bound by
-  0.39 / 4.33 uu (bound 1.0, 3.9) and `probe_airhit_1400_off` by 2.55 / 6.14 (bound 2.1, 4.5). The
-  same with the ball shifted too. A constant fitted to one at-rest, ground hit does not hold on the
+- **Rejected**: with that shift, `golden_captures` fails. The figures are measured ball error
+  (mean / max, uu) against the gate's bound (mean / max), not amounts over the bound.
+  `probe_hit_offset` measures 0.39 / 4.33 against 1.0 / 3.9: the mean is inside its bound and the
+  max exceeds it (4.33 > 3.9, by 0.43), so it fails on the max side only.
+  `probe_airhit_1400_off` measures 2.55 / 6.14 against 2.1 / 4.5: both sides exceed (mean by 0.45,
+  max by 1.64). The same with the ball shifted too. A constant fitted to one at-rest, ground hit does not hold on the
   offset and airborne hits, so nothing is changed in the port. Smaller shifts (0.03, 0.06) pass the
   loose bounds, but a gate of "no golden worse" is not met by a number with no mechanism.
 - **Next hypothesis**: the game's contact callback sees the car at a sub-tick pose (RocketSim's
   car-to-ball contact is processed after the suspension and the wheel-ray step has moved the car's
   transform), so the offset depends on the car's own tick motion and on the contact's lever, not on
   a constant fraction. Needs a hit capture with the ball moving and the car at other speeds, with the
-  game's `ballHitInfo` relative position (BakkesMod, safe mode off, on Beast): not available in the
-  cloud. Until then `goal-shot-net-entry` keeps its raised bound (31.8 / 142.5).
+  game's `ballHitInfo` relative position (BakkesMod on Beast). That capture needs BakkesMod safe
+  mode off, a separate owner-gated step: this note is not permission to disable safe mode or run the
+  game, and neither was done here. Not available in the cloud. Until then `goal-shot-net-entry` keeps its raised bound (31.8 / 142.5).
 - **Status**: Open. **Owner**: baileyrd.
 
 ## Change history
