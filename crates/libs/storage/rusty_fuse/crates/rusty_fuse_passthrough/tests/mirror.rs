@@ -536,3 +536,24 @@ fn windows_unlink_removes_a_junction_and_leaves_its_target() {
     assert!(!root.join("junction").exists());
     assert!(outside.join("keep.txt").exists(), "the target is untouched");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_replaced_root_fails_opens_closed_instead_of_mixing_trees() {
+    let (tmp, root) = fixture_dir();
+    let fs = writable(&root);
+    let a = fs.lookup(NodeId::ROOT, name("hello.txt")).expect("lookup");
+    fs::rename(&root, tmp.path().join("old-tree")).expect("move root away");
+    fs::create_dir(&root).expect("replacement root");
+    fs::write(root.join("hello.txt"), b"other tree").expect("decoy");
+
+    assert_eq!(
+        fs.read(a.id, Handle::NONE, 0, &mut [0u8; 8]),
+        Err(Errno::Stale)
+    );
+    assert_eq!(
+        fs.create(NodeId::ROOT, name("new.txt")).err(),
+        Some(Errno::Stale)
+    );
+    assert!(!tmp.path().join("old-tree/new.txt").exists());
+}

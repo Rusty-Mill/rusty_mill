@@ -22,7 +22,11 @@
 //! the root. Metadata, `readdir`, `readlink`, `mkdir`, `unlink`, `rmdir` and
 //! `rename` still check the live tree by path, and elsewhere so do opens, so
 //! a local process that swaps a directory for a symlink between the check and
-//! the use can still race them. The mirror is not a security boundary against
+//! the use can still race them. A root path moved or replaced after `new` makes
+//! Linux opens fail with `Stale` rather than mix two trees. A writer who can
+//! rename directories inside the root can also move an ancestor out of it
+//! between two steps of a walk (an accepted limit: nothing outside the root is
+//! reached, and `openat2` would not stop it). The mirror is not a security boundary against
 //! hostile local writers to the source folder.
 //!
 //! # Limits
@@ -194,6 +198,7 @@ impl PassthroughFs {
     /// Opens `rel` as a file; on Linux without following any symlink.
     #[cfg(target_os = "linux")]
     fn open_rel(&self, rel: &Path, mode: OpenMode) -> Result<File, Errno> {
+        beneath::check_root(&self.root_dir, &self.root)?;
         beneath::open(&self.root_dir, rel, mode)
     }
 

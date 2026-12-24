@@ -6,12 +6,19 @@
 //! leaving the root. The kernel's `openat2(RESOLVE_BENEATH)` gives the same
 //! guarantee in one call; the walk needs no syscall `rusty_libc` lacks and
 //! works on every kernel (card #1940).
+//!
+//! Accepted limit: a writer who can rename a directory inside the root can move
+//! an ancestor out of it while a walk is between two components; the open then
+//! lands in that moved directory, whose contents were inside the root an
+//! instant earlier. No symlink or `..` is involved, so `RESOLVE_BENEATH` would
+//! not refuse it either. The mirror is not a boundary against such writers.
 
 use std::ffi::CString;
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path};
 
 use rusty_fuse::Errno;
@@ -31,6 +38,21 @@ pub(crate) enum Mode {
 /// Opens the directory at `path`, to hold as the root of later opens.
 pub(crate) fn open_root(path: &Path) -> Result<File, Errno> {
     File::open(path).map_err(|e| host::errno(&e))
+}
+
+/// Fails closed unless `path` still names the directory `root` holds open, so
+/// the held descriptor and path-based checks cannot refer to different trees.
+///
+/// # Errors
+/// `Stale` when the root was moved or replaced, otherwise the mapped I/O error.
+pub(crate) fn check_root(root: &File, path: &Path) -> Result<(), Errno> {
+    let held = root.metadata().map_err(|e| host::errno(&e))?;
+    let named = std::fs::metadata(path).map_err(|e| host::errno(&e))?;
+    if (held.dev(), held.ino()) == (named.dev(), named.ino()) {
+        Ok(())
+    } else {
+        Err(Errno::Stale)
+    }
 }
 
 /// Opens `rel` below `root` without following a symlink at any component.
@@ -145,6 +167,27 @@ mod tests {
             let got = open(&root, Path::new(rel), Mode::Read);
             assert_eq!(got.err(), Some(Errno::Inval), "{rel}");
         }
+        fs::remove_dir_all(base).expect("cleanup");
+    }
+
+    #[test]
+    fn a_root_moved_or_replaced_is_stale() {
+        let (base, root) = tree("root");
+        let path = base.join("root");
+        check_root(&root, &path).expect("same root");
+        fs::rename(&path, base.join("old-root")).expect("move root");
+        assert_eq!(check_root(&root, &path).err(), Some(Errno::NoEnt));
+        fs::create_dir(&path).expect("replacement");
+        assert_eq!(check_root(&root, &path).err(), Some(Errno::Stale));
+        fs::remove_dir_all(base).expect("cleanup");
+    }
+
+    #[test]
+    fn an_ancestor_moved_out_before_the_open_is_not_found() {
+        let (base, root) = tree("reparent");
+        fs::rename(base.join("root/dir"), base.join("outside/dir")).expect("reparent");
+        let got = open(&root, Path::new("dir/a.txt"), Mode::Read);
+        assert_eq!(got.err(), Some(Errno::NoEnt));
         fs::remove_dir_all(base).expect("cleanup");
     }
 
