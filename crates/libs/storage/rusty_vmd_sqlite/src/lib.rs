@@ -95,6 +95,8 @@ pub(crate) struct Schema {
     pub(crate) tables: &'static [(&'static str, &'static str)],
     /// The format before this one, which a read-only open still reads.
     pub(crate) older: Option<&'static Schema>,
+    /// Moves a database of `older` to this format, inside the open transaction.
+    pub(crate) upgrade: fn(&rusqlite::Connection, &Schema) -> Result<(), Error>,
 }
 
 impl Schema {
@@ -113,6 +115,7 @@ const DOCS: Schema = Schema {
     app_id: DOCS_APP_ID,
     version: 2,
     older: Some(&DOCS_V1),
+    upgrade: upgrade_docs,
     tables: &[(
         "doc_rev",
         "CREATE TABLE doc_rev (
@@ -134,6 +137,7 @@ const DOCS_V1: Schema = Schema {
     app_id: DOCS_APP_ID,
     version: 1,
     older: None,
+    upgrade: no_upgrade,
     tables: &[(
         "doc_rev",
         "CREATE TABLE doc_rev (
@@ -505,7 +509,7 @@ pub(crate) fn init(
                 if let Some(path) = path {
                     back_up(path, found.version)?;
                 }
-                upgrade(&tx, schema)?;
+                (schema.upgrade)(&tx, schema)?;
             }
         } else if app_id == 0 && version == 0 && is_empty(&tx)? {
             for (_, sql) in schema.tables {
@@ -541,7 +545,16 @@ fn back_up(path: &Path, version: u32) -> Result<(), Error> {
         ))
     };
     let bytes = std::fs::read(path).map_err(io)?;
-    let mut file = match File::create_new(&copy) {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    // The copy holds everything the original does, so it is never more readable
+    // than the original, from the moment it exists.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        opts.mode(std::fs::metadata(path).map_err(io)?.mode() & 0o777);
+    }
+    let mut file = match opts.open(&copy) {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             return match std::fs::read(&copy) {
@@ -566,7 +579,7 @@ fn back_up(path: &Path, version: u32) -> Result<(), Error> {
 /// Rebuilds the documents table in the current format, keeping every row. The
 /// old table is renamed away first so that the new one's stored text is exactly
 /// the schema's.
-fn upgrade(tx: &rusqlite::Connection, schema: &Schema) -> Result<(), Error> {
+fn upgrade_docs(tx: &rusqlite::Connection, schema: &Schema) -> Result<(), Error> {
     tx.execute_batch("ALTER TABLE doc_rev RENAME TO doc_rev_old")
         .map_err(io)?;
     for (_, sql) in schema.tables {
@@ -581,6 +594,14 @@ fn upgrade(tx: &rusqlite::Connection, schema: &Schema) -> Result<(), Error> {
     tx.pragma_update(None, "user_version", schema.version)
         .map_err(io)?;
     check_schema(tx, schema)
+}
+
+/// For a format nothing is upgraded to: reaching it is a bug, never a user's file.
+pub(crate) fn no_upgrade(_: &rusqlite::Connection, schema: &Schema) -> Result<(), Error> {
+    Err(Error::Io(format!(
+        "format {} has no earlier format",
+        schema.version
+    )))
 }
 
 /// No tables, views, indexes or triggers.
