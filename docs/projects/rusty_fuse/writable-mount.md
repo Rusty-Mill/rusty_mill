@@ -134,3 +134,7 @@ the replaced version stays in history. Usage and limits:
 - Traces of real editors (Notepad, VS Code, Vim, Office, Explorer), which would settle the table
   above and the scratch-name list.
 - A durable journal of drafts: ending the process without unmounting loses what is still open.
+- A durable home for union-mount staged files (`rusty_fuse_union`). They are held in memory (16 MiB
+  cap, `stage.rs`) until placed, and `Writable::flush` and `finish` return Ok for them (`write.rs`), so
+  `close(2)` succeeds and the content is lost on a crash, or an unmount before placement. The policy
+  is open: Q1052, which depends on the save-time policy of card #1886 (D1182 (2)).

@@ -40,7 +40,7 @@ Port, adapters, crate layout, phases: `../design.md`.
 
 ## Acceptance — first slice
 - [ ] Phase 0: ProjFS hello-world mount through `rusty_win32::dynlib` on Nano's Windows machine; go or no-go recorded.
-- [ ] Phase 0: `/dev/fuse` hello-world through `rusty_libc` on a Linux host; go or no-go recorded; CI feasibility known.
+- [x] Phase 0: `/dev/fuse` hello-world through `rusty_libc` on a Linux host; go or no-go recorded; CI feasibility known. Go: D20 (spike `fuse_hello`, via `rusty_libc`). Feasibility: the 2026-12-10 cloud and GitHub-runner logs (Q12). Ticked by D1239. The Linux real-mount tests skip unless root and `/dev/fuse`, so no CI job runs them yet; conformance mounts in CI stay open under Q12.
 - [ ] Phase 0 (ProjFS): confirm cache-state names and non-forcing delete behaviour; test clean hydration versus local changes: eviction removes a clean hydrated file and leaves an edited file, a locally created file, a changed-metadata file and a locally deleted entry untouched.
 - [ ] Phase 1 starts only after the first real backend is named (OPEN_QUESTIONS Q1). Named 2026-12-13 (D1096); the writable mount is card #1795 (D1108).
 - [ ] Pre-Q1 slice (D22): port read core, memfs plus conformance, and read-only passthrough on a plain folder (D23); no mount, no ProjFS. It narrows the item above for this slice only; Q1 stayed open until D1096.
