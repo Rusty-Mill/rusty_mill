@@ -9,7 +9,7 @@ use crate::io;
 use rusty_vmd::Error;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What [`crate::SqliteStore::open_leased`] granted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,9 +20,26 @@ pub enum Access {
     ReadOnly,
 }
 
+/// The one name every alias of the database resolves to (symlinks, `..`), so
+/// all openers derive the same lock file. A database not yet created resolves
+/// through its directory.
+pub(crate) fn identity(path: &Path) -> Result<PathBuf, Error> {
+    if let Ok(real) = path.canonicalize() {
+        return Ok(real);
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| io(format!("{}: no file name", path.display())))?;
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    Ok(dir.canonicalize().map_err(io)?.join(name))
+}
+
 /// Takes the lease for the database at `path`; `None` when someone holds it.
 pub(crate) fn acquire(path: &Path) -> Result<Option<File>, Error> {
-    let mut name = OsString::from(path);
+    let mut name = OsString::from(identity(path)?);
     name.push(".lock");
     let file = OpenOptions::new()
         .create(true)
@@ -73,17 +90,63 @@ mod tests {
         assert_eq!(how, Access::Writer);
     }
 
-    /// A holder that dies without dropping anything (a crash) loses the lease.
+    /// Child side of the crash test: take the lease, say so, wait to be killed.
+    /// Does nothing unless the parent test set `VMD_LEASE_CHILD_DB`.
     #[test]
-    fn lease_survives_only_while_the_holder_lives() {
+    fn crash_child() {
+        let Some(db) = std::env::var_os("VMD_LEASE_CHILD_DB") else {
+            return;
+        };
+        let (mut s, how) = SqliteStore::open_leased(&db).unwrap();
+        assert_eq!(how, Access::Writer);
+        s.write(&doc("n.md"), "committed", None, 1).unwrap();
+        println!("HELD");
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    /// A holder killed without running destructors loses the lease; a fresh
+    /// opener becomes the writer and sees what was committed.
+    #[test]
+    fn a_killed_holder_loses_the_lease() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("d.db");
-        let (a, _) = SqliteStore::open_leased(&db).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "lease::tests::crash_child", "--nocapture"])
+            .env("VMD_LEASE_CHILD_DB", &db)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = child.stdout.take().unwrap();
+        let held = BufReader::new(out)
+            .lines()
+            .map_while(Result::ok)
+            .any(|l| l == "HELD");
+        assert!(held, "child never took the lease");
         let (_ro, how) = SqliteStore::open_leased(&db).unwrap();
         assert_eq!(how, Access::ReadOnly);
-        drop(a);
-        let (_w, how) = SqliteStore::open_leased(&db).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let (w, how) = SqliteStore::open_leased(&db).unwrap();
         assert_eq!(how, Access::Writer);
+        assert_eq!(w.read(&doc("n.md"), None).unwrap().body, "committed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_alias_of_the_database_shares_the_lease() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("d.db");
+        let (_a, _) = SqliteStore::open_leased(&db).unwrap();
+        let link = dir.path().join("alias.db");
+        std::os::unix::fs::symlink(&db, &link).unwrap();
+        let dotted = dir.path().join("sub/../d.db");
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        for alias in [link, dotted] {
+            let (_b, how) = SqliteStore::open_leased(&alias).unwrap();
+            assert_eq!(how, Access::ReadOnly, "{}", alias.display());
+        }
     }
 
     /// A save that renames a new file over the old one is a write at the head
