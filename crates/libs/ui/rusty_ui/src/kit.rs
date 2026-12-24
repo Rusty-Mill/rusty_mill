@@ -62,7 +62,8 @@ fn centred(node: Node, size: f32, s: f32) -> Node {
 
 /// A row of tabs, one per label, each a hit and focus target: `first + i` is
 /// tab `i`'s id. The `active` tab is raised with an accent underline and
-/// primary text; the others are muted. Each tab is as wide as its label and
+/// primary text; the others are muted. An `active` past the last tab
+/// leaves none active. A tab whose id would overflow gets no id. Each tab is as wide as its label and
 /// the padding, measured with `font`.
 pub fn tabs(skin: Skin, font: &UiText, first: Id, labels: &[&str], active: usize) -> Node {
     let Skin {
@@ -92,7 +93,12 @@ pub fn tabs(skin: Skin, font: &UiText, first: Id, labels: &[&str], active: usize
                 0.0,
             ));
         }
-        tab.id(first + i as Id).focusable()
+        // An id past `Id::MAX` would wrap onto another target: such a tab
+        // is drawn but is neither hit nor focusable.
+        match Id::try_from(i).ok().and_then(|i| first.checked_add(i)) {
+            Some(id) => tab.id(id).focusable(),
+            None => tab,
+        }
     };
     Node::row()
         .height(CONTROL_H * s)
@@ -116,6 +122,24 @@ mod tests {
             h: 60.0,
         };
         compose(root, whole, font)
+    }
+
+    #[test]
+    fn tab_ids_do_not_wrap_and_an_out_of_range_active_marks_none() {
+        let (c, font) = (chrome(), UiText::embedded().expect("fonts"));
+        let skin = Skin::new(&c, 1.0);
+        let near_max = tabs(skin, &font, Id::MAX - 1, &["a", "b", "c"], 9);
+        let frame = laid(&near_max, &font);
+        let ids: Vec<Id> = frame.hits.iter().map(|h| h.id).collect();
+        assert_eq!(
+            ids.len(),
+            2,
+            "the third tab would wrap, so it has no target"
+        );
+        assert!(ids.contains(&(Id::MAX - 1)) && ids.contains(&Id::MAX));
+        let none = laid(&tabs(skin, &font, 1, &["a", "b"], 5), &font);
+        let one = laid(&tabs(skin, &font, 1, &["a", "b"], 0), &font);
+        assert!(none.scene != one.scene, "active changes the paint");
     }
 
     #[test]
