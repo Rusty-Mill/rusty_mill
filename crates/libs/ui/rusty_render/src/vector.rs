@@ -148,53 +148,43 @@ pub fn close(lines: &[Vec<(f32, f32)>]) -> Lines {
         .collect()
 }
 
-/// How far either side of an edge the fill probes for a real boundary, px
-/// at `at`: small enough that a thin feature is not crossed, and no smaller
-/// than the float resolution there, or both probes would land on the edge.
-fn probe(at: (f32, f32)) -> f32 {
-    (4e-6 * at.0.abs().max(at.1.abs())).max(1e-4)
-}
+/// Sub-scanlines per pixel for an edge pixel's fill coverage.
+const ROWS: usize = 16;
 
-/// Distance to the nearest edge within half a pixel of `p` that bounds the
-/// filled region (the fill state differs across it), if any. Internal edges
-/// of overlapping or nested contours, slivers and cancelling contours are
-/// not boundaries.
-fn boundary_distance(closed: &[Vec<(f32, f32)>], p: (f32, f32)) -> Option<f32> {
-    let mut best: Option<f32> = None;
-    for w in closed.iter().flat_map(|l| l.windows(2)) {
-        let (a, b) = (w[0], w[1]);
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let len2 = dx * dx + dy * dy;
-        if len2 == 0.0 {
-            continue;
-        }
-        let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0);
-        let q = (a.0 + t * dx, a.1 + t * dy);
-        let d = ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt();
-        if d >= 0.5 || best.is_some_and(|bd| d >= bd) {
-            continue;
-        }
-        let len = len2.sqrt();
-        let k = probe(q) / len;
-        let n = (-dy * k, dx * k);
-        let side = |k: f32| winding(closed, (q.0 + n.0 * k, q.1 + n.1 * k)) != 0;
-        if side(1.0) != side(-1.0) {
-            best = Some(d);
-        }
-    }
-    best
-}
-
-/// Share of the pixel centred at `p` that the filled `lines` cover: inside
-/// by the non-zero rule, faded across the last half pixel at the outline of
-/// the filled region (see [`boundary_distance`]). `closed` is [`close`]d
-/// once by the caller, not per pixel.
+/// Share of the pixel centred at `p` that the filled `lines` cover, by the
+/// non-zero rule. Away from every edge it is the winding at the centre; on
+/// an edge pixel it is the exact horizontal overlap of the filled spans on
+/// [`ROWS`] sub-scanlines, so overlapping, nested, thin and cancelling
+/// contours all come out as their true area (to `1/ROWS` vertically) with no
+/// per-edge classification. `closed` is [`close`]d once by the caller, not
+/// per pixel.
 pub fn fill_coverage(closed: &[Vec<(f32, f32)>], p: (f32, f32)) -> f32 {
-    let inside = winding(closed, p) != 0;
-    match boundary_distance(closed, p) {
-        Some(d) => (if inside { d } else { -d } + 0.5).clamp(0.0, 1.0),
-        None => f32::from(inside),
+    if distance(closed, p) >= 0.75 {
+        return f32::from(winding(closed, p) != 0);
     }
+    let (x0, x1) = (p.0 - 0.5, p.0 + 0.5);
+    let mut covered = 0.0;
+    let mut crossings: Vec<(f32, i32)> = Vec::new();
+    for row in 0..ROWS {
+        let y = p.1 - 0.5 + (row as f32 + 0.5) / ROWS as f32;
+        crossings.clear();
+        for w in closed.iter().flat_map(|l| l.windows(2)) {
+            let ((ax, ay), (bx, by)) = (w[0], w[1]);
+            if (ay <= y) != (by <= y) {
+                let x = ax + (y - ay) * (bx - ax) / (by - ay);
+                crossings.push((x, if by > ay { 1 } else { -1 }));
+            }
+        }
+        crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut wind = 0;
+        for pair in crossings.windows(2) {
+            wind += pair[0].1;
+            if wind != 0 {
+                covered += (pair[1].0.min(x1) - pair[0].0.max(x0)).max(0.0);
+            }
+        }
+    }
+    covered / ROWS as f32
 }
 
 /// Whether a stroke of `width` px over `lines` is under `p`.
@@ -367,19 +357,19 @@ mod tests {
     }
 
     #[test]
-    fn a_thin_feature_keeps_its_fade_instead_of_going_opaque_or_vanishing() {
+    fn thin_features_and_far_coordinates_cover_their_true_area() {
         let thin = close(&[vec![(5.496, 2.0), (5.504, 2.0), (5.504, 8.0), (5.496, 8.0)]]);
         let mid = fill_coverage(&thin, (5.5, 5.5));
         assert!(
-            (0.45..0.6).contains(&mid),
-            "the middle is a half-pixel fade, not 1 or 0: {mid}"
+            (mid - 0.008).abs() < 1e-3,
+            "an eighth-of-a-percent sliver is not opaque: {mid}"
         );
-        let beside = fill_coverage(&thin, (5.0, 5.5));
+        let half = fill_coverage(&thin, (5.0, 5.5));
         assert!(
-            beside > 0.0 && beside < 0.05,
-            "the fringe outside: {beside}"
+            (half - 0.004).abs() < 1e-3,
+            "the pixel it only touches: {half}"
         );
-        // Far from the origin the probe stays above float resolution.
+        assert_eq!(fill_coverage(&thin, (4.0, 5.5)), 0.0);
         let far = close(&[vec![
             (9000.0, 9000.0),
             (9010.0, 9000.0),
@@ -387,10 +377,22 @@ mod tests {
             (9000.0, 9010.0),
         ]]);
         assert!(
-            (fill_coverage(&far, (9000.0, 9005.0)) - 0.5).abs() < 1e-3,
+            (fill_coverage(&far, (9000.0, 9005.0)) - 0.5).abs() < 5e-3,
             "edge at 9000"
         );
         assert_eq!(fill_coverage(&far, (9005.0, 9005.0)), 1.0);
+    }
+
+    #[test]
+    fn a_concave_corner_of_overlapping_contours_matches_the_union() {
+        // Two same-way squares whose union has a notch at (8.75, 5.25).
+        let two = close(&[
+            vec![(2.0, 2.0), (8.75, 2.0), (8.75, 8.75), (2.0, 8.75)],
+            vec![(5.25, 5.25), (12.0, 5.25), (12.0, 12.0), (5.25, 12.0)],
+        ]);
+        // Rows above y=5.25 reach only x=8.75; the rest reach 12: 3/4 and 1.
+        let c = fill_coverage(&two, (8.5, 5.5));
+        assert!((c - 0.9375).abs() < 1e-3, "the exact union area: {c}");
     }
 
     #[test]
