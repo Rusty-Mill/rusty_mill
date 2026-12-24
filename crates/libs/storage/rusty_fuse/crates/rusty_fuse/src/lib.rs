@@ -42,6 +42,17 @@ pub trait Filesystem: Send + Sync {
     /// `Stale` when `id` is unknown, `NoEnt` when it has gone.
     fn getattr(&self, id: NodeId) -> Result<Attr, Errno>;
 
+    /// How long an adapter may trust the attributes `getattr` returns for `id`.
+    /// [`Entry::ttl`] does the same for a name and the attributes `lookup`
+    /// returns. The default is [`Ttl::ZERO`]: every `stat` reaches the backend.
+    /// A backend that raises it tells the adapter when something changed
+    /// behind its back (the adapter's invalidation call), or serves stale
+    /// answers for up to the TTL.
+    fn attr_ttl(&self, id: NodeId) -> Ttl {
+        let _ = id;
+        Ttl::ZERO
+    }
+
     /// Pushes the entries of `dir`, starting after `cookie`, into `sink` until
     /// the sink is full or the directory ends. `.` and `..` are not listed;
     /// adapters add them where their OS wants them.
