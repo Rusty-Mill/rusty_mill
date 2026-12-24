@@ -15,6 +15,9 @@ use rleval_app::store::{session_key, AccountId, FsSessionStore, SaveOutcome, Ses
 /// give the composite score these tests assert on.
 fn analyzed_record() -> Option<SessionRecord> {
     let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../rleval/assets/corpus");
+    if !replay_analyzer::corpus::should_run("history_flow", &corpus) {
+        return None;
+    }
     if !corpus.join("rank_norms.json").exists() {
         eprintln!("skipped: {} has no rank_norms.json", corpus.display());
         return None;
