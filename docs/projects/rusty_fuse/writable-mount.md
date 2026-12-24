@@ -140,6 +140,14 @@ the replaced version stays in history. Usage and limits:
 - Traces of real editors (Notepad, VS Code, Vim, Office, Explorer), which would settle the table
   above and the scratch-name list.
 - Journal syncs: the draft journal below survives the process being killed, not a power loss.
+- A durable home for union-mount staged files (`rusty_fuse_union`). They are held in memory (16 MiB
+  cap, `stage.rs`) until placed, and `Writable::flush` and `finish` return Ok for them (`write.rs`), so
+  `close(2)` succeeds. **Today the content is lost on a crash, and on unmount**: `Mount::unmount` in
+  `rusty_fuse_linux` detaches without checking staged files, and no host calls the drain. Desired
+  policy, D1241 (answers Q1052): `flush` and `finish` keep returning Ok, there is no journal, and
+  unmount drains or refuses. `UnionFs::drain` (PR #2587) is a separate, merged piece; the host
+  integration that makes unmount call it or refuse is **not built**, so this note does not describe
+  drain or refuse as behaviour.
 
 ## Draft journal (card #1954)
 
