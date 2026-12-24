@@ -31,7 +31,7 @@ pub(crate) struct Item {
 }
 
 impl Item {
-    fn new(row: &Row) -> Self {
+    pub(super) fn new(row: &Row) -> Self {
         let task = row.id.split('/').next().unwrap_or(&row.id);
         let title = match (&row.claim, &row.card) {
             (Some(c), _) => c.text.clone(),

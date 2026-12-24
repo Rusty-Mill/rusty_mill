@@ -371,6 +371,42 @@ pub fn attr_out(ino: u64, a: &Attr, ttl: Ttl) -> Vec<u8> {
     v
 }
 
+const NOTIFY_INVAL_INODE: i32 = 2;
+const NOTIFY_INVAL_ENTRY: i32 = 3;
+
+/// An unsolicited message to the kernel: `unique` 0, and the notify code where an
+/// error would be.
+fn notify(code: i32, body: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(OUT_HEADER + body.len());
+    put32(&mut v, (OUT_HEADER + body.len()) as u32);
+    v.extend_from_slice(&code.to_le_bytes());
+    put64(&mut v, 0);
+    v.extend_from_slice(body);
+    v
+}
+
+/// `FUSE_NOTIFY_INVAL_INODE` for the whole of `ino`: its attributes and cached data.
+#[must_use]
+pub fn notify_inval_inode(ino: u64) -> Vec<u8> {
+    let mut b = Vec::with_capacity(24);
+    put64(&mut b, ino);
+    put64(&mut b, 0); // offset
+    put64(&mut b, 0); // length 0: to the end
+    notify(NOTIFY_INVAL_INODE, &b)
+}
+
+/// `FUSE_NOTIFY_INVAL_ENTRY`: the kernel forgets that `name` is in `parent`.
+#[must_use]
+pub fn notify_inval_entry(parent: u64, name: &[u8]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(16 + name.len() + 1);
+    put64(&mut b, parent);
+    put32(&mut b, name.len() as u32);
+    put32(&mut b, 0); // padding
+    b.extend_from_slice(name);
+    b.push(0);
+    notify(NOTIFY_INVAL_ENTRY, &b)
+}
+
 /// `struct fuse_write_out`, 8 bytes.
 #[must_use]
 pub fn write_out(size: usize) -> Vec<u8> {
@@ -475,6 +511,22 @@ impl DirBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notifications_are_unique_zero_with_the_notify_code() {
+        let m = notify_inval_inode(7);
+        assert_eq!(m.len(), 40);
+        assert_eq!(u32::from_le_bytes(m[..4].try_into().unwrap()), 40);
+        assert_eq!(i32::from_le_bytes(m[4..8].try_into().unwrap()), 2);
+        assert_eq!(&m[8..16], &[0u8; 8]);
+        assert_eq!(u64::from_le_bytes(m[16..24].try_into().unwrap()), 7);
+
+        let m = notify_inval_entry(3, b"ab");
+        assert_eq!(m.len(), 16 + 16 + 3);
+        assert_eq!(i32::from_le_bytes(m[4..8].try_into().unwrap()), 3);
+        assert_eq!(u32::from_le_bytes(m[24..28].try_into().unwrap()), 2);
+        assert_eq!(&m[32..], b"ab\0");
+    }
 
     fn request(opcode: u32, nodeid: u64, body: &[u8]) -> Vec<u8> {
         let mut v = Vec::new();

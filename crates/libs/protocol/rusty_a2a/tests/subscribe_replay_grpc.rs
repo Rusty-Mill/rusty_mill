@@ -5,20 +5,18 @@
 //! via the `Last-Event-ID` SSE header - see `tests/subscribe_replay.rs`).
 
 mod common;
-use common::tonic_oracle as pb;
+use common::grpc_client as pb;
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures_util::StreamExt;
+use common::grpc_client::Channel;
+use common::grpc_client::{Request, Status};
 use rusty_a2a::error::Result;
 use rusty_a2a::server::{AgentExecutor, AgentServer, EventSink, RequestContext};
 use rusty_a2a::types::{AgentCard, AgentInterface, Artifact, Message, Part, TaskState};
 use tokio::sync::Notify;
-use tonic::service::interceptor::InterceptedService;
-use tonic::transport::Channel;
-use tonic::{Request, Status};
 
 struct SteppedAgent {
     advance: Arc<Notify>,
@@ -65,9 +63,7 @@ async fn spawn_test_server() -> (String, Arc<Notify>) {
     (format!("http://127.0.0.1:{port}"), advance)
 }
 
-type VersionedClient = pb::a2a_service_client::A2aServiceClient<
-    InterceptedService<Channel, fn(Request<()>) -> std::result::Result<Request<()>, Status>>,
->;
+type VersionedClient = pb::a2a_service_client::A2aServiceClient;
 
 /// Every request through this client carries `a2a-version: 1.0` gRPC
 /// metadata - matching what `client::GrpcClient` always sends, and what

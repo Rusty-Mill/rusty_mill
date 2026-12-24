@@ -24,11 +24,11 @@ use rk_constrain::{
     ApprovalTrigger, PolicyChain,
 };
 use rk_model::ChatModel;
+use rusty_tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use rusty_tokio::sync::{mpsc, oneshot};
+use rusty_tokio::task::JoinHandle;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinHandle;
 
 use crate::shims::{AcpClientBridge, ClientCall, ClientCaps};
 use crate::Session;
@@ -56,16 +56,39 @@ fn error_line(id: &Value, code: i64, message: &str) -> String {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
 }
 
+/// Aborts its task when dropped, so `run` never leaves the reader behind.
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Run the ACP server over `reader`/`writer` until the client disconnects.
 /// `reader` is newline-delimited JSON-RPC from the client; `writer` receives the
 /// agent's responses, requests, and `session/update` notifications.
 pub async fn run<M, R, W>(config: Config, model: M, reader: R, mut writer: W) -> anyhow::Result<()>
 where
     M: ChatModel + Clone + Send + Sync + 'static,
-    R: AsyncBufRead + Unpin,
-    W: AsyncWrite + Unpin,
+    R: AsyncBufRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send,
 {
-    let mut lines = reader.lines();
+    // `Lines::next_line` keeps its partial line in the future, so selecting on
+    // it directly would drop half a line whenever another branch wins. A
+    // reader task owns the lines and hands whole ones over a channel, whose
+    // `recv` is cancel-safe.
+    let (line_tx, mut line_rx) = mpsc::channel::<std::io::Result<Option<String>>>(1);
+    let _reader = AbortOnDrop(rusty_tokio::spawn(async move {
+        let mut lines = reader.lines();
+        loop {
+            let next = lines.next_line().await;
+            let last = !matches!(next, Ok(Some(_)));
+            if line_tx.send(next).await.is_err() || last {
+                break;
+            }
+        }
+    }));
 
     // Per-connection state.
     let mut session: Option<Arc<Session<M>>> = None;
@@ -81,9 +104,10 @@ where
     let mut inflight: Option<(Value, JoinHandle<(String, bool)>)> = None;
 
     loop {
-        tokio::select! {
+        rusty_tokio::select! {
             // ---- client → server messages ----
-            line = lines.next_line() => {
+            line = line_rx.recv() => {
+                let Some(line) = line else { break };
                 let Some(line) = line? else { break };
                 let line = line.trim();
                 if line.is_empty() {
@@ -176,7 +200,7 @@ where
                             continue;
                         };
                         let text = prompt_text(&params);
-                        let handle = tokio::spawn(async move {
+                        let handle = rusty_tokio::spawn(async move {
                             match sess.send(&text).await {
                                 Ok(o) => (o.reply, o.report.verified),
                                 Err(e) => (format!("error: {e}"), false),
@@ -298,7 +322,10 @@ fn parse_client_result(msg: &Value) -> Result<Value, String> {
     Ok(msg.get("result").cloned().unwrap_or(Value::Null))
 }
 
-async fn write_line<W: AsyncWrite + Unpin>(writer: &mut W, line: &str) -> std::io::Result<()> {
+async fn write_line<W: AsyncWrite + Unpin + Send>(
+    writer: &mut W,
+    line: &str,
+) -> std::io::Result<()> {
     writer.write_all(line.as_bytes()).await?;
     writer.write_all(b"\n").await?;
     writer.flush().await

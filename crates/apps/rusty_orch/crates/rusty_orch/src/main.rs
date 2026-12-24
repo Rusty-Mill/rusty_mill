@@ -48,6 +48,10 @@ fn main() -> ExitCode {
                     builder::sessions,
                 );
             }
+            if argv.first().map(String::as_str) == Some("start") {
+                use rusty_orch::start;
+                return lens_command(start::USAGE, start::options(argv), start::run);
+            }
             if argv.first().map(String::as_str) == Some("reconcile") {
                 return lens_command(
                     builder::RECONCILE_USAGE,

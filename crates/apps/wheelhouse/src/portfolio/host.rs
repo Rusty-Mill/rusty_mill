@@ -2,9 +2,11 @@
 //! blocks), paints the [`View`] and scrolls it. Read-only: no key is bound to
 //! an action, and nothing here writes to Portfolio Intelligence.
 
-use super::paint::{INSET, STRIP_H, frame, raster, row_item, row_px, size, visible};
+use super::paint::{INSET, STRIP_H, frame, row_item, row_px, size, visible};
 use super::rows::{Row, detail, items, rows};
 use super::{CliSource, Config, Process, View};
+use crate::glass::Raster;
+use rusty_board_ui::Flags;
 use rusty_term::gui::{
     Act, Badge, Chrome, ExternalTab, Focus, Frame, Input, Pixmap, Poster, Route, Skin, TabKey,
     TabPointer, UiText,
@@ -34,6 +36,8 @@ pub struct PortfolioHost {
     /// Scroll to keep the selected row on screen; off while the user scrolls up to the notices.
     follow: bool,
     scale: f32,
+    /// Draws the scene: on the GPU where there is one, glass chrome shaped by the flags.
+    raster: Raster,
     /// The last painting, with the layout a click is routed through.
     painted: Option<(Look, Pixmap, Frame)>,
 }
@@ -47,7 +51,7 @@ fn now() -> u64 {
 impl PortfolioHost {
     /// A closed tab for `config` (`Err(key)`: unconfigured); `None` if the
     /// interface font is broken.
-    pub fn new(config: Result<Config, String>) -> Option<Self> {
+    pub fn new(config: Result<Config, String>, flags: Flags) -> Option<Self> {
         let view = match &config {
             Ok(_) => View::Loading,
             Err(missing) => View::Unconfigured {
@@ -66,6 +70,7 @@ impl PortfolioHost {
             detail: false,
             follow: true,
             scale: 1.0,
+            raster: Raster::new("portfolio", flags),
             painted: None,
         })
     }
@@ -272,8 +277,8 @@ impl ExternalTab for PortfolioHost {
         }
         self.scale = scale;
         let skin = Skin::new(&chrome, scale);
-        let laid = frame(&look.5, look.4, skin, &self.text, view);
-        let pixmap = raster(&laid, view, scale, &mut self.text);
+        let laid = frame(&look.5, look.4, skin, self.raster.glass(), &self.text, view);
+        let pixmap = self.raster.paint(&laid.scene, (w, h), &mut self.text);
         self.painted = Some((look, pixmap, laid));
     }
 
@@ -292,7 +297,10 @@ mod tests {
     use super::*;
 
     fn host(config: Result<Config, String>) -> PortfolioHost {
-        PortfolioHost::new(config).expect("embedded font")
+        let mut tab = PortfolioHost::new(config, Flags::default()).expect("embedded font");
+        // Tests never open a GPU, and see the chrome as the CPU draws it.
+        tab.raster = Raster::new("portfolio", Flags::default()).without_gpu();
+        tab
     }
 
     #[test]
