@@ -3,7 +3,7 @@
 Status: proposed, 2026-12-24 (board card #228, track r6). Research and design only: no sim
 changes, no code. Board card #214 builds from this note; the
 numeric pass bars in section 5 are proposals that wait on the measured floors of #211 (PR #2631,
-once reviewed) and on the owner (open questions Q1 to Q6 at the end). Nothing here implies an
+once reviewed) and on the owner (open questions at the end). Nothing here implies an
 acceptance threshold or a method choice; capture and data execution are each separately gated.
 
 Goal: given a recorded trajectory, recover the controller inputs that produced it, and say per
@@ -37,7 +37,7 @@ they are not proof of the exact per-tick onset or per-tick value.
 What we do not know yet, and P5 must settle by reading real replays against a capture-style
 truth: whether `ReplicatedTorqueInput` carries the pitch, yaw and roll stick values or only a
 sign or a scaled torque, and how many frames after the press a `ReplicatedActive` flips
-(Q3).
+(Q1058).
 
 ## 2. Method: windowed inverse search
 
@@ -117,11 +117,12 @@ per window; that is not feasible and not needed, because regimes switch most axe
   (ADR-0013, ADR-0023); ADR-0070 makes the throttle part of the rule for keyboard
   captures only (`dodge_forward_from_throttle`).
 
-Inside a regime, the three-dimensional analog subspace is searched coarse-to-fine (a coarse
-grid, then local refinement toward the byte grid), and booleans are enumerated (2^3 at most).
+Inside a regime, the analog subspace (two axes on the ground: throttle and steer; four in the
+air: pitch, yaw, roll and throttle) is searched coarse-to-fine (a coarse grid, then local
+refinement toward the byte grid), and booleans are enumerated (2^3 at most).
 A staged variant first solves each axis from the quantity that mainly drives it (yaw rate for
 steer, angular velocity for the air axes, speed change for throttle and boost), then refines
-jointly. Which of the two to build is a method choice for the owner (Q1); this note does not
+jointly. Which of the two to build is a method choice for the owner (Q1056); this note does not
 pick one. The number of sim steps per window and its wall-clock cost have not been measured
 here; #214 reports them as an output.
 
@@ -143,7 +144,7 @@ best), and only for windows whose best candidate passed the absolute fit check o
 step 4; otherwise the window is `unsupported_transition`:
 
 - `identified` when the interval of that input over the set is no wider than the grid step
-  tolerance of the pass bar (Q2).
+  tolerance of the pass bar (Q1057).
 - `bounded` when the set shrinks the input to an interval but not a point (steer in a gentle
   curve, throttle near zero).
 - `unobservable` when the set spans the whole allowed range: the air axes on the ground, steer
@@ -169,9 +170,9 @@ The unit of reporting is the (window, input) pair. A single scalar is optional a
 Two candidate inputs can be told apart in a window only if the predicted samples they produce
 differ by more than the one-step model error of that regime. The floor is the one-step error,
 not the long-run drift: the search re-anchors at every sample, so drift never accumulates
-(the full-run drift for the committed fixtures is large, about 4.5k uu for cars and 2.2k uu for
-the ball over long replays, per card #211, but is irrelevant to this method; the one-step error
-is what bounds it).
+(the full-run drift on the human clips is large, up to a mean of 3,567 uu for a car (max 11,160)
+and 2,156 uu for the ball as measured in PR #2631, but is irrelevant to this method; the one-step
+error is what bounds it).
 
 Numbers available today, from `FIDELITY-SCOREBOARD.md` (2026-10-08, tape-bot captures, 96
 tapes): systematic one-step bias per regime under 0.02 rad/s in spin and under 0.4 uu/s per
@@ -199,7 +200,7 @@ One extra source of floor, specific to replays: the replay stores rotations in a
 quantized form (`RB-VERIFY-001` lists quantized rotation decoding among the parser's concerns) and
 the 30 Hz grid is a resample, unlike the
 BakkesMod captures, which are full floats at 120 Hz. The size of that quantization on the
-state, and what it does to the floor, is not measured in this repo (Q4). The validation below
+state, and what it does to the floor, is not measured in this repo (Q1059). The validation below
 removes it by design (downsampling a capture is lossless in value), so a replay-real error is
 an additional, separate measurement.
 
@@ -225,7 +226,7 @@ no test. Properties that affect scoring:
 
 - Keyboard and mouse, owner's own sessions, September 2026: analog axes sit mostly at -1, 0
   and 1. This validates a recovery of keyboard-style inputs well and says little about the
-  full analog range of a controller (Q5).
+  full analog range of a controller (Q1060).
 - `hittickjump01` and `hittickjump01b` record steer, pitch, yaw and roll as zero throughout (a
   capture defect; throttle is real). They can validate throttle, jump and boost only.
 - `walldrive04` has a dodge at 30.175 s with no jump press recorded: score that window as
@@ -249,7 +250,7 @@ Metrics, each per input and per regime:
 | False-identified rate | share of `identified` windows whose value is wrong, measured on evidence-separable windows only (should be low) |
 | Ambiguity rate | share of windows marked `unobservable` or `bounded`, reported independently of calibration and false-identified. A truly constant input marked `unobservable` is not counted as a miss |
 
-Proposed shape of pass bars for #214, to be given numbers by the owner after #211 (Q2):
+Proposed shape of pass bars for #214, to be given numbers by the owner after #211 (Q1057):
 (a) on `identified` windows, p95 value error of each analog input at most a stated multiple of
 the byte step; (b) wrong-but-`identified` rate under a stated share; (c) button recall and
 precision above stated floors on windows in ground and air regimes, excluding `degraded`;
@@ -289,7 +290,7 @@ Gaps the viewer reuse does not close:
   claiming 0.0. And the type has no status or interval at all.
 - So either the public type and the capture format grow (a public API and format change that
   CONTRIBUTING asks to discuss first), or the statuses go in a sidecar file beside the JSONL
-  that the viewer reads (Q6). This note does not decide.
+  that the viewer reads (Q1061). This note does not decide.
 
 ## 7. Risks
 
@@ -306,28 +307,19 @@ Gaps the viewer reuse does not close:
 
 ## Open questions for the owner
 
-Each is a design or scope choice, not decided here. Recommendation in brackets.
+Each is a design or scope choice, not decided here. They are logged in remind-me, which holds
+their text and the recommendation (project `rocket_league`):
 
-- **Q1. Method.** Joint coarse-to-fine search per window, or the staged per-axis solve then
-  joint refine? [Build the joint search first as the reference, since it has the fewer
-  assumptions, and add the staged solve only if #214 measures the joint search too slow.] An ADR
-  follows once chosen.
-- **Q2. Pass-bar numbers.** The thresholds in section 5. [Set after #211 gives per-regime
-  p95 one-step error; express value bars in byte steps.]
-- **Q3. Replicated hints.** Does `ReplicatedTorqueInput` carry stick values, and are the
-  hints a prior or a constraint? [Treat as a prior; verify in P5 and record the answer as a
-  decision.]
-- **Q4. Replay state quantization.** Measure it on the committed replays (`419a`, `42f2`, and
-  the 868.32.11 sample) before treating replay floors as equal to capture floors. [Yes, as the
-  first step of #214.]
-- **Q5. More truth.** Is a controller (not keyboard) capture session worth recording, given the
-  existing eleven are keyboard? [Not blocking; the validation says so openly.]
-- **Q6. Schema.** Extend `ControllerInput` and the capture format, or use a sidecar for status
-  and interval? [Sidecar first: no public-API change until the shape has been used.]
+- Q1056 (`mem_2dd2d234e1c1489eb53e814defcdf206`): search method. An ADR follows once chosen.
+- Q1057 (`mem_9c98a186c44e47bd8f37b9f975604f38`): pass-bar numbers.
+- Q1058 (`mem_bffff0cf80544e489a6ed90bdc18ea4b`): replicated hints.
+- Q1059 (`mem_d949c4e6e7624872a54ce7568315ad6a`): replay state quantization.
+- Q1060 (`mem_28e489857ca94f649731e4887af3855b`): controller capture truth.
+- Q1061 (`mem_eafa3ad0dc94489baafbd4149ec3b985`): output schema.
 
 ## What #214 can build from this
 
 Sections 2 and 3 give the algorithm and the output record; section 4 names the floor and where
 it comes from (#211); section 5 gives the data, procedure, metrics and the shape of the pass
 bars; section 6 gives the viewer path. What #214 needs from the owner before the final merge:
-Q1 and Q2. Everything else has a recommended default.
+Q1056 and Q1057. Everything else has a recommended default.
