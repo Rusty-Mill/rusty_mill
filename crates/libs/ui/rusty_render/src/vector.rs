@@ -29,9 +29,14 @@ impl Transform {
         f: 0.0,
     };
 
-    /// The factor an area grows by, square-rooted: the mean linear scale.
-    pub fn scale_factor(&self) -> f32 {
-        (self.a * self.d - self.b * self.c).abs().sqrt()
+    /// The most this map stretches any direction: the largest singular
+    /// value of its linear part. Shear and unequal axis scales count, which
+    /// the square root of the determinant (the mean scale) would hide.
+    pub fn max_stretch(&self) -> f32 {
+        let sum = self.a * self.a + self.b * self.b + self.c * self.c + self.d * self.d;
+        let det = self.a * self.d - self.b * self.c;
+        let gap = (sum * sum - 4.0 * det * det).max(0.0).sqrt();
+        ((sum + gap) / 2.0).sqrt()
     }
 
     pub fn translate(x: f32, y: f32) -> Self {
@@ -84,9 +89,10 @@ impl Transform {
 }
 
 /// The polylines of an SVG `path` (the commands [`flatten`] reads), mapped by `t`.
-/// Curves take more segments the larger `t` scales them.
+/// Curves take more segments the more `t` stretches them (at most the
+/// flattening cap, [`crate::paint::flatten_at`]).
 pub fn path_lines(path: &str, t: &Transform) -> Lines {
-    transform(&flatten_at(path, t.scale_factor()), t)
+    transform(&flatten_at(path, t.max_stretch()), t)
 }
 
 /// `lines` mapped by `t`.
@@ -142,13 +148,49 @@ pub fn close(lines: &[Vec<(f32, f32)>]) -> Lines {
         .collect()
 }
 
+/// The nearest non-degenerate segment to `p`: its distance, the closest
+/// point on it and the unit normal.
+fn nearest(lines: &[Vec<(f32, f32)>], p: (f32, f32)) -> Option<(f32, (f32, f32), (f32, f32))> {
+    let mut best: Option<(f32, (f32, f32), (f32, f32))> = None;
+    for w in lines.iter().flat_map(|l| l.windows(2)) {
+        let (a, b) = (w[0], w[1]);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len2 = dx * dx + dy * dy;
+        if len2 == 0.0 {
+            continue;
+        }
+        let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0);
+        let q = (a.0 + t * dx, a.1 + t * dy);
+        let d = ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt();
+        if best.is_none_or(|(bd, _, _)| d < bd) {
+            let len = len2.sqrt();
+            best = Some((d, q, (-dy / len, dx / len)));
+        }
+    }
+    best
+}
+
+/// How far either side of an edge the fill probes for a real boundary, px.
+const PROBE: f32 = 0.01;
+
 /// Share of the pixel centred at `p` that the filled `lines` cover: inside
 /// by the non-zero rule, faded across the last half pixel at the outline.
-/// `closed` is [`close`]d once by the caller, not per pixel.
+/// An edge with the same fill state on both sides (a zero-area sliver, or
+/// contours that cancel) is no outline and gets no fade. `closed` is
+/// [`close`]d once by the caller, not per pixel.
 pub fn fill_coverage(closed: &[Vec<(f32, f32)>], p: (f32, f32)) -> f32 {
-    let d = distance(closed, p);
-    let signed = if winding(closed, p) != 0 { d } else { -d };
-    (signed + 0.5).clamp(0.0, 1.0)
+    let inside = winding(closed, p) != 0;
+    let Some((d, q, n)) = nearest(closed, p) else {
+        return 0.0;
+    };
+    if d >= 0.5 {
+        return f32::from(inside);
+    }
+    let side = |k: f32| winding(closed, (q.0 + n.0 * k, q.1 + n.1 * k)) != 0;
+    if side(PROBE) == side(-PROBE) {
+        return f32::from(inside);
+    }
+    (if inside { d } else { -d } + 0.5).clamp(0.0, 1.0)
 }
 
 /// Whether a stroke of `width` px over `lines` is under `p`.
@@ -286,6 +328,79 @@ mod tests {
         );
         let steep = path_lines("M0 0C0 10 10 10 10 0z", &Transform::scale(1e6, 1e6));
         assert!(steep[0].len() <= 100, "capped");
+    }
+
+    #[test]
+    fn slivers_and_cancelling_contours_fill_nothing_and_get_no_fade() {
+        let at = |l: Lines, p| fill_coverage(&close(&l), p);
+        assert_eq!(at(vec![vec![(5.0, 5.0)]], (5.0, 5.0)), 0.0, "a point");
+        assert_eq!(
+            at(vec![vec![(2.0, 2.0), (8.0, 2.0)]], (5.0, 2.0)),
+            0.0,
+            "a line"
+        );
+        assert_eq!(
+            at(vec![vec![(2.0, 2.0), (8.0, 8.0)]], (5.0, 5.0)),
+            0.0,
+            "a diagonal"
+        );
+        let mut cancel = square();
+        cancel.push(vec![(2.0, 2.0), (2.0, 8.0), (8.0, 8.0), (8.0, 2.0)]);
+        for p in [(5.0, 5.0), (2.0, 5.0), (2.25, 5.0), (1.75, 5.0)] {
+            assert_eq!(
+                at(cancel.clone(), p),
+                0.0,
+                "opposite coincident contours at {p:?}"
+            );
+        }
+        let mut twice = square();
+        twice.push(square()[0].clone());
+        assert_eq!(at(twice.clone(), (5.0, 5.0)), 1.0);
+        assert!(
+            (at(twice, (2.0, 5.0)) - 0.5).abs() < 1e-6,
+            "same-way contours keep the edge"
+        );
+    }
+
+    #[test]
+    fn stretch_is_the_largest_singular_value_so_skew_and_shear_count() {
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3 * b.max(1.0);
+        assert!(near(Transform::IDENTITY.max_stretch(), 1.0));
+        assert!(near(Transform::scale(100.0, 0.01).max_stretch(), 100.0));
+        assert!(near(Transform::scale(3.0, 3.0).max_stretch(), 3.0));
+        assert!(near(Transform::rotate(1.0).max_stretch(), 1.0));
+        let shear = Transform {
+            c: 50.0,
+            ..Transform::IDENTITY
+        };
+        assert!(shear.max_stretch() > 50.0);
+        assert_eq!(
+            Transform::scale(0.0, 0.0).max_stretch(),
+            0.0,
+            "singular does not blow up"
+        );
+    }
+
+    #[test]
+    fn a_stretched_or_sheared_curve_gets_more_segments_and_all_stay_capped() {
+        let n = |t: &Transform| path_lines("M0 0C0 10 10 10 10 0", t)[0].len();
+        let flat = n(&Transform::IDENTITY);
+        assert!(n(&Transform::scale(100.0, 0.01)) > flat, "anisotropic");
+        assert!(
+            n(&Transform {
+                c: 50.0,
+                ..Transform::IDENTITY
+            }) > flat,
+            "shear"
+        );
+        let cap = crate::paint::MAX_STEPS + 1;
+        assert!(n(&Transform::scale(1e6, 1e6)) <= cap, "curve cap");
+        let arc = path_lines("M0 0A5 5 0 1 1 10 0", &Transform::scale(1e6, 1e6));
+        assert!(arc[0].len() <= cap, "arc cap: {}", arc[0].len());
+        assert!(
+            n(&Transform::scale(0.0, 0.0)) == flat,
+            "singular keeps the base"
+        );
     }
 
     #[test]

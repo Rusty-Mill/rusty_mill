@@ -443,8 +443,8 @@ pub mod icons {
 /// Segments per curve or arc when flattening.
 const CURVE_STEPS: usize = 12;
 
-/// The most segments a curve takes at any scale.
-const MAX_STEPS: usize = 96;
+/// The most segments a curve or an arc takes at any scale.
+pub(crate) const MAX_STEPS: usize = 96;
 
 /// The polylines an SVG path draws. Takes the commands the pack's icons
 /// use: M L H V Z C S A, absolute and relative.
@@ -592,7 +592,8 @@ fn arc(
     } else if !sweep && dt > 0.0 {
         dt -= tau;
     }
-    let steps = (base_steps as f32 * (dt.abs() / tau * 4.0).max(1.0)).ceil() as usize;
+    let steps =
+        ((base_steps as f32 * (dt.abs() / tau * 4.0).max(1.0)).ceil() as usize).min(MAX_STEPS);
     (1..=steps)
         .map(|i| {
             if i == steps {
