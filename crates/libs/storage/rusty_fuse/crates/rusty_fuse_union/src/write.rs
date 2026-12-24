@@ -1,6 +1,8 @@
 //! Changes: routing to the side that holds a node, placing new files, and
 //! deciding where staged ones go.
 
+use std::sync::mpsc::Sender;
+
 use rusty_fuse::{Entry, Errno, Handle, Name, NodeId, Writable};
 
 use crate::stage::Staged;
@@ -73,6 +75,16 @@ impl<R: Writable, V: Writable> UnionFs<R, V> {
     pub fn with_default(self, placement: Placement) -> Self {
         if let Ok(mut state) = self.state.lock() {
             state.default = Some(placement);
+        }
+        self
+    }
+
+    /// Sends each file to `events` as it is staged, so a prompt can ask about
+    /// it. Never blocks a save; a dropped receiver is ignored.
+    #[must_use]
+    pub fn with_staged_events(self, events: Sender<Pending>) -> Self {
+        if let Ok(mut state) = self.state.lock() {
+            state.events = Some(events);
         }
         self
     }
@@ -211,7 +223,20 @@ impl<R: Writable, V: Writable> UnionFs<R, V> {
     fn stage(&self, parent: NodeId, name: Name<'_>) -> Result<(Entry, Handle), Errno> {
         let id = self.nodes()?.staged();
         let staged = Staged::new(parent, name.as_bytes().to_vec());
-        self.state()?.files.insert(id, staged);
+        let event = Pending {
+            id,
+            parent,
+            name: staged.name.clone(),
+            len: 0,
+        };
+        {
+            let mut state = self.state()?;
+            state.files.insert(id, staged);
+            if let Some(events) = &state.events {
+                // A gone receiver just means nobody is listening.
+                let _ = events.send(event);
+            }
+        }
         Ok((self.staged_entry(id)?, Handle::NONE))
     }
 }

@@ -477,3 +477,45 @@ fn readdir_resumes_and_notices_a_changed_folder() {
     let stale = fs.readdir(NodeId::ROOT, resume, verifier, &mut rest);
     assert_eq!(stale, Err(Errno::Stale));
 }
+
+#[test]
+fn staging_fires_an_event_and_the_prompt_lists_and_places() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (tmp, fs) = sample();
+    let fs = fs.with_staged_events(tx);
+    assert_eq!(fs.prompt("list"), "none");
+    let (entry, fh) = fs.create(NodeId::ROOT, name("new.md")).expect("create");
+    let event = rx.try_recv().expect("an event on staging");
+    assert_eq!(
+        (event.id, event.name.as_slice()),
+        (entry.id, &b"new.md"[..])
+    );
+    assert_eq!(fs.write(entry.id, fh, 0, b"draft"), Ok(5));
+    fs.release(entry.id, fh);
+    assert_eq!(fs.prompt("list"), format!("{}\t5\tnew.md", entry.id.get()));
+
+    assert!(fs.prompt("place 0 real").starts_with("error: bad id"));
+    assert!(
+        fs.prompt("place 9999 real").starts_with("error:"),
+        "not staged"
+    );
+    assert!(fs
+        .prompt(&format!("place {} left", entry.id.get()))
+        .starts_with("error: bad side"));
+    assert!(fs.prompt("nope").starts_with("error: expected"));
+    assert_eq!(
+        fs.prompt(&format!("place {} real", entry.id.get())),
+        format!("placed {} real", entry.id.get())
+    );
+    assert_eq!(fs::read(tmp.path().join("new.md")).expect("host"), b"draft");
+    assert_eq!(fs.prompt("list"), "none");
+}
+
+#[test]
+fn a_dropped_event_receiver_never_fails_a_save() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    drop(rx);
+    let (_tmp, fs) = sample();
+    let fs = fs.with_staged_events(tx);
+    assert!(fs.create(NodeId::ROOT, name("x.md")).is_ok());
+}

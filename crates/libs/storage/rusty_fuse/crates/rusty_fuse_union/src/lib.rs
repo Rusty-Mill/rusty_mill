@@ -21,7 +21,9 @@
 //! - **Staged files** live in memory, list, read and write like any file, and
 //!   wait for [`UnionFs::decide`], which the mount's owner calls after a
 //!   non-blocking prompt ([`UnionFs::pending`] lists them). Nothing blocks
-//!   the editor's save (D1182). A staged file cannot be placed while open
+//!   the editor's save (D1182). [`UnionFs::with_staged_events`] announces each
+//!   one as it is staged and [`UnionFs::prompt`] answers `list` and
+//!   `place <id> real|virtual` lines for a CLI (card #1943). A staged file cannot be placed while open
 //!   (`Conflict`), takes no open, write, removal or second decision while
 //!   its placement runs (`Conflict`), keeps its content if placement fails (the destination is removed again; if
 //!   that fails too the error is `Io` and a retry answers `Exists`),
@@ -37,6 +39,7 @@
 #![forbid(unsafe_code)]
 
 mod names;
+mod prompt;
 mod stage;
 mod table;
 mod write;

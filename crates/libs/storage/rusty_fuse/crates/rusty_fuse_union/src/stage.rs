@@ -3,9 +3,12 @@
 //! like any file, and wait for a decision made off the save path.
 
 use std::collections::HashMap;
+use std::sync::mpsc::Sender;
 use std::time::SystemTime;
 
 use rusty_fuse::{Attr, Errno, NodeId, NodeKind};
+
+use crate::Pending;
 
 /// The largest staged file, so a wild offset cannot take all memory.
 const FILE_MAX: usize = 16 * 1024 * 1024;
@@ -111,6 +114,8 @@ pub(crate) struct State {
     pub(crate) folders: HashMap<NodeId, Placement>,
     /// The mount-wide answer when a folder has none; `None` stages.
     pub(crate) default: Option<Placement>,
+    /// Told of each file as it is staged.
+    pub(crate) events: Option<Sender<Pending>>,
 }
 
 impl State {
