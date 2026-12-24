@@ -49,5 +49,5 @@ attributes, exchange rename and preallocation are not offered there.
 | # | Behaviour | Instead of | Asserted by |
 |---|---|---|---|
 | LX-1 | `SETXATTR`, `GETXATTR`, `LISTXATTR`, `REMOVEXATTR` answer `ENOSYS`; the kernel then returns `ENOTSUP` to the caller | extended attributes | `xattr_and_fallocate_answer_enosys` |
-| LX-2 | `renameat2(RENAME_EXCHANGE)` fails with `EINVAL`, writable mount or not | an atomic swap | `rename_exchange_is_refused` |
+| LX-2 | `renameat2(RENAME_EXCHANGE)` that reaches a writable session is answered `EINVAL`; a read-only mount (`MS_RDONLY`) fails it `EROFS` in the kernel first | an atomic swap | `rename_exchange_is_refused` |
 | LX-3 | `FALLOCATE` answers `ENOSYS`; the kernel returns `EOPNOTSUPP` to `fallocate(2)` | preallocation | `xattr_and_fallocate_answer_enosys` |

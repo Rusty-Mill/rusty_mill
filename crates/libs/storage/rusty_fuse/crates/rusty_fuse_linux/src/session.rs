@@ -396,37 +396,66 @@ mod tests {
     const FALLOCATE: u32 = 43;
     const RENAME_EXCHANGE: u32 = 2;
 
-    fn answer(opcode: u32, request: Request<'_>) -> Result<Vec<u8>, i32> {
+    /// A whole request as the kernel writes it: header, then `body`.
+    fn wire(opcode: u32, body: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(&((proto::IN_HEADER + body.len()) as u32).to_le_bytes());
+        v.extend_from_slice(&opcode.to_le_bytes());
+        v.extend_from_slice(&1u64.to_le_bytes()); // unique
+        v.extend_from_slice(&1u64.to_le_bytes()); // nodeid
+        v.resize(proto::IN_HEADER, 0);
+        v.extend_from_slice(body);
+        v
+    }
+
+    /// Decodes `bytes` with the real parser and hands the result to a writable session.
+    fn answer(bytes: &[u8]) -> Result<Vec<u8>, i32> {
         let session = Session::writable(Arc::new(MemFs::new()));
-        let h = Header {
-            opcode,
-            unique: 1,
-            nodeid: 1,
-        };
-        match session.handle(h, request) {
+        let h = proto::header(bytes).expect("header");
+        let req = proto::parse(h, &bytes[proto::IN_HEADER..]).expect("body");
+        match session.handle(h, req) {
             Step::Reply(r) => r,
             _ => panic!("expected a reply"),
         }
     }
 
     /// Extended attributes and `fallocate` are unsupported (divergences LX-1, LX-3): `ENOSYS`
-    /// makes the kernel answer the caller `ENOTSUP` and stop asking.
+    /// makes the kernel answer the caller `ENOTSUP` and stop asking. Bodies are the kernel's
+    /// layouts; a supported opcode (`GETATTR`) is not `ENOSYS`, so the test can fail.
     #[test]
     fn xattr_and_fallocate_answer_enosys() {
-        for op in [SETXATTR, GETXATTR, LISTXATTR, REMOVEXATTR, FALLOCATE] {
-            assert_eq!(answer(op, Request::Other(op)), Err(ENOSYS), "opcode {op}");
+        let mut setx = Vec::new(); // fuse_setxattr_in: size, flags, then name NUL value
+        setx.extend_from_slice(&1u32.to_le_bytes());
+        setx.extend_from_slice(&0u32.to_le_bytes());
+        setx.extend_from_slice(b"user.k\0v");
+        let mut getx = vec![0u8; 8]; // fuse_getxattr_in: size, padding
+        getx.extend_from_slice(b"user.k\0");
+        let mut list = vec![0u8; 8];
+        list[..4].copy_from_slice(&64u32.to_le_bytes());
+        let falloc = [0u8; 32]; // fuse_fallocate_in: fh, offset, length, mode, padding
+        for (op, body) in [
+            (SETXATTR, setx),
+            (GETXATTR, getx.clone()),
+            (LISTXATTR, list),
+            (REMOVEXATTR, b"user.k\0".to_vec()),
+            (FALLOCATE, falloc.to_vec()),
+        ] {
+            assert_eq!(answer(&wire(op, &body)), Err(ENOSYS), "opcode {op}");
         }
+        let getattr = wire(3, &[0u8; 16]);
+        assert_ne!(answer(&getattr), Err(ENOSYS));
     }
 
-    /// `RENAME_EXCHANGE` is refused with `EINVAL`, even on a writable mount (divergence LX-2).
+    /// A `RENAME2` carrying `RENAME_EXCHANGE` is refused with `EINVAL` when it reaches a
+    /// writable session (divergence LX-2). A read-only mount (`MS_RDONLY`) fails it with
+    /// `EROFS` in the kernel before this point.
     #[test]
     fn rename_exchange_is_refused() {
-        let req = Request::Rename {
-            newdir: 1,
-            flags: RENAME_EXCHANGE,
-            name: b"a",
-            new_name: b"b",
-        };
-        assert_eq!(answer(45, req), Err(EINVAL));
+        let mut body = Vec::new(); // fuse_rename2_in: newdir, flags, padding, then two names
+        body.extend_from_slice(&1u64.to_le_bytes());
+        body.extend_from_slice(&RENAME_EXCHANGE.to_le_bytes());
+        body.extend_from_slice(&0u32.to_le_bytes());
+        body.extend_from_slice(b"a\0b\0");
+        assert_eq!(answer(&wire(45, &body)), Err(EINVAL));
     }
 }
