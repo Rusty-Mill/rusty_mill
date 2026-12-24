@@ -13,7 +13,7 @@ const LABEL_PX: f32 = 13.0;
 const TITLE_PX: f32 = 15.0;
 const BUTTON_H: f32 = 28.0;
 const BUTTON_PAD: f32 = 14.0;
-const DIALOG_W: f32 = 360.0;
+const DIALOG_MIN_W: f32 = 360.0;
 const DIALOG_PAD: f32 = 16.0;
 const GAP: f32 = 8.0;
 
@@ -132,13 +132,18 @@ pub fn button(skin: Skin, font: &UiText, id: Id, label: &str, primary: bool) -> 
     face(skin, font, label, primary).id(id).focusable()
 }
 
+/// A button's width: its label and the padding.
+fn button_w(skin: Skin, font: &UiText, label: &str) -> f32 {
+    font.width(label, Weight::Medium, LABEL_PX * skin.scale) + 2.0 * BUTTON_PAD * skin.scale
+}
+
 /// A button's look with no target.
 fn face(skin: Skin, font: &UiText, label: &str, primary: bool) -> Node {
     let Skin {
         chrome: c,
         scale: s,
     } = skin;
-    let w = font.width(label, Weight::Medium, LABEL_PX * s) + 2.0 * BUTTON_PAD * s;
+    let w = button_w(skin, font, label);
     let (back, ink) = if primary {
         (c.accent, c.on_accent)
     } else {
@@ -156,10 +161,13 @@ fn face(skin: Skin, font: &UiText, label: &str, primary: bool) -> Node {
         ))
 }
 
-/// A modal dialog panel: `title`, `body` lines (wrap them first, e.g. with
+/// A dialog panel: `title`, `body` lines (wrap them first, e.g. with
 /// [`crate::wrap`]), and a right-aligned row of `buttons`, button `i` being
 /// target `first + i`. The `primary` button is drawn in the accent; an index
-/// past the last button marks none.
+/// past the last button marks none. The panel is as wide as its widest
+/// line or its button row (measured with `font`), and at least 360 logical
+/// px, so nothing leaves it. It is only the panel: it does not trap focus or
+/// block events behind it; the caller routes input to it while it is open.
 pub fn dialog(
     skin: Skin,
     font: &UiText,
@@ -180,13 +188,21 @@ pub fn dialog(
             None => b,
         }
     };
+    let buttons_w = buttons.iter().map(|l| button_w(skin, font, l)).sum::<f32>()
+        + GAP * s * buttons.len().saturating_sub(1) as f32;
+    let widest = body
+        .iter()
+        .map(|l| font.width(l, Weight::Regular, LABEL_PX * s))
+        .chain([font.width(title, Weight::Medium, TITLE_PX * s), buttons_w])
+        .fold(0.0_f32, f32::max);
+    let width = (widest + 2.0 * DIALOG_PAD * s).max(DIALOG_MIN_W * s);
     let row = Node::row()
         .gap(GAP * s)
         .height(BUTTON_H * s)
         .child(Node::row().grow(1.0))
         .children(buttons.iter().enumerate().map(|(i, l)| button_at(i, l)));
     Node::column()
-        .width(DIALOG_W * s)
+        .width(width)
         .pad(DIALOG_PAD * s)
         .gap(GAP * s)
         .fill(c.raised, RADIUS * 1.5 * s)
@@ -305,6 +321,63 @@ mod tests {
         assert!(cancel.x + cancel.w <= discard.x, "buttons keep their order");
         assert!(discard.x > 150.0, "buttons are right-aligned");
         assert_eq!(a.hit_test(discard.x + 2.0, discard.y + 2.0), Some(21));
+    }
+
+    #[test]
+    fn a_dialog_grows_to_fit_long_content_and_keeps_every_target_inside() {
+        let (c, font) = setup();
+        let long = "A deliberately long title that is wider than the minimum panel";
+        let labels = [
+            "Save all changes",
+            "Discard everything",
+            "Cancel",
+            "Ask me later",
+            "Help",
+        ];
+        let whole = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 2000.0,
+            h: 400.0,
+        };
+        // A marker box after the dialog starts exactly at the panel's right edge.
+        let edge = |d: Node| {
+            let f = compose(
+                &Node::row().child(d).child(Node::custom(99).grow(1.0)),
+                whole,
+                &font,
+            );
+            let at = f
+                .hits
+                .iter()
+                .find(|h| h.id == 99)
+                .map(|h| h.rect.x)
+                .expect("marker");
+            (f, at)
+        };
+        for scale in [1.0, 2.0] {
+            let skin = Skin::new(&c, scale);
+            let (short, min_edge) = edge(dialog(skin, &font, 1, "T", &[], &["OK"], 0));
+            assert_eq!(short.focus, vec![1, 99]);
+            assert!(
+                (min_edge - 360.0 * scale).abs() < 0.5,
+                "short content keeps the minimum"
+            );
+            let (f, panel) = edge(dialog(skin, &font, 1, long, &[long], &labels, 0));
+            assert!(panel > 360.0 * scale, "long content widens the panel");
+            assert_eq!(
+                f.focus.len(),
+                labels.len() + 1,
+                "the buttons and the marker"
+            );
+            for h in f.hits.iter().filter(|h| h.id != 99) {
+                assert!(
+                    h.rect.x >= 0.0 && h.rect.x + h.rect.w <= panel + 0.5,
+                    "target {} escapes",
+                    h.id
+                );
+            }
+        }
     }
 
     #[test]
