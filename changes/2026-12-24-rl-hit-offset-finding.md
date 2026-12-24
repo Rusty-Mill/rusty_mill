@@ -4,6 +4,6 @@ changelog: Rocket League port research notes: a car position 0.12 tick ahead for
 ---
 ## 2026-12-24 - Hit-tick ball error: one fit tried and rejected
 
-- **Changed:** `RESEARCH-BACKLOG.md` O023 records numbers for the goal-shot-net-entry hit-tick
+- **Changed:** `RESEARCH-BACKLOG.md` O025 records numbers for the goal-shot-net-entry hit-tick
   error, the variants ruled out and the next hypothesis. No code or bound changed.
 - **Known limitations:** the hit-tick error is not fixed; goal-shot-net-entry stays at 25.4 / 113.9 uu.
