@@ -148,8 +148,12 @@ pub fn close(lines: &[Vec<(f32, f32)>]) -> Lines {
         .collect()
 }
 
-/// How far either side of an edge the fill probes for a real boundary, px.
-const PROBE: f32 = 0.01;
+/// How far either side of an edge the fill probes for a real boundary, px
+/// at `at`: small enough that a thin feature is not crossed, and no smaller
+/// than the float resolution there, or both probes would land on the edge.
+fn probe(at: (f32, f32)) -> f32 {
+    (4e-6 * at.0.abs().max(at.1.abs())).max(1e-4)
+}
 
 /// Distance to the nearest edge within half a pixel of `p` that bounds the
 /// filled region (the fill state differs across it), if any. Internal edges
@@ -171,7 +175,8 @@ fn boundary_distance(closed: &[Vec<(f32, f32)>], p: (f32, f32)) -> Option<f32> {
             continue;
         }
         let len = len2.sqrt();
-        let n = (-dy / len * PROBE, dx / len * PROBE);
+        let k = probe(q) / len;
+        let n = (-dy * k, dx * k);
         let side = |k: f32| winding(closed, (q.0 + n.0 * k, q.1 + n.1 * k)) != 0;
         if side(1.0) != side(-1.0) {
             best = Some(d);
@@ -359,6 +364,33 @@ mod tests {
             (at(twice, (2.0, 5.0)) - 0.5).abs() < 1e-6,
             "same-way contours keep the edge"
         );
+    }
+
+    #[test]
+    fn a_thin_feature_keeps_its_fade_instead_of_going_opaque_or_vanishing() {
+        let thin = close(&[vec![(5.496, 2.0), (5.504, 2.0), (5.504, 8.0), (5.496, 8.0)]]);
+        let mid = fill_coverage(&thin, (5.5, 5.5));
+        assert!(
+            (0.45..0.6).contains(&mid),
+            "the middle is a half-pixel fade, not 1 or 0: {mid}"
+        );
+        let beside = fill_coverage(&thin, (5.0, 5.5));
+        assert!(
+            beside > 0.0 && beside < 0.05,
+            "the fringe outside: {beside}"
+        );
+        // Far from the origin the probe stays above float resolution.
+        let far = close(&[vec![
+            (9000.0, 9000.0),
+            (9010.0, 9000.0),
+            (9010.0, 9010.0),
+            (9000.0, 9010.0),
+        ]]);
+        assert!(
+            (fill_coverage(&far, (9000.0, 9005.0)) - 0.5).abs() < 1e-3,
+            "edge at 9000"
+        );
+        assert_eq!(fill_coverage(&far, (9005.0, 9005.0)), 1.0);
     }
 
     #[test]
