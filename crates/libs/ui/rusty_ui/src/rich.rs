@@ -238,6 +238,14 @@ mod tests {
     }
 
     #[test]
+    fn a_word_split_over_spans_wraps_like_the_same_text_in_one_span() {
+        let st = Style::default();
+        let cut = wrap(&[Span::new("a he", st), Span::new("llo", st)], 5.0, m);
+        assert_eq!(texts(&cut), ["a", "hello"]);
+        assert_eq!(cut, wrap(&plain("a hello"), 5.0, m));
+    }
+
+    #[test]
     fn a_word_across_a_style_change_stays_together() {
         let bold = Style {
             bold: true,
