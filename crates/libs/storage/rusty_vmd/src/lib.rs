@@ -17,6 +17,7 @@
 //! [`copy_documents`] moves documents between adapters, which with a file tree
 //! is export to and import from plain markdown files, offline.
 
+mod bundle;
 mod doc_source;
 mod error;
 mod exporter;
@@ -32,6 +33,7 @@ mod view;
 mod vmd;
 mod watch;
 
+pub use bundle::{stamp, Bundle, BundleDoc, Imported};
 pub use doc_source::DocSource;
 pub use error::Error;
 pub use exporter::{ingest_export, ExportBundle, Ingested};
