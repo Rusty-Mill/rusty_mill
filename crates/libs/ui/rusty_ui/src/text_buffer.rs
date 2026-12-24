@@ -126,8 +126,10 @@ impl TextBuffer {
     /// To the end of the caret's line, before its line break.
     pub fn end(&mut self, extend: bool) {
         let tail = &self.text[self.caret..];
-        let line = tail.find('\n').unwrap_or(tail.len());
-        let line = tail[..line].strip_suffix('\r').map_or(line, str::len);
+        let line = match tail.find('\n') {
+            Some(i) => tail[..i].strip_suffix('\r').map_or(i, str::len),
+            None => tail.len(),
+        };
         self.go(self.caret + line, extend);
     }
 
@@ -337,6 +339,16 @@ mod tests {
         assert_eq!(b.caret(), 1);
         b.end(false);
         assert_eq!(b.caret(), 2, "end stops before the line break");
+    }
+
+    #[test]
+    fn a_lone_cr_is_an_ordinary_character_for_end() {
+        let mut b = TextBuffer::new("a\r");
+        b.end(false);
+        assert_eq!(b.caret(), 2, "from the end");
+        b.home(false);
+        b.end(false);
+        assert_eq!(b.caret(), 2, "from the start: same destination");
     }
 
     #[test]
