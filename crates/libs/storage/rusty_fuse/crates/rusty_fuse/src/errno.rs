@@ -37,6 +37,8 @@ pub enum Errno {
     Exists,
     /// The directory has entries.
     NotEmpty,
+    /// The node has no attribute of that name (`ENODATA`).
+    NoAttr,
     /// An I/O error the backend could not classify.
     Io,
 }
@@ -59,6 +61,7 @@ impl fmt::Display for Errno {
             Self::FileTooLarge => "file too large",
             Self::Exists => "file exists",
             Self::NotEmpty => "directory not empty",
+            Self::NoAttr => "no such attribute",
             Self::Io => "input/output error",
         };
         f.write_str(text)

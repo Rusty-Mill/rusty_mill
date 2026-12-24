@@ -42,12 +42,14 @@ Tests are in `rusty_fuse_winfsp/tests/write.rs`.
 
 ## Linux FUSE (`rusty_fuse_linux`) and Windows adapters: operations not offered (card #1945)
 
-Decided by the rusty_fuse expert (D9: `Xattrs` wait for a named consumer; no `Writable` change for
-exchange). Windows adapters (WinFsp, ProjFS) have no equivalent call in the port either: extended
-attributes, exchange rename and preallocation are not offered there.
+Windows adapters (WinFsp, ProjFS) have no equivalent call in the port: extended attributes,
+exchange rename and preallocation are not offered there. Extended attributes are the optional
+`Xattrs` capability (owner, 2026-12-24: build it, card #1945 is its consumer); `RENAME_EXCHANGE` and
+`fallocate` stay unsupported (the expert's ruling: exchange needs a `Writable` change in its own card).
 
 | # | Behaviour | Instead of | Asserted by |
 |---|---|---|---|
-| LX-1 | `SETXATTR`, `GETXATTR`, `LISTXATTR`, `REMOVEXATTR` answer `ENOSYS`; the kernel then returns `ENOTSUP` to the caller | extended attributes | `xattr_and_fallocate_answer_enosys` |
+| LX-1 | `SETXATTR`, `GETXATTR`, `LISTXATTR`, `REMOVEXATTR` are served only through `mount_rw_xattrs` (a backend implementing `Xattrs`); on `mount_ro` and `mount_rw` they answer `ENOSYS`, so the kernel returns `ENOTSUP` to the caller | extended attributes on every mount | `xattr_without_a_backend_and_fallocate_answer_enosys`, `xattr_round_trip_through_the_wire` |
 | LX-2 | `renameat2(RENAME_EXCHANGE)` that reaches a writable session is answered `EINVAL`; a read-only mount (`MS_RDONLY`) fails it `EROFS` in the kernel first | an atomic swap | `rename_exchange_is_refused` |
-| LX-3 | `FALLOCATE` answers `ENOSYS`; the kernel returns `EOPNOTSUPP` to `fallocate(2)` | preallocation | `xattr_and_fallocate_answer_enosys` |
+| LX-3 | `FALLOCATE` answers `ENOSYS`; the kernel returns `EOPNOTSUPP` to `fallocate(2)` | preallocation | `xattr_without_a_backend_and_fallocate_answer_enosys` |
+| LX-4 | Attribute values are limited by the backend (`MemFs`: 64 KiB, `FileTooLarge`); a `getxattr`/`listxattr` buffer too small is `ERANGE`. `FUSE_SETXATTR_EXT` is not negotiated, so `setxattr` flags other than create/replace are `EINVAL`. Not asserted through a real mount (needs root and `/dev/fuse`) | any size the kernel allows | `xattr_round_trip_through_the_wire` |

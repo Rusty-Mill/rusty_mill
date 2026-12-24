@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use rusty_fuse::{
     Cookie, DirEntry, DirSink, Entry, Errno, Filesystem, Handle, Name, NodeId, NodeKind, OpenFlags,
-    Verifier, Writable,
+    SetMode, Verifier, Writable, Xattrs,
 };
 
 use crate::{big_contents, text_big_contents, BIG_LEN, HELLO};
@@ -374,4 +374,29 @@ fn readdir_and_read_reject_the_wrong_kind<F: Filesystem + ?Sized>(fs: &F) {
     let dir = lookup(fs, NodeId::ROOT, "dir");
     let read = fs.read(dir.id, Handle::NONE, 0, &mut [0u8; 4]);
     assert_eq!(read, Err(Errno::IsDir), "read on a directory");
+}
+
+/// Runs the `Xattrs` assertions against `fs`, which must hold the standard fixture.
+///
+/// # Panics
+/// On the first assertion that fails.
+pub fn assert_xattrs<F: Xattrs + ?Sized>(fs: &F) {
+    let id = lookup(fs, NodeId::ROOT, "hello.txt").id;
+    let (k, v) = (b"user.k".as_slice(), b"v1".as_slice());
+    assert_eq!(fs.get_xattr(id, k), Err(Errno::NoAttr), "absent");
+    assert_eq!(fs.list_xattrs(id), Ok(vec![]), "no names yet");
+    assert_eq!(fs.set_xattr(id, k, v, SetMode::Replace), Err(Errno::NoAttr));
+    fs.set_xattr(id, k, v, SetMode::Create).expect("create");
+    assert_eq!(fs.get_xattr(id, k).as_deref(), Ok(v));
+    assert_eq!(fs.set_xattr(id, k, v, SetMode::Create), Err(Errno::Exists));
+    fs.set_xattr(id, k, b"", SetMode::Replace).expect("replace");
+    assert_eq!(fs.get_xattr(id, k), Ok(vec![]), "an empty value is a value");
+    fs.set_xattr(id, b"user.a", v, SetMode::Any).expect("any");
+    assert_eq!(fs.list_xattrs(id), Ok(vec![b"user.a".to_vec(), k.to_vec()]));
+    let dir = lookup(fs, NodeId::ROOT, "dir").id;
+    assert_eq!(fs.list_xattrs(dir), Ok(vec![]), "per node");
+    assert_eq!(fs.get_xattr(id, b""), Err(Errno::Inval), "empty name");
+    fs.remove_xattr(id, k).expect("remove");
+    assert_eq!(fs.remove_xattr(id, k), Err(Errno::NoAttr), "removed once");
+    assert_eq!(fs.list_xattrs(id), Ok(vec![b"user.a".to_vec()]));
 }
