@@ -20,7 +20,7 @@
 //! - **Atomic writes.** The conflict checks, the compare-and-set and the insert
 //!   run in one `IMMEDIATE` transaction, so two writers on one database file
 //!   cannot both publish from the same base.
-//! - **Single writer.** [`SqliteStore::open_leased`] takes an exclusive OS lock on
+//! - **Single writer (cooperative).** [`SqliteStore::open_leased`] takes an exclusive OS lock on
 //!   `<db>.lock`; a second opener is read-only ([`Access`]). The OS releases the lock
 //!   when its holder dies, so a crash leaves no stale lease. Compare-and-set above
 //!   still fences writers that do not use the lease.
