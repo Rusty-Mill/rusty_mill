@@ -15,10 +15,16 @@ pub enum Error {
     NotAReportPath(String),
     /// The path would be both a file and a directory: it is a proper ancestor or
     /// descendant (by whole segments) of an existing path.
-    PathConflict { path: String, with: String },
+    PathConflict {
+        path: String,
+        with: String,
+    },
     /// A transfer destination would resolve `path` to an entry with another
     /// name (`with`, when known), such as a different case.
-    PathAlias { path: String, with: Option<String> },
+    PathAlias {
+        path: String,
+        with: Option<String>,
+    },
     /// This adapter cannot do that (for example `read_at` on a store with no history).
     Unsupported(&'static str),
     /// A write's base revision is not the current head.
@@ -28,12 +34,19 @@ pub enum Error {
         head: Option<u64>,
     },
     /// A view query has never been snapshotted.
-    MissingSnapshot { report: String, query: String },
+    MissingSnapshot {
+        report: String,
+        query: String,
+    },
     /// The template failed to compile or render.
     Template(String),
     /// A source adapter failed.
     Source(String),
     /// A storage adapter hit an I/O error.
+    /// A bundle that cannot be read or fails its checks.
+    Bundle(String),
+    /// The destination has history the bundle lacks, or other history: not a fast-forward.
+    Diverged(String),
     Io(String),
 }
 
@@ -64,6 +77,8 @@ impl fmt::Display for Error {
             }
             Error::Template(m) => write!(f, "template: {m}"),
             Error::Source(m) => write!(f, "source: {m}"),
+            Error::Bundle(m) => write!(f, "bundle: {m}"),
+            Error::Diverged(p) => write!(f, "{p}: destination has diverged from the bundle"),
             Error::Io(m) => write!(f, "io: {m}"),
         }
     }
