@@ -25,6 +25,9 @@ use super::waiting::Line;
 const STATE: &str = "dismissed by Nano";
 /// The `card_comment` text of a dismissed card.
 const COMMENT: &str = "dismissed";
+/// The tag that puts a card on the Choose list; without it nothing is left
+/// to dismiss.
+const NANO: &str = "needs-nano";
 /// The tag that keeps a card from being dismissed: a step is still Nano's.
 const HANDS_ON: &str = "needs-hands-on";
 
@@ -237,6 +240,8 @@ impl Dismiss {
             Some(format!(
                 "{id} still needs hands-on work, so it is not dismissed"
             ))
+        } else if !d.tags.iter().any(|t| t == NANO) {
+            Some(format!("{id} is no longer waiting on a choice"))
         } else if d.rev.is_none() {
             Some(format!("{id} has no revision to fence on"))
         } else {
@@ -396,6 +401,17 @@ mod tests {
         assert_eq!(d.reply(whoami.token, &ok(none)), None);
         assert!(d.note().is_some_and(|n| n.contains("cannot move")));
         assert_eq!(d.start(Some(&choose_line())), None, "no second whoami");
+    }
+
+    #[test]
+    fn a_card_no_longer_tagged_for_nano_is_not_dismissed() {
+        let mut d = Dismiss::default();
+        let whoami = d.start(Some(&choose_line())).unwrap();
+        let get = d.reply(whoami.token, &ok(ADMIN)).unwrap();
+        let taken = card("", "building", 5);
+        assert_eq!(d.reply(get.token, &ok(&taken)), None);
+        assert!(d.note().is_some_and(|n| n.contains("no longer waiting")));
+        assert!(d.panel().is_none() && !d.busy());
     }
 
     #[test]
