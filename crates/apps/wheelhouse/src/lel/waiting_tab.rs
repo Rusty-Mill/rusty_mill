@@ -42,6 +42,15 @@ impl Read {
     }
 }
 
+/// A read the shell must make, with the token its reply must carry. The
+/// token is new for every read, so a late reply from an earlier refresh can
+/// never answer a later one that asks for the same [`Read`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ask {
+    pub token: u64,
+    pub read: Read,
+}
+
 /// The reads of one refresh, in order.
 const ORDER: [Read; 3] = [
     Read::Inbox,
@@ -75,7 +84,9 @@ pub(crate) struct View {
     pane: Option<Pane>,
     failed: Option<String>,
     /// The read in flight and what the earlier ones returned.
-    out: Option<(usize, Got)>,
+    out: Option<(usize, Got, u64)>,
+    /// The last token handed out.
+    seq: u64,
 }
 
 impl View {
@@ -97,12 +108,20 @@ impl View {
     }
 
     /// Starts a refresh. `None` while one is already running.
-    pub(crate) fn refresh(&mut self) -> Option<Read> {
+    pub(crate) fn refresh(&mut self) -> Option<Ask> {
         if self.out.is_some() {
             return None;
         }
-        self.out = Some((0, Got::default()));
-        Some(ORDER[0])
+        Some(self.ask(0, Got::default()))
+    }
+
+    fn ask(&mut self, i: usize, got: Got) -> Ask {
+        self.seq += 1;
+        self.out = Some((i, got, self.seq));
+        Ask {
+            token: self.seq,
+            read: ORDER[i],
+        }
     }
 
     /// Moves the selection, when there is a pane to move in.
@@ -112,12 +131,13 @@ impl View {
         }
     }
 
-    /// Takes the reply to `read`. Returns the next read, if the refresh
-    /// goes on. A reply that is not for the read in flight is dropped.
-    pub(crate) fn reply(&mut self, read: Read, reply: Result<&str, &str>) -> Option<Read> {
-        let (i, mut got) = self.out.take()?;
-        if ORDER[i] != read {
-            self.out = Some((i, got));
+    /// Takes the reply to `ask`. Returns the next read, if the refresh
+    /// goes on. A reply whose token is not the read in flight's is dropped.
+    pub(crate) fn reply(&mut self, ask: Ask, reply: Result<&str, &str>) -> Option<Ask> {
+        let read = ask.read;
+        let (i, mut got, token) = self.out.take()?;
+        if token != ask.token {
+            self.out = Some((i, got, token));
             return None;
         }
         match self.take(read, reply, &mut got) {
@@ -126,11 +146,7 @@ impl View {
                 None
             }
             Ok(Some(todo)) => self.finish(got, &todo),
-            Ok(None) => {
-                let next = ORDER[i + 1];
-                self.out = Some((i + 1, got));
-                Some(next)
-            }
+            Ok(None) => Some(self.ask(i + 1, got)),
         }
     }
 
@@ -153,7 +169,7 @@ impl View {
     }
 
     /// All three reads are in: refuse a card read at two revisions, else show.
-    fn finish(&mut self, got: Got, todo: &[CardRow]) -> Option<Read> {
+    fn finish(&mut self, got: Got, todo: &[CardRow]) -> Option<Ask> {
         let split = got
             .choose
             .iter()
@@ -202,21 +218,26 @@ mod tests {
         )
     }
 
+    /// The shell answering the read in flight, with its token.
+    fn ans(v: &mut View, read: Read, reply: Result<&str, &str>) -> Option<Ask> {
+        let token = v.seq;
+        v.reply(Ask { token, read }, reply)
+    }
+
     /// Runs a whole refresh with these replies.
     fn run(v: &mut View, inbox: &str, choose: &str, todo: &str) {
-        let mut read = v.refresh();
+        let mut ask = v.refresh();
         for text in [inbox, choose, todo] {
-            let r = read.expect("a read is out");
-            read = v.reply(r, Ok(text));
+            ask = v.reply(ask.expect("a read is out"), Ok(text));
         }
-        assert_eq!(read, None);
+        assert_eq!(ask, None);
     }
 
     #[test]
     fn nothing_read_is_loading_never_empty() {
         let mut v = View::default();
         assert_eq!(v.shown(), Shown::Loading);
-        assert_eq!(v.refresh(), Some(Read::Inbox));
+        assert_eq!(v.refresh().map(|a| a.read), Some(Read::Inbox));
         assert_eq!(v.shown(), Shown::Loading);
     }
 
@@ -269,13 +290,39 @@ mod tests {
     #[test]
     fn one_read_at_a_time_and_a_stray_reply_is_dropped() {
         let mut v = View::default();
-        assert_eq!(v.refresh(), Some(Read::Inbox));
+        let first = v.refresh().unwrap();
+        assert_eq!(first.read, Read::Inbox);
         assert_eq!(v.refresh(), None, "already reading");
-        assert_eq!(v.reply(Read::Cards(Group::Do), Ok("[]")), None);
+        let stray = Ask {
+            token: first.token + 7,
+            read: Read::Inbox,
+        };
+        assert_eq!(v.reply(stray, Ok("[]")), None);
         assert!(v.busy(), "the stray reply left the read in flight");
+        let next = v.reply(first, Ok(INBOX)).unwrap();
+        assert_eq!(next.read, Read::Cards(Group::Choose));
+    }
+
+    #[test]
+    fn a_late_reply_of_an_earlier_refresh_cannot_answer_a_later_one() {
+        let mut v = View::default();
+        let old = v.refresh().unwrap();
+        v.reply(old, Err("slow, then failed"));
+        let new = v.refresh().unwrap();
+        assert_eq!(new.read, old.read, "the same read is pending again");
+        assert_ne!(new.token, old.token);
         assert_eq!(
-            v.reply(Read::Inbox, Ok(INBOX)),
-            Some(Read::Cards(Group::Choose))
+            v.reply(old, Ok("[]")),
+            None,
+            "the old empty inbox is refused"
+        );
+        assert!(v.busy());
+        assert_eq!(
+            v.shown(),
+            Shown::Failed {
+                why: "the inbox read failed: slow, then failed",
+                last: None
+            }
         );
     }
 
@@ -287,8 +334,8 @@ mod tests {
         let before = v.shown();
         assert!(matches!(before, Shown::Ready(_)));
         v.refresh();
-        v.reply(Read::Inbox, Ok(INBOX));
-        assert_eq!(v.reply(Read::Cards(Group::Choose), Err("exit 1")), None);
+        ans(&mut v, Read::Inbox, Ok(INBOX));
+        assert_eq!(ans(&mut v, Read::Cards(Group::Choose), Err("exit 1")), None);
         let Shown::Failed { why, last } = v.shown() else {
             panic!("{:?}", v.shown());
         };
@@ -305,7 +352,7 @@ mod tests {
     fn a_failed_first_read_has_no_pane_to_show() {
         let mut v = View::default();
         v.refresh();
-        v.reply(Read::Inbox, Err("no board"));
+        ans(&mut v, Read::Inbox, Err("no board"));
         assert!(matches!(v.shown(), Shown::Failed { last: None, .. }));
     }
 
@@ -313,8 +360,9 @@ mod tests {
     fn a_paged_card_read_fails_the_refresh() {
         let mut v = View::default();
         v.refresh();
-        v.reply(Read::Inbox, Ok(INBOX));
-        v.reply(
+        ans(&mut v, Read::Inbox, Ok(INBOX));
+        ans(
+            &mut v,
             Read::Cards(Group::Choose),
             Ok(r#"{"cards":[],"next_cursor":"x"}"#),
         );
@@ -324,7 +372,7 @@ mod tests {
     #[test]
     fn a_card_read_at_two_revisions_refuses_the_refresh() {
         let mut v = View::default();
-        let mut read = v.refresh();
+        let mut ask = v.refresh();
         let both = |rev, tag: &str| {
             format!(
                 r#"{{"cards":[{{"id":"{ID}01","number":1,"title":"c","rev":{rev},"created_ms":1,"column":"ready","tags":["needs-nano","needs-hands-on"]}}],"next_cursor":null}}"#
@@ -336,7 +384,7 @@ mod tests {
             both(1, "needs-nano"),
             both(2, "needs-hands-on"),
         ] {
-            read = v.reply(read.unwrap(), Ok(&text));
+            ask = v.reply(ask.unwrap(), Ok(&text));
         }
         let Shown::Failed { why, .. } = v.shown() else {
             panic!("{:?}", v.shown());
