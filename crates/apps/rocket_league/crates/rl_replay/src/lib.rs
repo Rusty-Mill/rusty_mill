@@ -84,6 +84,9 @@ impl Replay<'_> {
 
 /// Parse a replay file's container and header.
 ///
+/// Bytes after the content section are an error ([`Error::TrailingContentData`]),
+/// as are bytes after the header's property map.
+///
 /// Both CRCs are always checked, so a corrupt file is reported as such rather
 /// than as a confusing decode error further in. Array and struct nesting share
 /// a limit of [`MAX_PROPERTY_DEPTH`] levels; deeper headers return
@@ -93,6 +96,12 @@ pub fn parse(data: &[u8]) -> Result<Replay<'_>, Error> {
     let (header_size, header_crc, header_offset, header_data) = section(&mut r, "header")?;
     let header = header::parse(&mut Reader::new(header_data, header_offset))?;
     let (content_size, content_crc, _, content) = section(&mut r, "content")?;
+    if r.remaining() > 0 {
+        return Err(Error::TrailingContentData {
+            offset: r.offset(),
+            bytes: r.remaining(),
+        });
+    }
     Ok(Replay {
         header_size,
         header_crc,
@@ -119,6 +128,7 @@ fn section<'a>(
             section: name,
             stored,
             actual,
+            offset,
         });
     }
     Ok((size, stored, offset, data))
@@ -162,6 +172,21 @@ mod tests {
     }
 
     #[test]
+    fn bytes_after_the_content_section_are_refused() {
+        let valid = file(&minimal_header(), b"body");
+        assert!(parse(&valid).is_ok());
+        let mut data = valid.clone();
+        data.extend_from_slice(b"garbage");
+        assert_eq!(
+            parse(&data).unwrap_err(),
+            Error::TrailingContentData {
+                offset: valid.len(),
+                bytes: 7
+            }
+        );
+    }
+
+    #[test]
     fn a_flipped_content_byte_is_a_crc_error() {
         let mut data = file(&minimal_header(), b"body");
         let last = data.len() - 1;
@@ -170,6 +195,36 @@ mod tests {
             parse(&data),
             Err(Error::Crc {
                 section: "content",
+                offset,
+                ..
+            }) if offset == 8 + minimal_header().len() + 8
+        ));
+    }
+
+    #[test]
+    fn version_and_trailing_header_errors_carry_absolute_offsets() {
+        let mut old = minimal_header();
+        old[4..8].copy_from_slice(&17i32.to_le_bytes()); // licensee 17: no net version
+        assert!(matches!(
+            parse(&file(&old, b"")),
+            Err(Error::UnsupportedVersion { offset: 8, .. })
+        ));
+        let mut trailing = minimal_header();
+        trailing.push(0);
+        assert_eq!(
+            parse(&file(&trailing, b"")).unwrap_err(),
+            Error::TrailingHeaderData {
+                offset: 8 + trailing.len() - 1,
+                bytes: 1
+            }
+        );
+        let mut data = file(&minimal_header(), b"body");
+        data[8] ^= 1; // first header byte
+        assert!(matches!(
+            parse(&data),
+            Err(Error::Crc {
+                section: "header",
+                offset: 8,
                 ..
             })
         ));

@@ -144,17 +144,14 @@ fn assembles_on_real_replay_if_present() {
     use replay_scoring::lobby::assemble;
     use std::path::Path;
 
-    let dir = Path::new("assets/corpus");
-    let Some(file) = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| p.extension().is_some_and(|x| x == "replay"))
-    else {
-        eprintln!("skip: no corpus .replay present");
+    let dir = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../rleval/assets/corpus"
+    ));
+    if !replay_analyzer::corpus::should_run("assembles_on_real_replay_if_present", dir) {
         return;
-    };
+    }
+    let file = replay_analyzer::corpus::real_replays(dir).remove(0);
 
     let data = std::fs::read(&file).unwrap();
     let decoded = BoxcarsParser::new().parse(&data).unwrap();

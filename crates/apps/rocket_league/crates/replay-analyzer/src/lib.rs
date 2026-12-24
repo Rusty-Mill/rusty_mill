@@ -21,6 +21,7 @@
 //! ```
 pub mod analyze;
 pub mod cars;
+pub mod corpus;
 pub mod decode;
 pub mod field;
 pub mod model;
