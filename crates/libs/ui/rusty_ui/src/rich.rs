@@ -39,7 +39,9 @@ impl Span {
 /// with `measure`. Empty input, whitespace-only input and lines left empty
 /// give no line; spaces at a line's end are dropped, and so are the spaces a
 /// wrap falls on. A character always fits an empty line, so a zero width
-/// gives one character per line.
+/// gives one character per line. Leading spaces on the first line are
+/// dropped if they would keep its first word or character from fitting. The
+/// measure must be monotone: adding text to a run never shrinks its width.
 pub fn wrap(spans: &[Span], width: f32, measure: impl Fn(&str, Style) -> f32) -> Vec<Vec<Span>> {
     let fits = |line: &[Span]| line.iter().map(|s| measure(&s.text, s.style)).sum::<f32>() <= width;
     let mut out: Vec<Vec<Span>> = Vec::new();
@@ -58,14 +60,16 @@ pub fn wrap(spans: &[Span], width: f32, measure: impl Fn(&str, Style) -> f32) ->
             line = joined;
             continue;
         }
-        if has_text(&line) {
-            finish(&mut out, std::mem::take(&mut line));
-            let mut alone = Vec::new();
-            token.push_to(&mut alone);
-            if fits(&alone) {
-                line = alone;
-                continue;
-            }
+        // Leading spaces give way when they keep the word from fitting.
+        let before = std::mem::take(&mut line);
+        if has_text(&before) {
+            finish(&mut out, before);
+        }
+        let mut alone = Vec::new();
+        token.push_to(&mut alone);
+        if fits(&alone) {
+            line = alone;
+            continue;
         }
         for (style, text) in &token.frags {
             for c in text.chars() {
