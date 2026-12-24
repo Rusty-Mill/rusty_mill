@@ -1,17 +1,24 @@
 //! SQLite [`ReportStore`]: report definitions and pushed snapshots that survive a restart.
 
-use crate::{conflicting, connect, init, int, io, read_only, uint, Schema};
+use crate::{
+    check_schema, conflicting, connect, init, int, io, no_upgrade, read_only, uint, Schema,
+};
 use rusty_json::{Map, Value};
 use rusty_sqlite::rusqlite::{self, params, OptionalExtension, TransactionBehavior};
 use rusty_sqlite::Connection;
-use rusty_vmd::{Error, Query, Report, ReportPath, ReportStore, Snapshot, ViewDef};
+use rusty_vmd::{
+    check_read_path, Error, Query, ReadCount, ReadLog, Report, ReportPath, ReportStore, Snapshot,
+    Ts, ViewDef,
+};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-const REPORTS: Schema = Schema {
+/// The reports format before read telemetry.
+const REPORTS_V1: Schema = Schema {
     app_id: 0x564D_4452, // "VMDR"
     version: 1,
     older: None,
+    upgrade: no_upgrade,
     tables: &[
         (
             "report",
@@ -30,6 +37,31 @@ const REPORTS: Schema = Schema {
         ),
     ],
 };
+
+const READ_COUNT: (&str, &str) = (
+    "read_count",
+    "CREATE TABLE read_count (
+    path    TEXT    NOT NULL PRIMARY KEY,
+    reads   INTEGER NOT NULL,
+    last_at INTEGER NOT NULL
+) WITHOUT ROWID;",
+);
+
+const REPORTS: Schema = Schema {
+    app_id: 0x564D_4452, // "VMDR"
+    version: 2,
+    older: Some(&REPORTS_V1),
+    upgrade: upgrade_reports,
+    tables: &[REPORTS_V1.tables[0], REPORTS_V1.tables[1], READ_COUNT],
+};
+
+/// Format 1 to 2 adds the read-count table; nothing else changes.
+fn upgrade_reports(tx: &rusqlite::Connection, schema: &Schema) -> Result<(), Error> {
+    tx.execute_batch(READ_COUNT.1).map_err(io)?;
+    tx.pragma_update(None, "user_version", schema.version)
+        .map_err(io)?;
+    check_schema(tx, schema)
+}
 
 /// A SQLite database as a [`ReportStore`]. Owns its file under the same rules as
 /// [`crate::SqliteStore`]: a foreign file is refused unchanged; the journal is rollback mode.
@@ -206,5 +238,38 @@ impl ReportStore for SqliteReports {
             .execute(sql, params![key, int(snap.at)?, rows])
             .map(drop)
             .map_err(io)
+    }
+}
+
+impl ReadLog for SqliteReports {
+    fn record_read(&mut self, path: &str, now: Ts) -> Result<(), Error> {
+        check_read_path(path)?;
+        let sql = "INSERT INTO read_count (path, reads, last_at) VALUES (?1, 1, ?2)
+                   ON CONFLICT (path) DO UPDATE SET reads = reads + 1,
+                   last_at = MAX(last_at, excluded.last_at)";
+        (self.conn)
+            .execute(sql, params![path, int(now)?])
+            .map(drop)
+            .map_err(io)
+    }
+
+    fn read_counts(&self) -> Result<Vec<ReadCount>, Error> {
+        let sql = "SELECT path, reads, last_at FROM read_count ORDER BY path";
+        let mut stmt = (self.conn).prepare(sql).map_err(io)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get(1)?, r.get::<_, i64>(2)?))
+            })
+            .map_err(io)?;
+        let raw = rows.collect::<Result<Vec<_>, _>>().map_err(io)?;
+        raw.into_iter()
+            .map(|(path, reads, at)| {
+                Ok(ReadCount {
+                    path,
+                    reads: uint(reads)?,
+                    last_at: uint(at)?,
+                })
+            })
+            .collect()
     }
 }
