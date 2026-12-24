@@ -54,7 +54,15 @@ For each pair of consecutive samples `(s_k, s_k+1)` on the 30 Hz grid:
    velocity, position and rotation, weighted by the one-step noise floor of the regime
    (section 4). The ball is added only when a car-ball contact is in the window.
 4. **Search** the input space (below), keep every candidate within the noise floor of the best,
-   not only the best (needed for section 3).
+   not only the best (needed for section 3). Relative-to-best retention alone is not enough:
+   the best of a bad set is still bad. Before any status is assigned, check the best
+   candidate's absolute residual against the measured four-tick floor of the regime
+   (section 4; provisional until #211 is cited). If no candidate fits within it, the window gets
+   the outcome `unsupported_transition` for every input: no value, no interval, and not
+   `identified`, `bounded` or `unobservable`. It is reported separately from `degraded`
+   (modelled badly) and `conflict` (hint disagrees); it means the recorded step cannot follow
+   from the previous sample under this sim, for example a splice, a dropped frame, or an
+   unmodelled event.
 5. **Advance** to the next window, re-anchoring again.
 
 Hidden state is the catch. `snap_to_frame` overwrites pose, velocity, spin and boost, but
@@ -85,7 +93,16 @@ per window; that is not feasible and not needed, because regimes switch most axe
 
 - Ground (no air control): throttle, steer, handbrake, boost, jump. The air axes are not
   observable on the ground, and the search says so rather than guessing.
-- Air without a dodge: pitch, yaw, roll, boost and throttle. Airborne throttle does act on the
+- Air: pitch, yaw, roll, boost, throttle and jump. Jump stays a candidate in the air while
+  the mechanics it drives are available: `drive/mod.rs` calls `jump::apply_jump_hold` with
+  `input.jump` every tick (hold acceleration inside the mandatory window, ended by release), and
+  the airborne branch fires `jump::airborne_jump_press` on a fresh press
+  (`jump_pressed && !state.was_on_ground`), which is the double jump or a dodge (and the wall jump
+  when a wall is touched). So a press is enumerated as a boolean (and, with a dodge, together
+  with the pitch/yaw/roll values that choose its direction) while `double_jump_available` and the
+  1.25 s window (ADR-0055) allow it, and while a ground jump's hold window is still open. Past
+  those, jump is `unobservable` in the air. Dropping it would make a double jump or flip
+  impulse look like a large unexplained residual. Airborne throttle does act on the
   trajectory: `rb_physics_bullet/src/drive/air.rs` `apply_air_throttle` applies a central force
   `throttle * THROTTLE_AIR_ACCELERATION * mass` along the car's forward axis, with
   `THROTTLE_AIR_ACCELERATION = 200/3` uu/s^2 (about 0.56 uu/s per tick, 2.2 uu/s over a
@@ -122,7 +139,8 @@ trajectory and others are not. The output for each window and each input is:
 - the **evidence**: the replicated hint if one exists and whether it agrees.
 
 Definitions, using the section 2 candidate set (all candidates within the noise floor of the
-best):
+best), and only for windows whose best candidate passed the absolute fit check of section 2
+step 4; otherwise the window is `unsupported_transition`:
 
 - `identified` when the interval of that input over the set is no wider than the grid step
   tolerance of the pass bar (Q2).
@@ -241,8 +259,9 @@ not model (wall climb, ball contact) is stated as "no worse than the floor", not
 
 Controls belong in the test. Negative control: run recovery on a trajectory with physically
 inconsistent state transitions (for example windows shuffled or spliced so that the next sample
-cannot follow from the previous one). A recovery that still "finds" a confident answer there is
-broken. Invariance test, not a negative control: replacing a capture's input labels with neutral
+cannot follow from the previous one). Every such window must come back
+`unsupported_transition` (section 2 step 4); any `identified` or `bounded` status there means the
+absolute fit check is missing or too loose, and recovery is broken. Invariance test, not a negative control: replacing a capture's input labels with neutral
 values must change nothing, because recovery drops the labels anyway; a result that moves
 under label replacement means the labels leaked in.
 
