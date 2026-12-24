@@ -475,6 +475,7 @@ rusty_font = { path = "crates/libs/ui/rusty_font" }
 rusty_render = { path = "crates/libs/ui/rusty_render" }
 rusty_render_wgpu = { path = "crates/libs/ui/rusty_render_wgpu" }
 rusty_ui = { path = "crates/libs/ui/rusty_ui" }
+rusty_workbench = { path = "crates/libs/ui/rusty_workbench" }
 rusty_board_ui = { path = "crates/libs/ui/rusty_board_ui" }
 rusty-ttf-parser = { path = "crates/libs/ui/rusty_ttf_parser", version = "0.1.0" }
 rusty_git = { path = "crates/libs/rusty_git" }
