@@ -568,6 +568,7 @@ Precise contracts used by this guide:
 | D1074 (global) | #1354 slice 3 switch approved (E3) | [stated] 2026-12-08 (1354) · remind-me global log, mem_74de22f30bc74ae0a4177c51486bf653 |
 | D1075 (global) | #1354 slice 3 implementation defaults | [default] 2026-12-08 (1354) · remind-me global log, mem_51a0ec40e9024bd4ade62dce11530260 |
 | D1076 (global) | #1354 slice 3 merge timing (D379 superseded for slice 3) | [stated] 2026-12-08 (1354) · remind-me global log, mem_a3f8144794c348d5b6fa5fae94563d32 |
+| D1261 | #1871 slice 3 Dismiss write flow (confirm, order, key, credential) | [default] 2026-12-24 (1871) |
 | Executed test | pass +4, fail -8; strength fixed at 1 |
 | Cited source | weight 2, through a `source` artifact |
 | Opinion | can never reach accept |
@@ -4159,3 +4160,9 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 **Tag.** [stated] · remind-me: mem_b6cfd312e84549a48cba96ac40592c2c
 
 **Key.** lel:1761:latest-vote-per-lens-epoch
+
+## D1261. #1871 slice 3 Dismiss write flow (confirm, order, key, credential)
+
+**Tag.** [default] · remind-me: mem_a7ca07d1a6a748d1b334442efab69aa1
+
+**Key.** lel:1871:dismiss-write-flow

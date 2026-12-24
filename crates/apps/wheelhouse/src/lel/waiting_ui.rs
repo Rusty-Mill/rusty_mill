@@ -5,17 +5,21 @@
 //! client on a worker thread and hands the reply back; it paints the three
 //! groups with their empty notes, "Reading the board" while nothing has been
 //! read, and, after a failed refresh, the reason above the last good pane.
-//! Up and Down move the selection, R reads again; every other key does
-//! nothing here (Dismiss is slice 3). Read-only: no write op is named here.
+//! Up and Down move the selection, R reads again, A on a Choose row opens the
+//! dismiss confirm ([`Dismiss`]); every other key does nothing here. The only
+//! writes are the two of that flow.
 
 use std::any::Any;
 
+use super::dismiss::{Call as DismissCall, Dismiss, Step};
 use super::feed::{Board, NO_BOARD, Reply};
 use super::view::{HEAD_H, ICON, INSET, MARGIN, NAME_PX, RADIUS, RING, SMALL_PX, STRIP_H, STROKE};
 use super::view::{paint_head, size};
 use super::waiting::{Group, Line, Pane};
 use super::waiting_tab::{Ask, Shown, View};
-use rusty_term::gui::{Chrome, ExternalTab, Pixmap, Poster, Rect, TabKey, UiText, Weight, icons};
+use rusty_term::gui::{
+    Chrome, ExternalTab, Pixmap, Poster, Rect, TabConfirm, TabKey, UiText, Weight, icons,
+};
 
 /// Height of a row: its title, then the step under it.
 const ROW_H: f32 = 44.0;
@@ -57,7 +61,13 @@ fn entries(pane: &Pane) -> Vec<Entry<'_>> {
 }
 
 /// Paints `shown` for `c` at scale `s` in a window `view` px wide and high.
-fn paint(shown: &Shown, (c, s): (&Chrome, f32), font: &mut UiText, view: (f32, f32)) -> Pixmap {
+fn paint(
+    shown: &Shown,
+    note: Option<&str>,
+    (c, s): (&Chrome, f32),
+    font: &mut UiText,
+    view: (f32, f32),
+) -> Pixmap {
     let (w, h) = size(view, s);
     let mut out = Pixmap::clear(w as usize, h as usize);
     let whole = Rect {
@@ -70,12 +80,12 @@ fn paint(shown: &Shown, (c, s): (&Chrome, f32), font: &mut UiText, view: (f32, f
     let panel = whole.inset(MARGIN * s);
     out.fill(panel, RADIUS * s, c.base);
     out.border(panel, RADIUS * s, s, c.line);
-    let (note, last) = match shown {
+    let (chip, last) = match shown {
         Shown::Loading => ("reading".to_owned(), None),
         Shown::Failed { last, .. } => (last.map_or(String::new(), |p| p.chip()), *last),
         Shown::Ready(p) => (p.chip(), Some(*p)),
     };
-    let mut y = paint_head(&mut out, panel, ("Waiting on you", &note), (c, s), font);
+    let mut y = paint_head(&mut out, panel, ("Waiting on you", &chip), (c, s), font);
     let x = panel.x + MARGIN * s * 0.75;
     let room = panel.w - 1.5 * MARGIN * s;
     let (px, spx) = (NAME_PX * s, SMALL_PX * s);
@@ -117,6 +127,11 @@ fn paint(shown: &Shown, (c, s): (&Chrome, f32), font: &mut UiText, view: (f32, f
         }
         Shown::Ready(_) => {}
     }
+    if let Some(note) = note {
+        let note = font.fit(note, Weight::Regular, spx, room);
+        let at = panel.y + panel.h - 34.0 * s;
+        out.text(font, &note, Weight::Regular, spx, x, at, c.text);
+    }
     let Some(pane) = last else {
         return out;
     };
@@ -133,7 +148,7 @@ fn paint(shown: &Shown, (c, s): (&Chrome, f32), font: &mut UiText, view: (f32, f
         panel.y + panel.h - 14.0 * s,
         c.muted,
     );
-    let bottom = panel.y + panel.h - 26.0 * s;
+    let bottom = panel.y + panel.h - 46.0 * s;
     let at = pane.selected().and_then(|sel| {
         list.iter()
             .position(|e| matches!(e, Entry::Row(l) if (l.group, &l.id) == (sel.group, &sel.id)))
@@ -219,6 +234,7 @@ fn paint(shown: &Shown, (c, s): (&Chrome, f32), font: &mut UiText, view: (f32, f
 /// The tab: the controller, the board it reads through and its last painting.
 pub struct WaitingHost {
     view: View,
+    dismiss: Dismiss,
     board: Option<Board>,
     open: bool,
     text: UiText,
@@ -233,6 +249,7 @@ impl WaitingHost {
     pub fn new(board: Option<Board>) -> Option<Self> {
         Some(Self {
             view: View::default(),
+            dismiss: Dismiss::default(),
             board,
             open: false,
             text: UiText::embedded()?,
@@ -251,6 +268,38 @@ impl WaitingHost {
             };
             let poster = poster.clone();
             std::thread::spawn(move || poster.post(Box::new((a, board.run_waiting(a.read)))));
+            return;
+        }
+        self.painted = None;
+    }
+}
+
+impl WaitingHost {
+    /// The row the selection is on, in whatever pane is shown.
+    fn selected(&self) -> Option<Line> {
+        match self.view.shown() {
+            Shown::Ready(p) => p.selected().cloned(),
+            Shown::Failed { last, .. } => last.and_then(Pane::selected).cloned(),
+            Shown::Loading => None,
+        }
+    }
+
+    /// Runs one step of the dismiss flow on a worker thread; with no board
+    /// the reply is that, at once.
+    fn send_dismiss(&mut self, mut step: Option<Step>, poster: &Poster) {
+        while let Some(st) = step {
+            let Some(board) = self.board.clone() else {
+                step = self.dismiss.reply(st.token, &Reply::failed(NO_BOARD));
+                continue;
+            };
+            let poster = poster.clone();
+            std::thread::spawn(move || {
+                let reply = match &st.call {
+                    DismissCall::Read(r) => board.run_read(r),
+                    DismissCall::Write(w) => board.run_write(w),
+                };
+                poster.post(Box::new((st, reply)));
+            });
             return;
         }
         self.painted = None;
@@ -279,8 +328,23 @@ impl ExternalTab for WaitingHost {
         self.painted = None;
     }
 
+    fn confirm(&self) -> Option<TabConfirm> {
+        self.dismiss.panel()
+    }
+
     fn key(&mut self, key: TabKey, poster: &Poster) {
         match key {
+            TabKey::Escape | TabKey::Pick(0) => self.dismiss.cancel(),
+            TabKey::Pick(_) => {
+                let step = self.dismiss.confirm();
+                self.send_dismiss(step, poster);
+            }
+            // A, never Enter: the confirm shows what it will send.
+            TabKey::Approve => {
+                let step = self.dismiss.start(self.selected().as_ref());
+                self.send_dismiss(step, poster);
+            }
+            _ if self.dismiss.busy() => return,
             TabKey::Up => self.view.step(-1),
             TabKey::Down => self.view.step(1),
             TabKey::Refresh => {
@@ -293,6 +357,20 @@ impl ExternalTab for WaitingHost {
     }
 
     fn event(&mut self, payload: Box<dyn Any + Send>, poster: &Poster) {
+        let payload = match payload.downcast::<(Step, Reply)>() {
+            Ok(done) => {
+                let (step, reply) = *done;
+                let next = self.dismiss.reply(step.token, &reply);
+                self.painted = None;
+                self.send_dismiss(next, poster);
+                if self.dismiss.take_moved() {
+                    let ask = self.view.refresh();
+                    self.send(ask, poster);
+                }
+                return;
+            }
+            Err(other) => other,
+        };
         let Ok(reply) = payload.downcast::<(Ask, Reply)>() else {
             return;
         };
@@ -314,7 +392,14 @@ impl ExternalTab for WaitingHost {
             return;
         }
         self.scale = scale;
-        let pixmap = paint(&self.view.shown(), (&chrome, scale), &mut self.text, view);
+        let note = self.dismiss.note();
+        let pixmap = paint(
+            &self.view.shown(),
+            note,
+            (&chrome, scale),
+            &mut self.text,
+            view,
+        );
         self.painted = Some((look, pixmap));
     }
 
@@ -350,7 +435,7 @@ mod tests {
     }
 
     fn pixels(shown: &Shown, view: (f32, f32)) -> Pixmap {
-        paint(shown, (&chrome(), 1.0), &mut font(), view)
+        paint(shown, None, (&chrome(), 1.0), &mut font(), view)
     }
 
     #[test]
@@ -420,6 +505,25 @@ mod tests {
     }
 
     #[test]
+    fn a_note_is_painted_with_or_without_a_pane() {
+        let p = pane();
+        let view = (900.0, 700.0);
+        let note = Some("Moved #7 to Done");
+        let shown = |s: &Shown, n| paint(s, n, (&chrome(), 1.0), &mut font(), view);
+        assert_ne!(
+            shown(&Shown::Ready(&p), None),
+            shown(&Shown::Ready(&p), note)
+        );
+        assert_ne!(shown(&Shown::Loading, None), shown(&Shown::Loading, note));
+    }
+
+    #[test]
+    fn the_host_has_no_confirm_until_a_dismiss_asks() {
+        let host = WaitingHost::new(None).expect("font");
+        assert!(host.confirm().is_none());
+    }
+
+    #[test]
     fn a_small_window_paints_without_panicking_at_any_selection() {
         let mut p = pane();
         for _ in 0..p.len() {
@@ -432,6 +536,6 @@ mod tests {
     fn only_up_down_and_refresh_do_anything_here() {
         let src = include_str!("waiting_ui.rs");
         let code = src.split("#[cfg(test)]").next().unwrap_or(src);
-        assert!(!code.contains("Write") && !code.contains("inbox_act"));
+        assert!(!code.contains("Write::Approve") && !code.contains("inbox_act"));
     }
 }
