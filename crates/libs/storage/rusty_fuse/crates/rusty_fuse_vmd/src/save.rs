@@ -236,6 +236,7 @@ where
         };
         match written {
             Ok(rev) => {
+                self.release_stranded(path);
                 draft.base = Some(rev);
                 draft.saved.clone_from(&draft.body);
                 self.stored(path);
@@ -345,7 +346,7 @@ where
             if !draft.kept_elsewhere() {
                 draft.recovered = Some(draft.body.clone());
                 self.recover(rejected, path, draft.body.clone(), reason);
-                self.strand(rejected, draft);
+                self.strand(rejected, path, draft);
             }
             draft.tidy();
         }
@@ -354,15 +355,26 @@ where
     /// If the content reached no file, the journal is its last copy: it moves
     /// to the mount's own keeping, locked until the process ends and then left
     /// for the next mount to replay.
-    fn strand(&self, rejected: &[Rejected], draft: &mut Draft) {
+    fn strand(&self, rejected: &[Rejected], draft_path: &str, draft: &mut Draft) {
         let only_in_memory = matches!(rejected.last().map(|r| &r.kept), Some(Kept::Memory(_)));
         if let (true, Some(mut journal)) = (only_in_memory, draft.journal.take()) {
             journal.keep();
             self.stranded
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(journal);
+                .push((draft_path.to_owned(), journal));
         }
+    }
+
+    /// The content stranded for `path` is superseded: a later save of the path
+    /// went through, or the document was deleted. Removes those journals.
+    pub(crate) fn release_stranded(&self, path: &str) {
+        let mut stranded =
+            (self.stranded.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (_, journal) in stranded.iter_mut().filter(|(p, _)| p == path) {
+            journal.release();
+        }
+        stranded.retain(|(p, _)| p != path);
     }
 
     /// Replays the drafts a killed mount left in the journal directory, each
@@ -401,7 +413,7 @@ where
                 };
                 draft.recovered = Some(draft.body.clone());
                 self.recover(rejected, &path, draft.body.clone(), reason);
-                self.strand(rejected, &mut draft);
+                self.strand(rejected, &path, &mut draft);
                 draft.tidy();
                 continue;
             }

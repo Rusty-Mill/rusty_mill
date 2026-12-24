@@ -151,5 +151,5 @@ ordinary save: a revision if the base is still the head, else a conflict copy (D
 - **Not journaled:** scratch names (editor swap files), which are never stored.
 - **Emptied, then killed:** replays as nothing, as without the journal: the store keeps the content.
 - **A refused size** is remembered, so a cut-short draft goes to the recovery folder, not the store.
-- **Written nowhere** (store and recovery folder both failed): the journal is the last copy. The mount keeps it locked until the process ends and leaves it for the next start. It is not removed if the document is later saved or deleted, so the next start may make a conflict copy of it.
+- **Written nowhere** (store and recovery folder both failed): the journal is the last copy. The mount keeps it locked until the process ends and leaves it for the next start. A later successful save of that path, or deleting it, removes the journal. A rename does not, so the next start may make a conflict copy of what the old path held. After a crash, nothing remembers a save or delete made before it, so the journal replays.
 - A record the kill cut short is ignored; records are appended unsynced.

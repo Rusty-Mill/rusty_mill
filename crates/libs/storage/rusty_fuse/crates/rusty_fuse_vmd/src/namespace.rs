@@ -225,6 +225,7 @@ where
         }
         // Only now: a refused deletion leaves the file and its writers as they were.
         self.discard(&mut writes, &path);
+        self.release_stranded(&path);
         self.fs.overlay().aside.retain(|_, a| a.scratch != path);
         self.keep_directory(&path);
         Ok(())

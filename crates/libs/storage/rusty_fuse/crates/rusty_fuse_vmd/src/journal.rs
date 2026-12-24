@@ -119,6 +119,11 @@ impl Journal {
     pub(crate) fn keep(&mut self) {
         self.keep = true;
     }
+
+    /// Deletes the file when dropped, though it was kept: its content is saved.
+    pub(crate) fn release(&mut self) {
+        self.keep = false;
+    }
 }
 
 impl Drop for Journal {

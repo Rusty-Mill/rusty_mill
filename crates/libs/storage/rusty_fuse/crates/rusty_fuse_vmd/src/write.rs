@@ -130,7 +130,7 @@ where
     pub(crate) journal: Option<PathBuf>,
     journal_warned: AtomicBool,
     /// Journals of content that could be written nowhere else; see `strand`.
-    pub(crate) stranded: Mutex<Vec<Journal>>,
+    pub(crate) stranded: Mutex<Vec<(String, Journal)>>,
 }
 
 impl<D, R> VmdFs<D, R>

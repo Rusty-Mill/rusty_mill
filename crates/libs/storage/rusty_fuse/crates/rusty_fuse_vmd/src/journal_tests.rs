@@ -279,13 +279,17 @@ impl DocStore for Flaky {
     fn history(&self, path: &DocPath) -> Result<Vec<Rev>, Error> {
         self.0.history(path)
     }
+    fn delete(&mut self, path: &DocPath, base: RevId, now: Ts) -> Result<(), Error> {
+        self.0.delete(path, base, now)
+    }
     fn move_all(&mut self, moves: &[Move], now: Ts) -> Result<Vec<Rev>, Error> {
         self.0.move_all(moves, now)
     }
 }
 
-#[test]
-fn content_written_nowhere_stays_journaled_and_locked_until_the_next_mount() {
+/// A mount whose store fails writes (while the flag is set) and whose
+/// recovery folder cannot be made, with one draft of `a.md` stranded.
+fn stranded() -> (Fx, Mount2, std::sync::Arc<std::sync::atomic::AtomicBool>) {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     let fx = Fx::new();
@@ -303,6 +307,15 @@ fn content_written_nowhere_stays_journaled_and_locked_until_the_next_mount() {
     fs.write(id, fh, 0, b"precious").expect("write");
     broken.store(true, Ordering::Relaxed);
     fs.release(id, fh);
+    broken.store(false, Ordering::Relaxed);
+    (fx, fs, broken)
+}
+
+type Mount2 = WritableVmdFs<Flaky, MemStore>;
+
+#[test]
+fn content_written_nowhere_stays_journaled_and_locked_until_the_next_mount() {
+    let (fx, fs, _) = stranded();
     assert!(matches!(&fs.rejected()[0].kept, Kept::Memory(_)));
     assert_eq!(fx.journals(), 1, "the last copy");
     let other = fx.mount(6_000);
@@ -310,4 +323,21 @@ fn content_written_nowhere_stays_journaled_and_locked_until_the_next_mount() {
     drop(fs);
     assert_eq!(fx.journals(), 1, "left for the next start");
     assert_eq!(other.recover_drafts().expect("recover"), 1);
+}
+
+#[test]
+fn a_later_save_or_delete_of_the_path_removes_the_stranded_journal() {
+    let (fx, fs, _) = stranded();
+    let id = fs.lookup(NodeId::ROOT, name("a.md")).expect("lookup").id;
+    let fh = fs.open(id, OpenFlags::WRITE).expect("open");
+    fs.set_len(id, fh, 0).expect("truncate");
+    fs.write(id, fh, 0, b"newer").expect("write");
+    assert_eq!(fx.journals(), 2, "the stranded one and the live draft");
+    fs.flush(id, fh).expect("flush");
+    assert_eq!(fx.journals(), 0, "saved: both are spent");
+    drop(fs);
+
+    let (fx, fs, _) = stranded();
+    fs.unlink(NodeId::ROOT, name("a.md")).expect("unlink");
+    assert_eq!(fx.journals(), 0, "deleted");
 }
