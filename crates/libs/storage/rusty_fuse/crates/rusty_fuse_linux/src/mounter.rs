@@ -62,7 +62,7 @@ pub trait Mounter: Send + Sync {
     fn unmount(&self, point: &Path) -> Result<(), MountError>;
 }
 
-fn c_path(path: &Path) -> Result<CString, MountError> {
+pub(crate) fn c_path(path: &Path) -> Result<CString, MountError> {
     CString::new(path.as_os_str().as_bytes())
         .map_err(|e| MountError::Path(std::io::Error::new(std::io::ErrorKind::InvalidInput, e)))
 }
