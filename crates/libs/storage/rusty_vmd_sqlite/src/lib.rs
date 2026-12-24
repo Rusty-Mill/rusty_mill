@@ -545,7 +545,16 @@ fn back_up(path: &Path, version: u32) -> Result<(), Error> {
         ))
     };
     let bytes = std::fs::read(path).map_err(io)?;
-    let mut file = match File::create_new(&copy) {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    // The copy holds everything the original does, so it is never more readable
+    // than the original, from the moment it exists.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        opts.mode(std::fs::metadata(path).map_err(io)?.mode() & 0o777);
+    }
+    let mut file = match opts.open(&copy) {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             return match std::fs::read(&copy) {

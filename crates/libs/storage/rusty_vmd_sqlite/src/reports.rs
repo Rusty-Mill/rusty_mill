@@ -242,10 +242,12 @@ impl ReportStore for SqliteReports {
 }
 
 impl ReadLog for SqliteReports {
+    /// A count stops at `i64::MAX` (saturates) rather than overflowing.
     fn record_read(&mut self, path: &str, now: Ts) -> Result<(), Error> {
         check_read_path(path)?;
         let sql = "INSERT INTO read_count (path, reads, last_at) VALUES (?1, 1, ?2)
-                   ON CONFLICT (path) DO UPDATE SET reads = reads + 1,
+                   ON CONFLICT (path) DO UPDATE SET
+                   reads = CASE WHEN reads < 9223372036854775807 THEN reads + 1 ELSE reads END,
                    last_at = MAX(last_at, excluded.last_at)";
         (self.conn)
             .execute(sql, params![path, int(now)?])

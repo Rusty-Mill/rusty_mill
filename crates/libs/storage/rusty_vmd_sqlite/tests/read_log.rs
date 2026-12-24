@@ -138,3 +138,47 @@ fn a_failing_log_does_not_lose_the_body() {
     assert_eq!(body, "x");
     assert!(matches!(logged, Err(Error::Io(_))));
 }
+
+#[test]
+fn a_count_at_the_maximum_saturates_and_stays_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("reports.db");
+    SqliteReports::open(&db).unwrap();
+    let conn = Connection::open(&db).unwrap();
+    conn.execute(
+        "INSERT INTO read_count VALUES ('a.md', ?1, 1)",
+        [i64::MAX - 1],
+    )
+    .unwrap();
+    drop(conn);
+    let mut s = SqliteReports::open(&db).unwrap();
+    s.record_read("a.md", 2).unwrap();
+    s.record_read("a.md", 3).unwrap();
+    assert_eq!(
+        s.read_counts().unwrap(),
+        [count("a.md", i64::MAX as u64, 3)]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_backup_is_no_more_readable_than_the_original() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("reports.db");
+    let v1 = "PRAGMA application_id = 1447904338; PRAGMA user_version = 1;
+        CREATE TABLE report (
+    path TEXT NOT NULL PRIMARY KEY,
+    def  TEXT NOT NULL
+) WITHOUT ROWID;
+        CREATE TABLE snapshot (
+    key  TEXT    NOT NULL PRIMARY KEY,
+    at   INTEGER NOT NULL,
+    rows TEXT    NOT NULL
+) WITHOUT ROWID;";
+    Connection::open(&db).unwrap().execute_batch(v1).unwrap();
+    std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
+    SqliteReports::open(&db).unwrap();
+    let bak = std::fs::metadata(dir.path().join("reports.db.v1.bak")).unwrap();
+    assert_eq!(bak.permissions().mode() & 0o777, 0o600);
+}
