@@ -26,10 +26,12 @@ struct Args {
     port: u16,
     seconds: u64,
     launch: Option<String>,
+    open: Option<String>,
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
-    let (mut out, mut port, mut seconds, mut launch) = (None, IDEAL_GAME_PORT, 60, None);
+    let (mut out, mut port, mut seconds, mut launch, mut open) =
+        (None, IDEAL_GAME_PORT, 60, None, None);
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
@@ -41,6 +43,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
                     .map_err(|_| "--seconds: not a number")?
             }
             "--launch" => launch = Some(value("--launch")?),
+            "--open" => open = Some(value("--open")?),
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
@@ -49,6 +52,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         port,
         seconds,
         launch,
+        open,
     })
 }
 
@@ -117,13 +121,40 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("the game connected; recording for {}s", args.seconds);
 
     let frames = record(
-        &mut RocketLeagueLink::new(stream),
+        &mut OpenOnFirst {
+            inner: RocketLeagueLink::new(stream),
+            open: args.open.clone(),
+        },
         || File::create_new(&args.out),
         Duration::from_secs(args.seconds),
         FIRST_MESSAGE_WAIT,
     )?;
     println!("{frames} frames written to {}", args.out);
     Ok(())
+}
+
+/// SPIKE: sends one console command to the game after its first message (how RLBot core loads
+/// a map without a menu), then passes everything through.
+struct OpenOnFirst<L> {
+    inner: L,
+    open: Option<String>,
+}
+
+impl<L: GameLink> GameLink for OpenOnFirst<L> {
+    fn next_clump(&mut self) -> io::Result<Option<rb_rl_game_bridge::Clump>> {
+        let clump = self.inner.next_clump()?;
+        if clump.is_some() {
+            if let Some(cmd) = self.open.take() {
+                println!("sending console command: {cmd}");
+                self.inner.send(rb_rl_game_bridge::GameCommand::Console(cmd))?;
+            }
+        }
+        Ok(clump)
+    }
+
+    fn send(&mut self, command: rb_rl_game_bridge::GameCommand) -> io::Result<()> {
+        self.inner.send(command)
+    }
 }
 
 fn main() -> ExitCode {
