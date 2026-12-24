@@ -1199,7 +1199,7 @@ fn a_conflict_copy_that_conflicts_again_is_a_copy_of_the_original() {
         paths.iter().all(|p| p.matches("conflict").count() <= 1),
         "{paths:?}"
     );
-    assert!(health(&fs).contains(&format!("(of `a.md`)")));
+    assert!(health(&fs).contains("(of `a.md`)"));
 }
 
 #[test]
