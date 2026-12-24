@@ -103,12 +103,15 @@ pub fn menu(skin: Skin, font: &UiText, first: Id, entries: &[Entry], lit: Option
             enabled,
         } => {
             let ink = if enabled { c.text } else { c.dim };
+            // Spacers, not `pad`, which would also squeeze the text box vertically.
+            let side = || Node::row().width(PAD * s);
             let mut row = Node::row()
                 .height(ROW_H * s)
-                .pad(PAD * s)
+                .child(side())
                 .child(Node::text(label, Weight::Regular, LABEL_PX * s, ink))
                 .child(Node::row().grow(1.0))
-                .child(Node::text(hint, Weight::Regular, LABEL_PX * s, c.muted));
+                .child(Node::text(hint, Weight::Regular, LABEL_PX * s, c.muted))
+                .child(side());
             if lit == Some(i) && enabled {
                 row = row.fill(c.hover, (RADIUS - EDGE).max(2.0) * s);
             }
@@ -218,7 +221,7 @@ pub fn dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusty_render::{Chrome, Frame, Rect, Theme, compose};
+    use rusty_render::{Chrome, Frame, Item, Rect, Theme, compose};
 
     fn laid(root: &Node, font: &UiText) -> Frame {
         compose(
@@ -277,6 +280,33 @@ mod tests {
         let plain = width(&[Entry::item("Open")]);
         let hinted = width(&[Entry::item("Open").hint("Ctrl+Shift+O")]);
         assert!(hinted > plain + 40.0);
+    }
+
+    #[test]
+    fn menu_text_sits_on_the_centred_baseline_of_its_row() {
+        let (c, font) = setup();
+        for s in [1.0, 2.0] {
+            let entry = [Entry::item("Open").hint("Ctrl+O")];
+            let f = laid(
+                &column_of(menu(Skin::new(&c, s), &font, 1, &entry, None)),
+                &font,
+            );
+            let row = f.hits[0].rect;
+            let runs: Vec<_> = f
+                .scene
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Text(t) => Some(t),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(runs.len(), 2, "label and hint");
+            for t in runs {
+                let centred = row.y + row.h / 2.0 + font.centre_drop(LABEL_PX * s);
+                assert!((t.baseline - centred).abs() < 0.01, "{} at {s}x", t.text);
+            }
+        }
     }
 
     #[test]
