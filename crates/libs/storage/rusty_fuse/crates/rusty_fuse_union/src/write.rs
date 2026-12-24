@@ -140,21 +140,26 @@ impl<R: Writable, V: Writable> UnionFs<R, V> {
     /// [`Unplaced`], naming each file left (open ones included), with the
     /// last cause; the files stay staged.
     pub fn drain(&self, placement: Placement) -> Result<(), Unplaced> {
-        let mut cause = None;
+        let mut cause = Errno::Conflict;
         for file in self.pending().map_err(|cause| Unplaced {
             cause,
             files: vec![],
         })? {
+            // `NoEnt`: placed by someone else meanwhile; the final check decides.
             if let Err(e) = self.decide(file.id, placement) {
-                cause = Some(e);
+                cause = e;
             }
         }
-        match cause {
-            None => Ok(()),
-            Some(cause) => Err(Unplaced {
-                cause,
-                files: self.pending().unwrap_or_default(),
-            }),
+        // Success is what is left staged now, not how the attempts went: it
+        // also catches files created while draining.
+        let files = self.pending().map_err(|cause| Unplaced {
+            cause,
+            files: vec![],
+        })?;
+        if files.is_empty() {
+            Ok(())
+        } else {
+            Err(Unplaced { cause, files })
         }
     }
 

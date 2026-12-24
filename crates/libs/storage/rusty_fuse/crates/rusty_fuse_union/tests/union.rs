@@ -509,3 +509,13 @@ fn drain_names_what_it_cannot_place_instead_of_losing_it_silently() {
     fs.release(entry.id, fh);
     assert_eq!(fs.drain(Placement::Real), Ok(()), "a retry places it");
 }
+
+#[test]
+fn drain_is_judged_by_what_is_left_staged() {
+    let (_tmp, fs) = sample();
+    let (entry, fh) = fs.create(NodeId::ROOT, name("fresh.md")).expect("create");
+    fs.release(entry.id, fh);
+    // Placed by someone else first: drain has nothing left to report.
+    assert_eq!(fs.decide(entry.id, Placement::Real), Ok(()));
+    assert_eq!(fs.drain(Placement::Real), Ok(()));
+}
