@@ -19,6 +19,7 @@
 
 mod doc_source;
 mod error;
+mod exporter;
 mod mem;
 mod path;
 mod remind_me;
@@ -31,6 +32,7 @@ mod watch;
 
 pub use doc_source::DocSource;
 pub use error::Error;
+pub use exporter::{ingest_export, ExportBundle, Ingested};
 pub use mem::MemStore;
 pub use path::{conflicts, DocPath, ReportPath, REPORTS_PREFIX};
 pub use remind_me::{sync_adr, AdrBundle, Sync, ADR_PREFIX};
