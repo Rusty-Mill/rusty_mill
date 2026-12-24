@@ -39,6 +39,9 @@ const REPLY_MAX: u64 = 4 << 20;
 /// The client run when the config names none.
 const DEFAULT_CLIENT: &str = "rusty_mill_board";
 /// The tab's note when the config names no board.
+/// Cards per tag the "waiting on you" tab reads at once.
+const WAITING_PAGE: u32 = 200;
+
 pub(crate) const NO_BOARD: &str = "No board set: add board_url under [lel] in the config";
 
 /// Where the board is and which client reaches it.
@@ -93,6 +96,24 @@ impl Board {
     /// Runs `call` and waits for the reply, at most [`LIMIT`].
     pub(crate) fn run(&self, call: &Call) -> Reply {
         self.exec(self.args(call), LIMIT)
+    }
+
+    /// Runs one read of the "waiting on you" tab, at most [`LIMIT`]: the inbox,
+    /// or the cards carrying a tag (every project, one page of [`WAITING_PAGE`]; a
+    /// longer list comes back with a cursor, which the tab refuses to show).
+    pub(crate) fn run_waiting(&self, read: super::waiting_tab::Read) -> Reply {
+        self.exec(self.waiting_args(read), LIMIT)
+    }
+
+    /// The client's arguments for one read of the "waiting on you" tab.
+    fn waiting_args(&self, read: super::waiting_tab::Read) -> Vec<String> {
+        match read.tag() {
+            None => self.argv("inbox_list", None),
+            Some(tag) => {
+                let args = format!(r#"{{"tag":"{tag}","limit":{WAITING_PAGE}}}"#);
+                self.argv("board_list", Some(&args))
+            }
+        }
     }
 
     /// Runs a Mill Board tab read, at most [`LIMIT`]. Same client, limits and
@@ -328,6 +349,22 @@ mod tests {
             client: PathBuf::from(client),
             url: "https://board.example".to_owned(),
         }
+    }
+
+    #[test]
+    fn the_waiting_tab_reads_the_inbox_and_cards_by_tag_only() {
+        use super::super::waiting::Group;
+        use super::super::waiting_tab::Read;
+        let b = Board::from_settings(Some("http://b"), Some("c")).unwrap();
+        assert_eq!(b.waiting_args(Read::Inbox)[..2], ["--call", "inbox_list"]);
+        let cards = b.waiting_args(Read::Cards(Group::Choose));
+        assert_eq!(cards[..2], ["--call", "board_list"]);
+        assert_eq!(
+            cards[3],
+            format!(r#"{{"tag":"needs-nano","limit":{WAITING_PAGE}}}"#)
+        );
+        let todo = b.waiting_args(Read::Cards(Group::Do));
+        assert!(todo[3].contains("needs-hands-on"));
     }
 
     #[test]
