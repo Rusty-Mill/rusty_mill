@@ -121,7 +121,19 @@ fn paint(shown: &Shown, (c, s): (&Chrome, f32), font: &mut UiText, view: (f32, f
         return out;
     };
     let list = entries(pane);
-    let bottom = panel.y + panel.h - 8.0 * s;
+    // The pane cannot see past its credential's reach, so it says so.
+    let scope = "Shows what this board credential may read.";
+    let scope = font.fit(scope, Weight::Regular, spx, room);
+    out.text(
+        font,
+        &scope,
+        Weight::Regular,
+        spx,
+        x,
+        panel.y + panel.h - 14.0 * s,
+        c.muted,
+    );
+    let bottom = panel.y + panel.h - 26.0 * s;
     let at = pane.selected().and_then(|sel| {
         list.iter()
             .position(|e| matches!(e, Entry::Row(l) if (l.group, &l.id) == (sel.group, &sel.id)))

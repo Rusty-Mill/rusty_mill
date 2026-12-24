@@ -110,7 +110,10 @@ impl Board {
         match read.tag() {
             None => self.argv("inbox_list", None),
             Some(tag) => {
-                let args = format!(r#"{{"tag":"{tag}","limit":{WAITING_PAGE}}}"#);
+                // Every project status: a paused or archived project's open card still waits.
+                let args = format!(
+                    r#"{{"tag":"{tag}","limit":{WAITING_PAGE},"project_status":["active","paused","experiment","archived"]}}"#
+                );
                 self.argv("board_list", Some(&args))
             }
         }
@@ -359,10 +362,13 @@ mod tests {
         assert_eq!(b.waiting_args(Read::Inbox)[..2], ["--call", "inbox_list"]);
         let cards = b.waiting_args(Read::Cards(Group::Choose));
         assert_eq!(cards[..2], ["--call", "board_list"]);
-        assert_eq!(
-            cards[3],
-            format!(r#"{{"tag":"needs-nano","limit":{WAITING_PAGE}}}"#)
-        );
+        let args: rusty_json::Value = rusty_json::Value::parse(&cards[3]).unwrap();
+        assert_eq!(args.get("tag").and_then(|v| v.as_str()), Some("needs-nano"));
+        let statuses = args
+            .get("project_status")
+            .and_then(|v| v.as_array())
+            .unwrap();
+        assert_eq!(statuses.len(), 4, "every project status, not only active");
         let todo = b.waiting_args(Read::Cards(Group::Do));
         assert!(todo[3].contains("needs-hands-on"));
     }
