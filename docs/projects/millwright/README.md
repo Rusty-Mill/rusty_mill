@@ -41,6 +41,13 @@ Raised by the 2026-12-02 status refresh (card #1671). Nothing below is decided.
 11. ~~**Pending docs bundle:**~~ Answered 2026-12-02: drop it.
 12. ~~**New decisions not recorded here:**~~ Answered 2026-12-02: yes; added to DECISIONS.md.
 
+## Not decided
+
+Everything open in [QUESTIONS.md](QUESTIONS.md). The ask-first list (migrations, deletions, dependency and
+toolchain bumps, public API changes) stands under M-merge (m5-ask-first-stands).
+
+Decisions logged under other projects: D1183 (rusty_fuse).
+
 ## The plan in five phases
 
 Each phase improves a tool that the next phase depends on. A phase is finished when
@@ -82,8 +89,9 @@ Mill Board, Let Em Loose (BBP, orch) and the shared crates are in `rusty_mill`. 
 ## Files
 
 - [ROADMAP.md](ROADMAP.md): 30 milestones, phase gates, critical path.
-- [QUESTIONS.md](QUESTIONS.md): open questions for Nano, with recommendations.
-- [DECISIONS.md](DECISIONS.md): what Nano has decided, with date and source.
+- [QUESTIONS.md](QUESTIONS.md): every open Millwright question, with recommendations; generated from remind-me (D1234).
+- [DECISIONS.md](DECISIONS.md): what Nano has decided, with date and reason; generated from remind-me.
+- [QUESTIONS-legacy.md](QUESTIONS-legacy.md): answered questions from before the switch, frozen.
 - [PRIORITIES.md](PRIORITIES.md): each board project's priority tier; agents pull work from it.
 - [g1-identity.md](g1-identity.md): G1 report on Claude's GitHub identity and cross-family review (card #24).
 - [architecture.svg](architecture.svg): agents, shared systems, and what is off the main path.

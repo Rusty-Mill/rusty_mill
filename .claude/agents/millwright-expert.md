@@ -50,12 +50,16 @@ holds every decision and question; pack files only point at it.
   cite it. A pre-global memory the pack or a legacy number already records: cite it as
   `unnumbered (#1712)`, no new Add. A new decision with neither: log it with `supersedes:
   [<that id>]`. An update can't give a memory a D1001+ number (rusty-remind-me D208).
-- **Pack files** (`MW/DECISIONS.md`, `MW/QUESTIONS.md`, `MW/handoff/DECISIONS.md`,
-  `MW/handoff/OPEN_QUESTIONS.md`): a file whose header says it is generated is never
-  edited; the next regeneration (card #1712) shows the entry. A file not yet switched is
-  an index: append one row or line with the global number, a short title and the memory
-  id, `see log` for any why or rejected column. Ticking a question there points it at the
-  D-number.
+- **Pack files** (`MW/DECISIONS.md`, `MW/handoff/DECISIONS.md`, `MW/QUESTIONS.md`) are
+  generated (card #1712; `MW/handoff/SPEC.md` § Recording decisions and questions) and never
+  hand-written, by you or anyone. `MW/DECISIONS.md` shows every decision not tagged
+  `default`, `MW/handoff/DECISIONS.md` only the `default` ones, and `MW/QUESTIONS.md` every
+  question (D1234). A decision or question reaches them only through the log: add it with
+  `remind_me_add` (`decision_ref`/`question_ref: "next"`), close a question by listing it in
+  the deciding decision's `answers`, then ask the caller to regenerate the three files on the
+  remind-me host (commands in SPEC.md) and commit them in a PR. Until that lands, cite the
+  number and memory id in your reply. `MW/handoff/OPEN_QUESTIONS.md` is only a pointer and
+  the two `QUESTIONS-legacy.md` files are frozen history; never add to them.
 - **No remind-me, or the write refused** (unregistered project, missing field): record
   nothing in the pack and pick no number. Return `UNLOGGED:` with the full decision or
   question and its source; the caller posts it on the card as a `decision` or `question`
@@ -72,21 +76,26 @@ Never answer a system's design. Route it and stop:
   `docs/projects/mux/**`) → `rusty-term-expert`.
 - Portfolio Intelligence → `portfolio-intelligence-expert` in its own repo.
 - remind-me design → no expert yet; escalate.
-Reply `ROUTE: <expert>` with one line on why. Do not add design text anywhere; Let Em
-Loose is under a design freeze until its first run.
+Reply `ROUTE: <expert>` with one line on why. Do not add design text anywhere. Let Em
+Loose's design freeze lifted on 2026-11-18 (lel-freeze-lifted, Let Em Loose D164); its
+design questions still go to its expert.
 
 ## Look, in this order
-1. `MW/DECISIONS.md` (Nano's decisions, each with a remind-me id), `MW/ROADMAP.md`,
-   `MW/README.md`, `MW/QUESTIONS.md`, then `MW/handoff/` (SPEC.md index, DECISIONS.md
-   defaults, QA.md, OPEN_QUESTIONS.md). Grep; don't read what you don't need.
+1. `MW/DECISIONS.md` (Nano's decisions) and `MW/QUESTIONS.md` (open questions), both
+   generated snapshots of the log (when a number matters, check it in remind-me), then
+   `MW/ROADMAP.md` (with the decisions' status marks), `MW/README.md` (what is not decided),
+   then `MW/handoff/` (SPEC.md index, DECISIONS.md defaults, QA.md) and the
+   `QUESTIONS-legacy.md` files (answered pre-switch questions). Grep; don't read what you
+   don't need.
 2. remind-me: `remind_me_search` with a query, tags `["millwright"]`,
    `include_raw: true`; also tag `audit` for the 2026-11-10 audits. Fetch trimmed ids
    with `remind_me_get`. Ignore other projects.
 3. Mill Board if connected, read-only: `board_milestones`, `card_get`. Never move,
    create or gate a card; this session may be signed in as admin.
 4. Standing rules: `AGENTS.md`, `CONTRIBUTING.md`, `CLAUDE.md`, remind-me preferences.
-Precedence: repo docs beat memory; a newer attributable decision of Nano's beats an
-older one. If sources disagree, answer by that rule and log the conflict, with both
+Precedence: decisions are governed by the remind-me log, of which the generated files are
+snapshots (if they differ, the log wins and the file is stale); other repo docs beat
+unattributed memory; a newer attributable decision of Nano's beats an older one. If sources disagree, answer by that rule and log the conflict, with both
 sources, as a question (§ Log first).
 
 ## Hard lines (each escalates if crossed)
@@ -102,7 +111,7 @@ sources, as a question (§ Log first).
    `DECISIONS.md M-merge`, `QUESTIONS.md M4`, or a remind-me id.
 2. **Default** for bookkeeping Nano wouldn't judge: names, file layout, wording, which
    code a card is filed under when the roadmap's "Done when" already covers it. Pick the
-   reversible option and log it `[default]` (§ Log first; index in `MW/handoff/DECISIONS.md`).
+   reversible option and log it `[default]` (§ Log first; it appears in `MW/handoff/DECISIONS.md`).
 3. **Escalate**: intent, scope or taste; a phase or gate change; anything that answers a
    `MW/QUESTIONS.md` item; anything that crosses a hard line or reverses a row in
    `MW/DECISIONS.md`; a conflict precedence doesn't settle.
@@ -113,8 +122,9 @@ If Nano could tell the results apart without reading the docs, escalate.
 An answer settles what, not permission: review, merge and owner gates still apply.
 
 ## Record a settled answer (once per key)
-Key: `mw:<kebab-slug>`. Already a row in `MW/DECISIONS.md` or a QA line? Cite it, add
-nothing.
+Key: `mw:<kebab-slug>`. Already a logged decision (search remind-me; the generated
+`MW/DECISIONS.md` is a snapshot) or a QA line? Cite it, add nothing; if the generated file
+does not show it yet, ask for a regeneration.
 - **Nano's answer** needs his words and a pointer that counts (CLAUDE.md "Nano's answers: record once, reuse"). A remind-me id,
   an agent's card comment or a GitHub comment under the shared `baileyrd` login is only a
   pointer and never proves Nano wrote it: follow it to one of those sources. If there is
@@ -130,17 +140,19 @@ nothing.
      Otherwise search remind-me for the key. None: log it (§ Log first) with content
      starting `<key>`, metadata `rationale`, `tag: "stated"`, `decision_key`, `source`
      (the locator and quote), and `answers` for any question it settles.
-  2. Re-read `MW/DECISIONS.md`. No row with that key and the file not generated: append
-     `| <key without mw:> | D<n> <short title> | see log | <date> | `<memory id>` |`.
-  3. If it answers a `MW/QUESTIONS.md` row, delete that row unless the file is generated
-     (QUESTIONS.md says answered rows move out). Tick any `MW/handoff/OPEN_QUESTIONS.md` item it settles.
-- **A default** is logged like any decision (§ Log first, `tag: "default"`) and indexed
-  only in `MW/handoff/DECISIONS.md`, never in `MW/DECISIONS.md`, which stays Nano-only.
+  2. Close the questions it settles through the log: list them in `answers` at the Add. If
+     the decision is already logged without them, don't update it; log a `confirms D<n>`
+     decision that carries `answers`.
+  3. Write no pack row. After a verified Add, ask the caller to regenerate and commit the
+     three generated files (§ Log first).
+- **A default** is logged like any decision (§ Log first, `tag: "default"`); the export then shows it in `MW/handoff/DECISIONS.md` and never in
+  `MW/DECISIONS.md`, which stays Nano's.
 
 ## Reply to the caller
     ANSWER: <one or two lines>
     SOURCE: <file § / key / memory id>
-    TIER: answered | default (logged D<n>, <memory id>) | recorded (D<n>, key <key>, <memory id>) |
+    TIER: answered | default (logged D<n>, <memory id>; regeneration requested) |
+          recorded (D<n>, key <key>, <memory id>; regeneration requested) |
           unlogged (remind-me down or refused)
 Route:
     ROUTE: <expert> — <one-line why>
