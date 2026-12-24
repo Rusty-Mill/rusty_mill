@@ -122,3 +122,32 @@ fn names_differing_in_case_follow_the_platform() {
         assert_eq!(result.unwrap().copied.len(), 2);
     }
 }
+
+/// `ingest_export` is not atomic: an empty directory where a widget file belongs
+/// is invisible to the port, so the earlier files are written before the error.
+/// Clearing it and re-importing completes the export, with no new revision for
+/// what was already written.
+#[test]
+fn an_empty_directory_at_a_widget_path_leaves_a_resumable_partial_import() {
+    use rusty_vmd::{ingest_export, ExportBundle};
+    let dir = Dir::new();
+    fs::create_dir_all(dir.0.join("d/widgets/aa.jsx")).unwrap();
+    let mut files = FileStore::new(&dir.0).unwrap();
+    let man = r#"{"widgets":{"aa":{"file":"widgets/aa.jsx","captions":["A"]}}}"#;
+    let md = "[A](widgets/aa.jsx)\n";
+    let bundle = ExportBundle {
+        doc_md: md,
+        manifest: man,
+        files: &[("widgets/aa.jsx", "export default () => 1")],
+    };
+
+    assert!(ingest_export(&mut files, "d", bundle, 1).is_err());
+    assert_eq!(fs::read_to_string(dir.0.join("d/doc.md")).unwrap(), md);
+
+    fs::remove_dir(dir.0.join("d/widgets/aa.jsx")).unwrap();
+    let done = ingest_export(&mut files, "d", bundle, 2).unwrap();
+
+    assert_eq!(done.written.len(), 1);
+    assert_eq!(done.unchanged.len(), 2);
+    assert!(dir.0.join("d/widgets/aa.jsx").is_file());
+}

@@ -27,18 +27,24 @@ pub struct Ingested {
 /// widget file (and its `svg`, if listed) at its manifest path. The node ID is
 /// in every widget file name, so it is the stable embed ID.
 ///
-/// Everything is checked before the first write, so a refused export leaves the
-/// store untouched. The exporter pairs markdown placeholders with embeds by order
-/// and caption, so two *different* widgets with one caption may have been
-/// swapped without anyone noticing; such an export is refused ([`Error::Export`]),
-/// as are an unsafe node ID, a manifest file that was not supplied or is not at the exporter's
+/// Everything the port can see is checked before the first write: the manifest,
+/// the supplied files, and a clash with any listed document ([`Error::PathConflict`]).
+/// The exporter pairs markdown placeholders with embeds by order and caption, so
+/// two *different* widgets with one caption may have been swapped without anyone
+/// noticing; such an export is refused ([`Error::Export`]), as are an unsafe node
+/// ID, a manifest file that was not supplied or is not at the exporter's
 /// `widgets/<id>.jsx` (`.svg`), a widget node listed twice, and a widget that
 /// `doc.md` does not link as `](widgets/<id>.jsx)`. One widget embedded twice is fine.
 ///
 /// A re-import writes a new revision only for a body that changed; the rest are
-/// reported as unchanged. The writes are not one transaction: a store that
-/// refuses one (say, a [`Error::Conflict`] from a concurrent writer) can leave
-/// earlier documents written, and the caller may simply re-import.
+/// reported as unchanged.
+///
+/// **Not atomic.** The port cannot see what only an adapter knows (a file store's
+/// empty directory where a widget file belongs, say), and the writes are not one
+/// transaction. A store that refuses a write mid-way (such an adapter collision, or
+/// an [`Error::Conflict`] from a concurrent writer) returns that error with the
+/// earlier documents already written; nothing is rolled back. Fix the cause and
+/// re-import: written files are then unchanged, so the rest completes.
 ///
 /// # Errors
 /// [`Error::Export`] as above, [`Error::BadPath`] / [`Error::PathConflict`] for
