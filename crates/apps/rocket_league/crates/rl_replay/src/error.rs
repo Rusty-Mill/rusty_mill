@@ -70,6 +70,13 @@ pub enum Error {
         /// Bytes left.
         bytes: usize,
     },
+    /// Bytes are left over after the content section.
+    TrailingContentData {
+        /// Absolute offset of the first leftover byte.
+        offset: usize,
+        /// Bytes left.
+        bytes: usize,
+    },
     /// A header property the network decoder needs is absent or not an int.
     MissingProperty {
         /// The property's name.
@@ -200,6 +207,12 @@ impl fmt::Display for Error {
             ),
             Error::TrailingHeaderData { bytes } => {
                 write!(f, "{bytes} bytes left after the header properties")
+            }
+            Error::TrailingContentData { offset, bytes } => {
+                write!(
+                    f,
+                    "{bytes} bytes left after the content section, from byte {offset}"
+                )
             }
             Error::MissingProperty { name } => write!(f, "header property {name} is missing"),
             Error::ObjectIndex { what, index } => {
