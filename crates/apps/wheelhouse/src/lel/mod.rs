@@ -21,6 +21,7 @@ mod tab;
 mod ui;
 mod view;
 mod waiting;
+mod waiting_tab;
 
 pub use feed::Board;
 pub(crate) use feed::NO_BOARD;
