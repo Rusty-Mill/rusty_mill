@@ -3,7 +3,10 @@
 //! (Nano, 2026-12-07); colours are the chrome's, none is new.
 
 use super::rows::{Row, Tone};
-use rusty_term::gui::{Frame, Id, Node, Pixmap, Rect, Skin, UiText, Weight, compose};
+use rusty_board_ui::Flags;
+#[cfg(test)]
+use rusty_term::gui::Pixmap;
+use rusty_term::gui::{Frame, Id, Node, Rect, Skin, UiText, Weight, compose};
 
 /// The strip above the view and the view's inset from it and the sides.
 pub(super) const STRIP_H: f32 = 52.0;
@@ -17,6 +20,8 @@ const NAME_PX: f32 = 13.0;
 const SMALL_PX: f32 = 12.0;
 const ROW_H: f32 = 48.0;
 const HEAD_H: f32 = 40.0;
+/// How far the title sits in from the edge of its glass bar.
+const GLASS_PAD: f32 = 8.0;
 
 /// The id of the target over finding `item`'s row.
 pub(super) fn row_id(item: usize) -> Id {
@@ -48,7 +53,10 @@ pub(super) fn visible(h: usize, s: f32) -> usize {
 }
 
 /// The tab as a tree for a view of `size` px: one raised panel, a title, then
-/// `skip`-th row on, as many as fit. The picked row sits on a bar.
+/// `skip`-th row on, as many as fit. The picked row sits on a bar. With
+/// `glass` the title is a chrome glass bar over a soft wash, shaped by the
+/// flags (opaque under reduced transparency or increased contrast); the rows
+/// stay opaque (D1132, card #1947).
 pub(super) fn view(
     rows: &[Row],
     skip: usize,
@@ -56,6 +64,7 @@ pub(super) fn view(
         chrome: c,
         scale: s,
     }: Skin,
+    glass: Option<Flags>,
     font: &UiText,
     (w, h): (usize, usize),
 ) -> Node {
@@ -67,11 +76,23 @@ pub(super) fn view(
         c.text,
     )
     .height(HEAD_H * s);
+    let head = match glass {
+        Some(f) => {
+            let bar = Node::row()
+                .child(Node::row().width(GLASS_PAD * s))
+                .child(title.grow(1.0));
+            padded(
+                m,
+                c.on_glass(bar, Some(c.glass(f)), 8.0 * s, (inner, HEAD_H * s), None),
+            )
+        }
+        None => padded(m, title),
+    };
     Node::column()
         .fill(c.base, RADIUS * s)
         .border(s, c.line)
         .child(gap(m))
-        .child(padded(m, title))
+        .child(head)
         .children(
             rows.iter()
                 .skip(skip)
@@ -141,6 +162,7 @@ pub(super) fn frame(
     rows: &[Row],
     skip: usize,
     look: Skin,
+    glass: Option<Flags>,
     font: &UiText,
     view_px: (f32, f32),
 ) -> Frame {
@@ -151,15 +173,7 @@ pub(super) fn frame(
         w: w as f32,
         h: h as f32,
     };
-    compose(&view(rows, skip, look, font, (w, h)), whole, font)
-}
-
-/// `frame` on a fresh pixmap with the CPU backend.
-pub(super) fn raster(frame: &Frame, view_px: (f32, f32), s: f32, font: &mut UiText) -> Pixmap {
-    let (w, h) = size(view_px, s);
-    let mut out = Pixmap::clear(w, h);
-    frame.scene.paint(&mut out, font);
-    out
+    compose(&view(rows, skip, look, glass, font, (w, h)), whole, font)
 }
 
 /// The tab on a fresh pixmap with the CPU backend.
@@ -168,16 +182,21 @@ pub(super) fn paint(
     rows: &[Row],
     skip: usize,
     look: Skin,
+    glass: Option<Flags>,
     font: &mut UiText,
     view_px: (f32, f32),
 ) -> Pixmap {
-    let laid = frame(rows, skip, look, font, view_px);
-    raster(&laid, view_px, look.scale, font)
+    let laid = frame(rows, skip, look, glass, font, view_px);
+    let (w, h) = size(view_px, look.scale);
+    let mut out = Pixmap::clear(w, h);
+    laid.scene.paint(&mut out, font);
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusty_term::gui::{Item, Material};
 
     #[test]
     fn the_view_stops_above_the_status_bar() {
@@ -214,6 +233,7 @@ mod tests {
             &rows(),
             skip,
             Skin::new(&chrome, 1.0),
+            None,
             &mut font,
             (400.0, 400.0),
         )
@@ -321,8 +341,90 @@ mod tests {
             let look = Skin::new(&chrome, 1.5);
             let view = (400.0, 400.0);
             let want = reference(&rows(), skip, look, &mut font, view);
-            let got = paint(&rows(), skip, look, &mut font, view);
+            let got = paint(&rows(), skip, look, None, &mut font, view);
             assert_eq!(got.pixels(), want.pixels(), "skip {skip}");
         }
+    }
+
+    fn glass_scene(flags: Option<Flags>) -> Vec<Item> {
+        let chrome = rusty_term::gui::Chrome::from_theme(&rusty_term::core::Theme::default());
+        let font = UiText::embedded().expect("fonts");
+        frame(
+            &rows(),
+            0,
+            Skin::new(&chrome, 1.0),
+            flags,
+            &font,
+            (400.0, 400.0),
+        )
+        .scene
+        .items
+    }
+
+    fn glass_of(items: &[Item]) -> Vec<Material> {
+        items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glass { material, .. } => Some(*material),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The title bar is the one glass surface: the plain tab has none.
+    #[test]
+    fn glass_is_one_bar_over_the_title_and_the_plain_tab_has_none() {
+        assert!(glass_of(&glass_scene(None)).is_empty());
+        let on = glass_of(&glass_scene(Some(Flags::default())));
+        assert_eq!(on.len(), 1);
+        assert!(on[0].opacity < 1.0);
+    }
+
+    /// Reduced transparency and increased contrast make the bar opaque, and
+    /// an opaque bar has no wash behind it (nothing would show it).
+    #[test]
+    fn reduced_transparency_and_contrast_make_the_bar_opaque() {
+        let plain = glass_scene(None).len();
+        for f in [
+            Flags {
+                reduce_transparency: true,
+                ..Flags::default()
+            },
+            Flags {
+                high_contrast: true,
+                ..Flags::default()
+            },
+        ] {
+            let items = glass_scene(Some(f));
+            let bars = glass_of(&items);
+            assert_eq!(bars.len(), 1);
+            assert_eq!((bars[0].opacity, bars[0].blur), (1.0, 0.0));
+            assert_eq!(items.len(), plain + 1, "the bar and no wash");
+        }
+        assert!(glass_scene(Some(Flags::default())).len() > plain + 1);
+    }
+
+    /// On the CPU the glass tab differs from the plain one in the title bar
+    /// and nowhere else: the rows stay opaque.
+    #[test]
+    fn glass_changes_only_the_title_bar() {
+        let chrome = rusty_term::gui::Chrome::from_theme(&rusty_term::core::Theme::default());
+        let mut font = UiText::embedded().expect("fonts");
+        let look = Skin::new(&chrome, 1.0);
+        let view = (400.0, 400.0);
+        let plain = paint(&rows(), 0, look, None, &mut font, view);
+        let glass = paint(&rows(), 0, look, Some(Flags::default()), &mut font, view);
+        assert_eq!((plain.width, plain.height), (glass.width, glass.height));
+        let w = plain.width;
+        // The bar is the panel margin in, HEAD_H high, under the top margin.
+        let (top, bottom) = (MARGIN as usize, (MARGIN + HEAD_H) as usize);
+        let moved = |i: usize| plain.pixels()[i] != glass.pixels()[i];
+        let outside = (0..plain.pixels().len())
+            .filter(|&i| !(top..bottom).contains(&(i / w)))
+            .filter(|&i| moved(i))
+            .count();
+        assert_eq!(outside, 0, "pixels moved outside the title bar");
+        let inside = ((top * w)..(bottom * w)).filter(|&i| moved(i)).count();
+        assert!(inside > 0, "the glass bar drew nothing different");
     }
 }

@@ -513,14 +513,18 @@ fn roll(car: &RigidBody) -> f32 {
 /// `AUTO_FLIP_ROLL_THRESHOLD` pops it `AUTO_FLIP_SPEED` away from its own
 /// up axis and starts a roll torque toward upright, which then runs
 /// `AUTO_FLIP_TIME * |roll| / pi` seconds from this tick on. The wheels
-/// don't touch, so nothing else answers that press.
+/// don't touch, so nothing else answers that press. Returns whether this
+/// press fired the auto-flip: it is then the whole press, with no dodge or
+/// double jump on top (cards #1906/#208: the `probe_cornerin_bounce_*`
+/// captures, roof down, yaw -1 held, show the auto-flip's change alone).
 pub(super) fn auto_flip(
     car: &mut RigidBody,
     jump_pressed: bool,
     world_contact_normal: Option<Vec3>,
     flip: &mut Option<AutoFlip>,
     dt: f32,
-) {
+) -> bool {
+    let mut fired = false;
     let on_upward_surface =
         world_contact_normal.is_some_and(|n| n.z > AUTO_FLIP_NORMAL_Z_THRESHOLD);
     if jump_pressed && on_upward_surface {
@@ -531,17 +535,19 @@ pub(super) fn auto_flip(
                 torque_scale: roll.signum(),
             });
             car.apply_impulse(-up_axis(car) * (AUTO_FLIP_SPEED * car.mass()), Vec3::ZERO);
+            fired = true;
         }
     }
     let Some(active) = flip else {
-        return;
+        return fired;
     };
     if active.remaining <= 0.0 {
         *flip = None;
-        return;
+        return fired;
     }
     car.angular_velocity += forward_axis(car) * (AUTO_FLIP_TORQUE * active.torque_scale * dt);
     active.remaining -= dt;
+    fired
 }
 
 /// Clamped dodge direction `(forward, side)` from the stick, the same way

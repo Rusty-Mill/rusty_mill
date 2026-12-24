@@ -50,7 +50,7 @@ TOKIO_FAMILY = frozenset(
     "tokio-test reqwest axum eventsource-stream wiremock".split()
 )
 TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
-    "rk-app": {"futures": "optional gateway bridge; #1328", "tokio": "TokioBridge layer; #1328"},
+    "rk-app": {"futures": "optional gateway SSE channel; M2"},
     "rp-providers": {"tokio": "dev: test runtime; #1372", "wiremock": "dev: mock server; #1372"},
     "rp-router": {"tokio": "tokio-postgres connection task and tests; #1305", "wiremock": "dev: mock server; #1372"},
     "rp-server": {"reqwest": "JWKS fetch; #1284", "tokio": "dev: wiremock and the reqwest test client need it; #1372", "wiremock": "dev: mock server; #1372"},
@@ -64,13 +64,10 @@ TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
     "rusty-search-solr": {"wiremock": "dev: mock server; #1372"},
     "rusty_a2a": {"futures-core": "grpc client bridge; #1323", "futures-util": "grpc client bridge; #1323", "reqwest": "dev: raw HTTP oracle; #1372", "tokio": "grpc client bridge and tests; #1370"},
     "rusty_axum_tokio": {"tokio": "bridge crate; #1330"},
-    "rusty_h2": {"tokio": "dev: h2 oracle; #1370"},
-    "rusty_hyper": {"tokio": "dev: hyper oracle; #1370"},
     "rusty_mcp_client_native": {"tokio": "dev: test oracle; #1369"},
     "rusty_mcp_server": {"tokio": "dev: test oracle; #1369"},
     "rusty_stream": {"futures-core": "optional interop feature; #1201"},
     "rusty_tokio": {"tokio": "dev: parity oracle; #1239"},
-    "rusty_tonic": {"futures-core": "dev: oracle; #1370", "tokio": "dev: oracle; #1370"},
 }
 
 # The facade itself is the one crate allowed to depend on `tracing` for good.

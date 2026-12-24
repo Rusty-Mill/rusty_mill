@@ -1,0 +1,44 @@
+{
+  "name": "probe_corner_rest_event: the 22.133 s state of the recording (vz 13.8), corner 0.33 uu up (cards #1906, #208; from onewheellanding06)",
+  "settle_ticks": 0,
+  "car": {
+    "location": [
+      3740.54,
+      -2639.75,
+      41.99
+    ],
+    "rotation": [
+      -0.03229197,
+      0.49547037,
+      -1.1661385
+    ],
+    "velocity": [
+      845.511,
+      134.791,
+      13.791
+    ],
+    "angular_velocity": [
+      -2.342,
+      -0.409,
+      1.071
+    ],
+    "boost": 0
+  },
+  "ball": {
+    "location": [
+      3500,
+      3500,
+      93.15
+    ],
+    "velocity": [
+      0,
+      0,
+      0
+    ]
+  },
+  "steps": [
+    {
+      "ticks": 150
+    }
+  ]
+}

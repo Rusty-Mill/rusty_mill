@@ -41,10 +41,6 @@ name = "tls"
 required-features = ["rusty-tokio"]
 
 [[test]]
-name = "interop"
-required-features = ["rusty-tokio"]
-
-[[test]]
 name = "lifecycle"
 required-features = ["rusty-tokio"]
 
@@ -55,14 +51,6 @@ rusty_tokio = { workspace = true }
 rcgen = "0.13"
 # Only to name `CertificateDer` in `TrustPolicy::PinnedAnchors`.
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
-# Independent oracles only (never shipped): our server and client are driven
-# live by the `h2` crate, as for `rusty_h2`'s own interop tests.
-h2 = { workspace = true }
-http = { workspace = true }
-bytes = { workspace = true }
-# Only for the `tokio::io` traits `h2` is written against; the oracle runs on
-# `rusty_tokio` through an adapter in `tests/interop.rs`, so no tokio runtime.
-tokio = { version = "1", default-features = false, features = ["io-util"] }
 
 [lints.rust]
 unsafe_code = "forbid"

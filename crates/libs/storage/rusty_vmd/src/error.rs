@@ -33,6 +33,8 @@ pub enum Error {
     Template(String),
     /// A source adapter failed.
     Source(String),
+    /// An exporter bundle cannot be ingested as it is (see [`crate::ingest_export`]).
+    Export(String),
     /// A storage adapter hit an I/O error.
     Io(String),
 }
@@ -64,6 +66,7 @@ impl fmt::Display for Error {
             }
             Error::Template(m) => write!(f, "template: {m}"),
             Error::Source(m) => write!(f, "source: {m}"),
+            Error::Export(m) => write!(f, "export: {m}"),
             Error::Io(m) => write!(f, "io: {m}"),
         }
     }

@@ -1561,6 +1561,13 @@ jobs:
         env:
           RUSTY_RENDER_WGPU_REQUIRE: '1'
         run: RENDER_BUDGET_OUT="$RUNNER_TEMP/budget-head.json" cargo test -p rusty_render_wgpu --test budget --locked
+      # The GPU against the CPU (cards #1841, #1891): an adapter is required, so a missing one
+      # fails here instead of skipping as it does in the ordinary test job.
+      - name: GPU goldens on software Vulkan (an adapter is required)
+        if: needs.plan.outputs.render_budget == 'true'
+        env:
+          RUSTY_RENDER_WGPU_REQUIRE: '1'
+        run: cargo test -p rusty_render_wgpu --test golden --locked
       - name: Compare the frame budget with the base
         if: needs.plan.outputs.render_budget == 'true'
         env:

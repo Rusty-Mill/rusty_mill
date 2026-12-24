@@ -27,6 +27,14 @@
 //! - **Names.** A path with a segment longer than [`NAME_MAX`] bytes cannot be
 //!   a port name. It is left out and recorded in [`VmdFs::unnameable`]. Names a
 //!   particular OS cannot spell are its adapter's concern.
+//! - **Mount health.** Once a writable mount has refused a save, holds a conflict
+//!   copy or has a file in its recovery folder, it lists `reports/mount-health.md`
+//!   (unless the store has a report of that name), so a clean drive shows nothing
+//!   extra. It tells the saves refused since the mount began, the
+//!   conflict copies in the store (found by name, see `names::conflict_origin`) and
+//!   the files in the recovery folder. A save refused at close cannot reach the
+//!   program, so this is where it shows. A copy of a conflict copy is made beside
+//!   the original, so copies never chain.
 //! - **Read-only.** Opening a [`VmdFs`] for writing fails with
 //!   [`Errno::ReadOnly`].
 //!
@@ -37,6 +45,7 @@
 
 #![forbid(unsafe_code)]
 
+mod health;
 mod names;
 mod namespace;
 mod overlay;
@@ -49,6 +58,7 @@ pub use save::{Kept, Rejected};
 pub use write::WritableVmdFs;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -76,6 +86,8 @@ struct Record {
     failures: BTreeMap<String, rusty_vmd::Error>,
     /// Store paths that cannot be port names.
     unnameable: BTreeSet<String>,
+    /// Saves a writable mount did not store under their own name.
+    saves: Vec<Rejected>,
 }
 
 /// A read-only filesystem view of one [`Vmd`].
@@ -87,6 +99,8 @@ pub struct VmdFs<D, R> {
     record: Mutex<Record>,
     /// What exists only in memory; empty unless this serves a writable mount.
     overlay: Mutex<Overlay>,
+    /// The recovery folder of a writable mount, which also shows the health report.
+    recovery: Option<PathBuf>,
 }
 
 /// Milliseconds since the epoch as a system time; the epoch if out of range.
@@ -141,6 +155,7 @@ where
             next_handle: AtomicU64::new(1),
             record: Mutex::new(Record::default()),
             overlay: Mutex::new(Overlay::default()),
+            recovery: None,
         }
     }
 
@@ -213,6 +228,13 @@ where
         errno
     }
 
+    fn log_save(&self, save: &Rejected) {
+        let mut record = self.record();
+        if record.saves.len() < RECORD_MAX {
+            record.saves.push(save.clone());
+        }
+    }
+
     fn leave_out(&self, path: &str) {
         let mut record = self.record();
         let first = record.unnameable.is_empty();
@@ -242,8 +264,9 @@ where
         nodes.path(id).map(str::to_owned).ok_or(Errno::Stale)
     }
 
-    /// Every store path this mount can list; records the ones it cannot.
-    fn listable(&self, vmd: &Vmd<D, R>) -> Result<Vec<String>, Errno> {
+    /// Every store path this mount can list, without the health report; records
+    /// the ones it cannot.
+    fn stored(&self, vmd: &Vmd<D, R>) -> Result<Vec<String>, Errno> {
         let entries = vmd.list().map_err(|e| self.fail("", e))?;
         let mut paths = Vec::with_capacity(entries.len());
         for entry in entries {
@@ -254,6 +277,16 @@ where
             }
         }
         self.overlay().add_to(&mut paths);
+        Ok(paths)
+    }
+
+    /// Every store path this mount can list, plus the health report when there
+    /// is one and the name is free.
+    fn listable(&self, vmd: &Vmd<D, R>) -> Result<Vec<String>, Errno> {
+        let mut paths = self.stored(vmd)?;
+        if self.shows_health(&paths) {
+            paths.push(health::PATH.to_owned());
+        }
         Ok(paths)
     }
 
@@ -288,6 +321,20 @@ where
             Ok(None) => None,
             Err(e) => Some(e),
         };
+        // Only where nothing is stored under the name; a store failing to list is
+        // what the report is for, so it does not stop it.
+        let stored = || self.stored(&vmd).ok();
+        if path == health::PATH
+            && error.is_none()
+            && self.recovery.is_some()
+            && stored().is_none_or(|p| health::free(&p) && self.shows_health(&p))
+        {
+            let body = self.health(&vmd);
+            return Ok(Node::File {
+                content: body.into_bytes().into(),
+                at: 0,
+            });
+        }
         if tree::has_children(&self.listable(&vmd)?, path) {
             return Ok(Node::Dir);
         }

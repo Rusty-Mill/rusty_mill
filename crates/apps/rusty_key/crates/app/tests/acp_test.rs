@@ -5,8 +5,8 @@
 use rk_app::acp;
 use rk_config::Config;
 use rk_kernel::fake::{FakeLanguageModel, Scripted};
+use rusty_tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 fn config_at(ws: &std::path::Path) -> Config {
     let s = ws.to_string_lossy().into_owned();
@@ -25,21 +25,20 @@ fn tmp(tag: &str) -> std::path::PathBuf {
     d
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn handshake_prompt_and_streamed_updates() {
     let dir = tmp("basic");
     let config = config_at(&dir);
     let model = FakeLanguageModel::new(vec![vec![Scripted::Text("hello from acp".into())]]);
 
     // Wire the client side of a duplex to the server.
-    let (client, server) = tokio::io::duplex(8192);
-    let (srv_read, srv_write) = tokio::io::split(server);
-    let task =
-        tokio::spawn(
-            async move { acp::run(config, model, BufReader::new(srv_read), srv_write).await },
-        );
+    let (client, server) = rusty_tokio::io::duplex(8192);
+    let (srv_read, srv_write) = rusty_tokio::io::split(server);
+    let task = rusty_tokio::spawn(async move {
+        acp::run(config, model, BufReader::new(srv_read), srv_write).await
+    });
 
-    let (cr, mut cw) = tokio::io::split(client);
+    let (cr, mut cw) = rusty_tokio::io::split(client);
     let mut cr = BufReader::new(cr).lines();
 
     // initialize
@@ -103,7 +102,7 @@ async fn handshake_prompt_and_streamed_updates() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn write_mid_turn_round_trips_request_permission() {
     let dir = tmp("perm");
     let config = config_at(&dir);
@@ -116,14 +115,13 @@ async fn write_mid_turn_round_trips_request_permission() {
         vec![Scripted::Text("done".into())],
     ]);
 
-    let (client, server) = tokio::io::duplex(8192);
-    let (srv_read, srv_write) = tokio::io::split(server);
-    let task =
-        tokio::spawn(
-            async move { acp::run(config, model, BufReader::new(srv_read), srv_write).await },
-        );
+    let (client, server) = rusty_tokio::io::duplex(8192);
+    let (srv_read, srv_write) = rusty_tokio::io::split(server);
+    let task = rusty_tokio::spawn(async move {
+        acp::run(config, model, BufReader::new(srv_read), srv_write).await
+    });
 
-    let (cr, mut cw) = tokio::io::split(client);
+    let (cr, mut cw) = rusty_tokio::io::split(client);
     let mut cr = BufReader::new(cr).lines();
 
     send(
@@ -166,7 +164,7 @@ async fn write_mid_turn_round_trips_request_permission() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fs_write_out_of_workspace_is_blocked_before_reaching_client() {
     let dir = tmp("fsblock");
     let config = config_at(&dir);
@@ -179,13 +177,12 @@ async fn fs_write_out_of_workspace_is_blocked_before_reaching_client() {
         vec![Scripted::Text("done".into())],
     ]);
 
-    let (client, server) = tokio::io::duplex(8192);
-    let (srv_read, srv_write) = tokio::io::split(server);
-    let task =
-        tokio::spawn(
-            async move { acp::run(config, model, BufReader::new(srv_read), srv_write).await },
-        );
-    let (cr, mut cw) = tokio::io::split(client);
+    let (client, server) = rusty_tokio::io::duplex(8192);
+    let (srv_read, srv_write) = rusty_tokio::io::split(server);
+    let task = rusty_tokio::spawn(async move {
+        acp::run(config, model, BufReader::new(srv_read), srv_write).await
+    });
+    let (cr, mut cw) = rusty_tokio::io::split(client);
     let mut cr = BufReader::new(cr).lines();
 
     // Advertise fs read+write capability so the shims register.
@@ -230,7 +227,7 @@ async fn fs_write_out_of_workspace_is_blocked_before_reaching_client() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fs_read_bridges_to_client_capability() {
     let dir = tmp("fsread");
     let config = config_at(&dir);
@@ -242,13 +239,12 @@ async fn fs_read_bridges_to_client_capability() {
         vec![Scripted::Text("read it".into())],
     ]);
 
-    let (client, server) = tokio::io::duplex(8192);
-    let (srv_read, srv_write) = tokio::io::split(server);
-    let task =
-        tokio::spawn(
-            async move { acp::run(config, model, BufReader::new(srv_read), srv_write).await },
-        );
-    let (cr, mut cw) = tokio::io::split(client);
+    let (client, server) = rusty_tokio::io::duplex(8192);
+    let (srv_read, srv_write) = rusty_tokio::io::split(server);
+    let task = rusty_tokio::spawn(async move {
+        acp::run(config, model, BufReader::new(srv_read), srv_write).await
+    });
+    let (cr, mut cw) = rusty_tokio::io::split(client);
     let mut cr = BufReader::new(cr).lines();
 
     send(
@@ -298,7 +294,7 @@ async fn fs_read_bridges_to_client_capability() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn terminal_lifecycle_round_trips() {
     let dir = tmp("term");
     let config = config_at(&dir);
@@ -310,13 +306,12 @@ async fn terminal_lifecycle_round_trips() {
         vec![Scripted::Text("ran it".into())],
     ]);
 
-    let (client, server) = tokio::io::duplex(8192);
-    let (srv_read, srv_write) = tokio::io::split(server);
-    let task =
-        tokio::spawn(
-            async move { acp::run(config, model, BufReader::new(srv_read), srv_write).await },
-        );
-    let (cr, mut cw) = tokio::io::split(client);
+    let (client, server) = rusty_tokio::io::duplex(8192);
+    let (srv_read, srv_write) = rusty_tokio::io::split(server);
+    let task = rusty_tokio::spawn(async move {
+        acp::run(config, model, BufReader::new(srv_read), srv_write).await
+    });
+    let (cr, mut cw) = rusty_tokio::io::split(client);
     let mut cr = BufReader::new(cr).lines();
 
     send(
@@ -384,13 +379,62 @@ async fn terminal_lifecycle_round_trips() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-async fn send<W: AsyncWriteExt + Unpin>(w: &mut W, v: Value) {
+/// A request that arrives in two reads must survive another branch of the
+/// server's loop (here the prompt finishing) firing between them.
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_line_split_across_reads_survives_a_prompt_finishing() {
+    let dir = tmp("split");
+    let config = config_at(&dir);
+    let model = FakeLanguageModel::new(vec![vec![Scripted::Text("hi".into())]]);
+    let (client, server) = rusty_tokio::io::duplex(8192);
+    let (srv_read, srv_write) = rusty_tokio::io::split(server);
+    let task = rusty_tokio::spawn(async move {
+        acp::run(config, model, BufReader::new(srv_read), srv_write).await
+    });
+    let (cr, mut cw) = rusty_tokio::io::split(client);
+    let mut cr = BufReader::new(cr).lines();
+
+    send(
+        &mut cw,
+        json!({"jsonrpc":"2.0","id":1,"method":"session/new","params":{}}),
+    )
+    .await;
+    next(&mut cr).await;
+    send(
+        &mut cw,
+        json!({"jsonrpc":"2.0","id":2,"method":"session/prompt",
+        "params":{"prompt":[{"type":"text","text":"hi"}]}}),
+    )
+    .await;
+    let second = json!({"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}).to_string();
+    let (head, tail) = second.split_at(second.len() / 2);
+    cw.write_all(head.as_bytes()).await.unwrap();
+    cw.flush().await.unwrap();
+
+    // The prompt completes while half of the second request is unread.
+    for _ in 0..20 {
+        if next(&mut cr).await.get("id") == Some(&json!(2)) {
+            break;
+        }
+    }
+    cw.write_all(format!("{tail}\n").as_bytes()).await.unwrap();
+    cw.flush().await.unwrap();
+    let reply = next(&mut cr).await;
+    assert_eq!(reply["id"], 3, "{reply}");
+    assert!(reply.get("error").is_none(), "{reply}");
+
+    drop(cw);
+    task.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+async fn send<W: AsyncWriteExt + Unpin + Send>(w: &mut W, v: Value) {
     w.write_all(v.to_string().as_bytes()).await.unwrap();
     w.write_all(b"\n").await.unwrap();
     w.flush().await.unwrap();
 }
 
-async fn next<R: AsyncBufReadExt + Unpin>(r: &mut tokio::io::Lines<R>) -> Value {
+async fn next<R: AsyncBufReadExt + Unpin + Send>(r: &mut rusty_tokio::io::Lines<R>) -> Value {
     let line = r.next_line().await.unwrap().expect("server closed");
     serde_json::from_str(&line).unwrap()
 }
