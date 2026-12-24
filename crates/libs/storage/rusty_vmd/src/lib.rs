@@ -19,6 +19,7 @@
 
 mod doc_source;
 mod error;
+mod exporter;
 mod mem;
 mod path;
 mod read_log;
@@ -32,6 +33,7 @@ mod watch;
 
 pub use doc_source::DocSource;
 pub use error::Error;
+pub use exporter::{ingest_export, ExportBundle, Ingested};
 pub use mem::MemStore;
 pub use path::{conflicts, DocPath, ReportPath, REPORTS_PREFIX};
 pub use read_log::{check_read_path, MemReadLog, ReadCount, ReadLog};
