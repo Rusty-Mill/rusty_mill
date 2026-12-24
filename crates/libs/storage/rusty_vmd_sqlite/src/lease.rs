@@ -4,6 +4,9 @@
 //! stale lease needs no heartbeat or timeout: the next opener simply gets it.
 //! Per-path compare-and-set in [`crate::SqliteStore`] stays the backstop for
 //! writers that skip the lease.
+//!
+//! Best effort against an adversary: the lock identity is the resolved path, so a
+//! name swapped for an alias in the instant after the final recheck is not fenced.
 
 use crate::io;
 use rusty_vmd::Error;
