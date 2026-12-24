@@ -1,0 +1,10 @@
+---
+category: Removed
+changelog: **`rmcp` and the tokio/axum test oracles are out of the MCP crates' dev-dependencies** (card #1369, oracle policy #1239). The workspace no longer has an `rmcp` dependency.
+---
+## 2026-12-22 - MCP crates: rmcp, axum and tokio test oracles out of dev-dependencies
+
+- **Removed:** the `rmcp` workspace dependency and every dev-dependency on it (`rusty_mcp_proto`, `rusty_mcp_server`, `rusty_mcp_client_native`, `rusty-mcp-demo`, `rp-server`), plus the `tokio`, `axum`-bridge (`rusty_axum_tokio`), `http` and `http-body` dev-dependencies that only served them. `Cargo.lock` loses `rmcp`, `process-wrap` and `sse-stream`.
+- **Changed:** `rusty_mcp_proto` tests/oracle.rs is now tests/fixtures.rs: the same fixtures, round-tripped without `rmcp`. Each fixture was checked against `rmcp` 3.1 before it went, so the text is the recorded wire form. `rusty_mcp_server` interop and `http_interop`, the `rusty-mcp-demo` acceptance suite and the two `rp-server` `/mcp` endpoint tests now drive the server with the first-party `rusty_mcp_client_native`. `subscriptions/listen` cases in the demo read the event stream from a raw socket, as the blocking client has no long-lived call. `rusty_mcp_client_native` `async_client` runs on `rusty_tokio`. The `rmcp` server test became tests/recorded_server.rs: a replay of an exchange captured on the wire from `rmcp` 3.9.0's Streamable HTTP server.
+- **Checked:** `cargo test` for `rusty_mcp_proto`, `rusty_mcp_server` (all features), `rusty_mcp_client_native` (all features), `rusty-mcp-demo` and the three `rp-server` `mcp_` tests; clippy `--all-targets --all-features` on all five crates; `cargo fmt --check`.
+- **Known limitations:** the old stateless-listen interop scenario against `rmcp` is not replayed (`subscriptions.rs` and `http.rs` in `rusty_mcp_server` cover `subscriptions/listen` on the raw wire). The recorded `rmcp` exchange has one variant, because with and without sessions the bytes were identical. `rp-server` tests still use `tokio`, `wiremock` and `reqwest` (card #1371). The `rk-mcp` feature named `rmcp` is a feature name only.

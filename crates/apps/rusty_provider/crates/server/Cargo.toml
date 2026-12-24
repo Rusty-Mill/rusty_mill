@@ -32,4 +32,5 @@ tokio.workspace = true
 # Test client for the HTTP endpoints; the server itself no longer uses reqwest.
 reqwest.workspace = true
 rusty_wiremock = { workspace = true, features = ["server"] }
-rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
+# The MCP client for the `/mcp` endpoint tests.
+rusty_mcp_client_native = { workspace = true, features = ["http"] }
