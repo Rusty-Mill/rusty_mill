@@ -36,13 +36,13 @@ async fn serve(executor: Arc<dyn AgentExecutor>, streaming: bool) -> String {
     .with_streaming(streaming);
 
     let server = AgentServer::new(card, executor);
-    tokio::spawn(async move { server.serve_on(listener).await.unwrap() });
+    rusty_tokio::spawn(async move { server.serve_on(listener).await.unwrap() });
 
     for _ in 0..100 {
         if A2aClient::fetch_agent_card(&url).await.is_ok() {
             return url;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        rusty_tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("remote at {url} never became ready");
 }
@@ -112,7 +112,7 @@ async fn run_turn(runner: &Runner, session_id: &str, text: &str) -> Vec<Event> {
         .collect()
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_remote_answer_arrives_as_an_adk_event() {
     let url = serve(Arc::new(ScriptedRemote), true).await;
     let remote = RemoteA2aAgent::discover("researcher", &url).await.unwrap();
@@ -135,7 +135,7 @@ async fn a_remote_answer_arrives_as_an_adk_event() {
     assert_eq!(answer, "the remote answer");
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_non_streaming_remote_works_the_same_way() {
     let url = serve(Arc::new(ScriptedRemote), false).await;
     let remote = RemoteA2aAgent::discover("researcher", &url).await.unwrap();
@@ -154,7 +154,7 @@ async fn a_non_streaming_remote_works_the_same_way() {
         .any(|e| e.author == "researcher" && e.text() == "the remote answer"));
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_remote_failure_is_reported_with_an_error_code() {
     let url = serve(Arc::new(ScriptedRemote), true).await;
     let remote = RemoteA2aAgent::discover("researcher", &url).await.unwrap();
@@ -174,7 +174,7 @@ async fn a_remote_failure_is_reported_with_an_error_code() {
     );
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_remote_artifact_lands_in_the_local_store() {
     let url = serve(Arc::new(ScriptedRemote), true).await;
     let remote = RemoteA2aAgent::discover("researcher", &url).await.unwrap();
@@ -201,7 +201,7 @@ async fn a_remote_artifact_lands_in_the_local_store() {
 
 /// The remote asks a question; the next local turn answers it on the same
 /// remote task, rather than starting a new one.
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_remote_input_request_is_answered_on_the_next_turn() {
     let url = serve(Arc::new(ScriptedRemote), true).await;
     let remote = RemoteA2aAgent::discover("approver", &url).await.unwrap();
@@ -239,7 +239,7 @@ async fn a_remote_input_request_is_answered_on_the_next_turn() {
         .is_none_or(|v| v.is_null()));
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn an_unreachable_remote_fails_the_run() {
     // Nothing is listening here; discovery must report that rather than hang.
     let error = RemoteA2aAgent::discover("nobody", "http://127.0.0.1:1")
@@ -251,7 +251,7 @@ async fn an_unreachable_remote_fails_the_run() {
     );
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_remote_agent_can_be_a_sub_agent_of_a_local_one() {
     let url = serve(Arc::new(ScriptedRemote), true).await;
     let remote = RemoteA2aAgent::discover("researcher", &url).await.unwrap();
@@ -273,7 +273,7 @@ async fn a_remote_agent_can_be_a_sub_agent_of_a_local_one() {
 
 /// Both directions at once: an ADK agent served over A2A by this crate, and
 /// consumed back through this crate. ADK -> A2A -> ADK.
-#[tokio::test]
+#[rusty_tokio::test]
 async fn an_adk_agent_served_over_a2a_can_be_consumed_as_one() {
     // The far side: an ordinary ADK agent behind `AdkAgentExecutor`.
     let far_agent = LlmAgent::builder("far")
@@ -304,7 +304,7 @@ async fn an_adk_agent_served_over_a2a_can_be_consumed_as_one() {
 
 /// And with a graph on the far side, a suspension survives the whole round
 /// trip: far graph suspends -> A2A InputRequired -> near ADK RequestInput.
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_far_side_suspension_surfaces_locally_and_resumes() {
     let approve = FunctionNode::new("approve", NodeConfig::default(), |ctx| {
         let ctx = ctx.clone();
@@ -340,7 +340,7 @@ async fn a_far_side_suspension_surfaces_locally_and_resumes() {
 }
 
 /// A run with nothing to relay says so rather than sending an empty turn.
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_turn_with_no_user_message_is_reported() {
     let url = serve(Arc::new(ScriptedRemote), true).await;
     let remote = RemoteA2aAgent::discover("researcher", &url).await.unwrap();

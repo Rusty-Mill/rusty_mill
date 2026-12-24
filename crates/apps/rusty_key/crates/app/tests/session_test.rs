@@ -17,12 +17,12 @@ fn config_at(workspace: &std::path::Path) -> Config {
     .unwrap()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn send_reads_workspace_file_then_replies_verified() {
     let dir = std::env::temp_dir().join(format!("rk-app-ok-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
-    tokio::fs::write(dir.join("note.txt"), "hello from the workspace")
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::write(dir.join("note.txt"), "hello from the workspace")
         .await
         .unwrap();
 
@@ -73,13 +73,13 @@ async fn send_reads_workspace_file_then_replies_verified() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn project_guide_is_folded_into_the_system_prompt() {
     let dir = std::env::temp_dir().join(format!("rk-app-guide-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
     // A project AGENT_GUIDE.md (ADR-0037, P2) should reach the cached prefix.
-    tokio::fs::write(dir.join("AGENT_GUIDE.md"), "Always run `cargo test` first.")
+    rusty_tokio::fs::write(dir.join("AGENT_GUIDE.md"), "Always run `cargo test` first.")
         .await
         .unwrap();
 
@@ -96,11 +96,11 @@ async fn project_guide_is_folded_into_the_system_prompt() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_turns_feed_the_ratchet_and_recurrence_proposes_a_check() {
     let dir = std::env::temp_dir().join(format!("rk-app-ratchet-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
     let config = config_at(&dir);
 
     // Two failed turns with the same blocked-bash attribution → it recurs.
@@ -136,11 +136,11 @@ async fn failed_turns_feed_the_ratchet_and_recurrence_proposes_a_check() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_provider_usage_drives_the_cost_budget() {
     let dir = std::env::temp_dir().join(format!("rk-app-usage-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
     let config = config_at(&dir);
 
     // A provider that reports 4242 real input tokens (P4) — far from any char/4
@@ -158,11 +158,11 @@ async fn real_provider_usage_drives_the_cost_budget() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_tool_spawns_a_child_session() {
     let dir = std::env::temp_dir().join(format!("rk-app-agent-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
     let config = config_at(&dir);
 
     // Shared script (FakeLanguageModel clones share the queue): parent calls the
@@ -182,11 +182,11 @@ async fn agent_tool_spawns_a_child_session() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn destructive_bash_is_blocked_by_bashguard() {
     let dir = std::env::temp_dir().join(format!("rk-app-bash-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
 
     let config = config_at(&dir);
     let model = FakeLanguageModel::new(vec![
@@ -210,11 +210,11 @@ async fn destructive_bash_is_blocked_by_bashguard() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn out_of_workspace_read_is_blocked_and_unverified() {
     let dir = std::env::temp_dir().join(format!("rk-app-block-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
 
     let config = config_at(&dir);
     let model = FakeLanguageModel::new(vec![
@@ -241,11 +241,11 @@ async fn out_of_workspace_read_is_blocked_and_unverified() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn read_only_mode_blocks_a_write_turn() {
     let dir = std::env::temp_dir().join(format!("rk-app-readonly-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
 
     let ws = dir.to_string_lossy().into_owned();
     let config = Config::resolve(|k| match k {
@@ -285,13 +285,13 @@ async fn read_only_mode_blocks_a_write_turn() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn plan_mode_blocks_write_then_proceed_allows_it() {
     use rk_constrain::PlanDecision;
 
     let dir = std::env::temp_dir().join(format!("rk-app-plan-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
 
     let config = config_at(&dir);
     // Turn 1: enter plan mode, attempt a write (blocked), submit the plan.
@@ -346,11 +346,11 @@ async fn plan_mode_blocks_write_then_proceed_allows_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn explore_fans_out_converges_and_synthesises() {
     let dir = std::env::temp_dir().join(format!("rk-app-explore-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
 
     let ws = dir.to_string_lossy().into_owned();
     // Opt-in explore: 3 divergent branches, keep top-1.
@@ -380,11 +380,11 @@ async fn explore_fans_out_converges_and_synthesises() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn followup_after_unverified_turn_counts_toward_mhir() {
     let dir = std::env::temp_dir().join(format!("rk-app-mhir-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
 
     let config = config_at(&dir);
     // Turn 1: a blocked read → UNVERIFIED. Turn 2: a clean text reply (the
@@ -414,11 +414,11 @@ async fn followup_after_unverified_turn_counts_toward_mhir() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn set_task_tool_updates_task_state_and_persists() {
     let dir = std::env::temp_dir().join(format!("rk-app-task-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
     let config = config_at(&dir);
 
     // The model drives set_task, then replies.
@@ -448,7 +448,7 @@ async fn set_task_tool_updates_task_state_and_persists() {
 async fn judged_turn(dir_tag: &str, judge_emit: &str) -> rk_compose::VerificationReport {
     let dir = std::env::temp_dir().join(format!("rk-app-judge-{dir_tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
     let config = config_at(&dir);
 
     // The reply turn (1 entry), then the judge call consumes the next entry.
@@ -468,7 +468,7 @@ async fn judged_turn(dir_tag: &str, judge_emit: &str) -> rk_compose::Verificatio
     outcome.report
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn criteria_judge_pass_verifies_and_fail_attributes_criteria_unmet() {
     // Judge passes → verified, judge_ran.
     let pass = judged_turn("pass", r#"{"verdict":"pass","criteria":[{"criterion":"adds a unit test","met":true,"reason":"test added"}]}"#).await;
@@ -494,7 +494,7 @@ async fn criteria_judge_pass_verifies_and_fail_attributes_criteria_unmet() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unparseable_judge_is_unavailable_not_a_pass() {
     let report = judged_turn("unavail", "the criteria look fine to me").await;
     assert!(
@@ -513,12 +513,12 @@ async fn unparseable_judge_is_unavailable_not_a_pass() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn semantic_recall_matches_a_paraphrase() {
     use std::sync::Arc;
     let dir = std::env::temp_dir().join(format!("rk-app-sem-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
     let config = config_at(&dir);
     let embedder = Arc::new(rk_feed::HashEmbedder::new(128));
 
@@ -549,11 +549,11 @@ async fn semantic_recall_matches_a_paraphrase() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fact_taught_in_session_a_is_recalled_in_session_b() {
     let dir = std::env::temp_dir().join(format!("rk-app-recall-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
     let config = config_at(&dir);
 
     // Session A: /reflect consolidates a planted fact (the fake model "emits"
@@ -578,11 +578,11 @@ async fn fact_taught_in_session_a_is_recalled_in_session_b() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn send_streaming_emits_deltas_and_matches_send() {
     let dir = std::env::temp_dir().join(format!("rk-app-stream-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
     let config = config_at(&dir);
 
     // A tool call then a final text reply: streaming must deliver the reply text
@@ -621,11 +621,11 @@ async fn send_streaming_emits_deltas_and_matches_send() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mhir_trend_reports_one_point_per_session() {
     let dir = std::env::temp_dir().join(format!("rk-app-trend-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
     let config = config_at(&dir);
     let model = FakeLanguageModel::new(vec![
         vec![Scripted::Text("one".into())],

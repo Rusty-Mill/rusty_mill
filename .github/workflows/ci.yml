@@ -1537,11 +1537,11 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: wasm32-unknown-unknown,wasm32-wasip1
-      - name: cargo test -p rusty_render on wasm32-wasip1 (goldens must match native)
+      - name: cargo test -p rusty_render -p rusty_ui on wasm32-wasip1 (goldens must match native; routing fixtures run)
         if: needs.plan.outputs.render_wasm == 'true'
         env:
           CARGO_TARGET_WASM32_WASIP1_RUNNER: node ${{ github.workspace }}/crates/libs/ui/rusty_render/tests/wasi_run.mjs
-        run: cargo test -p rusty_render --target wasm32-wasip1 --locked
+        run: cargo test -p rusty_render -p rusty_ui --target wasm32-wasip1 --locked
       # Glass frame budget (card #1844): what drawing fixed scenes costs the wgpu backend,
       # counted exactly, compared with the PR's base; a count more than 15% worse fails.
       # Software Vulkan, so wall time is reported but never gated.

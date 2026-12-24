@@ -119,7 +119,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn append_and_recent_oldest_first() {
         let s = SqliteStream::in_memory("s1").unwrap();
         s.append(&obs(1.0, "a")).await.unwrap();
@@ -136,7 +136,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn since_filters_by_ts_and_session() {
         let s = SqliteStream::in_memory("s1").unwrap();
         s.append(&obs(1.0, "old")).await.unwrap();

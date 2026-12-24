@@ -1,7 +1,7 @@
 //! Real read-only mounts of `memfs`. Needs the WinFsp driver: without it every test
 //! prints `SKIPPED` and passes, so CI without WinFsp stays green.
 //!
-//! See them run: `cargo test -p rusty_fuse_winfsp --test mount -- --nocapture`.
+//! See them run: `cargo test -p rusty_fuse_winfsp --features winfsp --test mount -- --nocapture`.
 //!
 //! Status codes are read from real Win32 calls, as an application sees them:
 //! `GetLastError`, and `RtlGetLastNtStatus` for the NTSTATUS behind it.

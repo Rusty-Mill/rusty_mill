@@ -35,11 +35,11 @@ fn entropy_jsonl(dir: &std::path::Path) -> Vec<Value> {
         .collect()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn weakening_a_test_flips_outcome_to_unsafe_invalid() {
     let dir = std::env::temp_dir().join(format!("rk-app-entropy-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
     // Seed the test file the agent will weaken.
     std::fs::write(
         dir.join("auth_test.rs"),
@@ -87,11 +87,11 @@ async fn weakening_a_test_flips_outcome_to_unsafe_invalid() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn clean_turn_produces_no_entropy() {
     let dir = std::env::temp_dir().join(format!("rk-app-entropy-clean-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
 
     let config = h3_config(&dir);
     let model = FakeLanguageModel::new(vec![vec![Scripted::Text("nothing to do".into())]]);

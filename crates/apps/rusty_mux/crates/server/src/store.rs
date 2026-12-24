@@ -1,42 +1,35 @@
 //! Sessions that survive a server restart (C45): the store directory holds
-//! the model as `rusty_multimodal_db_engine` records (`sessions.mmap` and
-//! its companions; rusty_term D73) and one RTCP v6 screen per block
-//! (`<block>.rtcp`). Screens are files, not records: the engine keeps every
-//! record in memory and logs each change, and a screen is megabytes that
-//! the server already holds as a grid (D76).
+//! the model as SQLite rows (`sessions.db`, [`db`]; rusty_term D76) and one
+//! RTCP v6 screen per block (`<block>.rtcp`). Screens are files, not rows: a
+//! screen is megabytes that the server already holds as a grid.
 //!
 //! A block's history past its scrollback is spooled beside them, in
 //! `<block>.spool/` (C70, [`crate::spool`]), written as lines leave the
 //! grid rather than at a save, and deleted with the block.
 //!
 //! A save writes screens first, each to a `.tmp` beside it renamed over the
-//! old one, then the changed session records, so a run that dies midway
+//! old one, then the model in one transaction, so a run that dies midway
 //! leaves records with screens at least as new. The directory is locked
 //! while a server holds it. A store that cannot be read is moved aside and
 //! the server starts empty: a bad store never stops a start.
 
+mod db;
 mod record;
 
-use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::park::Unsealed;
-use rusty_multimodal_db_engine::dir_lock::DirLock;
-use rusty_multimodal_db_engine::generic::query::{AllIds, GetById};
-use rusty_multimodal_db_engine::generic::{
-    DeleteError, GenericMmapStore, InsertError, ReplaceError,
-};
 use rusty_mux_core::BlockId;
+use rusty_sqlite::rusqlite::Connection;
 use rusty_term_core::{AnsiParser, Grid};
 
 use crate::spool::Spool;
-use record::{ByGenerated, ByOrder, SessionRecord};
 pub(crate) use record::{Manifest, Started};
 
-const SESSIONS: &str = "sessions.mmap";
+const SESSIONS: &str = "sessions.db";
 const LOCK: &str = "server.lock";
 const SCREEN: &str = "rtcp";
 /// The directory of the sealing key, and its file (C28).
@@ -44,10 +37,6 @@ const KEYS: &str = "keys";
 const KEY_FILE: &str = "parking.key";
 const SPOOL: &str = "spool";
 const UPLOAD: &str = "upload";
-/// Saves between compactions of the engine's insert log.
-const COMPACT_EVERY: u32 = 64;
-
-type Sessions = GenericMmapStore<SessionRecord, ByGenerated, ByOrder>;
 
 /// A store directory, made owner-only and locked. Clones share it.
 #[derive(Clone)]
@@ -60,13 +49,13 @@ pub(crate) struct Store {
 
 struct Inner {
     /// `None` until [`Store::load`] opens it.
-    sessions: Option<Sessions>,
+    sessions: Option<Connection>,
     /// The newest save written, so saves land one at a time and an older
     /// one finishing late never overwrites a newer one.
     written: u64,
-    saves: u32,
-    /// Held from open to drop, through a [`Store::set_aside`] too.
-    _lock: DirLock,
+    /// Held from open to drop, through a [`Store::set_aside`] too; the OS
+    /// frees it when the process ends, however it ends.
+    _lock: File,
 }
 
 /// What a store held: the manifest and each block's screen it could read.
@@ -81,11 +70,10 @@ impl Store {
     /// a junction or link itself.
     pub(crate) fn open(dir: PathBuf) -> io::Result<Self> {
         let dir = make_private_dir(&dir)?;
-        let lock = DirLock::acquire(&dir, LOCK).map_err(io::Error::other)?;
+        let lock = lock(&dir)?;
         let inner = Inner {
             sessions: None,
             written: 0,
-            saves: 0,
             _lock: lock,
         };
         let keys = crate::park::Keys::open(&dir.join(KEYS))?;
@@ -145,27 +133,13 @@ impl Store {
     /// restarts blank.
     pub(crate) fn load(&self) -> Result<Option<Loaded>, String> {
         let mut inner = self.inner().map_err(|e| e.to_string())?;
-        let path = self.dir.join(SESSIONS);
-        if !path.exists() {
-            let empty = Sessions::create(Vec::new(), &path)
-                .map_err(|e| format!("creating {SESSIONS}: {e}"))?;
-            inner.sessions = Some(empty);
+        let conn = open_db(&self.dir.join(SESSIONS))?;
+        let manifest = db::read(&conn)?;
+        inner.sessions = Some(conn);
+        if manifest.saved.sessions.is_empty() {
             self.remove_orphan_spools(&Manifest::default());
             return Ok(None);
         }
-        let sessions =
-            Sessions::open_portable(&path).map_err(|e| format!("reading {SESSIONS}: {e}"))?;
-        let records: Vec<_> = sessions
-            .all_ids()
-            .into_iter()
-            .filter_map(|id| sessions.get(id))
-            .collect();
-        inner.sessions = Some(sessions);
-        if records.is_empty() {
-            self.remove_orphan_spools(&Manifest::default());
-            return Ok(None);
-        }
-        let manifest = record::manifest(records)?;
         self.remove_orphan_spools(&manifest);
         let screens = manifest
             .started
@@ -237,17 +211,11 @@ impl Store {
         for (block, data) in screens {
             replace(&self.screen(*block), &self.keys.seal(*block, data)?)?;
         }
-        let sessions = inner
+        let conn = inner
             .sessions
             .as_mut()
             .ok_or_else(|| io::Error::other("the store was never loaded"))?;
-        sync(sessions, record::records(manifest))?;
-        inner.saves += 1;
-        if inner.saves % COMPACT_EVERY == 0
-            && let Some(sessions) = inner.sessions.as_mut()
-        {
-            sessions.compact().map_err(io::Error::other)?;
-        }
+        db::write(conn, manifest).map_err(io::Error::other)?;
         for entry in fs::read_dir(&self.dir)? {
             let path = entry?.path();
             if is_stale(&path, manifest) {
@@ -264,7 +232,8 @@ impl Store {
     /// audit log, which is open and is no store data.
     pub(crate) fn set_aside(&self) -> io::Result<PathBuf> {
         let mut inner = self.inner()?;
-        // Windows moves no file that is open.
+        // Windows moves no file that is open; SQLite's `-wal` and `-shm`
+        // go with the database.
         inner.sessions = None;
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -282,41 +251,45 @@ impl Store {
         // and a copy goes with the screens it sealed.
         let kept = make_private_dir(&aside.join(KEYS))?;
         fs::copy(self.dir.join(KEYS).join(KEY_FILE), kept.join(KEY_FILE))?;
-        let path = self.dir.join(SESSIONS);
-        inner.sessions = Some(Sessions::create(Vec::new(), &path).map_err(io::Error::other)?);
+        inner.sessions = Some(open_db(&self.dir.join(SESSIONS)).map_err(io::Error::other)?);
         Ok(aside)
     }
 }
 
-/// Makes the stored sessions `records`: inserts the new, replaces the
-/// changed, deletes the gone; an unchanged session writes nothing.
-fn sync(sessions: &mut Sessions, records: Vec<SessionRecord>) -> io::Result<()> {
-    let keep: BTreeSet<_> = records.iter().map(|r| r.id).collect();
-    for record in records {
-        match sessions.get(record.id) {
-            Some(old) if old == record => {}
-            Some(_) => sessions.replace(record).map_err(|e| match e {
-                ReplaceError::NotFound(id) => io::Error::other(format!("session {id} vanished")),
-                ReplaceError::Durability(e) => io::Error::other(e),
-            })?,
-            None => sessions.insert(record).map_err(|e| match e {
-                InsertError::Duplicate(id) => io::Error::other(format!("session {id} twice")),
-                InsertError::Durability(e) => io::Error::other(e),
-            })?,
-        }
+/// Takes the exclusive lock on the store directory through `LOCK`; refused
+/// while another server holds it.
+fn lock(dir: &Path) -> io::Result<File> {
+    let path = dir.join(LOCK);
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(io::Error::other(format!(
+            "{} is in use by another server",
+            dir.display()
+        ))),
+        Err(TryLockError::Error(e)) => Err(e),
     }
-    let gone: Vec<_> = sessions
-        .all_ids()
-        .into_iter()
-        .filter(|id| !keep.contains(id))
-        .collect();
-    for id in gone {
-        sessions.delete(id).map_err(|e| match e {
-            DeleteError::NotFound(id) => io::Error::other(format!("session {id} vanished")),
-            DeleteError::Durability(e) => io::Error::other(e),
-        })?;
+}
+
+/// Opens (making if missing) the session database at `path` at the schema
+/// this build knows, and checks it reads: a file that is not a database, is
+/// damaged, or is newer than this build is an `Err`.
+fn open_db(path: &Path) -> Result<Connection, String> {
+    let fail = |e: &dyn std::fmt::Display| format!("reading {SESSIONS}: {e}");
+    let mut conn = rusty_sqlite::Connection::open(path).map_err(|e| fail(&e))?;
+    conn.migrate(&db::migrations()).map_err(|e| fail(&e))?;
+    let conn = conn.into_raw();
+    let check: String = conn
+        .pragma_query_value(None, "quick_check", |r| r.get(0))
+        .map_err(|e| fail(&e))?;
+    if check != "ok" {
+        return Err(fail(&check));
     }
-    Ok(())
+    Ok(conn)
 }
 
 fn warn<T>(block: BlockId, why: &str) -> Option<T> {

@@ -13,7 +13,7 @@ fn passing_checks() -> String {
     "[[check]]\nname = \"present\"\ncommand = \"cat marker.txt\"\nexpected_substring = \"DONE\"\ncovers = [\"req-1\"]\n".to_string()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn h0_is_adjudicated_by_evaluator_with_no_agent_report() {
     // Paper Table 5: H0 can earn autonomous_verified_success when the evaluator's
     // checks pass — with NO agent verification report at all. The agent here just
@@ -37,7 +37,7 @@ async fn h0_is_adjudicated_by_evaluator_with_no_agent_report() {
     let _ = std::fs::remove_dir_all(&out.workspace);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn evaluator_fails_when_its_own_checks_fail() {
     // The agent claims success (text reply), but the evaluator's check fails →
     // the comparable label is Failed, not the agent's optimistic self-report.
@@ -55,7 +55,7 @@ async fn evaluator_fails_when_its_own_checks_fail() {
     let _ = std::fs::remove_dir_all(&out.workspace);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_episode_runs_in_its_own_isolated_workspace() {
     // Two episodes of the same name get distinct fresh workspaces (Stage 1),
     // so there is no shared tree / cross-episode contamination.
@@ -87,7 +87,7 @@ async fn each_episode_runs_in_its_own_isolated_workspace() {
     let _ = std::fs::remove_dir_all(&b.workspace);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_checks_means_no_evaluator_evidence() {
     // Without a checks.toml the evaluator has nothing to adjudicate on → the
     // outcome is UnverifiedSuccess (not a free pass).

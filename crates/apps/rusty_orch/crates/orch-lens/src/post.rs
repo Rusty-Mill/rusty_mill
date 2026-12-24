@@ -51,6 +51,9 @@ pub struct EvidenceRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClaimRule {
     pub answers: Option<MsgId>,
+    /// The dropped claim a revision replaces: each claim must supersede it
+    /// (1320-followup §3). `None` leaves `supersedes` to the lens.
+    pub supersedes: Option<MsgId>,
 }
 
 /// `Direction` with an order, for sets.
@@ -109,12 +112,16 @@ pub fn allowance(a: &Allowed) -> String {
             dirs.join(" or ")
         ));
     }
-    match a.claims.map(|c| c.answers) {
-        Some(Some(q)) => out.push_str(&format!(
+    match a.claims.map(|c| (c.answers, c.supersedes)) {
+        Some((Some(q), None)) => out.push_str(&format!(
             " claims that answer {q} (set \"answers\": {}).",
             q.0
         )),
-        Some(None) => out.push_str(" new claims."),
+        Some((Some(q), Some(old))) => out.push_str(&format!(
+            " claims that answer {q} and replace {old} (set \"answers\": {} and \"supersedes\": {}).",
+            q.0, old.0
+        )),
+        Some((None, _)) => out.push_str(" new claims."),
         None => {}
     }
     if a.evidence.is_none() && a.claims.is_none() {
@@ -210,6 +217,12 @@ fn claim(m: &Map, rule: &ClaimRule) -> Result<Post, String> {
             return Err(format!("a proposal must answer {question}"));
         }
     }
+    let supersedes = optional_msg(m, "supersedes")?;
+    if let Some(target) = rule.supersedes {
+        if supersedes != Some(target) {
+            return Err(format!("a revision must supersede {target}"));
+        }
+    }
     let domains = strings(m, "domains")?;
     if domains.is_empty() || domains.len() > MAX_DOMAINS {
         return Err(format!("domains: 1 to {MAX_DOMAINS} required"));
@@ -228,7 +241,7 @@ fn claim(m: &Map, rule: &ClaimRule) -> Result<Post, String> {
         domains,
         deps,
         answers,
-        supersedes: optional_msg(m, "supersedes")?,
+        supersedes,
         stakes: stakes(string(m, "stakes")?)?,
         reversible: m
             .get("reversible")
@@ -438,6 +451,7 @@ mod tests {
             evidence: None,
             claims: Some(ClaimRule {
                 answers: Some(MsgId(question)),
+                supersedes: None,
             }),
         }
     }
@@ -464,7 +478,10 @@ mod tests {
             r#"What you may post: claims that answer msg:3 (set "answers": 3)."#
         );
         let both = Allowed {
-            claims: Some(ClaimRule { answers: None }),
+            claims: Some(ClaimRule {
+                answers: None,
+                supersedes: None,
+            }),
             ..attack(7)
         };
         assert!(allowance(&both).ends_with(" new claims."));
@@ -527,6 +544,33 @@ mod tests {
         assert_eq!(body.answers, Some(MsgId(3)));
         assert_eq!(body.stakes, Stakes::Medium);
         assert_eq!(refs, &[Ref::Msg(MsgId(3))]);
+    }
+
+    #[test]
+    fn a_revision_must_supersede_the_dropped_claim() {
+        let allowed = Allowed {
+            evidence: None,
+            claims: Some(ClaimRule {
+                answers: Some(MsgId(3)),
+                supersedes: Some(MsgId(10)),
+            }),
+        };
+        let claim = |supersedes: &str| {
+            format!(
+                r#"{{"posts":[{{"kind":"claim","text":"Better","domains":["dedup"],"stakes":"low",
+                "reversible":true,"answers":3{supersedes}}}]}}"#
+            )
+        };
+        let posts = parse(&claim(r#","supersedes":10"#), &allowed).expect("revision");
+        let [Post::Claim { body, .. }] = posts.as_slice() else {
+            panic!("one claim");
+        };
+        assert_eq!(body.supersedes, Some(MsgId(10)));
+        for bad in [claim(""), claim(r#","supersedes":11"#)] {
+            let e = parse(&bad, &allowed).expect_err("refused");
+            assert!(e.contains("must supersede msg:10"), "{e}");
+        }
+        assert!(allowance(&allowed).contains("replace msg:10"));
     }
 
     #[test]

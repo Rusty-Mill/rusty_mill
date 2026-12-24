@@ -1105,8 +1105,9 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
         self.assertFalse(specialized_job_flags([], ["rusty_mux_web"])["board_web"])
         self.assertFalse(specialized_job_flags([], ["rusty_config"])["board_web"])
 
-    def test_render_wasm_tests_are_selected_by_rusty_render_only(self) -> None:
+    def test_render_wasm_tests_are_selected_by_rusty_render_and_rusty_ui_only(self) -> None:
         self.assertTrue(specialized_job_flags([], ["rusty_render"])["render_wasm"])
+        self.assertTrue(specialized_job_flags([], ["rusty_ui"])["render_wasm"])
         self.assertFalse(specialized_job_flags([], ["rusty_render_wgpu"])["render_wasm"])
         self.assertFalse(specialized_job_flags([], ["rusty_config"])["render_wasm"])
 

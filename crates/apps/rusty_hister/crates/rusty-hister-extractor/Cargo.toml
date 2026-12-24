@@ -21,8 +21,9 @@ rusty_json.workspace = true
 # `docs/PROJECT-STATUS.md`'s open item for the sovereignty-loop pass this
 # went through before adding a new external dependency.
 scraper = "0.21"
-# RUSTSEC-2026-0373 and RUSTSEC-2026-0533: stay on the patched 4.1 line (>= 4.1.9).
-ammonia = "~4.1.9"
+# RUSTSEC-2026-0373, RUSTSEC-2026-0533 and RUSTSEC-2026-0716:
+# stay on the patched 4.1 line (>= 4.1.11).
+ammonia = "~4.1.11"
 # Timestamp parsing/formatting for extractors' `published`-style metadata
 # (StackExchange's `dateCreated`, and future extractors with similar
 # fields). Already an approved workspace dependency (root `Cargo.toml`,

@@ -41,7 +41,7 @@ fn compaction_records(dir: &std::path::Path) -> Vec<serde_json::Value> {
         .collect()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn micro_tier_drops_turn_pairs_and_journals() {
     let dir = tmp("micro");
     // Micro always fires; session/full never.
@@ -68,7 +68,7 @@ async fn micro_tier_drops_turn_pairs_and_journals() {
     assert_eq!(session.task_state().goal, "keep me");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn session_tier_summarizes_oldest_half() {
     let dir = tmp("session");
     // Session always fires (once there are >=2 messages); micro/full never.
@@ -96,7 +96,7 @@ async fn session_tier_summarizes_oldest_half() {
     assert_eq!(session.task_state().goal, "survive");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn full_tier_resets_history_to_summary() {
     let dir = tmp("full");
     // Full always fires; each turn = summary call then reply.
@@ -124,7 +124,7 @@ async fn full_tier_resets_history_to_summary() {
     assert!(compactions >= 3);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manual_compact_collapses_history() {
     let dir = tmp("manual");
     // Default thresholds (large window) → no automatic compaction.

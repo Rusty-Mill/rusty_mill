@@ -19,7 +19,7 @@ socket; adapters own all I/O and contain no parsing logic of their own.
 | Port | Adapter(s) | Notes |
 | ---- | ---------- | ----- |
 | Sans-IO message core — `head::parse_request_head`/`parse_response_head` (byte-exact head parse + serialize), `body::request_framing`/`response_framing` + `body::ChunkedDecoder` (body framing) | *(none — this crate's whole domain layer)* | **built.** Byte-in/byte-out; head parsing consumes exactly the head (pinned by tests using donor 4's exact scenario — trailing non-HTTP bytes after the blank line are provably untouched), so a caller mid-protocol-upgrade (Noise, DERP) can take the connection over byte-exact |
-| Byte transport | `sync::SyncTransport<T: std::io::Read + Write>`; `async_tokio::AsyncTransport<T: rusty_tokio::io::AsyncRead + AsyncWrite>` (behind `rusty-tokio`); `tokio_native::AsyncTransport<T: tokio::io::AsyncRead + AsyncWrite>` (behind `tokio`, real crates.io tokio) | **built.** Thin — pumps bytes between the transport and the sans-IO core, owns no framing logic of its own; each has its own error type (`TransportError`) wrapping I/O failures alongside the core's own `Error`. All three support both eager (`read_body`, whole body in memory) and incremental (`into_body_reader`/`BodyReader::next_chunk`, one chunk at a time) reads |
+| Byte transport | `sync::SyncTransport<T: std::io::Read + Write>`; `async_tokio::AsyncTransport<T: rusty_tokio::io::AsyncRead + AsyncWrite>` (behind `rusty-tokio`) | **built.** Thin — pumps bytes between the transport and the sans-IO core, owns no framing logic of its own; each has its own error type (`TransportError`) wrapping I/O failures alongside the core's own `Error`. Both support both eager (`read_body`, whole body in memory) and incremental (`into_body_reader`/`BodyReader::next_chunk`, one chunk at a time) reads |
 
 ## Structure
 Single crate, modular monolith — no forcing function (independent scaling,
@@ -29,30 +29,28 @@ library. Landed modules: `url` (`Url`), `header` (`HeaderMap`), `method`
 (request/response head parse + serialize), `body` (framing + the
 incremental `ChunkedDecoder`), `sync` (`SyncTransport`), `async_tokio`
 (`AsyncTransport` over `rusty_tokio`, behind the `rusty-tokio` feature),
-`tokio_native` (`AsyncTransport` over real tokio, behind the `tokio`
-feature), `transport` (shared adapter error type), `cookie` (`CookieJar`,
+`transport` (shared adapter error type), `cookie` (`CookieJar`,
 behind the `cookies` feature, client-only, RFC 6265), `util` (private
 line-scanning helper), `error`.
 
-`sync`, `async_tokio`, and `tokio_native` are deliberately three parallel,
-near-identical modules rather than one written generic over blocking-ness
-(or generic over which async runtime) — Rust has no good code-sharing
-story for either axis without a proc-macro or maybe-async/maybe-runtime
-crate, and `rusty_tls` already established the sync/async half of this as
-the ecosystem's answer (`client.rs`/`async_client.rs`, same shape); adding
-`tokio_native` alongside `async_tokio` extends the same pattern to a
-second axis (which runtime) rather than inventing a new one.
+`sync` and `async_tokio` are deliberately two parallel, near-identical
+modules rather than one written generic over blocking-ness — Rust has no
+good code-sharing story for that axis without a proc-macro or maybe-async
+crate, and `rusty_tls` already established it as the ecosystem's answer
+(`client.rs`/`async_client.rs`, same shape). A third adapter over real
+crates.io tokio (`tokio_native`) existed until #1371 removed it: nothing
+enabled its `tokio` feature after `rusty_tail` moved to `async_tokio`.
 
 ## Data flow
-Caller (via one of the three transports) writes a request head + body →
+Caller (via one of the transports) writes a request head + body →
 adapter relays bytes to/from the transport, unchanged → sans-IO core
 parses the peer's response head, then hands body bytes back either
 eagerly (`read_body`) or incrementally (`into_body_reader`, one chunk at
 a time via `BodyReader::next_chunk`) through the same framing state
 machine (`Content-Length` / chunked / close-delimited) the adapter
-started with. Exercised end-to-end in all three adapters' test suites (an
-in-memory `Read + Write` loopback for `sync`, a `duplex` pair for each of
-`async_tokio`/`tokio_native`, over their respective runtime) — not yet
+started with. Exercised end-to-end in both adapters' test suites (an
+in-memory `Read + Write` loopback for `sync`, a `duplex` pair for
+`async_tokio`) — not yet
 against a real socket or a real peer.
 
 The incremental path (`into_body_reader`) wasn't in the original mission
@@ -78,7 +76,7 @@ routing through `spawn_blocking`), and `async_tokio::AsyncTransport`
 requires `rusty_tokio`'s own `AsyncRead`/`AsyncWrite` traits, which real
 `tokio`'s `TcpStream`/`UnixStream` don't implement.
 
-**Resolved**: a third adapter, `tokio_native::AsyncTransport` (behind the
+**Resolved** (adapter since removed, #1371): a third adapter, `tokio_native::AsyncTransport` (behind the
 `tokio` feature), driving the sans-IO core over real tokio's own
 `AsyncRead`/`AsyncWrite` -- chosen over the two alternatives considered
 (a `spawn_blocking` bridge onto `SyncTransport`, or a `rusty_tail` runtime

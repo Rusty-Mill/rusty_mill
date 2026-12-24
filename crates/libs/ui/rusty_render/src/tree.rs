@@ -275,7 +275,7 @@ pub struct Frame {
     /// App-painted boxes in tree order.
     pub regions: Vec<Region>,
     /// The visible view of each scroll box that has an id, in tree order: a
-    /// later (inner) one covers an earlier one. See [`Frame::route`].
+    /// later (inner) one covers an earlier one. See `rusty_ui::Route`.
     pub scrolls: Vec<Hit>,
 }
 

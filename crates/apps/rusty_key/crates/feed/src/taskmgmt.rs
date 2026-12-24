@@ -241,7 +241,7 @@ mod tests {
     use rk_observe::ToolStatus;
     use serde_json::json;
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn create_update_get_stop_lifecycle() {
         let store = Arc::new(BackgroundTaskStore::new());
         let create = TaskMgmtTool {
@@ -292,7 +292,7 @@ mod tests {
             .contains("index the repo"));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn unknown_id_is_an_error() {
         let store = Arc::new(BackgroundTaskStore::new());
         let get = TaskMgmtTool { op: Op::Get, store };

@@ -12,21 +12,6 @@ fn started(shell: bool) -> Started {
     }
 }
 
-/// The saved bytes must not change: the records are positional, so a field
-/// that is written would make every older record unreadable.
-#[cfg(target_os = "linux")]
-#[test]
-fn the_workspace_is_not_written_to_the_saved_record() {
-    let plain = started(true);
-    let mut moved = started(true);
-    moved.workspace = Workspace::open(std::path::Path::new("/"));
-    assert_eq!(
-        serde_json::to_string(&plain).unwrap(),
-        serde_json::to_string(&moved).unwrap()
-    );
-    assert!(!serde_json::to_string(&plain).unwrap().contains("workspace"));
-}
-
 #[test]
 fn the_workspace_is_the_launch_directory_and_unknown_after_a_restart() {
     let mut s = started(true);

@@ -237,17 +237,55 @@ fn a_store_has_one_server_at_a_time() {
 }
 
 #[test]
-fn many_saves_compact_and_still_load() {
-    let store = Scratch::new("compact");
+fn many_saves_still_load() {
+    let store = Scratch::new("many");
     store.0.load().unwrap();
     let (mut manifest, _) = one_block();
-    for n in 1..=u64::from(COMPACT_EVERY) + 1 {
+    for n in 1..=100u64 {
         manifest.saved.sessions[0].name = format!("work {n}");
         store.0.save(n, &manifest, &[]).unwrap();
     }
     drop(store.0.inner().unwrap().sessions.take());
     let loaded = store.0.load().unwrap().unwrap();
     assert_eq!(loaded.manifest, manifest);
+}
+
+#[test]
+fn a_file_that_is_not_a_database_or_is_newer_is_refused() {
+    let store = Scratch::new("refused");
+    let path = store.0.dir.join(SESSIONS);
+    drop(store.0.inner().unwrap().sessions.take());
+    fs::write(
+        &path,
+        b"not a database, and long enough to have a header at all",
+    )
+    .unwrap();
+    assert!(store.0.load().is_err());
+    fs::remove_file(&path).unwrap();
+    let conn = open_db(&path).unwrap();
+    conn.pragma_update(None, "user_version", 99).unwrap();
+    drop(conn);
+    assert!(store.0.load().is_err(), "newer than this build");
+}
+
+#[test]
+fn a_session_the_next_save_drops_is_gone_after_a_reload() {
+    let store = Scratch::new("dropped");
+    store.0.load().unwrap();
+    let (manifest, _) = one_block();
+    store.0.save(1, &manifest, &[]).unwrap();
+    store.0.save(2, &Manifest::default(), &[]).unwrap();
+    drop(store.0.inner().unwrap().sessions.take());
+    assert!(store.0.load().unwrap().is_none());
+}
+
+#[test]
+fn an_old_engine_file_is_left_alone() {
+    let store = Scratch::new("old");
+    let old = store.0.dir.join("sessions.mmap");
+    fs::write(&old, b"the engine's records").unwrap();
+    assert!(store.0.load().unwrap().is_none());
+    assert_eq!(fs::read(&old).unwrap(), b"the engine's records");
 }
 
 #[cfg(unix)]
