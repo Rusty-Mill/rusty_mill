@@ -2013,6 +2013,7 @@ impl WindowState<'_> {
             scale,
             hover: self.hover.and_then(Hit::block),
             pressed: self.pressed.and_then(Hit::block),
+            glass: Some(super::glass_flags::flags(&self.config)),
         };
         let armed = (self.armed, self.key_hint());
         let fade_inactive = self
@@ -2086,6 +2087,7 @@ impl WindowState<'_> {
             scale: self.scale_factor as f32,
             hover: None,
             pressed: None,
+            glass: Some(super::glass_flags::flags(&self.config)),
         };
         let armed = (self.armed, self.key_hint());
         let body = &mut self.body;

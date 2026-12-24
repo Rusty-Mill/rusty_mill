@@ -664,11 +664,11 @@ fn hosted_tab(
 }
 
 /// How many strips make the wash, and how much accent the brightest holds.
-const WASH_STRIPS: usize = 64;
-const WASH_PEAK: f32 = 0.55;
+pub(super) const WASH_STRIPS: usize = 64;
+pub(super) const WASH_PEAK: f32 = 0.55;
 /// How far the wash colour is lifted from the accent toward white, so a
 /// near-neutral accent still reads as a glow (Nano, 2026-12-21: "brighter").
-const WASH_LIFT: f32 = 0.6;
+pub(super) const WASH_LIFT: f32 = 0.6;
 
 /// The glass material of the band under `look`, `None` when it stays opaque:
 /// no flags, or flags that make glass opaque (reduced transparency, high
