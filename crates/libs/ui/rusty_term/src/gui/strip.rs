@@ -670,50 +670,62 @@ pub(super) const WASH_PEAK: f32 = 0.55;
 /// near-neutral accent still reads as a glow (Nano, 2026-12-21: "brighter").
 pub(super) const WASH_LIFT: f32 = 0.6;
 
-/// The glass material of the band under `look`, `None` when it stays opaque:
-/// no flags, or flags that make glass opaque (reduced transparency, high
-/// contrast). The tint is the `frame` token, so the band keeps its look.
-fn band_material(look: &Look) -> Option<Material> {
-    let c = &look.chrome;
+/// The glass material of chrome `c` under `flags`, `None` when it stays
+/// opaque: no flags, or flags that make glass opaque (reduced transparency,
+/// high contrast). The tint is the `frame` token, so the chrome keeps its look.
+pub(super) fn glass_material(c: &Chrome, flags: Option<Flags>) -> Option<Material> {
     let m = Material {
         tint: c.frame,
-        ..c.glass(look.glass?)
+        ..c.glass(flags?)
     };
     (m.opacity < 1.0).then_some(m)
 }
 
-/// Paint the band's backdrop for glass: a soft accent wash, brightest a
-/// quarter across (the board's, D1163), under the translucent `frame` fill
-/// and a bottom rim. Nothing is behind the strip to blur, so there is no
-/// blur, only the tint over the wash (D1132). Returns the colour dimmed
-/// controls fade into: `frame`, which the band reads as to within the wash.
-fn glass_band(p: &mut Pixmap, look: &Look) -> u32 {
-    let c = &look.chrome;
-    let Some(m) = band_material(look) else {
-        return c.frame;
-    };
-    let (w, h) = (p.width as f32, p.height as f32);
-    let strip = w / WASH_STRIPS as f32;
+/// Paint `r` of `p` as glass: a soft accent wash, brightest a quarter across
+/// (the board's, D1163), under the translucent `m.tint` fill. Nothing is
+/// behind the pixmap to blur, so there is no blur, only the tint over the
+/// wash (D1132).
+pub(super) fn wash_region(p: &mut Pixmap, c: &Chrome, m: &Material, r: Rect) {
+    let strip = r.w / WASH_STRIPS as f32;
     let peak = WASH_STRIPS as f32 * 0.25;
     let glow = mix(c.accent, 0xFFFFFF, WASH_LIFT);
     for i in 0..WASH_STRIPS {
         let near = 1.0 - ((i as f32 + 0.5 - peak).abs() / (WASH_STRIPS as f32 - peak)).min(1.0);
         let color = mix(c.frame, glow, WASH_PEAK * near);
-        let r = Rect {
-            x: i as f32 * strip,
-            y: 0.0,
-            w: strip + 1.0,
-            h,
-        };
-        p.fill(r, 0.0, color);
+        p.fill(
+            Rect {
+                x: r.x + i as f32 * strip,
+                y: r.y,
+                w: strip + 1.0,
+                h: r.h,
+            },
+            0.0,
+            color,
+        );
     }
-    let whole = Rect {
-        x: 0.0,
-        y: 0.0,
-        w,
-        h,
+    p.fill_over(r, 0.0, m.tint, m.opacity);
+}
+
+/// Paint the band's backdrop for glass: the wash and tint, then a bottom
+/// rim. Returns the colour dimmed controls fade into: `frame`, which the
+/// band reads as to within the wash.
+fn glass_band(p: &mut Pixmap, look: &Look) -> u32 {
+    let c = &look.chrome;
+    let Some(m) = glass_material(c, look.glass) else {
+        return c.frame;
     };
-    p.fill_over(whole, 0.0, m.tint, m.opacity);
+    let (w, h) = (p.width as f32, p.height as f32);
+    wash_region(
+        p,
+        c,
+        &m,
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            w,
+            h,
+        },
+    );
     let rim = look.scale.max(1.0).round();
     p.fill(
         Rect {
