@@ -337,6 +337,25 @@ fn a_later_save_or_delete_of_the_path_removes_the_stranded_journal() {
     assert_eq!(fx.journals(), 0, "saved: both are spent");
     drop(fs);
 
+    // Writing the stored content back is a save too, though nothing changes.
+    let (fx, fs, _) = stranded();
+    let id = fs.lookup(NodeId::ROOT, name("a.md")).expect("lookup").id;
+    let fh = fs.open(id, OpenFlags::WRITE).expect("open");
+    fs.set_len(id, fh, 0).expect("truncate");
+    fs.write(id, fh, 0, b"saved").expect("write");
+    fs.flush(id, fh).expect("flush");
+    assert_eq!(fx.journals(), 0, "the explicit save won");
+    drop(fs);
+    assert_eq!(fx.journals(), 0, "nothing left to resurrect");
+
+    // Opening and closing without a write does not spend it.
+    let (fx, fs, _) = stranded();
+    let id = fs.lookup(NodeId::ROOT, name("a.md")).expect("lookup").id;
+    let fh = fs.open(id, OpenFlags::WRITE).expect("open");
+    fs.flush(id, fh).expect("flush");
+    assert_eq!(fx.journals(), 1, "still the last copy");
+    drop(fs);
+
     let (fx, fs, _) = stranded();
     fs.unlink(NodeId::ROOT, name("a.md")).expect("unlink");
     assert_eq!(fx.journals(), 0, "deleted");

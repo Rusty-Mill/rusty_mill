@@ -72,6 +72,9 @@ pub(crate) struct Draft {
     /// When the file was emptied and closed, if it is waiting for a write to
     /// follow before the empty state is stored.
     pub(crate) held: Option<Ts>,
+    /// A program wrote or truncated this draft, so a save of it is the
+    /// program's choice even if the content ends up as it was.
+    pub(crate) touched: bool,
     /// The unsaved content on disk, while there is any (see `journal.rs`).
     pub(crate) journal: Option<Journal>,
 }
@@ -101,6 +104,7 @@ impl Draft {
             born: None,
             too_large: false,
             held: None,
+            touched: false,
             journal: None,
         }
     }
@@ -188,6 +192,9 @@ where
         }
         if !draft.changed() {
             self.stored(path);
+            if draft.touched {
+                self.release_stranded(path);
+            }
             draft.tidy();
             return Ok(());
         }
@@ -212,6 +219,9 @@ where
     ) -> Result<(), Errno> {
         if !draft.changed() {
             self.stored(path);
+            if draft.touched {
+                self.release_stranded(path);
+            }
             draft.tidy();
             return Ok(());
         }

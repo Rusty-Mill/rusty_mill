@@ -594,6 +594,7 @@ where
         draft.body[end - data.len()..end].copy_from_slice(data);
         draft.modified = (self.clock)();
         draft.held = None;
+        draft.touched = true;
         self.journal_op(open, &Op::Write(offset, data));
         Ok(data.len())
     }
@@ -613,6 +614,7 @@ where
         draft.too_large &= size != 0;
         draft.modified = (self.clock)();
         draft.held = None;
+        draft.touched = true;
         self.journal_op(open, &Op::Len(len));
         Ok(())
     }
