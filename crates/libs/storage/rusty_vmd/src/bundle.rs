@@ -16,12 +16,16 @@ pub struct BundleDoc {
 /// a revision [`stamp`](Bundle::stamp). Reading one needs no mount and no store;
 /// [`Bundle::parse`] and the text itself are enough.
 ///
-/// Text form: a `vmd-bundle 1` line, a `stamp <hex>` line, then per document a
+/// Text form: a `vmd-bundle 1` line, a `stamp <hex>` line, a `seal <hex>` line, then per document a
 /// `doc <len> <hash,hash,..> <path>` line followed by `len` bytes of body and a
 /// newline. Reports are not documents and are not bundled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bundle {
+    /// Over every document's path and head hash: freshness only.
     pub stamp: String,
+    /// Over every document's path and whole lineage: guards the history that
+    /// import trusts against damage and edits that leave the heads alone.
+    pub seal: String,
     pub docs: Vec<BundleDoc>,
 }
 
@@ -58,8 +62,36 @@ pub fn stamp<S: DocStore + ?Sized>(store: &S) -> Result<String, Error> {
     Ok(stamp_of(heads.iter().map(|(p, h)| (p, h.as_str()))))
 }
 
-fn lineage<S: DocStore + ?Sized>(store: &S, path: &DocPath) -> Result<Vec<String>, Error> {
-    Ok(store.history(path)?.into_iter().map(|r| r.hash).collect())
+fn seal_of(docs: &[BundleDoc]) -> String {
+    let mut rows: Vec<String> = docs
+        .iter()
+        .map(|d| format!("{}\t{}\n", d.path, d.lineage.join(",")))
+        .collect();
+    rows.sort();
+    hash_hex(&rows.concat())
+}
+
+/// Reads one document and its revision hashes, refusing a pair that disagrees
+/// (a writer got in between the two calls) or a path the text form cannot carry.
+/// A store without history gets the head as its one revision.
+fn snapshot<S: DocStore + ?Sized>(store: &S, path: &DocPath) -> Result<BundleDoc, Error> {
+    if path.as_str().contains('\n') {
+        return Err(Error::BadPath(path.to_string()));
+    }
+    let body = store.read(path, None)?.body;
+    let mut lineage: Vec<String> = store.history(path)?.into_iter().map(|r| r.hash).collect();
+    if lineage.is_empty() {
+        lineage.push(hash_hex(&body));
+    }
+    let doc = BundleDoc {
+        path: path.clone(),
+        lineage,
+        body,
+    };
+    match hash_hex(&doc.body) == doc.head() {
+        true => Ok(doc),
+        false => Err(bad(format!("{path}: changed while it was being read"))),
+    }
 }
 
 impl Bundle {
@@ -67,13 +99,7 @@ impl Bundle {
     pub fn export<S: DocStore + ?Sized>(store: &S) -> Result<Self, Error> {
         let mut docs = Vec::new();
         for path in store.list("")? {
-            let body = store.read(&path, None)?.body;
-            let lineage = lineage(store, &path)?;
-            docs.push(BundleDoc {
-                path,
-                lineage,
-                body,
-            });
+            docs.push(snapshot(store, &path)?);
         }
         docs.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(Self::seal(docs))
@@ -81,12 +107,13 @@ impl Bundle {
 
     fn seal(docs: Vec<BundleDoc>) -> Self {
         let stamp = stamp_of(docs.iter().map(|d| (&d.path, d.head())));
-        Self { stamp, docs }
+        let seal = seal_of(&docs);
+        Self { stamp, seal, docs }
     }
 
     /// The bundle as text.
     pub fn to_text(&self) -> String {
-        let mut out = format!("{MAGIC}\nstamp {}\n", self.stamp);
+        let mut out = format!("{MAGIC}\nstamp {}\nseal {}\n", self.stamp, self.seal);
         for d in &self.docs {
             let line = format!("doc {} {} {}\n", d.body.len(), d.lineage.join(","), d.path);
             out.push_str(&line);
@@ -103,8 +130,10 @@ impl Bundle {
         if magic != MAGIC {
             return Err(bad(format!("unknown header {magic:?}")));
         }
-        let (line, mut rest) = rest.split_once('\n').ok_or_else(|| bad("no stamp"))?;
+        let (line, rest) = rest.split_once('\n').ok_or_else(|| bad("no stamp"))?;
         let stamp = line.strip_prefix("stamp ").ok_or_else(|| bad("no stamp"))?;
+        let (line, mut rest) = rest.split_once('\n').ok_or_else(|| bad("no seal"))?;
+        let seal = line.strip_prefix("seal ").ok_or_else(|| bad("no seal"))?;
         let mut docs = Vec::new();
         while !rest.is_empty() {
             let (head, tail) = rest.split_once('\n').ok_or_else(|| bad("cut off"))?;
@@ -128,16 +157,30 @@ impl Bundle {
                 lineage: lineage.split(',').map(str::to_owned).collect(),
                 body: body.to_owned(),
             };
-            if hash_hex(&doc.body) != doc.head() {
-                return Err(bad(format!("{path}: body does not match its hash")));
-            }
             docs.push(doc);
         }
         let bundle = Self::seal(docs);
-        if bundle.stamp != stamp {
-            return Err(bad("stamp does not match the documents"));
+        bundle.check()?;
+        if bundle.stamp != stamp || bundle.seal != seal {
+            return Err(bad("stamp or seal does not match the documents"));
         }
         Ok(bundle)
+    }
+
+    /// Refuses a bundle no store could take whole: two entries for one path, or
+    /// a body that does not match the last hash of its lineage. `parse` and
+    /// `import` both run it, so a hand-built bundle gets the same checks.
+    pub fn check(&self) -> Result<(), Error> {
+        let mut seen = std::collections::BTreeSet::new();
+        for d in &self.docs {
+            if !seen.insert(&d.path) {
+                return Err(bad(format!("{}: listed twice", d.path)));
+            }
+            if hash_hex(&d.body) != d.head() {
+                return Err(bad(format!("{}: body does not match its hash", d.path)));
+            }
+        }
+        Ok(())
     }
 
     /// True while `store`'s heads are exactly the bundle's: a different stamp
@@ -158,6 +201,7 @@ impl Bundle {
     /// Revisions are matched by body hash, so a destination reverted to an old
     /// body counts as at that revision.
     pub fn import<D: DocStore + ?Sized>(&self, to: &mut D, now: Ts) -> Result<Imported, Error> {
+        self.check()?;
         let mut done = Imported::default();
         let mut pending = Vec::new();
         for d in &self.docs {

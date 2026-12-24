@@ -1,4 +1,4 @@
-use rusty_vmd::{stamp, Bundle, DocPath, DocStore, Error, MemStore};
+use rusty_vmd::{stamp, Bundle, DocPath, DocStore, Error, MemStore, Move, Rev, RevId, Ts};
 
 fn p(s: &str) -> DocPath {
     DocPath::parse(s).unwrap()
@@ -105,4 +105,65 @@ fn import_refuses_divergence_and_writes_nothing() {
     // an older bundle than the destination is refused too
     let old = Bundle::export(&src).unwrap();
     assert!(matches!(old.import(&mut to, 3), Err(Error::Diverged(_))));
+}
+
+/// A store whose `history` is empty, as the port allows.
+struct NoHistory(MemStore);
+
+impl DocStore for NoHistory {
+    fn list(&self, prefix: &str) -> Result<Vec<DocPath>, Error> {
+        self.0.list(prefix)
+    }
+    fn read(&self, path: &DocPath, ts: Option<Ts>) -> Result<rusty_vmd::Document, Error> {
+        self.0.read(path, ts)
+    }
+    fn write(
+        &mut self,
+        path: &DocPath,
+        body: &str,
+        base: Option<RevId>,
+        now: Ts,
+    ) -> Result<Rev, Error> {
+        self.0.write(path, body, base, now)
+    }
+    fn history(&self, _: &DocPath) -> Result<Vec<Rev>, Error> {
+        Ok(Vec::new())
+    }
+    fn move_all(&mut self, _: &[Move], _: Ts) -> Result<Vec<Rev>, Error> {
+        Err(Error::Unsupported("move"))
+    }
+}
+
+#[test]
+fn a_store_without_history_exports_a_valid_bundle() {
+    let s = NoHistory(store());
+    let b = Bundle::export(&s).unwrap();
+    assert_eq!(Bundle::parse(&b.to_text()).unwrap(), b);
+    assert!(b.is_current(&s).unwrap());
+}
+
+#[test]
+fn edited_ancestor_hashes_are_refused() {
+    let b = Bundle::export(&store()).unwrap();
+    let old = &b.docs[0].lineage[0];
+    let text = b.to_text().replace(old.as_str(), &"0".repeat(64));
+    assert!(matches!(Bundle::parse(&text), Err(Error::Bundle(_))));
+}
+
+#[test]
+fn duplicate_paths_are_refused_and_nothing_is_written() {
+    let mut b = Bundle::export(&store()).unwrap();
+    b.docs.push(b.docs[0].clone());
+    let mut to = MemStore::new();
+    assert!(matches!(b.import(&mut to, 1), Err(Error::Bundle(_))));
+    assert!(to.list("").unwrap().is_empty());
+    let text = b.to_text();
+    assert!(matches!(Bundle::parse(&text), Err(Error::Bundle(_))));
+}
+
+#[test]
+fn a_path_the_text_cannot_carry_is_refused_at_export() {
+    let mut s = MemStore::new();
+    put(&mut s, "a\nb.md", "x");
+    assert!(matches!(Bundle::export(&s), Err(Error::BadPath(_))));
 }
