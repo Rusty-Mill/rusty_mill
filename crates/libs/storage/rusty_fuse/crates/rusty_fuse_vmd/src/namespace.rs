@@ -134,6 +134,7 @@ where
             return;
         };
         open.draft.gone = true;
+        open.draft.tidy();
         if open.draft.writers == 0 {
             writes.drafts.remove(&key);
         }
@@ -224,6 +225,7 @@ where
         }
         // Only now: a refused deletion leaves the file and its writers as they were.
         self.discard(&mut writes, &path);
+        self.release_stranded(&path);
         self.fs.overlay().aside.retain(|_, a| a.scratch != path);
         self.keep_directory(&path);
         Ok(())
@@ -351,6 +353,7 @@ where
         writes.current.insert(to.to_owned(), key);
         if let Some(open) = writes.drafts.get_mut(&key) {
             open.path = to.to_owned();
+            open.draft.note_moved(to);
         }
     }
 
@@ -386,6 +389,7 @@ where
             if let Some(open) = writes.drafts.get_mut(&key) {
                 let arrived = arrival(std::slice::from_ref(&step), &revs, from);
                 open.draft.base = open.draft.base.map(|b| carried(b, arrived));
+                open.draft.note_moved(&open.path);
             }
         }
         {
@@ -495,6 +499,7 @@ where
             if let Some(open) = writes.drafts.get_mut(&key) {
                 let arrived = arrival(&steps, &revs, &path);
                 open.draft.base = open.draft.base.map(|b| carried(b, arrived));
+                open.draft.note_moved(&open.path);
             }
         }
         for open in writes.drafts.values_mut() {

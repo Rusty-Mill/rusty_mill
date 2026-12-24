@@ -16,9 +16,11 @@
 //! already be a store; a format 1 store is upgraded (after a copy beside it) when it is opened
 //! for writing, which happens **before** the mount is attempted. Saves the store cannot hold
 //! go to the recovery folder, `<documents.db>.recovery` unless another is named. Unmount with
-//! Enter: ending the process another way loses what programs still have open. A save the store refused is an alert on stderr and listed in
-//! `reports/mount-health.md` while mounted. Content that
-//! could be written nowhere is named on screen and makes the exit status a failure.
+//! Enter. Unsaved drafts are also journaled in a folder named like it with `.journal` added, so a killed mount
+//! keeps them: the next `--write` mount saves them first (a conflict copy if the document
+//! changed meanwhile). A save the store refused is an alert on stderr and listed in
+//! `reports/mount-health.md` while mounted. Content that could be written nowhere is named on
+//! screen and makes the exit status a failure.
 //!
 //! With `--adr`, the project's remind-me ADR export (run through the `rusty-remind-me` CLI,
 //! same machine) is synced into `reports/adr/<project>/` when the mount opens and then every
@@ -60,6 +62,8 @@ mod app {
         direct: bool,
         /// The recovery folder; present only when writing was asked for.
         write: Option<PathBuf>,
+        /// The journal folder, resolved like `write`; set by `run` before serving.
+        journal: Option<PathBuf>,
         adr: Option<Adr>,
     }
 
@@ -118,6 +122,7 @@ mod app {
             reports,
             direct,
             write: write.then(|| recovery.unwrap_or_else(beside)),
+            journal: None,
             adr,
         })
     }
@@ -164,7 +169,10 @@ mod app {
     fn recovery_outside(folder: &Path, point: &Path) -> Result<PathBuf, String> {
         let folder = resolved(folder)?;
         match folder.starts_with(resolved(point)?) {
-            true => Err("the recovery folder must be outside the mount point".to_owned()),
+            true => Err(
+                "the recovery folder and its journal folder must be outside the mount point"
+                    .to_owned(),
+            ),
             false => Ok(folder),
         }
     }
@@ -251,7 +259,18 @@ mod app {
             waited?;
             return unmounted;
         };
-        let fs = Arc::new(VmdFs::writable(vmd, now, recovery));
+        let fs = VmdFs::writable(vmd, now, recovery).with_journal(
+            command
+                .journal
+                .clone()
+                .unwrap_or_else(|| rusty_fuse_vmd::journal_beside(recovery)),
+        );
+        let fs = Arc::new(fs);
+        match fs.recover_drafts() {
+            Ok(0) => {}
+            Ok(n) => println!("saved {n} unsaved draft(s) left by an earlier mount"),
+            Err(e) => return Err(format!("the draft journal could not be read: {e}")),
+        }
         let adr = start_adr(&fs, command)?;
         let mounted = match command.direct {
             true => mount_rw(fs.clone(), point, DirectMount),
@@ -296,6 +315,10 @@ mod app {
         let mut command = parse(args)?;
         if let Some(recovery) = &command.write {
             let recovery = recovery_outside(recovery, &command.point)?;
+            // The journal is written through the same filesystem calls as the recovery folder.
+            let journal =
+                recovery_outside(&rusty_fuse_vmd::journal_beside(&recovery), &command.point)?;
+            command.journal = Some(journal);
             std::fs::create_dir_all(&recovery)
                 .map_err(|e| format!("{}: {e}", recovery.display()))?;
             command.write = Some(recovery);
@@ -377,6 +400,17 @@ mod app {
                 failed.contains("2 unsaved") && failed.contains("a.md, b/c.md"),
                 "{failed}"
             );
+        }
+
+        #[test]
+        fn a_journal_folder_that_is_the_mount_point_is_noticed() {
+            let dir =
+                std::env::temp_dir().join(format!("mount_vmd_journal-{}", std::process::id()));
+            let mnt = dir.join("x.recovery.journal");
+            std::fs::create_dir_all(&mnt).expect("scratch");
+            let journal = rusty_fuse_vmd::journal_beside(&dir.join("x.recovery"));
+            assert!(recovery_outside(&journal, &mnt).is_err());
+            std::fs::remove_dir_all(&dir).expect("clean up");
         }
 
         #[test]

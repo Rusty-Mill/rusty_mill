@@ -139,7 +139,7 @@ the replaced version stays in history. Usage and limits:
   `close(2)` and `fsync(2)` as `EBUSY`, and mode, owner and time changes are accepted and ignored.
 - Traces of real editors (Notepad, VS Code, Vim, Office, Explorer), which would settle the table
   above and the scratch-name list.
-- A durable journal of drafts: ending the process without unmounting loses what is still open.
+- Journal syncs: the draft journal below survives the process being killed, not a power loss.
 - A durable home for union-mount staged files (`rusty_fuse_union`). They are held in memory (16 MiB
   cap, `stage.rs`) until placed, and `Writable::flush` and `finish` return Ok for them (`write.rs`), so
   `close(2)` succeeds. **Today the content is lost on a crash, and on unmount**: `Mount::unmount` in
@@ -148,3 +148,22 @@ the replaced version stays in history. Usage and limits:
   unmount drains or refuses. `UnionFs::drain` (PR #2587) is a separate, merged piece; the host
   integration that makes unmount call it or refuse is **not built**, so this note does not describe
   drain or refuse as behaviour.
+
+## Draft journal (card #1954)
+
+`WritableVmdFs::with_journal(dir)` (opt in; both `mount_vmd --write` examples use
+`<recovery>.journal`, beside the recovery folder so the health report does not list it) keeps one file per unsaved draft: its path, base and content, then each
+write and truncation appended. Saving, a conflict copy, a recovery file or a delete removes it.
+A killed mount leaves it, and `recover_drafts()` at the next start saves each through the
+ordinary save: a revision if the base is still the head, else a conflict copy (D1109). Choices:
+
+- **Plain files, not a table.** The acceptance rule is no third database file. A table in the docs
+  database is a format 3 change that older builds refuse and the exact-schema check rejects, so
+  it waits for an owner ruling; the journal sits behind `with_journal` and can move there.
+- **Locked while live.** A journal is held under an exclusive file lock by the mount that wrote
+  it, so a second mount never replays a live one.
+- **Not journaled:** scratch names (editor swap files), which are never stored.
+- **Emptied, then killed:** replays as nothing, as without the journal: the store keeps the content.
+- **A refused size** is remembered, so a cut-short draft goes to the recovery folder, not the store.
+- **Written nowhere** (store and recovery folder both failed): the journal is the last copy. The mount keeps it locked until the process ends and leaves it for the next start. A later successful save of that path, or deleting it, removes the journal. A rename does not, so the next start may make a conflict copy of what the old path held. After a crash, nothing remembers a save or delete made before it, so the journal replays.
+- A record the kill cut short is ignored; records are appended unsynced.

@@ -47,6 +47,9 @@
 
 mod adr;
 mod health;
+mod journal;
+#[cfg(test)]
+mod journal_tests;
 mod names;
 mod namespace;
 mod overlay;
@@ -57,7 +60,7 @@ mod write;
 
 pub use adr::{spawn_adr_sync, VmdAccess};
 pub use save::{Kept, Rejected};
-pub use write::WritableVmdFs;
+pub use write::{journal_beside, WritableVmdFs};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;

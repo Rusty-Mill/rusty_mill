@@ -18,8 +18,9 @@
 //! attempted: a mount that then fails (drive letter taken, WinFsp missing) does
 //! not mean the store is unchanged. Saves the store cannot hold go to the
 //! recovery folder, `<documents.db>.recovery` unless another is named. Unmount
-//! with Enter: ending the process another way loses what programs still have
-//! open. If content could not be written anywhere, even to the recovery folder,
+//! with Enter. Unsaved drafts are also journaled in a folder named like it with `.journal` added,
+//! so a killed mount keeps them: the next `--write` mount saves them first (a
+//! conflict copy if the document changed meanwhile). If content could not be written anywhere, even to the recovery folder,
 //! it is named on screen and the exit status is not success; a conflict copy or
 //! a recovery file is not a failure.
 //!
@@ -87,18 +88,38 @@ fn parse(args: &[String]) -> Result<Command, String> {
     })
 }
 
-/// Whether `folder` would lie inside the drive or directory mounted at `point`.
+/// `path` made absolute, with symlinks and junctions resolved as far as it exists and the
+/// rest appended as written. Where that cannot be done it is only made absolute.
+fn resolved(path: &Path) -> Result<PathBuf, String> {
+    let full = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (mut missing, mut head) = (Vec::new(), full.as_path());
+    loop {
+        match std::fs::canonicalize(head) {
+            Ok(mut found) => {
+                found.extend(missing.iter().rev());
+                return Ok(found);
+            }
+            Err(_) => match (head.file_name(), head.parent()) {
+                (Some(name), Some(parent)) => {
+                    missing.push(name);
+                    head = parent;
+                }
+                _ => return Ok(full),
+            },
+        }
+    }
+}
+
+/// Whether `folder` would lie inside the drive or directory mounted at `point`, once
+/// symlinks and junctions are resolved: an alias into the mount is still inside it.
 fn inside(folder: &Path, point: &str) -> Result<bool, String> {
-    let full = |p: &Path| {
-        let full = std::path::absolute(p).map_err(|e| format!("{}: {e}", p.display()))?;
-        Ok::<_, String>(PathBuf::from(full.to_string_lossy().to_lowercase()))
-    };
+    let lower = |p: PathBuf| PathBuf::from(p.to_string_lossy().to_lowercase());
     // `X:` alone means the current directory of that drive, not its root.
     let root = match point.ends_with(':') {
         true => format!("{point}\\"),
         false => point.to_owned(),
     };
-    Ok(full(folder)?.starts_with(full(Path::new(&root))?))
+    Ok(lower(resolved(folder)?).starts_with(lower(resolved(Path::new(&root))?)))
 }
 
 /// Opens both databases read-only, before anything is mounted. A file that is
@@ -143,8 +164,11 @@ fn mount(
     // where `SqliteStore::open` would create one.
     let (mut docs, reports) = open_stores(documents, reports)?;
     if let Some(recovery) = write {
-        if inside(recovery, point)? {
-            return Err("the recovery folder must be outside the mount point".to_owned());
+        if inside(recovery, point)? || inside(&rusty_fuse_vmd::journal_beside(recovery), point)? {
+            return Err(
+                "the recovery folder and its journal folder must be outside the mount point"
+                    .to_owned(),
+            );
         }
         std::fs::create_dir_all(recovery).map_err(|e| format!("{}: {e}", recovery.display()))?;
         drop(docs);
@@ -209,7 +233,13 @@ where
         report_left_out(fs.unnameable(), fs.failures());
         return waited;
     };
-    let fs = std::sync::Arc::new(VmdFs::writable(vmd, now, recovery));
+    let fs = VmdFs::writable(vmd, now, recovery).with_journal_beside_recovery();
+    let fs = std::sync::Arc::new(fs);
+    match fs.recover_drafts() {
+        Ok(0) => {}
+        Ok(n) => println!("saved {n} unsaved draft(s) left by an earlier mount"),
+        Err(e) => return Err(format!("the draft journal could not be read: {e}")),
+    }
     let mount = rusty_fuse_winfsp::mount_rw(fs.clone(), point).map_err(text)?;
     println!("mounted WRITABLE on {point}; press Enter to unmount");
     let waited = wait_for_enter(&mount);
@@ -318,6 +348,20 @@ mod tests {
             parse(&args(&["d.db", "X:", "--recovery", "r"])),
             Err(USAGE.to_owned())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_alias_into_the_mount_is_still_inside_it() {
+        let dir = std::env::temp_dir().join(format!("mount_vmd_alias-{}", std::process::id()));
+        let real = dir.join("real");
+        std::fs::create_dir_all(&real).expect("scratch");
+        let alias = dir.join("alias");
+        std::os::unix::fs::symlink(&real, &alias).expect("symlink");
+        let point = real.to_string_lossy().into_owned();
+        assert_eq!(inside(&alias.join("r.journal"), &point), Ok(true));
+        assert_eq!(inside(&dir.join("other"), &point), Ok(false));
+        std::fs::remove_dir_all(&dir).expect("clean up");
     }
 
     #[test]
