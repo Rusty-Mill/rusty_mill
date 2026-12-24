@@ -39,6 +39,11 @@ impl Bars {
         })
     }
 
+    /// Forgets every bar drawn, as when the tab closes.
+    pub(crate) fn clear(&mut self) {
+        self.drawn = None;
+    }
+
     /// Lays the bar for `r` onto `out`, drawing it first if it is new.
     pub(crate) fn lay(
         &mut self,
@@ -197,6 +202,10 @@ mod tests {
         }
         let (_, kept) = bars.drawn.as_ref().expect("drawn");
         assert_eq!(kept.len(), KEPT);
+        bars.clear();
+        assert!(bars.drawn.is_none(), "a closed tab keeps no bars");
+        bars.bar((&c, 1.0), (359, 20), &mut font);
+        let (_, kept) = bars.drawn.as_ref().expect("drawn");
         assert_eq!(kept.last().map(|(z, _)| *z), Some((359, 20)));
         // The sizes of one frame stay drawn between frames.
         let first = bars.bar((&c, 1.0), (359, 20), &mut font).pixels().to_vec();

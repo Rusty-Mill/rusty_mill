@@ -141,6 +141,9 @@ impl LelUi {
         }
         self.painted = None;
         self.out = None;
+        if let Some(bars) = &mut self.bars {
+            bars.clear();
+        }
     }
 
     /// The popover the tab wants shown now: the D58 confirm, or the same
