@@ -88,18 +88,38 @@ fn parse(args: &[String]) -> Result<Command, String> {
     })
 }
 
-/// Whether `folder` would lie inside the drive or directory mounted at `point`.
+/// `path` made absolute, with symlinks and junctions resolved as far as it exists and the
+/// rest appended as written. Where that cannot be done it is only made absolute.
+fn resolved(path: &Path) -> Result<PathBuf, String> {
+    let full = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (mut missing, mut head) = (Vec::new(), full.as_path());
+    loop {
+        match std::fs::canonicalize(head) {
+            Ok(mut found) => {
+                found.extend(missing.iter().rev());
+                return Ok(found);
+            }
+            Err(_) => match (head.file_name(), head.parent()) {
+                (Some(name), Some(parent)) => {
+                    missing.push(name);
+                    head = parent;
+                }
+                _ => return Ok(full),
+            },
+        }
+    }
+}
+
+/// Whether `folder` would lie inside the drive or directory mounted at `point`, once
+/// symlinks and junctions are resolved: an alias into the mount is still inside it.
 fn inside(folder: &Path, point: &str) -> Result<bool, String> {
-    let full = |p: &Path| {
-        let full = std::path::absolute(p).map_err(|e| format!("{}: {e}", p.display()))?;
-        Ok::<_, String>(PathBuf::from(full.to_string_lossy().to_lowercase()))
-    };
+    let lower = |p: PathBuf| PathBuf::from(p.to_string_lossy().to_lowercase());
     // `X:` alone means the current directory of that drive, not its root.
     let root = match point.ends_with(':') {
         true => format!("{point}\\"),
         false => point.to_owned(),
     };
-    Ok(full(folder)?.starts_with(full(Path::new(&root))?))
+    Ok(lower(resolved(folder)?).starts_with(lower(resolved(Path::new(&root))?)))
 }
 
 /// Opens both databases read-only, before anything is mounted. A file that is
@@ -328,6 +348,20 @@ mod tests {
             parse(&args(&["d.db", "X:", "--recovery", "r"])),
             Err(USAGE.to_owned())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_alias_into_the_mount_is_still_inside_it() {
+        let dir = std::env::temp_dir().join(format!("mount_vmd_alias-{}", std::process::id()));
+        let real = dir.join("real");
+        std::fs::create_dir_all(&real).expect("scratch");
+        let alias = dir.join("alias");
+        std::os::unix::fs::symlink(&real, &alias).expect("symlink");
+        let point = real.to_string_lossy().into_owned();
+        assert_eq!(inside(&alias.join("r.journal"), &point), Ok(true));
+        assert_eq!(inside(&dir.join("other"), &point), Ok(false));
+        std::fs::remove_dir_all(&dir).expect("clean up");
     }
 
     #[test]

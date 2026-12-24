@@ -45,6 +45,8 @@ mod app {
         direct: bool,
         /// The recovery folder; present only when writing was asked for.
         write: Option<PathBuf>,
+        /// The journal folder, resolved like `write`; set by `run` before serving.
+        journal: Option<PathBuf>,
     }
 
     fn parse(args: &[String]) -> Result<Command, String> {
@@ -77,6 +79,7 @@ mod app {
             reports,
             direct,
             write: write.then(|| recovery.unwrap_or_else(beside)),
+            journal: None,
         })
     }
 
@@ -192,7 +195,12 @@ mod app {
             waited?;
             return unmounted;
         };
-        let fs = VmdFs::writable(vmd, now, recovery).with_journal_beside_recovery();
+        let fs = VmdFs::writable(vmd, now, recovery).with_journal(
+            command
+                .journal
+                .clone()
+                .unwrap_or_else(|| rusty_fuse_vmd::journal_beside(recovery)),
+        );
         let fs = Arc::new(fs);
         match fs.recover_drafts() {
             Ok(0) => {}
@@ -242,7 +250,9 @@ mod app {
         if let Some(recovery) = &command.write {
             let recovery = recovery_outside(recovery, &command.point)?;
             // The journal is written through the same filesystem calls as the recovery folder.
-            recovery_outside(&rusty_fuse_vmd::journal_beside(&recovery), &command.point)?;
+            let journal =
+                recovery_outside(&rusty_fuse_vmd::journal_beside(&recovery), &command.point)?;
+            command.journal = Some(journal);
             std::fs::create_dir_all(&recovery)
                 .map_err(|e| format!("{}: {e}", recovery.display()))?;
             command.write = Some(recovery);
