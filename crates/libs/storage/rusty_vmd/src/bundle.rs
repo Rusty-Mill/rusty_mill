@@ -188,6 +188,33 @@ impl Bundle {
         Ok(())
     }
 
+    /// Refuses a bundle whose paths would make a name both a file and a folder
+    /// with each other or with what `to` holds, so no write is attempted.
+    fn preflight<D: DocStore + ?Sized>(&self, to: &D) -> Result<(), Error> {
+        let mut names: std::collections::BTreeSet<String> =
+            to.list("")?.iter().map(|p| p.to_string()).collect();
+        names.extend(self.docs.iter().map(|d| d.path.to_string()));
+        for d in &self.docs {
+            let path = d.path.as_str();
+            let under = format!("{path}/");
+            let child = names
+                .range(under.clone()..)
+                .next()
+                .filter(|n| n.starts_with(&under));
+            let parent = path
+                .match_indices('/')
+                .map(|(i, _)| &path[..i])
+                .find(|q| names.contains(*q));
+            if let Some(with) = child.map(String::as_str).or(parent) {
+                return Err(Error::PathConflict {
+                    path: path.to_owned(),
+                    with: with.to_owned(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// True while `store`'s heads are exactly the bundle's: a different stamp
     /// means the bundle is stale (or the store has moved on).
     pub fn is_current<S: DocStore + ?Sized>(&self, store: &S) -> Result<bool, Error> {
@@ -198,7 +225,8 @@ impl Bundle {
     /// created; one whose head is an earlier revision in the bundle's lineage is advanced;
     /// one already at the head is left. Any other (the destination's head is not in the
     /// bundle's lineage: it has edits the bundle lacks, or is newer) is [`Error::Diverged`], and then
-    /// nothing is written. Documents only `to` holds are left alone.
+    /// nothing is written; so is a path that would be both a file and a folder
+    /// ([`Error::PathConflict`]). Documents only `to` holds are left alone.
     ///
     /// Like [`copy_documents`](crate::copy_documents) the caller needs exclusive
     /// access to `to`; the writes are not one transaction. Only the head of each
@@ -207,6 +235,7 @@ impl Bundle {
     /// body counts as at that revision.
     pub fn import<D: DocStore + ?Sized>(&self, to: &mut D, now: Ts) -> Result<Imported, Error> {
         self.check()?;
+        self.preflight(to)?;
         let mut done = Imported::default();
         let mut pending = Vec::new();
         for d in &self.docs {

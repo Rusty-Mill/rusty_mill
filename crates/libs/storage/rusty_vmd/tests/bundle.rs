@@ -181,3 +181,25 @@ fn import_refuses_an_edited_in_memory_lineage() {
     assert!(matches!(b.import(&mut to, 2), Err(Error::Bundle(_))));
     assert_eq!(to.read(&p("a.md"), None).unwrap().body, "mine");
 }
+
+#[test]
+fn import_preflights_file_folder_clashes() {
+    let mut src = MemStore::new();
+    put(&mut src, "a.md", "a");
+    put(&mut src, "z/child.md", "c");
+    let b = Bundle::export(&src).unwrap();
+    let mut to = MemStore::new();
+    put(&mut to, "z", "a file where a folder is needed");
+    assert!(matches!(
+        b.import(&mut to, 1),
+        Err(Error::PathConflict { .. })
+    ));
+    assert_eq!(to.list("").unwrap(), [p("z")]);
+    let mut to = MemStore::new();
+    put(&mut to, "a.md/x", "a folder where a file is needed");
+    assert!(matches!(
+        b.import(&mut to, 1),
+        Err(Error::PathConflict { .. })
+    ));
+    assert_eq!(to.list("").unwrap().len(), 1);
+}
