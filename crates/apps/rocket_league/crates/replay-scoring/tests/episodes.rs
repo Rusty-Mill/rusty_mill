@@ -1,7 +1,7 @@
 //! Drift guard: a metric that is a reducer over episodes must equal the `Report`'s
 //! raw value bit for bit, so the list a player sees can never disagree with the score.
 
-use replay_analyzer::{analyze::build_canonical, decode::boxcars_adapter::BoxcarsParser};
+use replay_analyzer::{analyze::build_canonical, decode::rl_replay_adapter::RlReplayParser};
 use replay_analyzer::{decode::ReplayParser, model::Event, CanonicalMatch};
 use replay_scoring::episodes::Outcome;
 use replay_scoring::{extract, score, Episode, ScoreConfig};
@@ -12,7 +12,7 @@ fn canonical(name: &str) -> CanonicalMatch {
         env!("CARGO_MANIFEST_DIR")
     );
     let data = std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
-    build_canonical(&BoxcarsParser::new().parse(&data).expect("decode"), name)
+    build_canonical(&RlReplayParser::new().parse(&data).expect("decode"), name)
 }
 
 fn is_recovery(e: &&Episode) -> bool {

@@ -5,7 +5,7 @@
 //! recovery_speed) silently invert; this catches that on real data.
 
 use replay_analyzer::analyze::build_canonical;
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_scoring::features::build_frames;
 use replay_scoring::ScoreConfig;
@@ -16,7 +16,7 @@ fn heading_aligns_with_velocity_on_real_sample() {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../rleval/assets/replays/42f2.replay");
     let data = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let decoded = BoxcarsParser::new().parse(&data).expect("decode");
+    let decoded = RlReplayParser::new().parse(&data).expect("decode");
     let canonical = build_canonical(&decoded, "42f2");
     let cfg = ScoreConfig::default();
     let frames = build_frames(&canonical, &cfg);

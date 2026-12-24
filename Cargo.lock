@@ -8419,6 +8419,7 @@ name = "replay-analyzer"
 version = "0.2.0"
 dependencies = [
  "boxcars",
+ "rl_replay",
  "serde",
  "serde_json",
 ]

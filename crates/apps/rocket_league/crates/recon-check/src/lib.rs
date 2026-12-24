@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use subtr_actor::{Collector, FrameRateDecorator, NDArrayCollector};
 
 pub use replay_analyzer::analyze::build_canonical;
-pub use replay_analyzer::decode::{boxcars_adapter::BoxcarsParser, ReplayParser};
+pub use replay_analyzer::decode::{rl_replay_adapter::RlReplayParser, ReplayParser};
 
 /// Default Tier-R1 tolerances. Ball position is the gated signal; these are set
 /// with healthy margin over the spike's measured agreement (~20–30 uu median).
@@ -465,7 +465,7 @@ pub fn reconstructions(
     bytes: &[u8],
     replay_id: &str,
 ) -> Result<(CanonicalMatch, SubtrGrid), Box<dyn Error>> {
-    let decoded = BoxcarsParser::new().parse(bytes)?;
+    let decoded = RlReplayParser::new().parse(bytes)?;
     let our = build_canonical(&decoded, replay_id);
     let replay = boxcars::ParserBuilder::new(bytes)
         .must_parse_network_data()

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use replay_analyzer::analyze::build_canonical;
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_skills::{detect_all, SkillConfig};
 use replay_viewer::{build_scene, html};
@@ -30,7 +30,7 @@ fn scene_digest_matches_golden() {
         .join("../../rleval/assets/replays")
         .join(format!("{SAMPLE}.replay"));
     let data = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let decoded = BoxcarsParser::new().parse(&data).expect("decode");
+    let decoded = RlReplayParser::new().parse(&data).expect("decode");
     let canonical = build_canonical(&decoded, SAMPLE);
     let skills = detect_all(&canonical, &SkillConfig::default());
     let scene = build_scene(&canonical, &skills.instances);
