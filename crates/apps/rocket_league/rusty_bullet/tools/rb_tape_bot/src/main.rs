@@ -7,7 +7,7 @@
 
 use rb_rlbot_client::{run_bots, Agent, Connection, Environment, Outbox};
 use rb_rlbot_wire::{ConnectionSettings, GamePacket, MatchPhase, PlayerInput};
-use rb_scenario::{Input, Scenario};
+use rb_scenario::Scenario;
 use rb_tape_bot::{controller, start_state};
 
 struct TapeBot {
@@ -16,8 +16,31 @@ struct TapeBot {
     /// Physics frame of the previous packet, to tell a ticking game from a
     /// paused one.
     last_frame: Option<u32>,
-    /// Physics frame of the first live packet, where the state was set.
+    /// Physics frame where the tape's tick 0 is sent: the first packet that shows the car at the
+    /// scenario's start.
     start_frame: Option<u32>,
+    /// Physics frame of the packet where the start state was sent.
+    state_frame: Option<u32>,
+}
+
+/// How far (uu) the car may be from the scenario's start location and still count as placed.
+/// The car moves at most a few tens of uu in the tick the state lands, and a spawn point is
+/// thousands away.
+const PLACED_WITHIN_UU: f32 = 100.0;
+
+/// Frames to wait for the state to show before the tape starts anyway (about two seconds).
+const PLACE_PATIENCE_FRAMES: u32 = 240;
+
+/// Whether the car this bot drives is at the scenario's start location. A scenario with no start
+/// location (or a packet without the car) counts as placed at once.
+fn placed(scenario: &Scenario, index: u32, packet: &GamePacket) -> bool {
+    let (Some(want), Some(car)) = (scenario.car.location, packet.players.get(index as usize))
+    else {
+        return true;
+    };
+    let at = car.physics.location;
+    let d = ((at.x - want[0]).powi(2) + (at.y - want[1]).powi(2) + (at.z - want[2]).powi(2)).sqrt();
+    d <= PLACED_WITHIN_UU
 }
 
 impl TapeBot {
@@ -35,6 +58,7 @@ impl TapeBot {
             scenario,
             last_frame: None,
             start_frame: None,
+            state_frame: None,
         }
     }
 }
@@ -64,25 +88,36 @@ impl Agent for TapeBot {
         if frame == last {
             return;
         }
+        let Some(state_frame) = self.state_frame else {
+            println!(
+                "tape bot: physics ticking at frame {frame} (phase {:?}), setting the start state",
+                info.match_phase
+            );
+            self.state_frame = Some(frame);
+            packet_queue.push(start_state(&self.scenario));
+            return;
+        };
+        // The state lands some ticks after it is sent (a game behind a bridge took about twenty),
+        // so the tape starts at the first packet that shows the car placed, not at a fixed count
+        // after sending. A car that never shows (no location, or the wait ran out) starts the
+        // tape one frame after the state, as before.
         let start = match self.start_frame {
             Some(start) => start,
             None => {
-                println!(
-                    "tape bot: physics ticking at frame {frame} (phase {:?}), setting the start state",
-                    info.match_phase
-                );
+                let waited = frame.wrapping_sub(state_frame);
+                if !placed(&self.scenario, self.index, game_packet)
+                    && waited <= PLACE_PATIENCE_FRAMES
+                {
+                    return;
+                }
+                println!("tape bot: car placed at frame {frame}, {waited} frames after the state");
                 self.start_frame = Some(frame);
-                packet_queue.push(start_state(&self.scenario));
                 frame
             }
         };
-        // The first live frame only sets the state; the tape starts on the
-        // next one, indexed by physics frame so a dropped packet does not
-        // shift the tape.
-        let input = match (frame - start).checked_sub(1) {
-            Some(tick) => self.scenario.input_at(u64::from(tick)),
-            None => Input::default(),
-        };
+        // The packet that shows the placed car sends tape tick 0, indexed by physics frame so a
+        // dropped packet does not shift the tape.
+        let input = self.scenario.input_at(u64::from(frame - start));
         packet_queue.push(PlayerInput {
             player_index: self.index,
             controller_state: controller(input),
