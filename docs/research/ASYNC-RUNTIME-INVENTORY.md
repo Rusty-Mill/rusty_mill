@@ -22,15 +22,16 @@ gone: the PR that removes a dependency deletes its entry.
   crates still name a tokio-family or tokio-bound dependency (section 4), down
   from 86 on 2026-10-22 and 41 on 2026-11-09. The three remaining reasons are:
   a third-party SDK that needs a tokio runtime (`aisdk`, `sqlx`,
-  `tokio-postgres`, `meilisearch-sdk`; M4, ADR-0015), a server still on
+  `tokio-postgres`; M4, ADR-0015), a server still on
   `axum` or a `TokioBridge` layer (M5), and dev-dependency test oracles
   (`tokio`, `rmcp`, `h2`, `tonic`, `wiremock`; M6).
 - **`futures` / `async-stream`: G7 is closed.** `rusty_stream` has its own
   `Stream` trait, combinators, macros and SSE decoder. `futures`/`futures-util`
-  remain only in `rk-kernel`, `rk-app` (optional) and `rusty_a2a`'s optional
+  remain only in `rk-app` (optional) and `rusty_a2a`'s optional
   `server`/`grpc` features (M2, M5).
-- **`reqwest`: 3 crates left**, `rk-feed` (M4), `rp-server` (dev, #1284 moved
-  the JWKS fetch) and `rusty_a2a` (optional server, #1323).
+- **`reqwest`: 2 crates left**, `rp-server` (dev, #1284 moved the JWKS
+  fetch) and `rusty_a2a` (optional server, #1323). `rk-feed` left it for
+  `rusty_request`.
 - **Test oracles:** the policy is card #1239 (mem_6c0a157ce7df4aa482677f2af49948cb),
   not restated here. Section 4 lists each oracle with its M6 card.
 - The `dependency policy` job (`TOKIO_FAMILY_ALLOWLIST`, see Ratchet) holds the
@@ -53,13 +54,13 @@ dependents on main. The 2026-11-09 count was 41.
 | `tokio` | 29 | 13 | 2 | `rusty_tokio` (oracle: stays in `rusty_tokio` only) |
 | `wiremock` | 9 | 9 | 0 | in-house mock HTTP server (#1372) |
 | `rmcp` | 5 | 5 | 0 | oracle removal (#1369) |
-| `aisdk` | 4 | 0 | 0 | replace per SDK ADR (#1312) |
+| `aisdk` | 0 | 0 | 0 | replaced by `rk-model` (#1312, ADR-0015) |
 | `sqlx` | 4 | 1 | 0 | per SDK ADR (#413, #1387) |
-| `reqwest` | 3 | 1 | 1 | `rusty_request` (#1312, #1323; dev client #1372) |
+| `reqwest` | 2 | 1 | 1 | `rusty_request` (#1312, #1323; dev client #1372) |
 | `futures-core` | 3 | 1 | 2 | `rusty_stream` (#1323, #1370, #1201) |
 | `futures` | 2 | 0 | 1 | `rusty_stream` (#1312, #1328) |
 | `tonic`, `h2` | 2 each | 1 / 2 | 1 / 0 | oracle removal (#1370) |
-| `tokio-postgres`, `meilisearch-sdk` | 1 each | 0 | 0 | per SDK ADR (#1305, #1309) |
+| `tokio-postgres` | 1 | 0 | 0 | per SDK ADR (#1305); `meilisearch-sdk` removed by #1309 |
 | `async-stream`, `futures-util`, `tokio-stream`, `tokio-util` | 1 each | 0 | 1 each | `rusty_stream`, `rusty_tokio` (#1323) |
 | `tower` | 1 | 1 | 0 | oracle removal (#1370) |
 
@@ -129,7 +130,7 @@ edge but does not by itself move either `remind_me` crate out of tier C:
 | #906 | rusty_mcp | 5 | #903, #897, #899 |
 | #907 | rusty_tailscale | 9 | #903, #897, #899, #900 |
 | #908 | rusty_adk (includes G10) | 12 | #896, #897, #900 |
-| #909 | rusty_db (streams done; runtime held by sqlx, G9) | 2 | #896 |
+| #909 | rusty_db (streams done; runtime contained in `rusty-db-bridge`, PR #2505, ADR-0015) | 2 | #896 |
 | #910 | rusty_provider | 2 | #896, #897, #899 |
 | #911 | small crates (rusty_key, skillopt, lsp, tonic, misc) | 10 | #903, #897, #899, #896 |
 | #912 | tier C tracking | 27 | #687, #688 |
@@ -137,8 +138,10 @@ edge but does not by itself move either `remind_me` crate out of tier C:
 **#908 status (2026-10-25).** `adk-tools`, `adk-graph`, `adk-agents`,
 `adk-runner`, `adk-macros`, `adk-sessions` and `rusty-adk` have no `tokio`,
 `tokio-test`, `futures` or `async-stream` dependency left. G10 is closed.
-The library half of `adk-a2a` moved too. Its tests keep `tokio` as a
-dev-dependency because they serve `rusty_a2a` over axum. These libraries need no runtime of their own: the SQLite sessions
+`adk-a2a` moved completely in card #1325: its tests serve `rusty_a2a`
+(on `rusty_axum` since #1323) with the in-house client on `#[rusty_tokio::test]`,
+and the `a2a-agent-server` example runs on `#[rusty_tokio::main]`; neither
+has `tokio` left. These libraries need no runtime of their own: the SQLite sessions
 run each query on a thread and return the result on a `rusty_tokio`
 oneshot. `adk-models` moved in card #1282: its live models use
 `rusty_request` and its streams are `rusty_stream`, so `adk-agents` no
@@ -157,12 +160,15 @@ runtime, and `serve_stream` takes `rusty_tokio::io` readers and writers.
 #911 tier A (2026-10-25): `skillopt-core`, `agentgateway-agui` and
 `rusty_mill_board` are on `rusty_tokio`, and `rk-mcp`'s tests are. `rk-mcp`'s
 connection lock, held across remote awaits, moved to `rusty_tokio::sync::Mutex`
-once #1066 made it cancellation-safe (#1064); `rk-mcp` no longer depends on tokio. Two tier A rows stay on tokio because
-of the runtime boundary (a third, `agentgateway-tls`, moved with the gateway in #885): `rusty_tokio`'s timers, I/O and processes need a
-`rusty_tokio` runtime, and these crates run on a tokio one. `rk-compose`'s
-checks (`tokio::process`, `time::timeout`) run inside `rk-app` (tier C); and
-`rusty-hister-model`'s tests drive `sqlx` through `rusty-db`. Each moves with
-the tier C crate that holds it.
+once #1066 made it cancellation-safe (#1064); `rk-mcp` no longer depends on tokio. No tier A row stays on tokio: `agentgateway-tls` moved with the gateway in #885, `rusty-hister-model` in #1307 and `rk-compose` in card #1314
+(`rusty_tokio`'s timers, I/O and processes need a `rusty_tokio` runtime or the fallback).
+`rk-compose`, `rk-feed` and `rk-agui` (card #1314) are on `rusty_tokio` with their
+tests. `rk-agui`'s `KeyAgent::new` takes a `rusty_tokio` `Handle`; `rk-feed`'s
+`ToolExecutor::build` returns a `rusty_tokio` `Command` and `BashStream::set` takes a
+`rusty_tokio` sender (so `Session::set_bash_sink` does too). `rk-app`'s own tokio
+use (runtime, `acp`, gateway bridge, and the tests of those) stays for #1328; its
+other tests moved. The tool code reaches `rusty_tokio` from a tokio runtime through
+`install_fallback()` (called in `main` and the desktop shell).
 `skillopt-model` and `skillopt-cli` (card #1283) left tokio and `reqwest`: HTTP
 is `rusty_request` (body cap via `max_response_body_len`), subprocesses and timers
 are `rusty_tokio`.
@@ -232,32 +238,27 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | Crate | Direct deps | Blocker | Card |
 |---|---|---|---|
 | `rusty_axum_tokio` | tokio (`rt`, normal+dev) | Bridge crate to a foreign tokio `Handle`; deleted when its last consumers go | #1330 |
-| `rusty_a2a` | async-stream, futures-core, futures-util, reqwest, tokio, tokio-stream, tokio-util (all optional `server`/`grpc`); tokio, tonic (dev) | Server and gRPC features still on axum/reqwest/tokio; `client` feature is clean (#1285) | #1323 |
-| `rp-server` | tokio; reqwest, rmcp, wiremock (dev) | `TokioBridge` layer, dev test client and mock | #1326, #1372 |
-| `rk-app` | aisdk, tokio; futures (opt) | `TokioBridge` layer and optional gateway bridge; aisdk | #1328, #1312 |
+| `rusty_a2a` | futures-core, futures-util, tokio (optional `grpc`); reqwest, tokio, tonic (dev) | `server` feature is clean (#1323); the `grpc` client bridge and the tests still use tokio | #1370, #1372 |
+| `rp-server` | tokio, reqwest, rmcp, wiremock (dev only) | none in production: #1326 dropped the `TokioBridge` layer, `rusty_axum_tokio` and `install_fallback()`; `main` is `#[rusty_tokio::main]`. Dev test client and mock stay on tokio | #1372 |
+| `rk-app` | tokio; futures (opt) | `TokioBridge` layer and optional gateway bridge | #1328 |
 | `a2a-agent-server` | tokio | Example server runtime on axum | #1325 |
 | `adk-a2a` | tokio (dev) | Tests serve `rusty_a2a` over axum | #1325 |
 | `adk-agui` | tokio (normal, dev) | `AdkAgent::new` takes a tokio `Handle` (public API change, needs Nano) | #412 |
 | `agui-agent-server` | tokio | Takes `adk-agui`'s tokio `Handle` | #412 |
 | `weather-agent` | tokio | Example: reqwest needs tokio; waits on `adk-agui` change | #412 |
 
-### SDKs (tier C) (13)
+### SDKs (tier C) (8)
 
 | Crate | Direct deps | Blocker | Card |
 |---|---|---|---|
-| `rk-agui` | aisdk, tokio (normal, dev) | aisdk bridge runtime | #1312 |
-| `rk-feed` | aisdk, reqwest, tokio (normal, dev) | aisdk and feed fetch client | #1312 |
-| `rk-kernel` | aisdk, futures, tokio (normal, dev) | aisdk streams and runtime | #1312 |
-| `rk-compose` | tokio (normal, dev) | Runs inside `rk-app`'s tokio runtime | #1314 |
-| `rp-router` | tokio (normal, dev); tokio-postgres; wiremock (dev) | tokio-postgres connection task | #1305, #1372 |
-| `rusty-db-core` | tokio | `with_timeout` runs sqlx on tokio | #413 |
-| `rusty-db-mysql` | sqlx | sqlx needs tokio, bridged by `rusty_stream::Compat` | #413, #1387 |
-| `rusty-db-postgres` | sqlx | as above | #413, #1387 |
-| `rusty-db-sqlite` | sqlx | as above | #413, #1387 |
-| `rusty-db` | tokio (dev) | Every test drives sqlx, which panics without tokio | #413 |
-| `rusty-hister-model` | tokio (dev) | Tests drive sqlx through `rusty-db` | #1307 |
-| `rusty_sqlite` | sqlx, tokio (dev) | Tests | #1307 |
-| `rusty-search-meilisearch` | meilisearch-sdk, tokio (normal, dev); wiremock (dev) | meilisearch-sdk runtime | #1309, #1372 |
+| `rp-router` | tokio (normal, contained); tokio-postgres; tokio, wiremock (dev) | none for callers: the Postgres backend owns a private one-thread tokio runtime (#1305); wiremock tests stay on tokio | #1372 |
+| `rusty-db-bridge` | tokio | Private runtime that contains sqlx (ADR-0015); ends when sqlx is replaced | #413 (done, PR #2505) |
+| `rusty-db-mysql` | sqlx | sqlx needs tokio; runs on the `rusty-db-bridge` runtime | #413 (done) |
+| `rusty-db-postgres` | sqlx | as above | #413 (done) |
+| `rusty-db-sqlite` | sqlx | as above | #413 (done) |
+| `rusty-hister-model` | none (tests on `rusty_tokio`) | Moved off tokio now that `rusty-db` owns its runtime (#413) | #1307 (done) |
+| `rusty_sqlite` | none | sqlx/tokio compat test moved to `rusty-db` (`tests/sqlite_shared_wal.rs`) | #1307 (done) |
+| `rusty-search-meilisearch` | wiremock (dev) | Test oracle only; meilisearch-sdk and tokio are gone (REST over `rusty_request`, #1309) | #1372 |
 
 ### Test oracles (M6) (15)
 
@@ -276,14 +277,12 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | `rusty_h2` | h2, tokio (dev) | h2 oracle | #1370 |
 | `rusty_hyper` | h2, tokio (dev) | hyper/h2 oracle | #1370 |
 | `rusty_tonic` | tonic, tower, tokio, futures-core (dev; tonic also optional) | tonic oracle server | #1370 |
-| `rusty_http` | tokio (optional feature, dev) | Opt-in foreign-executor feature and its tests | #1371 |
-| `rusty_request` | tokio (dev) | `tests/foreign_executor.rs` oracle | #1371 |
 
 ### Done (no tokio-family edge on main)
 
 Moved off the tokio family and checked against `cargo metadata`:
 `agentgateway`, `agentgateway-agui`, `-auth`, `-llm`, `-mcp`, `-proxy`, `-tls`;
-`rk-constrain`, `rk-mcp`, `rusty_mill_board`, `rp-core`, `rp-mcp`;
+`rk-constrain`, `rk-kernel`, `rk-mcp`, `rk-model`, `rusty_mill_board`, `rp-core`, `rp-mcp`;
 `remind_me_core`, `remind_me_remote`, `skillopt-core`, `-model`, `-cli`;
 all `ts-*` Tailscale crates; `rusty_fedora`, `rusty_opnsense`, `rusty_proxmox`;
 `rusty_lsp`, `rusty_mcp_middleware`, `rusty-mcp-client`, `rusty_mcp_axum`

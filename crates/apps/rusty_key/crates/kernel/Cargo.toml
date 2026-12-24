@@ -11,12 +11,10 @@ layer = "apps"
 
 [dependencies]
 rk-constrain.workspace = true
-aisdk.workspace = true
+rk-model.workspace = true
 async-trait.workspace = true
 serde_json.workspace = true
 thiserror = "2"
-tokio.workspace = true
-futures = { workspace = true }
 
 [features]
 # Ships the scripted FakeLanguageModel fixture (testing-strategy.md). Enabled in
@@ -26,7 +24,7 @@ fake = []
 [dev-dependencies]
 rk-observe.workspace = true
 rk-kernel = { path = ".", features = ["fake"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+rusty_tokio.workspace = true
 
 # De-inherited from rusty_key's own former `[workspace.lints]`: this
 # workspace root's `[workspace.lints]` is rustils' (`unsafe_code = "warn"`),

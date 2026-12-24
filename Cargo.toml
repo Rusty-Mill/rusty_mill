@@ -44,6 +44,7 @@ members = [
     "crates/libs/ui/rusty_font",
     "crates/libs/ui/rusty_render",
     "crates/libs/ui/rusty_render_host",
+    "crates/libs/ui/rusty_ui",
     "crates/libs/ui/rusty_render_wgpu",
     "crates/libs/ui/rusty_board_ui",
     "crates/libs/ui/rusty_ttf_parser",
@@ -167,6 +168,7 @@ members = [
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse_conformance",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse_linux",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse_passthrough",
+    "crates/libs/storage/rusty_fuse/crates/rusty_fuse_union",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse_vmd",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse_winfsp",
     "crates/foundation/rusty_time",
@@ -196,6 +198,7 @@ members = [
     "crates/foundation/rusty_crypto_key",
     "crates/libs/storage/rusty_db/crates/rusty-db-core",
     "crates/libs/storage/rusty_db/crates/rusty-db-derive",
+    "crates/libs/storage/rusty_db/crates/rusty-db-bridge",
     "crates/libs/storage/rusty_db/crates/rusty-db-sqlite",
     "crates/libs/storage/rusty_db/crates/rusty-db-postgres",
     "crates/libs/storage/rusty_db/crates/rusty-db-mysql",
@@ -264,6 +267,7 @@ members = [
     "crates/apps/rusty_key/crates/constrain",
     "crates/apps/rusty_key/crates/feed",
     "crates/apps/rusty_key/crates/kernel",
+    "crates/apps/rusty_key/crates/model",
     "crates/apps/rusty_key/crates/mcp",
     "crates/apps/rusty_key/crates/compose",
     "crates/apps/rusty_key/crates/app",
@@ -469,6 +473,7 @@ rusty_fedora = { path = "crates/libs/homelab/rusty_fedora" }
 rusty_font = { path = "crates/libs/ui/rusty_font" }
 rusty_render = { path = "crates/libs/ui/rusty_render" }
 rusty_render_wgpu = { path = "crates/libs/ui/rusty_render_wgpu" }
+rusty_ui = { path = "crates/libs/ui/rusty_ui" }
 rusty_board_ui = { path = "crates/libs/ui/rusty_board_ui" }
 rusty-ttf-parser = { path = "crates/libs/ui/rusty_ttf_parser", version = "0.1.0" }
 rusty_git = { path = "crates/libs/rusty_git" }
@@ -548,6 +553,7 @@ tantivy = "0.27"
 # rusty_db's own five crates (path deps, mirroring rusty-search-* above).
 rusty-db-core = { path = "crates/libs/storage/rusty_db/crates/rusty-db-core", version = "0.1.0" }
 rusty-db-derive = { path = "crates/libs/storage/rusty_db/crates/rusty-db-derive", version = "0.1.0" }
+rusty-db-bridge = { path = "crates/libs/storage/rusty_db/crates/rusty-db-bridge", version = "0.1.0" }
 rusty-db-sqlite = { path = "crates/libs/storage/rusty_db/crates/rusty-db-sqlite", version = "0.1.0" }
 rusty-db-postgres = { path = "crates/libs/storage/rusty_db/crates/rusty-db-postgres", version = "0.1.0" }
 rusty-db-mysql = { path = "crates/libs/storage/rusty_db/crates/rusty-db-mysql", version = "0.1.0" }
@@ -580,7 +586,6 @@ futures-core = "0.3"
 # `sink` is nexus-collab's (WebSocket relay writes); `futures-util`'s
 # default set does not include it.
 futures-util = { version = "0.3", features = ["sink"] }
-async-stream = "0.3"
 # SQLx 0.9 retains the existing API/features. Its published sqlite driver
 # caps libsqlite3-sys below 0.38; the manifest-only vendor patch below
 # backports upstream's <0.40 ceiling so all SQLite consumers share patched
@@ -704,10 +709,10 @@ rk-observe = { path = "crates/apps/rusty_key/crates/observe" }
 rk-constrain = { path = "crates/apps/rusty_key/crates/constrain" }
 rk-feed = { path = "crates/apps/rusty_key/crates/feed" }
 rk-kernel = { path = "crates/apps/rusty_key/crates/kernel" }
+rk-model = { path = "crates/apps/rusty_key/crates/model" }
 rk-mcp = { path = "crates/apps/rusty_key/crates/mcp" }
 rk-compose = { path = "crates/apps/rusty_key/crates/compose" }
 rk-app = { path = "crates/apps/rusty_key/crates/app" }
-aisdk = "0.5.2"
 schemars = "1.0.4"
 toml = "0.8"
 # rusty_fedora_agent's own HTTP server: a small *synchronous* server for a
@@ -857,8 +862,6 @@ agentgateway-proxy = { path = "crates/apps/rusty_agent_gateway/crates/agentgatew
 agentgateway-tls = { path = "crates/apps/rusty_agent_gateway/crates/agentgateway-tls", version = "0.1.0" }
 # Another merged sibling, retiring agentgateway-tls' pinned git dependency.
 rusty_tls = { path = "crates/libs/net/rusty_tls" }
-# `rt` is nexus-kernel's (CancellationToken-based cooperative IPC cancellation).
-tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
 http-body = "1"
 cel = "0.14"
 tonic = { version = "0.14", default-features = false, features = ["codegen", "channel", "transport"] }

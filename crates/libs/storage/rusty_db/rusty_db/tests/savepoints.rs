@@ -41,7 +41,7 @@ async fn all_names(engine: &Engine) -> rusty_db::Result<Vec<String>> {
     Ok(rows.into_iter().map(|u| u.name).collect())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn rollback_to_savepoint_undoes_a_sub_unit_of_work_without_aborting_the_transaction(
 ) -> rusty_db::Result<()> {
     let engine = file_engine("rollback_undoes_sub_unit").await?;
@@ -77,7 +77,7 @@ async fn rollback_to_savepoint_undoes_a_sub_unit_of_work_without_aborting_the_tr
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn rollback_to_savepoint_discards_still_queued_writes_too() -> rusty_db::Result<()> {
     let engine = file_engine("rollback_discards_queued").await?;
     let mut session = engine.session();
@@ -108,7 +108,7 @@ async fn rollback_to_savepoint_discards_still_queued_writes_too() -> rusty_db::R
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn release_savepoint_keeps_its_effects_and_the_transaction_continues() -> rusty_db::Result<()>
 {
     let engine = file_engine("release_keeps_effects").await?;
@@ -135,7 +135,7 @@ async fn release_savepoint_keeps_its_effects_and_the_transaction_continues() -> 
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn nested_savepoints_roll_back_independently() -> rusty_db::Result<()> {
     let engine = file_engine("nested_savepoints").await?;
     let mut session = engine.session();
@@ -175,7 +175,7 @@ async fn nested_savepoints_roll_back_independently() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn an_unreleased_savepoint_is_committed_along_with_the_whole_transaction(
 ) -> rusty_db::Result<()> {
     let engine = file_engine("unreleased_savepoint_commit").await?;
@@ -193,7 +193,7 @@ async fn an_unreleased_savepoint_is_committed_along_with_the_whole_transaction(
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_full_session_rollback_undoes_everything_even_with_an_open_savepoint(
 ) -> rusty_db::Result<()> {
     let engine = file_engine("full_rollback_with_savepoint").await?;

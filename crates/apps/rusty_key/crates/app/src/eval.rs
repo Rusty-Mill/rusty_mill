@@ -17,10 +17,9 @@
 
 use std::path::{Path, PathBuf};
 
-use aisdk::core::capabilities::{TextInputSupport, ToolCallSupport};
-use aisdk::core::language_model::LanguageModel;
 use rk_compose::{evaluator_outcome, CheckRegistry, EpisodeOutcome};
 use rk_config::{Config, HarnessLevel};
+use rk_model::ChatModel;
 
 use crate::Session;
 
@@ -119,7 +118,7 @@ fn episode_config(root: &Path, level: HarnessLevel) -> Result<Config, rk_config:
 /// outcome alongside the agent's self-reported verdict.
 pub async fn run_episode<M>(ep: &GoldenEpisode, model: M) -> anyhow::Result<EvalOutcome>
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone,
+    M: ChatModel + Clone,
 {
     // Stage 1 — isolation.
     let root = isolated_workspace(&ep.name)?;

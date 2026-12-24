@@ -13,7 +13,7 @@ layer = "libs"
 [dependencies]
 async-trait.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+rusty_tokio.workspace = true
 uuid.workspace = true
 bigdecimal.workspace = true
 serde_json.workspace = true
@@ -21,5 +21,3 @@ chrono.workspace = true
 rusty_stream.workspace = true
 heck.workspace = true
 
-[dev-dependencies]
-rusty_tokio.workspace = true

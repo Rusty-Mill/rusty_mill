@@ -31,7 +31,7 @@ async fn engine_with_schema() -> rusty_db::Result<Engine> {
     Ok(engine)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn array_fields_round_trip_through_a_mapped_struct() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -60,7 +60,7 @@ async fn array_fields_round_trip_through_a_mapped_struct() -> rusty_db::Result<(
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn empty_array_round_trips() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -82,7 +82,7 @@ async fn empty_array_round_trips() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn null_array_field_round_trips_as_none() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -104,7 +104,7 @@ async fn null_array_field_round_trips_as_none() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn array_field_accepts_raw_json_array_text() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 

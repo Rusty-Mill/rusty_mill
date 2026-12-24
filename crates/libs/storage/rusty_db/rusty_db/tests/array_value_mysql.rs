@@ -36,7 +36,7 @@ struct Playlist {
     featured_ids: Option<Vec<i64>>,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn array_fields_round_trip_through_mysql_json_storage() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -80,7 +80,7 @@ async fn array_fields_round_trip_through_mysql_json_storage() -> rusty_db::Resul
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn empty_and_null_array_fields_round_trip() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

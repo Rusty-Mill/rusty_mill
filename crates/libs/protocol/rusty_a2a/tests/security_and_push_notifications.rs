@@ -325,7 +325,7 @@ struct SlowAgent;
 impl AgentExecutor for SlowAgent {
     async fn execute(&self, _ctx: RequestContext, events: EventSink) -> Result<()> {
         events.status(TaskState::Working);
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        rusty_tokio::time::sleep(Duration::from_millis(150)).await;
         events.status_with_message(TaskState::Completed, Some(Message::agent_text("done")));
         Ok(())
     }

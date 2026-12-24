@@ -9,8 +9,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aisdk::core::capabilities::{TextInputSupport, ToolCallSupport};
-use aisdk::core::language_model::LanguageModel;
 use rk_compose::{
     judge_prompt, parse_judge, propose_checks, render_ratchet, CheckRegistry,
     ContextEntry as PkgContextEntry, EpisodeAssembler, EpisodeMeta, EvidenceJournal, InitialState,
@@ -33,6 +31,7 @@ use rk_feed::{
 };
 use rk_kernel::{complete, run_turn, stream_turn};
 use rk_mcp::{McpManager, McpPolicy};
+use rk_model::ChatModel;
 use rk_observe::{
     EntropyAudit, EntropyAuditor, EntropyLog, H3Scratch, InterventionKind, InterventionLogger,
     MetricsSnapshot, MhirReport, OtlpExporter, ToolStatus, Tracer,
@@ -115,7 +114,7 @@ pub struct Session<M> {
 
 impl<M> Session<M>
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone,
+    M: ChatModel + Clone,
 {
     /// Build a top-level session (subagent depth 0).
     pub fn new(config: &Config, model: M) -> anyhow::Result<Self> {
@@ -373,7 +372,7 @@ where
     /// chunks for subsequent turns. An adapter sets this before a turn so the
     /// `bash` tool streams output (the desktop mirrors it as `rk://bash_output`),
     /// then clears it afterwards.
-    pub fn set_bash_sink(&self, tx: Option<tokio::sync::mpsc::UnboundedSender<String>>) {
+    pub fn set_bash_sink(&self, tx: Option<rusty_tokio::sync::mpsc::UnboundedSender<String>>) {
         self.bash_stream.set(tx);
     }
 
@@ -1249,7 +1248,7 @@ struct AgentFactory<M> {
 #[async_trait::async_trait]
 impl<M> SessionFactory for AgentFactory<M>
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone,
+    M: ChatModel + Clone,
 {
     async fn spawn(&self, task: &str, _tools: Option<Vec<String>>) -> Result<String, ToolError> {
         self.run_child(task, None).await
@@ -1262,7 +1261,7 @@ where
 
 impl<M> AgentFactory<M>
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone,
+    M: ChatModel + Clone,
 {
     async fn run_child(&self, task: &str, frame: Option<&str>) -> Result<String, ToolError> {
         if self.depth > self.max_depth {
@@ -1294,7 +1293,7 @@ mod tests {
     use super::*;
     use rk_kernel::fake::FakeLanguageModel;
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn agent_factory_blocks_beyond_max_depth() {
         let config = Config::resolve(|k| match k {
             "RUSTYKEYS_MODEL" => Some("fake".into()),

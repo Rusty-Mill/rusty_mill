@@ -29,8 +29,8 @@ rusty_ansi.workspace = true
 # Timers, spawns and spawn_blocking; callers on tokio install its fallback
 # runtime (rp-server does).
 rusty_tokio.workspace = true
-# Only for the tokio-postgres connection task, spawned on the caller's tokio
-# runtime when Postgres persistence connects.
+# Only for the private one-thread runtime that owns the tokio-postgres
+# connection (#1305, ADR-0015 keep-contained); callers need no tokio.
 tokio.workspace = true
 tokio-postgres.workspace = true
 tokio-postgres-rustls.workspace = true

@@ -1,5 +1,5 @@
-//! Drives aisdk's real tool-calling loop offline via the FakeLanguageModel,
-//! proving the Strategy-A bridge enforces policy and renders ToolOutcome.
+//! Drives the kernel's tool loop offline via the FakeLanguageModel, proving it
+//! dispatches through `ToolDispatch` and feeds `ToolOutcome::render` back.
 
 use std::sync::Arc;
 
@@ -32,8 +32,8 @@ impl ToolDispatch for RecordingDispatch {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn aisdk_loop_dispatches_through_our_bridge() {
+#[rusty_tokio::test]
+async fn loop_dispatches_through_tool_dispatch() {
     let dispatch = Arc::new(RecordingDispatch {
         calls: Default::default(),
     });
@@ -56,7 +56,7 @@ async fn aisdk_loop_dispatches_through_our_bridge() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test]
 async fn stream_turn_emits_tokens_after_a_tool_call() {
     let dispatch = Arc::new(RecordingDispatch {
         calls: Default::default(),
@@ -86,7 +86,7 @@ async fn stream_turn_emits_tokens_after_a_tool_call() {
 
 /// The P0 safety floor: a model that calls a tool every step (and never emits a
 /// final answer) must still terminate at `max_steps` rather than loop forever.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test]
 async fn run_turn_is_bounded_by_max_steps() {
     let dispatch = Arc::new(RecordingDispatch {
         calls: Default::default(),
@@ -121,7 +121,7 @@ async fn run_turn_is_bounded_by_max_steps() {
 
 /// P4: `run_turn` surfaces the provider's real token usage so the harness can
 /// calibrate its compaction budget against real tokens.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test]
 async fn run_turn_surfaces_provider_usage() {
     let dispatch = Arc::new(RecordingDispatch {
         calls: Default::default(),
@@ -137,7 +137,7 @@ async fn run_turn_surfaces_provider_usage() {
 
 /// A model that does not report usage yields `None` (the budget falls back to
 /// its char/4 estimate).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test]
 async fn run_turn_usage_is_none_without_provider_usage() {
     let dispatch = Arc::new(RecordingDispatch {
         calls: Default::default(),
@@ -149,7 +149,7 @@ async fn run_turn_usage_is_none_without_provider_usage() {
 
 /// A standalone policy unit-check that a chain blocks before dispatch — the
 /// bridge path above relies on this contract.
-#[tokio::test]
+#[rusty_tokio::test]
 async fn blocked_tool_never_reaches_body() {
     struct DenyAll;
     #[async_trait::async_trait]

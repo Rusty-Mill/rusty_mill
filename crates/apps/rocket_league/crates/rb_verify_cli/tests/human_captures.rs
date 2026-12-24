@@ -53,7 +53,13 @@ const CASES: &[Case] = &[
     Case {
         fixture: "goal-shot-net-entry.capture.jsonl",
         car: (1.9, 2.5),
-        ball: Some((7.6, 26.2)),
+        // 7.6 / 26.2 before FR-164 (a bounce reads the speed before gravity): the ball
+        // is 3.5 uu off from the hit-tick error when it reaches the back net, and the net
+        // turns that into a different rebound (error 13 -> 110 uu over the next second).
+        // From each recorded frame the ball's next velocity is within 0.5 uu/s on every
+        // tick but the two hit ticks, net included, so this is the free run's sensitivity,
+        // not a worse net. Bound is the error plus a quarter.
+        ball: Some((31.8, 142.5)),
     },
     // The ball bound is today's error, not parity: after the wheels-down hit-tick jump the
     // ball's flight leaves the recording by 1 000 uu at worst (open). The car's max rose

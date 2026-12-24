@@ -58,7 +58,7 @@ struct RoundTripUser {
     name: String,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn restore_returns_the_table_to_its_backed_up_state() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -135,7 +135,7 @@ struct FailedRestoreUser {
     name: String,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_failing_restore_rolls_back_completely() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

@@ -102,6 +102,11 @@ impl Raster {
     /// is switched off, or it failed, and `CPU (software)` when the adapter
     /// is a software rasteriser (lavapipe, WARP). Tries the GPU first if it is untried, so
     /// the answer is the one the next painting will use.
+    /// The glass chrome flags, `None` for the plain board.
+    pub fn glass(&self) -> Option<Flags> {
+        self.glass
+    }
+
     pub fn backend(&mut self) -> &'static str {
         #[cfg(feature = "gpu")]
         {

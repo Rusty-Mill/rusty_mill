@@ -10,6 +10,7 @@ use sqlx::types::chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use sqlx::types::{BigDecimal, JsonValue, Uuid};
 use sqlx::{AssertSqlSafe, Column as _, Connection as _, Postgres, Row as _, TypeInfo as _};
 
+use rusty_db_bridge::Bridge;
 use rusty_db_core::dialect::NumberedDialect;
 use rusty_db_core::{
     CheckConstraint, ColumnInfo, Connection, Dialect, Driver, Engine, Error, Executor, ForeignKey,
@@ -20,14 +21,54 @@ use rusty_db_core::{
 static DIALECT: NumberedDialect = NumberedDialect;
 
 /// A `Driver` backed by a pooled PostgreSQL connection (via `sqlx::PgPool`).
-pub struct PostgresDriver {
+///
+/// sqlx runs on a private runtime owned by `rusty-db-bridge`, so callers
+/// need no tokio runtime (ADR-0015).
+pub struct PostgresDriver(Bridge<Raw>);
+
+impl PostgresDriver {
+    /// Connect using an sqlx-style URL.
+    pub async fn connect(url: &str) -> Result<Self> {
+        let url = url.to_owned();
+        Bridge::build(async move { Raw::connect(&url).await })
+            .await
+            .map(Self)
+    }
+
+    /// Connect with explicit pool tuning (e.g. a constrained
+    /// `max_connections` and/or `acquire_timeout`) instead of the
+    /// underlying driver's defaults.
+    pub async fn connect_with(url: &str, config: PoolConfig) -> Result<Self> {
+        let url = url.to_owned();
+        Bridge::build(async move { Raw::connect_with(&url, config).await })
+            .await
+            .map(Self)
+    }
+
+    /// Convenience: connect and wrap directly in an `Engine`.
+    pub async fn engine(url: &str) -> Result<Engine> {
+        Ok(Engine::new(Arc::new(Self::connect(url).await?)))
+    }
+
+    /// Convenience: `connect_with` and wrap directly in an `Engine`.
+    pub async fn engine_with(url: &str, config: PoolConfig) -> Result<Engine> {
+        Ok(Engine::new(Arc::new(
+            Self::connect_with(url, config).await?,
+        )))
+    }
+}
+
+rusty_db_bridge::delegate_driver!(PostgresDriver);
+
+/// The sqlx-backed driver; runs only inside the bridge runtime.
+struct Raw {
     pool: sqlx::PgPool,
     metrics: Arc<PoolMetrics>,
 }
 
-impl PostgresDriver {
+impl Raw {
     /// Connect using a `postgres://user:pass@host/db` URL.
-    pub async fn connect(url: &str) -> Result<Self> {
+    async fn connect(url: &str) -> Result<Self> {
         let pool = PgPoolOptions::new()
             .connect(url)
             .await
@@ -41,7 +82,7 @@ impl PostgresDriver {
     /// Connect with explicit pool tuning (e.g. a constrained
     /// `max_connections` and/or `acquire_timeout`) instead of the
     /// underlying driver's defaults.
-    pub async fn connect_with(url: &str, config: PoolConfig) -> Result<Self> {
+    async fn connect_with(url: &str, config: PoolConfig) -> Result<Self> {
         let mut options = PgPoolOptions::new().max_connections(config.max_connections);
         if let Some(timeout) = config.acquire_timeout {
             options = options.acquire_timeout(timeout);
@@ -90,22 +131,10 @@ impl PostgresDriver {
             metrics: Arc::new(PoolMetrics::new()),
         })
     }
-
-    /// Convenience: connect and wrap directly in an `Engine`.
-    pub async fn engine(url: &str) -> Result<Engine> {
-        Ok(Engine::new(Arc::new(Self::connect(url).await?)))
-    }
-
-    /// Convenience: `connect_with` and wrap directly in an `Engine`.
-    pub async fn engine_with(url: &str, config: PoolConfig) -> Result<Engine> {
-        Ok(Engine::new(Arc::new(
-            Self::connect_with(url, config).await?,
-        )))
-    }
 }
 
 #[async_trait]
-impl Driver for PostgresDriver {
+impl Driver for Raw {
     async fn connect(&self) -> Result<Box<dyn Connection>> {
         let guard = self.metrics.track_acquire();
         let conn = self
@@ -753,7 +782,13 @@ impl Executor for PostgresConnection {
     }
 }
 
+#[async_trait]
 impl Connection for PostgresConnection {
+    async fn close(self: Box<Self>) -> Result<()> {
+        let PostgresConnection { conn } = *self;
+        conn.close().await.map_err(to_core_err)
+    }
+
     fn cached_statement_count(&self) -> usize {
         self.conn.cached_statements_size()
     }

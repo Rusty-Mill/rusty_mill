@@ -1,0 +1,187 @@
+//! Vector strokes: polylines and paths with a width, round caps and joins,
+//! and an affine transform. One coverage rule serves both backends, so the
+//! CPU painter and the wgpu batch draw the same pixels, and one distance
+//! test serves hit-testing.
+
+use crate::paint::{Rect, flatten, segment_distance};
+
+/// Polylines in scene px.
+pub type Lines = Vec<Vec<(f32, f32)>>;
+
+/// An affine map: `x' = a*x + c*y + e`, `y' = b*x + d*y + f`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transform {
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
+    pub d: f32,
+    pub e: f32,
+    pub f: f32,
+}
+
+impl Transform {
+    pub const IDENTITY: Transform = Transform {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        e: 0.0,
+        f: 0.0,
+    };
+
+    pub fn translate(x: f32, y: f32) -> Self {
+        Self {
+            e: x,
+            f: y,
+            ..Self::IDENTITY
+        }
+    }
+
+    pub fn scale(x: f32, y: f32) -> Self {
+        Self {
+            a: x,
+            d: y,
+            ..Self::IDENTITY
+        }
+    }
+
+    /// Counter-clockwise on a y-up page, so clockwise on screen, by `radians`.
+    pub fn rotate(radians: f32) -> Self {
+        let (s, c) = radians.sin_cos();
+        Self {
+            a: c,
+            b: s,
+            c: -s,
+            d: c,
+            e: 0.0,
+            f: 0.0,
+        }
+    }
+
+    /// `self` applied after `first`.
+    pub fn after(&self, first: &Transform) -> Transform {
+        Transform {
+            a: self.a * first.a + self.c * first.b,
+            b: self.b * first.a + self.d * first.b,
+            c: self.a * first.c + self.c * first.d,
+            d: self.b * first.c + self.d * first.d,
+            e: self.a * first.e + self.c * first.f + self.e,
+            f: self.b * first.e + self.d * first.f + self.f,
+        }
+    }
+
+    pub fn apply(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        (
+            self.a * x + self.c * y + self.e,
+            self.b * x + self.d * y + self.f,
+        )
+    }
+}
+
+/// The polylines of an SVG `path` (the commands [`flatten`] reads), mapped by `t`.
+pub fn path_lines(path: &str, t: &Transform) -> Lines {
+    transform(&flatten(path), t)
+}
+
+/// `lines` mapped by `t`.
+pub fn transform(lines: &[Vec<(f32, f32)>], t: &Transform) -> Lines {
+    lines
+        .iter()
+        .map(|l| l.iter().map(|&p| t.apply(p)).collect())
+        .collect()
+}
+
+/// Distance from `p` to the nearest stroke segment.
+pub fn distance(lines: &[Vec<(f32, f32)>], p: (f32, f32)) -> f32 {
+    lines
+        .iter()
+        .flat_map(|l| {
+            let single = (l.len() == 1).then(|| (l[0], l[0]));
+            l.windows(2).map(|w| (w[0], w[1])).chain(single)
+        })
+        .map(|(a, b)| segment_distance(p, a, b))
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// Share of the pixel centred at `p` that a `width`-px stroke covers.
+pub fn coverage(lines: &[Vec<(f32, f32)>], width: f32, p: (f32, f32)) -> f32 {
+    (width / 2.0 + 0.5 - distance(lines, p)).clamp(0.0, 1.0)
+}
+
+/// Whether a stroke of `width` px over `lines` is under `p`.
+pub fn hit(lines: &[Vec<(f32, f32)>], width: f32, p: (f32, f32)) -> bool {
+    distance(lines, p) <= width / 2.0
+}
+
+/// A box holding the whole stroke, with its antialiased edge.
+pub fn bounds(lines: &[Vec<(f32, f32)>], width: f32) -> Rect {
+    let mut pts = lines.iter().flatten();
+    let Some(&(x0, y0)) = pts.next() else {
+        return Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+        };
+    };
+    let (mut lo, mut hi) = ((x0, y0), (x0, y0));
+    for &(x, y) in pts {
+        lo = (lo.0.min(x), lo.1.min(y));
+        hi = (hi.0.max(x), hi.1.max(y));
+    }
+    let m = width / 2.0 + 1.0;
+    Rect {
+        x: lo.0 - m,
+        y: lo.1 - m,
+        w: hi.0 - lo.0 + 2.0 * m,
+        h: hi.1 - lo.1 + 2.0 * m,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(a: (f32, f32), b: (f32, f32)) -> Lines {
+        vec![vec![a, b]]
+    }
+
+    #[test]
+    fn a_horizontal_stroke_covers_its_width_and_fades_at_the_edge() {
+        let l = line((2.0, 5.0), (12.0, 5.0));
+        assert_eq!(coverage(&l, 2.0, (6.5, 5.5)), 1.0);
+        assert_eq!(coverage(&l, 2.0, (6.5, 4.5)), 1.0);
+        assert!((coverage(&l, 2.0, (6.5, 7.5)) - 0.0).abs() < 1e-6);
+        assert!((coverage(&l, 2.0, (6.5, 6.0)) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn caps_are_round() {
+        let l = line((5.0, 5.0), (10.0, 5.0));
+        assert!(hit(&l, 4.0, (3.5, 5.0)));
+        assert!(!hit(&l, 4.0, (3.5, 6.9)));
+    }
+
+    #[test]
+    fn a_transform_moves_a_path_and_composes() {
+        let t = Transform::translate(10.0, 0.0).after(&Transform::scale(2.0, 2.0));
+        assert_eq!(t.apply((1.0, 1.0)), (12.0, 2.0));
+        let r = Transform::rotate(std::f32::consts::FRAC_PI_2).apply((1.0, 0.0));
+        assert!((r.0).abs() < 1e-6 && (r.1 - 1.0).abs() < 1e-6);
+        let lines = path_lines("M0 0L4 0", &t);
+        assert_eq!(lines, vec![vec![(10.0, 0.0), (18.0, 0.0)]]);
+    }
+
+    #[test]
+    fn hit_test_follows_the_curve_not_its_box() {
+        let l = path_lines("M0 0C0 10 10 10 10 0", &Transform::IDENTITY);
+        assert!(hit(&l, 2.0, (5.0, 7.5)));
+        assert!(!hit(&l, 2.0, (5.0, 1.0)));
+    }
+
+    #[test]
+    fn bounds_hold_the_stroke() {
+        let b = bounds(&line((2.0, 3.0), (8.0, 9.0)), 2.0);
+        assert!(b.x <= 1.0 && b.y <= 2.0 && b.x + b.w >= 9.0 && b.y + b.h >= 10.0);
+    }
+}

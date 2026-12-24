@@ -74,7 +74,7 @@ fn seed_users() -> Vec<User> {
     ]
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn query_filter_and_order_by_narrow_the_result_set() -> rusty_db::Result<()> {
     let engine = file_engine("filter_order").await?;
     let mut session = engine.session();
@@ -100,7 +100,7 @@ async fn query_filter_and_order_by_narrow_the_result_set() -> rusty_db::Result<(
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn query_limit_and_offset_page_through_results() -> rusty_db::Result<()> {
     let engine = file_engine("limit_offset").await?;
     let mut session = engine.session();
@@ -122,7 +122,7 @@ async fn query_limit_and_offset_page_through_results() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn query_first_returns_only_the_first_matching_row() -> rusty_db::Result<()> {
     let engine = file_engine("first").await?;
     let mut session = engine.session();
@@ -149,7 +149,7 @@ async fn query_first_returns_only_the_first_matching_row() -> rusty_db::Result<(
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn query_results_go_through_the_identity_map() -> rusty_db::Result<()> {
     let engine = file_engine("identity_map").await?;
     let mut session = engine.session();
@@ -176,7 +176,7 @@ async fn query_results_go_through_the_identity_map() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn query_active_only_excludes_soft_deleted_rows() -> rusty_db::Result<()> {
     let engine = file_engine("active_only").await?;
     let mut session = engine.session();

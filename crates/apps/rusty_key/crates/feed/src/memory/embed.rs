@@ -104,7 +104,7 @@ impl Embedder for HashEmbedder {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn paraphrases_are_closer_than_unrelated() {
         let e = HashEmbedder::new(64);
         let a = e.embed("the build uses cargo to compile").await.unwrap();

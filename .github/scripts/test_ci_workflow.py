@@ -37,6 +37,7 @@ PLAN_KEYS = {
     "term_bench",
     "tls_engine",
     "rleval_viewer",
+    "rb_determinism",
     "rleval_app",
     "rleval_service",
     "rleval_image",
@@ -511,7 +512,7 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
     def test_fair_play_only_change_does_not_select_an_unrelated_app(self) -> None:
         self.assertEqual(
             specialized_job_flags(["crates/apps/rusty_fair_play/web/src/App.tsx"], []),
-            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": True, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False, "board_web": False, "render_wasm": False, "render_budget": False, "ui_consumer": False},
+            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": True, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rb_determinism": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False, "board_web": False, "render_wasm": False, "render_budget": False, "ui_consumer": False},
         )
 
     def test_rleval_jobs_follow_cargo_impact_and_the_viewer_fixture(self) -> None:
@@ -645,11 +646,11 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
                 ],
                 [],
             ),
-            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": True, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False, "board_web": False, "render_wasm": False, "render_budget": False, "ui_consumer": False},
+            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": True, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rb_determinism": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False, "board_web": False, "render_wasm": False, "render_budget": False, "ui_consumer": False},
         )
         self.assertEqual(
             specialized_job_flags(["crates/apps/rusty_tick/src/lib.rs"], ["rusty_tick"]),
-            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": False, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False, "board_web": False, "render_wasm": False, "render_budget": False, "ui_consumer": False},
+            {"dashboard": False, "term_web": False, "term_bench": False, "key_desktop": False, "ai_env_gui": False, "fair_play": False, "agui": False, "win32": False, "multimodal_db": False, "rusty_config_no_std": False, "tls_engine": False, "rleval_viewer": False, "rb_determinism": False, "rleval_app": False, "rleval_service": False, "rleval_image": False, "crypto_ct": False, "rand_platforms": False, "mesh_nat": False, "mux_web": False, "board_web": False, "render_wasm": False, "render_budget": False, "ui_consumer": False},
         )
 
     def test_agui_package_change_selects_agui(self) -> None:
@@ -1104,8 +1105,9 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
         self.assertFalse(specialized_job_flags([], ["rusty_mux_web"])["board_web"])
         self.assertFalse(specialized_job_flags([], ["rusty_config"])["board_web"])
 
-    def test_render_wasm_tests_are_selected_by_rusty_render_only(self) -> None:
+    def test_render_wasm_tests_are_selected_by_rusty_render_and_rusty_ui_only(self) -> None:
         self.assertTrue(specialized_job_flags([], ["rusty_render"])["render_wasm"])
+        self.assertTrue(specialized_job_flags([], ["rusty_ui"])["render_wasm"])
         self.assertFalse(specialized_job_flags([], ["rusty_render_wgpu"])["render_wasm"])
         self.assertFalse(specialized_job_flags([], ["rusty_config"])["render_wasm"])
 

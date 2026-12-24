@@ -35,14 +35,14 @@ use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use futures_core::Stream;
-use futures_util::StreamExt;
 use rusty_axum::extract::Rejection;
 use rusty_axum::response::sse::{Event, KeepAlive, Sse};
 use rusty_axum::routing::{get, post};
 use rusty_axum::{
     FromRequest, HeaderMap, IntoResponse, Json, Path, Query, Request, Response, Router, State, StatusCode,
 };
+use rusty_stream::Stream;
+use rusty_stream::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -216,7 +216,7 @@ fn rejection_to_rest(rejection: Rejection) -> Response {
 /// directly in `data:` (no JSON-RPC envelope), per spec Section 11.7.
 fn sse_response(stream: Pin<Box<dyn Stream<Item = StreamResponse> + Send>>) -> Response {
     let sse_stream = stream.map(|item| Event::default().json_data(&item));
-    Sse::new(rusty_stream::Compat::new(sse_stream))
+    Sse::new(sse_stream)
         .keep_alive(KeepAlive::default())
         .into_response()
 }
@@ -236,7 +236,7 @@ fn parse_last_event_id(headers: &HeaderMap) -> Option<u64> {
 /// exactly where it left off.
 fn sse_subscribe_response(stream: Pin<Box<dyn Stream<Item = (u64, StreamResponse)> + Send>>) -> Response {
     let sse_stream = stream.map(|(seq, item)| Event::default().id(seq.to_string()).json_data(&item));
-    Sse::new(rusty_stream::Compat::new(sse_stream))
+    Sse::new(sse_stream)
         .keep_alive(KeepAlive::default())
         .into_response()
 }

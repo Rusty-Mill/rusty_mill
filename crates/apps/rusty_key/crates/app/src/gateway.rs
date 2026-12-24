@@ -17,9 +17,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aisdk::core::capabilities::{TextInputSupport, ToolCallSupport};
-use aisdk::core::language_model::LanguageModel;
 use rk_config::Config;
+use rk_model::ChatModel;
 use rusty_axum::cors::{Allow, Cors};
 use rusty_axum::response::sse::{Event, Sse};
 use rusty_axum::routing::{get, post};
@@ -78,7 +77,7 @@ pub struct Gateway<M> {
 
 impl<M> Gateway<M>
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone + Send + Sync + 'static,
+    M: ChatModel + Clone + Send + Sync + 'static,
 {
     /// Build from config + model, reading gateway settings from the environment.
     pub fn new(config: Config, model: M) -> Self {
@@ -249,7 +248,7 @@ type Gw<M> = State<Arc<Gateway<M>>>;
 
 async fn health<M>(State(gw): Gw<M>, headers: HeaderMap) -> impl IntoResponse
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone + Send + Sync + 'static,
+    M: ChatModel + Clone + Send + Sync + 'static,
 {
     if let Err(code) = gw.authorize(&headers) {
         return code.into_response();
@@ -270,7 +269,7 @@ where
 /// not here. `200` ⇒ ready.
 async fn ready<M>(State(gw): Gw<M>, headers: HeaderMap) -> impl IntoResponse
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone + Send + Sync + 'static,
+    M: ChatModel + Clone + Send + Sync + 'static,
 {
     if let Err(code) = gw.authorize(&headers) {
         return code.into_response();
@@ -301,7 +300,7 @@ where
 
 async fn chat<M>(State(gw): Gw<M>, headers: HeaderMap, Json(body): Json<Value>) -> impl IntoResponse
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone + Send + Sync + 'static,
+    M: ChatModel + Clone + Send + Sync + 'static,
 {
     if let Err(code) = gw.authorize(&headers) {
         return code.into_response();
@@ -333,7 +332,7 @@ async fn stream<M>(
     Query(params): Query<HashMap<String, String>>,
 ) -> impl IntoResponse
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone + Send + Sync + 'static,
+    M: ChatModel + Clone + Send + Sync + 'static,
 {
     if let Err(code) = gw.authorize(&headers) {
         return code.into_response();
@@ -398,7 +397,7 @@ where
 
 async fn verify<M>(State(gw): Gw<M>, headers: HeaderMap) -> impl IntoResponse
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone + Send + Sync + 'static,
+    M: ChatModel + Clone + Send + Sync + 'static,
 {
     if let Err(code) = gw.authorize(&headers) {
         return code.into_response();
@@ -415,7 +414,7 @@ where
 
 async fn evidence<M>(State(gw): Gw<M>, headers: HeaderMap) -> impl IntoResponse
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone + Send + Sync + 'static,
+    M: ChatModel + Clone + Send + Sync + 'static,
 {
     if let Err(code) = gw.authorize(&headers) {
         return code.into_response();
@@ -430,7 +429,7 @@ where
 
 async fn mhir<M>(State(gw): Gw<M>, headers: HeaderMap) -> impl IntoResponse
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone + Send + Sync + 'static,
+    M: ChatModel + Clone + Send + Sync + 'static,
 {
     if let Err(code) = gw.authorize(&headers) {
         return code.into_response();
@@ -458,7 +457,7 @@ where
 
 async fn entropy<M>(State(gw): Gw<M>, headers: HeaderMap) -> impl IntoResponse
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone + Send + Sync + 'static,
+    M: ChatModel + Clone + Send + Sync + 'static,
 {
     if let Err(code) = gw.authorize(&headers) {
         return code.into_response();
@@ -481,7 +480,7 @@ where
 /// isolated `ToolExecutor` cannot blind operators.
 async fn metrics<M>(State(gw): Gw<M>, headers: HeaderMap) -> impl IntoResponse
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone + Send + Sync + 'static,
+    M: ChatModel + Clone + Send + Sync + 'static,
 {
     if let Err(code) = gw.authorize(&headers) {
         return code.into_response();
@@ -504,14 +503,14 @@ fn now_tag() -> u128 {
 /// environment. See [`Gateway::serve`].
 pub async fn serve<M>(config: Config, model: M, addr: &str) -> anyhow::Result<()>
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone + Send + Sync + 'static,
+    M: ChatModel + Clone + Send + Sync + 'static,
 {
     Gateway::new(config, model).serve(addr).await
 }
 
 impl<M> Gateway<M>
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone + Send + Sync + 'static,
+    M: ChatModel + Clone + Send + Sync + 'static,
 {
     /// Serve on `addr` until this future is dropped. Refuses to start unless
     /// a bearer secret is configured: a gateway is network-exposed by

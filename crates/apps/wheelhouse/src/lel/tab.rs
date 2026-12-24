@@ -10,9 +10,8 @@
 //! reply that does not match the phase is dropped, so a late read can never
 //! reset a pending decision and a preview can authorize only its own request. Not here: the claims map and spend meter, which need the task's id
 //! (a later slice).
-#![cfg_attr(not(test), expect(dead_code))] // wired by the tab shell in a later slice (#1416)
 
-use super::act::{Act, Answer, Confirm, Request, answer};
+use super::act::{Act, Answer, Confirm, Panel, Request, answer};
 use super::inbox::List;
 use super::{Row, parse};
 
@@ -30,6 +29,9 @@ pub(crate) enum Call {
 pub(crate) enum Key {
     Up,
     Down,
+    /// Approve the selection (the window sends [`Key::Decide`]).
+    #[cfg_attr(not(test), expect(dead_code))]
+    // kept for the view (#1416); the popover has the text
     Approve,
     /// With the reason a whole-task stop needs.
     Reject(Option<String>),
@@ -40,12 +42,24 @@ pub(crate) enum Key {
     /// Leave the preview without sending.
     Cancel,
     Refresh,
+    /// The window's Approve key: Approve, or the pick of a candidate on a taste call.
+    Decide,
+    /// Typed text for the reason of a whole-task Reject.
+    Type(String),
+    /// Delete the last typed character.
+    Erase,
+    /// Send the typed reason.
+    Submit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 enum Phase {
     #[default]
     Browse,
+    /// A taste call: the human picks a candidate. No call is out.
+    Choosing,
+    /// A whole-task Reject: the human types the reason it needs.
+    Reason(String),
     /// A preview is out; keys wait for its reply.
     Previewing {
         req: Request,
@@ -88,6 +102,7 @@ impl Tab {
     }
 
     /// The D58 confirm to show while a previewed Approve awaits [`Key::Confirm`].
+    #[cfg_attr(not(test), expect(dead_code))] // kept for the view (#1416); the popover has the text
     pub(crate) fn confirm(&self) -> Option<&Confirm> {
         match &self.phase {
             Phase::Review { confirm, .. } => confirm.as_ref(),
@@ -95,7 +110,30 @@ impl Tab {
         }
     }
 
+    /// The popover to show now: the D58 confirm, a reversible Approve's, a Choose's, or the pick.
+    pub(crate) fn panel(&self) -> Option<Panel> {
+        let row = self.selected_row()?;
+        match &self.phase {
+            Phase::Choosing => Some(Panel::choice(row)),
+            Phase::Review {
+                confirm: Some(c), ..
+            } => Some(Panel::of(c)),
+            Phase::Review { req, .. } => match req.act() {
+                Act::Approve => Some(Panel::reversible(row)),
+                Act::Choose(id) => Some(Panel::chosen(row, *id)),
+                Act::Reject(_) => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether the tab takes typed text: the reason of a whole-task Reject.
+    pub(crate) fn captures_text(&self) -> bool {
+        matches!(self.phase, Phase::Reason(_))
+    }
+
     /// The board's reply to the dry run, while a previewed decision awaits [`Key::Confirm`].
+    #[cfg_attr(not(test), expect(dead_code))] // kept for the view (#1416); the popover has the text
     pub(crate) fn preview_text(&self) -> Option<&str> {
         match &self.phase {
             Phase::Review { preview, .. } => Some(preview),
@@ -106,6 +144,7 @@ impl Tab {
     /// Whether Approve on the selected decision ends in the D58 confirm:
     /// only an irreversible claim does; the rest have no preview a hosting
     /// window can show yet.
+    #[cfg(test)]
     pub(crate) fn approve_confirms(&self) -> bool {
         self.selected_row()
             .is_some_and(|row| Confirm::approve(row).is_some())
@@ -152,20 +191,58 @@ impl Tab {
                 self.phase = Phase::Browse;
                 None
             }
-            (Phase::Review { .. }, Key::Reject(why)) => {
+            (Phase::Review { .. }, Key::Reject(why)) => self.reject(why),
+            (Phase::Review { .. }, _) => None,
+            (Phase::Choosing, Key::Cancel) => {
                 self.phase = Phase::Browse;
-                let call = self.preview(Act::Reject(why));
+                None
+            }
+            (Phase::Choosing, Key::Reject(why)) => self.reject(why),
+            (Phase::Choosing, Key::Choose(id)) => {
+                self.phase = Phase::Browse;
+                self.preview(Act::Choose(id))
+            }
+            (Phase::Choosing, _) => None,
+            (Phase::Reason(_), Key::Cancel) => {
+                self.phase = Phase::Browse;
+                self.note = None;
+                None
+            }
+            (Phase::Reason(text), Key::Type(more)) => {
+                let text = format!("{text}{more}");
+                self.ask_reason(text)
+            }
+            (Phase::Reason(text), Key::Erase) => {
+                let mut text = text.clone();
+                text.pop();
+                self.ask_reason(text)
+            }
+            (Phase::Reason(text), Key::Submit) if text.trim().is_empty() => {
+                let text = text.clone();
+                self.ask_reason(text)
+            }
+            (Phase::Reason(text), Key::Submit) => {
+                let reason = text.clone();
+                self.phase = Phase::Browse;
+                let call = self.preview(Act::Reject(Some(reason)));
                 self.reject_now = call.is_some();
                 call
             }
-            (Phase::Review { .. }, _) => None,
+            (Phase::Reason(_), _) => None,
             (Phase::Browse, Key::Up) => self.step(-1),
             (Phase::Browse, Key::Down) => self.step(1),
             (Phase::Browse, Key::Refresh) => self.read(),
             (Phase::Browse, Key::Approve) => self.preview(Act::Approve),
+            (Phase::Browse, Key::Decide) if self.has_candidates() => {
+                self.phase = Phase::Choosing;
+                self.note = None;
+                None
+            }
+            (Phase::Browse, Key::Decide) => self.preview(Act::Approve),
             (Phase::Browse, Key::Reject(why)) => self.preview(Act::Reject(why)),
             (Phase::Browse, Key::Choose(id)) => self.preview(Act::Choose(id)),
             (Phase::Browse, Key::Confirm | Key::Cancel) => None,
+            (Phase::Browse, Key::Type(_) | Key::Erase | Key::Submit) => None,
         }
     }
 
@@ -213,6 +290,31 @@ impl Tab {
                 None
             }
         }
+    }
+
+    fn has_candidates(&self) -> bool {
+        self.selected_row()
+            .is_some_and(|r| !r.candidates.is_empty())
+    }
+
+    /// Reject from a popover. A whole-task stop first asks for its reason.
+    fn reject(&mut self, why: Option<String>) -> Option<Call> {
+        if self.selected_row().is_some_and(|r| r.task_level) && why.is_none() {
+            return self.ask_reason(String::new());
+        }
+        self.phase = Phase::Browse;
+        let call = self.preview(Act::Reject(why));
+        self.reject_now = call.is_some();
+        call
+    }
+
+    /// Shows the reason typed so far (as the note) and keeps asking for more.
+    fn ask_reason(&mut self, text: String) -> Option<Call> {
+        self.note = Some(format!(
+            "Reason for the stop: {text}_  (Enter sends, Esc cancels)"
+        ));
+        self.phase = Phase::Reason(text);
+        None
     }
 
     fn selected_row(&self) -> Option<&Row> {
@@ -516,5 +618,105 @@ mod tests {
             t.key(Key::Approve).is_some(),
             "keys work after a malformed reply"
         );
+    }
+
+    // Card #1869: Reject, Choose and a reversible Approve from the window.
+
+    #[test]
+    fn a_reversible_approve_previews_then_shows_its_own_confirm() {
+        let mut t = tab();
+        t.key(Key::Down);
+        t.key(Key::Down);
+        let a = args(t.key(Key::Decide));
+        assert!(
+            a.contains("\"approve\"") && a.contains("\"dry_run\":true"),
+            "{a}"
+        );
+        assert!(t.acted(true, DRY).is_none());
+        let p = t.panel().expect("a confirm for a reversible approve too");
+        assert!(p.title.starts_with("Approve the"), "{}", p.title);
+        assert!(!p.body.contains("irrevers"), "{}", p.body);
+        let a = args(t.key(Key::Confirm));
+        assert!(a.contains("\"dry_run\":false"), "{a}");
+        assert_eq!(t.acted(true, DONE), Some(Call::Inbox));
+    }
+
+    #[test]
+    fn a_taste_call_asks_which_candidate_then_confirms_it() {
+        let mut t = tab();
+        t.key(Key::Down);
+        assert_eq!(t.key(Key::Decide), None, "nothing is sent before a pick");
+        let p = t.panel().expect("the pick");
+        assert_eq!(p.buttons.len(), 4, "cancel, two candidates, reject");
+        assert_eq!(p.buttons[1].1, "Choose Two columns");
+        let a = args(t.key(Key::Choose(21)));
+        assert!(
+            a.contains("\"chosen\":21") && a.contains("\"dry_run\":true"),
+            "{a}"
+        );
+        t.acted(true, DRY);
+        assert!(
+            t.panel()
+                .expect("keep it?")
+                .title
+                .starts_with("Keep Two columns")
+        );
+        let a = args(t.key(Key::Confirm));
+        assert!(
+            a.contains("\"chosen\":21") && a.contains("\"dry_run\":false"),
+            "{a}"
+        );
+    }
+
+    #[test]
+    fn leaving_the_pick_sends_nothing() {
+        let mut t = tab();
+        t.key(Key::Down);
+        t.key(Key::Decide);
+        assert_eq!(t.key(Key::Cancel), None);
+        assert!(t.panel().is_none() && !t.reviewing());
+    }
+
+    #[test]
+    fn a_whole_task_reject_types_its_reason_then_goes_dry_run_first() {
+        let mut t = tab();
+        t.key(Key::Down);
+        t.key(Key::Down);
+        args(t.key(Key::Decide));
+        t.acted(true, DRY);
+        assert_eq!(t.key(Key::Reject(None)), None, "asks for the reason first");
+        assert!(t.captures_text());
+        assert_eq!(t.key(Key::Submit), None, "a blank reason sends nothing");
+        assert!(t.captures_text(), "and keeps asking");
+        t.key(Key::Type("too ris".to_owned()));
+        t.key(Key::Erase);
+        t.key(Key::Type("ky".to_owned()));
+        assert!(
+            t.note().is_some_and(|n| n.contains("too riky")),
+            "{:?}",
+            t.note()
+        );
+        let a = args(t.key(Key::Submit));
+        assert!(
+            a.contains("\"reject\"") && a.contains("too riky") && a.contains("\"dry_run\":true"),
+            "{a}"
+        );
+        let a = args(t.acted(true, DRY));
+        assert!(
+            a.contains("too riky") && a.contains("\"dry_run\":false"),
+            "{a}"
+        );
+    }
+
+    #[test]
+    fn leaving_the_reason_sends_nothing() {
+        let mut t = tab();
+        t.key(Key::Down);
+        t.key(Key::Down);
+        t.key(Key::Decide);
+        t.acted(true, DRY);
+        t.key(Key::Reject(None));
+        assert_eq!(t.key(Key::Cancel), None);
+        assert!(!t.captures_text() && t.note().is_none());
     }
 }

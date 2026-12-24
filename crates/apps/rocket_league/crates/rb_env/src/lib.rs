@@ -8,6 +8,7 @@
 //! policy resets thousands of times.
 
 pub mod chaser;
+pub mod determinism;
 pub mod flow;
 
 use flow::{ball_met_floor, Flow, MatchState, Phase, Transition, BALL_FLOOR_CONTACT_HEIGHT};
@@ -257,6 +258,49 @@ impl Env {
         ahead.frame()
     }
 
+    /// Hashes of every part of the simulation state (`RB-SIM-001-FR-002`, `FR-011`): the current
+    /// observation, the hidden state of the world, and this environment's own fields. `self` is
+    /// destructured without `..`, so a new field does not compile until it is hashed or listed as
+    /// constant. `peek` does not change it.
+    pub fn hash_sections(&self) -> HashSections {
+        let Env {
+            arena: _, // The pristine template `reset` copies; never stepped.
+            world,
+            car_ball,
+            teams,
+            dodge_forward_from_throttle,
+            boost_pads,
+            flow,
+            kickoff_slots,
+            replay_ticks,
+            match_ticks,
+            kickoffs,
+        } = self;
+        let frame = world.frame();
+        let mut env = rb_domain::Fnv::default();
+        env.bytes(
+            format!(
+                "{car_ball:?}{teams:?}{dodge_forward_from_throttle:?}{boost_pads:?}{flow:?}\
+                 {kickoff_slots:?}{replay_ticks:?}{match_ticks:?}{kickoffs:?}"
+            )
+            .as_bytes(),
+        );
+        let mut hidden = world.hidden_sections();
+        hidden.push(("env", env.finish()));
+        HashSections {
+            frame: rb_domain::frame_hash(&frame),
+            ball: rb_domain::ball_hash(&frame.ball),
+            cars: frame.cars.iter().map(rb_domain::car_hash).collect(),
+            hidden,
+        }
+    }
+
+    /// One 64-bit hash of the whole simulation state: the frame hash, then each hidden group in
+    /// order. Two runs agree at a tick exactly when this agrees (`RB-SIM-001`).
+    pub fn state_hash(&self) -> u64 {
+        self.hash_sections().state()
+    }
+
     /// Applies `inputs` (one per car, in the order `reset` was given; a car
     /// without one keeps its previous input), advances one tick and returns
     /// the observation. Each returned car carries the input that produced
@@ -282,6 +326,39 @@ impl Env {
         self.world.step(TICK_SECS);
         self.advance_flow((before.position, before.velocity));
         self.world.frame()
+    }
+}
+
+/// The per-section hashes of one tick (`RB-SIM-001-FR-011`): a mismatch of two streams names the
+/// first section that differs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HashSections {
+    pub frame: u64,
+    pub ball: u64,
+    pub cars: Vec<u64>,
+    /// Hidden groups by name, in a fixed order.
+    pub hidden: Vec<(&'static str, u64)>,
+}
+
+impl HashSections {
+    /// The state hash: the frame hash, then every hidden group.
+    pub fn state(&self) -> u64 {
+        let mut h = rb_domain::Fnv::default();
+        h.u64(self.frame);
+        self.hidden.iter().for_each(|(_, hash)| h.u64(*hash));
+        h.finish()
+    }
+
+    /// `(name, hash)` of each section, ball and cars included, in report order.
+    pub fn named(&self) -> Vec<(String, u64)> {
+        let cars = self.cars.iter().enumerate();
+        let mut out = vec![
+            ("frame".to_string(), self.frame),
+            ("ball".to_string(), self.ball),
+        ];
+        out.extend(cars.map(|(i, h)| (format!("car{i}"), *h)));
+        out.extend(self.hidden.iter().map(|(n, h)| (n.to_string(), *h)));
+        out
     }
 }
 

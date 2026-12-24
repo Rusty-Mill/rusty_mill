@@ -227,9 +227,20 @@ pub struct RigidBody {
     /// sleep thresholds — private scratch state `update_sleep_state`/`wake`
     /// alone manage, not meaningful to a caller the way `is_sleeping` is.
     sleep_timer: f32,
+    /// The velocity this tick's gravity added (`gravity * dt`); zero for a body gravity
+    /// has not acted on. The game bounces a ball off what it was doing *before* gravity
+    /// (`restitution_curve` reads `velocity - gravity_dv`): a ball hitting the floor at
+    /// 1602.73 uu/s leaves at 0.6 times that, not 0.6 times 1608.15.
+    pub gravity_dv: Vec3,
 }
 
 impl RigidBody {
+    /// Sets the private sleep timer, for the hidden-state hash tests.
+    #[cfg(test)]
+    pub(crate) fn sleep_timer_for_test(&mut self, secs: f32) {
+        self.sleep_timer = secs;
+    }
+
     /// `mass` must be positive — a zero/negative mass body isn't a
     /// meaningful dynamic body in this scope (Bullet handles mass == 0 as
     /// "static", but that's what `StaticPlane` is for here). Panics if
@@ -270,6 +281,7 @@ impl RigidBody {
             total_force: Vec3::ZERO,
             total_torque: Vec3::ZERO,
             is_sleeping: false,
+            gravity_dv: Vec3::ZERO,
             shape_offset: Vec3::ZERO,
             sleep_timer: 0.0,
         };

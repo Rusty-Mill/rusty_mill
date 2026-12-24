@@ -391,12 +391,12 @@ fn a_message_type_that_is_not_modelled_is_reported_not_fatal() {
     // The same payload as the ping fixture, with the tag of a member this crate does not model.
     let mut other = unhex(fixtures::C_PING);
     let tag_at = other.iter().position(|b| *b == 9).unwrap();
-    other[tag_at] = 8;
+    other[tag_at] = 5;
     assert_eq!(
         CoreMessage::from_payload(&other).unwrap(),
-        CoreMessage::Other(8)
+        CoreMessage::Other(5)
     );
-    assert!(CoreMessage::Other(8).to_payload().is_err());
+    assert!(CoreMessage::Other(5).to_payload().is_err());
     // A schema member a server does not model is skipped, not fatal; it cannot be encoded.
     let mut other = unhex(fixtures::I_STOP);
     let tag_at = other.iter().position(|b| *b == 10).unwrap();
@@ -481,4 +481,85 @@ fn messages_cross_a_framed_stream_in_pieces() {
         }
     }
     assert_eq!(got, [a, b]);
+}
+
+/// The values `rlbot_flat` serialised for the rendering and prediction fixtures.
+fn spaced(k: f32) -> Physics {
+    let v = |i: f32| Vec3 {
+        x: k + i,
+        y: k + i + 1.0,
+        z: k + i + 2.0,
+    };
+    Physics {
+        location: v(0.0),
+        rotation: Rotator {
+            pitch: k + 3.0,
+            yaw: k + 4.0,
+            roll: k + 5.0,
+        },
+        velocity: v(6.0),
+        angular_velocity: v(9.0),
+    }
+}
+
+#[test]
+fn rendering_status_matches_the_reference_bytes_in_both_directions() {
+    let status = RenderingStatus {
+        index: 2,
+        is_bot: true,
+        status: true,
+    };
+    check_core(fixtures::C_RENDERING, CoreMessage::RenderingStatus(status));
+    check_interface(
+        fixtures::I_RENDERING,
+        InterfaceMessage::RenderingStatus(status),
+    );
+}
+
+#[test]
+fn a_ball_prediction_matches_the_reference_bytes() {
+    check_core(
+        fixtures::C_PREDICTION,
+        CoreMessage::BallPrediction(BallPrediction {
+            slices: vec![
+                PredictionSlice {
+                    game_seconds: 1.5,
+                    physics: spaced(1.0),
+                },
+                PredictionSlice {
+                    game_seconds: 1.508_333_3,
+                    physics: spaced(20.0),
+                },
+            ],
+        }),
+    );
+}
+
+#[test]
+fn a_full_six_second_prediction_fits_one_frame() {
+    let slices = (0..720)
+        .map(|i| PredictionSlice {
+            game_seconds: i as f32 / 120.0,
+            physics: spaced(i as f32),
+        })
+        .collect();
+    let message = CoreMessage::BallPrediction(BallPrediction { slices });
+    let frame = frame::frame(&message.to_payload().unwrap()).unwrap();
+    assert!(frame.len() <= usize::from(u16::MAX) + 2);
+    let payload = &frame[2..];
+    assert_eq!(CoreMessage::from_payload(payload).unwrap(), message);
+}
+
+#[test]
+fn rendering_and_prediction_are_no_longer_unmodelled() {
+    // Tags 6 and 8 of core's union are modelled; 5 (MatchComm) and 10 (PingResponse) are not.
+    for tag in [5u8, 10] {
+        let mut other = unhex(fixtures::C_PING);
+        let at = other.iter().position(|b| *b == 9).unwrap();
+        other[at] = tag;
+        assert_eq!(
+            CoreMessage::from_payload(&other).unwrap(),
+            CoreMessage::Other(tag)
+        );
+    }
 }

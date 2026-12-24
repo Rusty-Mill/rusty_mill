@@ -37,7 +37,7 @@ struct UpdateUser {
     active: bool,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn bulk_update_changes_every_matching_row_in_one_statement() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -108,7 +108,7 @@ struct DeleteUser {
     active: bool,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn bulk_delete_removes_every_matching_row_in_one_statement() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

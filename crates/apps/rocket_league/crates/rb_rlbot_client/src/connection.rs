@@ -106,7 +106,10 @@ impl Connection {
                     self.send(InterfaceMessage::PingResponse(Ping { cookie }))?;
                 }
                 CoreMessage::DisconnectSignal => return Err(Error::Disconnected),
-                CoreMessage::GamePacket(_) | CoreMessage::Other(_) => {}
+                CoreMessage::GamePacket(_)
+                | CoreMessage::BallPrediction(_)
+                | CoreMessage::RenderingStatus(_)
+                | CoreMessage::Other(_) => {}
             }
             if let (Some(t), Some(c), Some(f)) = (&team, &config, &field) {
                 return Ok(StartingInfo {

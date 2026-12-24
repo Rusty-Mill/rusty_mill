@@ -67,6 +67,11 @@ PACKAGE_JOB_NAMES = {
     "win32": frozenset({"rusty_win32"}),
     "multimodal_db": frozenset({"rusty_multimodal_db"}),
     "rleval_viewer": frozenset({"replay-viewer"}),
+    # RB-SIM-001: the simulator's determinism gate. The harness binary lives in rb_verify_cli, so a
+    # change to any crate the sim runs through (or the harness) selects it.
+    "rb_determinism": frozenset(
+        {"rb_domain", "rb_physics_bullet", "rb_env", "rb_rlbot_core", "rb_verify_cli"}
+    ),
     "rleval_app": frozenset({"rleval-app"}),
     "rusty_config_no_std": frozenset({"rusty_config"}),
     "tls_engine": frozenset({"rusty_tls"}),
@@ -90,7 +95,7 @@ PACKAGE_JOB_NAMES = {
     "board_web": frozenset({"rusty_board_web", "rusty_board_web_gpu"}),
     # rusty_render's tests, goldens included, run on wasm32-wasip1 under Node: the
     # fingerprints must match native bit for bit (card #1841). No other job does.
-    "render_wasm": frozenset({"rusty_render"}),
+    "render_wasm": frozenset({"rusty_render", "rusty_ui"}),
     # The glass frame budget (card #1844): the wgpu backend's counted cost per fixed scene,
     # compared with the base. Selected when the backend is affected (its own change or a dependency's).
     "render_budget": frozenset({"rusty_render_wgpu"}),

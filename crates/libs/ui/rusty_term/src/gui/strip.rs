@@ -665,7 +665,10 @@ fn hosted_tab(
 
 /// How many strips make the wash, and how much accent the brightest holds.
 const WASH_STRIPS: usize = 64;
-const WASH_PEAK: f32 = 0.5;
+const WASH_PEAK: f32 = 0.55;
+/// How far the wash colour is lifted from the accent toward white, so a
+/// near-neutral accent still reads as a glow (Nano, 2026-12-21: "brighter").
+const WASH_LIFT: f32 = 0.6;
 
 /// The glass material of the band under `look`, `None` when it stays opaque:
 /// no flags, or flags that make glass opaque (reduced transparency, high
@@ -692,9 +695,10 @@ fn glass_band(p: &mut Pixmap, look: &Look) -> u32 {
     let (w, h) = (p.width as f32, p.height as f32);
     let strip = w / WASH_STRIPS as f32;
     let peak = WASH_STRIPS as f32 * 0.25;
+    let glow = mix(c.accent, 0xFFFFFF, WASH_LIFT);
     for i in 0..WASH_STRIPS {
         let near = 1.0 - ((i as f32 + 0.5 - peak).abs() / (WASH_STRIPS as f32 - peak)).min(1.0);
-        let color = mix(c.frame, c.accent, WASH_PEAK * near);
+        let color = mix(c.frame, glow, WASH_PEAK * near);
         let r = Rect {
             x: i as f32 * strip,
             y: 0.0,

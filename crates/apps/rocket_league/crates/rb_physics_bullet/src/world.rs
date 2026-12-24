@@ -1324,6 +1324,7 @@ impl PhysicsWorld {
         // (`probe_ball_fast_6500`). The end-of-tick cap below still bounds a hit.
         clamp_ball_velocity(&mut self.ball);
         Self::apply_forces_and_integrate_velocities(&mut self.ball, self.gravity, dt);
+        self.ball.gravity_dv = self.gravity * dt;
         for (((((car, input), wheels), wall_normal), drive_state), gone) in self
             .cars
             .iter_mut()
@@ -1700,6 +1701,85 @@ impl PhysicsWorld {
         if teleported {
             self.ball_mesh_manifolds.clear();
         }
+    }
+
+    /// Hashes of the simulation state `frame()` does not show, by group
+    /// (`RB-SIM-001-FR-002`): everything that can change a later tick. Each
+    /// value is FNV-1a over the group's `Debug` text, which prints every
+    /// field (private ones too) and prints an `f32` as its shortest exact
+    /// form, so two floats hash alike only when their bits agree (bar NaN
+    /// payloads, which `RB-SIM-001-FR-012` rules out). `self` is destructured
+    /// without `..`: a new field does not compile until it is hashed here or
+    /// listed as constant configuration.
+    pub fn hidden_sections(&self) -> Vec<(&'static str, u64)> {
+        let PhysicsWorld {
+            ball,
+            cars,
+            car_inputs,
+            car_drive,
+            boost_used_per_second,
+            dodge_forward_from_throttle,
+            gravity,
+            elapsed_secs,
+            tick_count,
+            ball_hit_ticks,
+            bump_ticks,
+            car_teams,
+            demolished,
+            respawn_in,
+            respawn_pick,
+            respawn_settling,
+            kickoff_spots,
+            supersonic,
+            boost_pads,
+            car_ball,
+            dynamic_manifold_caches,
+            car_static_manifolds,
+            ball_mesh_manifolds,
+            nets,
+            // Constant configuration: built once with the arena, never written by `step`.
+            ground: _,
+            walls: _,
+            curves: _,
+            corner_fillets: _,
+            meshes: _,
+            goal_walls: _,
+            bounded_walls: _,
+        } = self;
+        let mut caches: Vec<_> = dynamic_manifold_caches.iter().collect();
+        caches.sort_by_key(|(key, _)| **key);
+        let group = |name, text: String| {
+            let mut h = rb_domain::Fnv::default();
+            h.bytes(text.as_bytes());
+            (name, h.finish())
+        };
+        vec![
+            group("bodies", format!("{ball:?}{cars:?}")),
+            group("drive", format!("{car_inputs:?}{car_drive:?}")),
+            group(
+                "clock",
+                format!("{elapsed_secs:?}{tick_count:?}{ball_hit_ticks:?}{bump_ticks:?}"),
+            ),
+            group(
+                "cars",
+                format!(
+                    "{car_teams:?}{demolished:?}{respawn_in:?}{respawn_pick:?}{respawn_settling:?}\
+                     {kickoff_spots:?}{supersonic:?}"
+                ),
+            ),
+            group("pads", format!("{boost_pads:?}")),
+            group(
+                "contacts",
+                format!("{caches:?}{car_static_manifolds:?}{ball_mesh_manifolds:?}"),
+            ),
+            group("nets", format!("{nets:?}")),
+            group(
+                "config",
+                format!(
+                    "{boost_used_per_second:?}{dodge_forward_from_throttle:?}{gravity:?}{car_ball:?}"
+                ),
+            ),
+        ]
     }
 
     /// The scene's current state as a `PhysicsFrame`, for consumption by
@@ -3484,6 +3564,22 @@ mod tests {
             }),
             "expected frame() to report the car's actual driving input"
         );
+    }
+
+    /// O019: the game's car settles flat; the port's wheel order left 0.003 rad of roll.
+    #[test]
+    #[ignore = "O019: red until a rest-pose-neutral wheel order keeps the 45 degree climbs"]
+    fn a_car_at_rest_on_flat_ground_has_no_roll() {
+        let ball = RigidBody::sphere(1.0, 1.0, Vec3::new(1000.0, 0.0, 93.0));
+        let car = RigidBody::standard_car(Vec3::new(0.0, 0.0, CAR_HALF_EXTENTS.z + 5.0));
+        let mut world = PhysicsWorld::new(ball, flat_ground()).with_car(car);
+        let dt = 1.0 / 120.0;
+        for _ in 0..(2.0 / dt) as u32 {
+            world.step(dt);
+        }
+        let up = drive::up_axis(&world.cars[0]);
+        let roll = up.y.atan2(up.z).abs();
+        assert!(roll < 1e-4, "rest roll {roll} rad");
     }
 
     #[test]
@@ -6374,5 +6470,108 @@ mod tests {
             (spin - expected).abs() < 0.0005,
             "spin {spin} rad/s, expected {expected}"
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod hidden_state_tests {
+    use super::*;
+
+    /// A ball and two cars on the standard arena, run long enough to build contact caches.
+    fn world() -> PhysicsWorld {
+        let mut world =
+            PhysicsWorld::standard_arena(RigidBody::standard_ball(Vec3::new(0.0, 0.0, 120.0)))
+                .with_car(RigidBody::standard_car(Vec3::new(-300.0, 0.0, 17.0)))
+                .with_car(RigidBody::standard_car(Vec3::new(300.0, 0.0, 17.0)));
+        world.set_boost_pads(true);
+        for tick in 0..240 {
+            let input = ControllerInput {
+                throttle: 1.0,
+                steer: if tick % 40 < 20 { 0.5 } else { -0.5 },
+                jump: tick == 100,
+                ..ControllerInput::default()
+            };
+            world.set_car_input(0, input);
+            world.set_car_input(1, input);
+            world.step(1.0 / 120.0);
+        }
+        world
+    }
+
+    fn group(world: &PhysicsWorld, name: &str) -> u64 {
+        world
+            .hidden_sections()
+            .into_iter()
+            .find_map(|(n, h)| (n == name).then_some(h))
+            .expect("group exists")
+    }
+
+    /// Perturbs `edit` on a copy: `name`'s group changes, every other group and the frame do not.
+    fn only_changes(name: &str, edit: impl FnOnce(&mut PhysicsWorld)) {
+        let base = world();
+        let mut other = base.clone();
+        edit(&mut other);
+        for (group_name, hash) in base.hidden_sections() {
+            let same = hash == group(&other, group_name);
+            assert_eq!(
+                !same,
+                group_name == name,
+                "{group_name} after editing {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_clone_hashes_alike() {
+        let base = world();
+        assert_eq!(base.hidden_sections(), base.clone().hidden_sections());
+    }
+
+    #[test]
+    fn each_hidden_group_is_covered_and_frame_blind_edits_are_seen() {
+        only_changes("drive", |w| w.car_drive[0].jump_hold_time_remaining += 1e-3);
+        only_changes("drive", |w| w.car_drive[1].handbrake_amount += 1e-3);
+        only_changes("bodies", |w| w.cars[0].sleep_timer_for_test(0.5));
+        only_changes("clock", |w| w.elapsed_secs += 1e-3);
+        only_changes("clock", |w| w.tick_count += 1);
+        only_changes("cars", |w| w.supersonic[0] = !w.supersonic[0]);
+        only_changes("cars", |w| w.respawn_settling[1] = !w.respawn_settling[1]);
+        only_changes("pads", |w| {
+            if let Some(pads) = w.boost_pads.as_mut() {
+                *pads = BoostPads::new(Vec::new());
+            }
+        });
+        only_changes("contacts", |w| {
+            w.dynamic_manifold_caches
+                .insert((0, 1), ContactCache::new());
+        });
+        only_changes("contacts", |w| w.car_static_manifolds.push(Vec::new()));
+        only_changes("nets", |w| {
+            let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+            w.nets.push(NetMesh::rectangular_grid(
+                Vec3::ZERO,
+                x,
+                z,
+                100.0,
+                100.0,
+                3,
+                3,
+            ));
+        });
+        only_changes("config", |w| w.boost_used_per_second += 1.0);
+    }
+
+    #[test]
+    fn contact_cache_order_does_not_depend_on_hash_map_order() {
+        let mut a = world();
+        let mut b = a.clone();
+        for key in [(0, 1), (1, 2), (0, 2), (2, 3)] {
+            a.dynamic_manifold_caches.insert(key, ContactCache::new());
+        }
+        for key in [(2, 3), (0, 2), (1, 2), (0, 1)] {
+            b.dynamic_manifold_caches.insert(key, ContactCache::new());
+        }
+        assert_eq!(group(&a, "contacts"), group(&b, "contacts"));
     }
 }

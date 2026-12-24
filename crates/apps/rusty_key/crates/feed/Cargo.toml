@@ -13,14 +13,12 @@ layer = "apps"
 rk-config.workspace = true
 rk-observe.workspace = true
 rk-constrain.workspace = true
-aisdk.workspace = true
 async-trait.workspace = true
 glob = "0.3"
 regex = { workspace = true }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
-# URL validation for egress (scheme/host/port); the workspace's own `url`
-# port replaced the external crate. `reqwest` still pulls external `url`
-# transitively -- this only retires the direct edge.
+rusty_request.workspace = true
+rusty_tokio.workspace = true
+# URL validation for egress (scheme/host/port).
 rusty_url.workspace = true
 # Direct rusqlite pin retired in favor of rusty_sqlite, this workspace's
 # sovereignty wrapper crate (a pure `pub use rusqlite;` re-export); it
@@ -31,16 +29,12 @@ rusty_sqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror = "2"
-tokio.workspace = true
 
 [features]
 # Ships the FaultyTool fixture for the chaos / resilience eval tier (eval-plan §7).
 chaos = []
 # Ships the deterministic HashEmbedder fixture for offline semantic-recall tests.
 fake-embed = []
-
-[dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "fs"] }
 
 # De-inherited from rusty_key's own former `[workspace.lints]`: this
 # workspace root's `[workspace.lints]` is rustils' (`unsafe_code = "warn"`),

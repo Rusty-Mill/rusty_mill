@@ -20,7 +20,7 @@ struct Order {
     amount: i64,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn mapped_struct_crud_and_joins() -> rusty_db::Result<()> {
     let engine = SqliteDriver::engine("sqlite::memory:").await?;
 

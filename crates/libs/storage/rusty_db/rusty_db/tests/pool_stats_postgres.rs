@@ -29,7 +29,7 @@ async fn test_engine(config: PoolConfig) -> Option<Engine> {
     }
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn checking_out_and_releasing_a_connection_is_reflected_immediately() -> rusty_db::Result<()>
 {
     let Some(engine) = test_engine(PoolConfig::new(2)).await else {
@@ -43,7 +43,7 @@ async fn checking_out_and_releasing_a_connection_is_reflected_immediately() -> r
     assert_eq!(while_held.total_acquires, 1);
 
     drop(held);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    rusty_tokio::time::sleep(Duration::from_millis(50)).await;
     let after_release = engine.pool_stats();
     assert_eq!(
         after_release.active, 1,
@@ -59,7 +59,7 @@ async fn checking_out_and_releasing_a_connection_is_reflected_immediately() -> r
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn waiters_reflects_a_blocked_acquire_and_clears_once_unblocked() -> rusty_db::Result<()> {
     let Some(engine) = test_engine(PoolConfig::new(1)).await else {
         return Ok(());
@@ -69,9 +69,9 @@ async fn waiters_reflects_a_blocked_acquire_and_clears_once_unblocked() -> rusty
     assert_eq!(engine.pool_stats().waiters, 0);
 
     let mut blocked = Box::pin(engine.connect());
-    tokio::select! {
+    rusty_tokio::select! {
         _ = &mut blocked => panic!("connect() should still be blocked on the held connection"),
-        _ = tokio::time::sleep(Duration::from_millis(150)) => {}
+        _ = rusty_tokio::time::sleep(Duration::from_millis(150)) => {}
     }
 
     let stats_while_blocked = engine.pool_stats();

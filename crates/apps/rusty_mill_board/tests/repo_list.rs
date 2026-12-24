@@ -467,7 +467,7 @@ fn the_stored_token_is_never_sent_to_a_new_host() {
 }
 
 #[test]
-fn a_spelling_that_is_a_repositorys_own_project_is_marked_so() {
+fn a_spelling_named_like_a_repository_is_an_ordinary_project() {
     let dir = std::env::temp_dir().join(format!("mill_spell_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let registry = r#"{"version":2,
@@ -487,7 +487,10 @@ fn a_spelling_that_is_a_repositorys_own_project_is_marked_so() {
         .iter()
         .find(|s| s.name == "foo-bar")
         .expect("the repository's own project");
-    assert!(own.repo_project, "it cannot be removed, only emptied");
+    assert!(
+        !own.repo_project,
+        "a repository has no project of its own now"
+    );
     let real = groups[0]
         .spellings
         .iter()

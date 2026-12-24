@@ -8,7 +8,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 
 use crate::error::ToolError;
-use crate::tool::{AiSdkTool, ToolRegistry};
+use crate::tool::{FnTool, ToolRegistry};
 use serde_json::Value;
 
 const FETCH_CAP: usize = 50_000;
@@ -21,20 +21,17 @@ const FETCH_CAP: usize = 50_000;
 /// size — the 30s request timeout is not a byte budget.
 const MAX_FETCH_BYTES: usize = 2_000_000;
 
-mod descriptors {
-    use aisdk::core::tools::Tool;
-    use aisdk::macros::tool;
+mod specs {
+    use crate::tool::ToolSpec;
 
-    #[tool(name = "web_fetch")]
     /// Fetch a URL and return its content as plain text (HTML stripped).
-    pub fn web_fetch_descriptor(url: String) -> Tool {
-        Ok(url)
+    pub fn web_fetch() -> ToolSpec {
+        ToolSpec::strings("web_fetch", &["url"])
     }
 
-    #[tool(name = "web_search")]
-    /// Search the web and return results (requires a configured search provider).
-    pub fn web_search_descriptor(query: String) -> Tool {
-        Ok(query)
+    /// Search the web (requires a configured search provider).
+    pub fn web_search() -> ToolSpec {
+        ToolSpec::strings("web_search", &["query"])
     }
 }
 
@@ -171,33 +168,24 @@ fn strip_html(html: &str) -> String {
         .join(" ")
 }
 
-/// Fetch `url` and strip HTML from the response, enforcing both a
-/// receive-time byte budget (`MAX_FETCH_BYTES`) and a post-strip output cap
-/// (`FETCH_CAP`). Split out from `web_fetch_impl` so tests can exercise it
-/// directly against a local server without going through the public-IP SSRF
-/// guard.
-async fn fetch_and_strip(url: &str) -> Result<String, ToolError> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| ToolError::Other(e.to_string()))?;
+/// Total wall-clock budget for one fetch.
+const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// GET `url`, reading the body incrementally and failing once more than
+/// `MAX_FETCH_BYTES` have been *received* (a chunked response with no
+/// `Content-Length` is bounded the same as one that declares a, possibly
+/// false, size). `.text()`/`.bytes()` would buffer everything before any cap.
+async fn read_capped(url: &str) -> Result<Vec<u8>, ToolError> {
+    let other = |e: rusty_request::Error| ToolError::Other(e.to_string());
+    let client = rusty_request::Client::builder().max_redirects(10).build();
     let mut resp = client
         .get(url)
-        .send()
+        .map_err(other)?
+        .send_streaming()
         .await
-        .map_err(|e| ToolError::Other(e.to_string()))?;
-
-    // Read the body incrementally instead of `.text()`, which would buffer
-    // the entire response before any cap applies. The budget is enforced
-    // against bytes actually received, so a chunked response with no
-    // `Content-Length` is bounded the same way as one that declares a
-    // (possibly false) size.
+        .map_err(other)?;
     let mut buf: Vec<u8> = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| ToolError::Other(e.to_string()))?
-    {
+    while let Some(chunk) = resp.chunk().await.map_err(other)? {
         buf.extend_from_slice(&chunk);
         if buf.len() > MAX_FETCH_BYTES {
             return Err(ToolError::Other(format!(
@@ -205,6 +193,26 @@ async fn fetch_and_strip(url: &str) -> Result<String, ToolError> {
             )));
         }
     }
+    Ok(buf)
+}
+
+/// Fetch `url` and strip HTML from the response, enforcing both a
+/// receive-time byte budget (`MAX_FETCH_BYTES`) and a post-strip output cap
+/// (`FETCH_CAP`). Split out from `web_fetch_impl` so tests can exercise it
+/// directly against a local server without going through the public-IP SSRF
+/// guard.
+async fn fetch_and_strip(url: &str) -> Result<String, ToolError> {
+    // rusty_request's sockets and timers need a rusty_tokio runtime. Callers
+    // on another executor (rk-app's CLI without `mcp-server`, the desktop
+    // shell on Tauri) have none, so make sure the fallback runtime exists.
+    // Idempotent, and a no-op for a thread already on rusty_tokio.
+    rusty_tokio::runtime::install_fallback()
+        .map_err(|e| ToolError::Other(format!("starting the rusty_tokio fallback runtime: {e}")))?;
+    // The 30s deadline covers headers *and* body, as reqwest's total timeout did
+    // (rusty_request's own timeout stops at the response head).
+    let buf = rusty_tokio::time::timeout(FETCH_TIMEOUT, read_capped(url))
+        .await
+        .map_err(|_| ToolError::Other(format!("fetch timed out after {FETCH_TIMEOUT:?}")))??;
     let body = String::from_utf8_lossy(&buf).into_owned();
 
     let mut text = strip_html(&body);
@@ -238,14 +246,8 @@ async fn web_search_impl(_args: Value) -> Result<String, ToolError> {
 /// Register the web tools. Call only when `RUSTYKEYS_ALLOW_WEB` is set — the
 /// tools are absent (not just disabled) otherwise (PRD 03: blocked by default).
 pub fn register_web_tools(registry: &mut ToolRegistry) {
-    registry.insert(Box::new(AiSdkTool::new(
-        descriptors::web_fetch_descriptor(),
-        web_fetch_impl,
-    )));
-    registry.insert(Box::new(AiSdkTool::new(
-        descriptors::web_search_descriptor(),
-        web_search_impl,
-    )));
+    registry.insert(Box::new(FnTool::new(specs::web_fetch(), web_fetch_impl)));
+    registry.insert(Box::new(FnTool::new(specs::web_search(), web_search_impl)));
 }
 
 #[cfg(test)]
@@ -272,7 +274,7 @@ mod tests {
         assert!(validate_public_url("http://1.1.1.1/").is_ok());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn web_fetch_denies_metadata_ip_before_any_request() {
         let out = web_fetch_impl(serde_json::json!({"url": "http://169.254.169.254/"})).await;
         assert!(out.is_err());
@@ -352,7 +354,7 @@ mod tests {
         assert_eq!(floor_char_boundary(s, 100), s.len());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn truncates_cleanly_on_2_byte_utf8_boundary_without_panicking() {
         // 49_999 ascii bytes then 'é' (2B, U+00E9) spanning bytes 49_999..50_001,
         // so byte index FETCH_CAP (50_000) lands mid-character.
@@ -364,7 +366,7 @@ mod tests {
         assert_eq!(text, format!("{}… (truncated)", "a".repeat(49_999)));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn truncates_cleanly_on_3_byte_utf8_boundary_without_panicking() {
         // 49_999 ascii bytes then '€' (3B, U+20AC) spanning bytes 49_999..50_002,
         // so byte index FETCH_CAP (50_000) lands mid-character.
@@ -376,7 +378,7 @@ mod tests {
         assert_eq!(text, format!("{}… (truncated)", "a".repeat(49_999)));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn truncates_cleanly_on_4_byte_utf8_boundary_without_panicking() {
         // 49_998 ascii bytes then '🎉' (4B, U+1F389) spanning bytes 49_998..50_002,
         // so byte index FETCH_CAP (50_000) lands mid-character.
@@ -388,7 +390,7 @@ mod tests {
         assert_eq!(text, format!("{}… (truncated)", "a".repeat(49_998)));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn rejects_oversized_response_with_content_length_without_full_buffering() {
         let body = vec![b'a'; MAX_FETCH_BYTES + 500_000];
         let url = spawn_raw_http_server(http_response_with_length(&body));
@@ -399,7 +401,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn rejects_oversized_chunked_response_with_no_content_length_header() {
         let body = vec![b'a'; MAX_FETCH_BYTES + 500_000];
         let url = spawn_raw_http_server(http_response_chunked(&body, 8192));
@@ -408,5 +410,14 @@ mod tests {
             result.is_err(),
             "chunked response over the receive budget must error even without Content-Length"
         );
+    }
+
+    /// A caller on a plain tokio runtime (the CLI and desktop shell today) has
+    /// no rusty_tokio runtime of its own: the fetch must still work.
+    #[rusty_tokio::test]
+    async fn fetch_works_from_a_plain_tokio_runtime() {
+        let url = spawn_raw_http_server(http_response_with_length(b"<p>hi</p>"));
+        let text = fetch_and_strip(&url).await.expect("fetch should not error");
+        assert_eq!(text, "hi");
     }
 }

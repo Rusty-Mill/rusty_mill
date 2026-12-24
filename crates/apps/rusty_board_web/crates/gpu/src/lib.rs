@@ -124,6 +124,11 @@ impl Board {
             .unwrap_or_default()
     }
 
+    /// What is on screen as JSON, for the page's hidden accessibility mirror.
+    pub fn mirror(&self) -> String {
+        self.host.mirror()
+    }
+
     /// Draw if anything changed; `true` when a frame went to the screen. An
     /// error means the GPU or surface is gone: the page falls back to the CPU
     /// rung.

@@ -7,7 +7,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rusty_render::{Flags, Frame, Id, Msg, Node, Rect, UiText, compose};
+use rusty_render::{Flags, Frame, Id, Node, Rect, UiText, compose};
+use rusty_ui::Msg;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -65,6 +66,18 @@ pub enum Error {
     /// The event loop started but the OS refused to make the window.
     Window(winit::error::OsError),
 }
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Fonts => write!(f, "the embedded fonts did not parse"),
+            Error::Loop(e) => write!(f, "event loop: {e}"),
+            Error::Window(e) => write!(f, "window: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
 
 /// Open a window and run `app` until it closes.
 pub fn run(config: Config, app: impl App) -> Result<(), Error> {

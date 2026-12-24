@@ -55,6 +55,7 @@ pub mod milestones;
 mod owner_authority;
 pub mod page;
 pub mod projects;
+pub mod projects_v3;
 pub mod receipts;
 pub mod reconcile;
 pub mod refs;
@@ -72,6 +73,8 @@ pub mod syncer;
 pub mod tick;
 pub mod trace;
 pub mod web;
+pub mod webdir;
+pub mod weekly;
 pub mod workflow;
 
 /// Fixture-only exact-head Board source model (P1A); no registered route.

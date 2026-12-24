@@ -44,7 +44,7 @@ async fn all_tasks(engine: &Engine) -> rusty_db::Result<Vec<Task>> {
     Ok(rows)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_field_left_at_its_type_default_gets_the_mapping_level_default() -> rusty_db::Result<()> {
     let engine = file_engine("left_at_default").await?;
     let mut session = engine.session();
@@ -69,7 +69,7 @@ async fn a_field_left_at_its_type_default_gets_the_mapping_level_default() -> ru
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_field_explicitly_set_to_a_non_default_value_is_preserved() -> rusty_db::Result<()> {
     let engine = file_engine("non_default_value").await?;
     let mut session = engine.session();
@@ -97,7 +97,7 @@ async fn a_field_explicitly_set_to_a_non_default_value_is_preserved() -> rusty_d
 /// Documents the feature's known limitation: since Rust has no "unset"
 /// field state, a genuine value equal to the type's default is
 /// indistinguishable from "left unset" and also gets the mapping default.
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_genuine_value_equal_to_the_type_default_also_gets_the_mapping_default(
 ) -> rusty_db::Result<()> {
     let engine = file_engine("ambiguous_default").await?;
@@ -119,7 +119,7 @@ async fn a_genuine_value_equal_to_the_type_default_also_gets_the_mapping_default
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn bulk_insert_handles_a_mix_of_defaulted_and_explicit_rows() -> rusty_db::Result<()> {
     let engine = file_engine("bulk_mixed_defaults").await?;
 

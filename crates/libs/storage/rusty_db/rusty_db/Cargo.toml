@@ -25,6 +25,8 @@ postgres = ["dep:rusty-db-postgres"]
 mysql = ["dep:rusty-db-mysql"]
 
 [dev-dependencies]
-tokio.workspace = true
+rusty_tokio.workspace = true
+rusty_sqlite.workspace = true
+tempfile.workspace = true
 async-trait.workspace = true
 serde_json.workspace = true
