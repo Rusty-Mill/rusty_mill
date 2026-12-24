@@ -19,7 +19,7 @@ async fn test_engine() -> Option<Engine> {
     }
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn crud_roundtrip_against_mysql() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -122,7 +122,7 @@ async fn crud_roundtrip_against_mysql() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn wider_column_types_decode_correctly() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

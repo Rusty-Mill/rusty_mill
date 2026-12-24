@@ -11,9 +11,14 @@ use super::Write;
 use super::raster::Raster;
 use crate::lel::{Board, NO_BOARD};
 use rusty_board_ui::Reply;
-use rusty_board_ui::paint::{INSET, STRIP_H, extra, scroll, size, visible};
+use rusty_board_ui::paint::{
+    INSET, STRIP_H, Target, extra, row_px, scroll, size, view_with, visible,
+};
 use rusty_board_ui::tab::{Key, Shown, Tab};
-use rusty_term::gui::{Chrome, ExternalTab, Pixmap, Poster, Skin, TabConfirm, TabKey, UiText};
+use rusty_term::gui::{
+    Chrome, ExternalTab, Focus, Input, Pixmap, Poster, Rect, Route, Skin, TabConfirm, TabKey,
+    TabPointer, UiText, compose,
+};
 
 /// The board's answer to a write, as the worker posts it (a read's is `(u64, Reply)`).
 struct Wrote(u64, Reply);
@@ -134,6 +139,44 @@ impl BoardHost {
 }
 
 impl BoardHost {
+    /// Pick what is under the page point `(x, y)`: the layout is rebuilt from
+    /// what was last painted, so a click lands on what the user saw.
+    fn click(&mut self, x: f32, y: f32) {
+        let Some((look, _)) = &self.painted else {
+            return;
+        };
+        let (chrome, scale, w, h, skip, what) = look;
+        let skin = Skin::new(chrome, *scale);
+        let tree = view_with(what, *skip, skin, self.raster.glass(), &self.text, (*w, *h));
+        let whole = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: *w as f32,
+            h: *h as f32,
+        };
+        let frame = compose(&tree, whole, &self.text);
+        let Some(msg) = frame.route(&mut Focus::default(), Input::Click { x, y }) else {
+            return;
+        };
+        match Target::from_id(msg.id) {
+            Some(Target::Column(i)) => self.tab.pick_column(i),
+            Some(Target::Card(i)) => self.tab.pick_row(i),
+            None => return,
+        }
+        self.painted = None;
+    }
+
+    /// Move the pick by the rows `dy` px (positive: content up) spans, at
+    /// least one when it moved at all.
+    fn wheel(&mut self, dy: f32) {
+        let rows = (dy.abs() / row_px(self.scale)).ceil() as isize;
+        if rows == 0 {
+            return;
+        }
+        self.tab.wheel(if dy > 0.0 { rows } else { -rows });
+        self.painted = None;
+    }
+
     /// Run `write` on a worker thread: once, never again. With no board set
     /// the answer is that, at once.
     fn send_write(&mut self, write: Write, poster: &Poster) {
@@ -246,6 +289,16 @@ impl ExternalTab for BoardHost {
         self.send(read, poster);
         if let Some(write) = self.tab.outgoing() {
             self.send_write(write, poster);
+        }
+    }
+
+    /// A click on a column or a card row picks it; the wheel moves the pick.
+    /// Reading a card, writing and leaving an open card stay the keys' (D1171).
+    fn pointer(&mut self, pointer: TabPointer, _poster: &Poster) {
+        match pointer {
+            TabPointer::Press { x, y } => self.click(x, y),
+            TabPointer::Wheel { dy, .. } => self.wheel(dy),
+            TabPointer::Move { .. } | TabPointer::Release { .. } => {}
         }
     }
 
@@ -398,6 +451,52 @@ mod tests {
         assert_eq!(mapped(TabKey::Backspace), Some(Key::Backspace));
         assert_eq!(mapped(TabKey::Escape), Some(Key::Escape));
         assert_eq!(mapped(TabKey::Pick(1)), None);
+    }
+
+    /// A host showing three cards in Ready, painted at scale 1.
+    fn listed() -> BoardHost {
+        let mut host = BoardHost::new(None, rusty_board_ui::Flags::default()).expect("font");
+        let mut read = host.tab.start();
+        let mut replies = [
+            r#"{"projects":{"p":{}}}"#,
+            r#"{"columns":[{"id":"ready","label":"Ready","kind":"queue"},{"id":"done","label":"Done","kind":"done"}]}"#,
+            r#"{"cards":[{"number":1,"title":"A","project":"p","column":"ready","tags":[]},{"number":2,"title":"B","project":"p","column":"ready","tags":[]},{"number":3,"title":"C","project":"p","column":"done","tags":[]}]}"#,
+        ]
+        .into_iter();
+        while read.is_some() {
+            let body = replies.next().unwrap_or(r#"{"cards":[],"milestones":[]}"#);
+            read = host.tab.reply(Ok(body));
+        }
+        host.open = true;
+        host.repaint(Chrome::from_theme(&Theme::default()), 1.0, (1200.0, 800.0));
+        host
+    }
+
+    fn picked(host: &BoardHost) -> Option<usize> {
+        host.tab.shown().lines.iter().position(|l| l.picked)
+    }
+
+    #[test]
+    fn a_click_on_a_card_row_picks_it_and_the_wheel_moves_the_pick() {
+        let mut host = listed();
+        assert_eq!(picked(&host), Some(0));
+        // The cards start below the heading, the panels and the column strip.
+        let s = host.scale;
+        let y = |row: usize| (40.0 + 32.0 + 16.0 + 48.0 * (row as f32 + 0.5)) * s;
+        host.click(100.0, y(1));
+        assert_eq!(picked(&host), Some(1));
+        assert!(host.painted.is_none(), "a pick repaints");
+        host.repaint(Chrome::from_theme(&Theme::default()), 1.0, (1200.0, 800.0));
+        host.wheel(-1.0);
+        assert_eq!(picked(&host), Some(0));
+        host.wheel(1.0);
+        assert_eq!(picked(&host), Some(1));
+        host.click(5.0, 5.0 + 4000.0);
+        assert_eq!(
+            picked(&host),
+            Some(1),
+            "a click off the page changes nothing"
+        );
     }
 
     #[test]

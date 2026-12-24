@@ -118,11 +118,11 @@ impl CheckRegistry {
 
     async fn run_one(&self, c: &DeterministicCheck) -> CheckRunResult {
         let started = Instant::now();
-        let mut cmd = tokio::process::Command::new("sh");
+        let mut cmd = rusty_tokio::process::Command::new("sh");
         cmd.arg("-c").arg(&c.command).current_dir(&self.workspace);
         let fut = cmd.output();
         let (observed, ran_ok) =
-            match tokio::time::timeout(Duration::from_millis(c.timeout_ms), fut).await {
+            match rusty_tokio::time::timeout(Duration::from_millis(c.timeout_ms), fut).await {
                 Ok(Ok(o)) => {
                     let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
                     s.push_str(&String::from_utf8_lossy(&o.stderr));
@@ -148,7 +148,7 @@ impl CheckRegistry {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn runs_checks_and_local_overrides_project() {
         let dir = std::env::temp_dir().join(format!("rk-checks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -202,7 +202,7 @@ method = "targeted_test"
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn failing_check_is_recorded() {
         let dir = std::env::temp_dir().join(format!("rk-checks-fail-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

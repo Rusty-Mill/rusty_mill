@@ -11,18 +11,16 @@
 
 use std::io::Write;
 
-use aisdk::core::capabilities::DynamicModel;
-use aisdk::providers::OpenAICompatible;
 use anyhow::{Context, Result};
 use rk_app::Session;
 use rk_config::Config;
 use rk_constrain::PlanDecision;
+use rk_model::OpenAiCompatible;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // The MCP client's OAuth token fetch runs on rusty_tokio; on this tokio
-    // runtime it needs the fallback runtime.
-    #[cfg(feature = "mcp-server")]
+    // The model client (rusty_request) and the MCP client's OAuth fetch run on
+    // rusty_tokio; on this tokio runtime they need the fallback runtime.
     rusty_tokio::runtime::install_fallback()
         .context("starting the rusty_tokio fallback runtime")?;
     let config = Config::from_env().context("resolving configuration")?;
@@ -31,12 +29,7 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|_| "http://localhost:11434/v1".to_string());
     let api_key = std::env::var("RUSTYKEYS_API_KEY").unwrap_or_else(|_| "ollama".to_string());
 
-    let model = OpenAICompatible::<DynamicModel>::builder()
-        .model_name(config.model.clone())
-        .base_url(base_url.clone())
-        .api_key(api_key.clone())
-        .build()
-        .context("building model provider")?;
+    let model = OpenAiCompatible::new(base_url.clone(), api_key.clone(), config.model.clone());
 
     // Web gateway mode: `rusty-keys --gateway` (or RUSTYKEYS_MODE=gateway)
     // serves axum HTTP/SSE over Session::send() instead of the CLI (PRD 06).
@@ -99,13 +92,8 @@ async fn main() -> Result<()> {
 
     // Semantic recall when RUSTYKEYS_EMBED_MODEL is set; lexical otherwise.
     if let Some(embed_model) = &config.embed_model {
-        let em = OpenAICompatible::<DynamicModel>::builder()
-            .model_name(embed_model.clone())
-            .base_url(base_url.clone())
-            .api_key(api_key)
-            .build()
-            .context("building embedding provider")?;
-        session = session.with_embedder(std::sync::Arc::new(rk_app::AiSdkEmbedder::new(em)));
+        let em = OpenAiCompatible::new(base_url.clone(), api_key, embed_model.clone());
+        session = session.with_embedder(std::sync::Arc::new(rk_app::ModelEmbedder::new(em)));
     }
 
     eprintln!(
@@ -132,10 +120,7 @@ async fn main() -> Result<()> {
 /// reply is already printed, so callers only render the verdict (to stderr).
 async fn run_streaming<M>(session: &Session<M>, prompt: &str) -> Result<rk_app::TurnOutcome>
 where
-    M: aisdk::core::language_model::LanguageModel
-        + aisdk::core::capabilities::TextInputSupport
-        + aisdk::core::capabilities::ToolCallSupport
-        + Clone,
+    M: rk_model::ChatModel + Clone,
 {
     let outcome = session
         .send_streaming(prompt, |delta| {
@@ -150,10 +135,7 @@ where
 
 async fn repl<M>(session: &Session<M>, config: &Config) -> Result<()>
 where
-    M: aisdk::core::language_model::LanguageModel
-        + aisdk::core::capabilities::TextInputSupport
-        + aisdk::core::capabilities::ToolCallSupport
-        + Clone,
+    M: rk_model::ChatModel + Clone,
 {
     eprintln!("interactive mode — type /help for the full command list, /quit to exit");
     let stdin = std::io::stdin();
@@ -386,10 +368,7 @@ async fn run_turn_and_handle<M>(
     prompt: &str,
 ) -> Result<()>
 where
-    M: aisdk::core::language_model::LanguageModel
-        + aisdk::core::capabilities::TextInputSupport
-        + aisdk::core::capabilities::ToolCallSupport
-        + Clone,
+    M: rk_model::ChatModel + Clone,
 {
     let mut next = Some(prompt.to_string());
     while let Some(p) = next.take() {
@@ -436,10 +415,7 @@ where
 /// `/doctor`: validate model, workspace, SQLite, and MCP subsystems (PRD 06).
 async fn doctor<M>(session: &Session<M>, config: &Config) -> Vec<rk_app::cli::Subsystem>
 where
-    M: aisdk::core::language_model::LanguageModel
-        + aisdk::core::capabilities::TextInputSupport
-        + aisdk::core::capabilities::ToolCallSupport
-        + Clone,
+    M: rk_model::ChatModel + Clone,
 {
     use rk_app::cli::Subsystem;
     let mut checks = Vec::new();

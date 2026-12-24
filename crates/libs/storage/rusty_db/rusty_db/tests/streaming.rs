@@ -49,7 +49,7 @@ struct Order {
     amount: i64,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn fetch_stream_yields_the_same_rows_fetch_all_would_in_the_same_order(
 ) -> rusty_db::Result<()> {
     let engine = file_engine("order", PoolConfig::new(2)).await?;
@@ -79,7 +79,7 @@ async fn fetch_stream_yields_the_same_rows_fetch_all_would_in_the_same_order(
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn fetch_stream_as_decodes_into_a_mapped_type() -> rusty_db::Result<()> {
     let engine = file_engine("decode", PoolConfig::new(2)).await?;
     let orders = Table::new("orders");
@@ -103,7 +103,7 @@ async fn fetch_stream_as_decodes_into_a_mapped_type() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn fetch_stream_holds_the_connection_checked_out_across_partial_consumption(
 ) -> rusty_db::Result<()> {
     // A pool of size 1: if `fetch_stream` genuinely streams row-by-row
@@ -136,7 +136,7 @@ async fn fetch_stream_holds_the_connection_checked_out_across_partial_consumptio
     // Releasing a connection back to the pool isn't synchronous inside
     // `drop`, the same not-quite-synchronous cleanup this suite works
     // around elsewhere (e.g. `pool_stats.rs`).
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    rusty_tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
         engine.pool_stats().in_use,
         0,

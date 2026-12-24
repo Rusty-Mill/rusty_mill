@@ -5,7 +5,7 @@
 // ready, so no key, poll or paint can start a second one), and a read belongs
 // to the rung that asked for it (an answer that comes back after a switch is
 // dropped, never handed to the new host, whose reads count from 1 again).
-export function makeDriver({ gpuRung, cpuRung, call, errorText, swapCanvas, label, ready, fail, warn }) {
+export function makeDriver({ gpuRung, cpuRung, call, errorText, swapCanvas, label, ready, fail, warn, shown = () => {} }) {
   let be = null;
 
   async function choose() {
@@ -43,6 +43,7 @@ export function makeDriver({ gpuRung, cpuRung, call, errorText, swapCanvas, labe
     if (!mine) return;
     try {
       mine.frame();
+      if (mine.mirror) shown(mine.mirror());
     } catch (e) {
       if (mine.name !== "WebGPU") throw e;
       fallBack(e).catch(fail);

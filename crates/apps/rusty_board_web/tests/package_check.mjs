@@ -11,7 +11,7 @@ const has = (name) => existsSync(join(dir, name));
 
 // The page's own files, and what it loads at run time.
 const expected = [
-  "index.html", "board.js", "driver.js", "auth.js",
+  "index.html", "board.js", "driver.js", "auth.js", "mirror.js",
   "rusty_board_web.wasm",
   "rusty_board_web_gpu.js", "rusty_board_web_gpu_bg.wasm",
   "InstrumentSans-Regular.ttf", "InstrumentSans-Medium.ttf", "OFL.txt",
@@ -21,7 +21,7 @@ for (const name of expected) assert.ok(has(name), `${name} is beside the page`);
 // Every file name the scripts mention resolves in the folder: a rename in
 // board.js or a wasm-bindgen output change fails here, not in a browser.
 const mentioned = new Set();
-for (const script of ["board.js", "driver.js", "auth.js"]) {
+for (const script of ["board.js", "driver.js", "auth.js", "mirror.js"]) {
   const src = readFileSync(join(dir, script), "utf8");
   for (const m of src.matchAll(/["'`](?:\.\/)?([A-Za-z0-9_-]+\.(?:wasm|ttf|js))["'`]/g)) mentioned.add(m[1]);
 }

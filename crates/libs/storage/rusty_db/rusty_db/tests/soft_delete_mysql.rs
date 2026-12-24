@@ -54,7 +54,7 @@ struct MarksUser {
     name: String,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn deleting_marks_the_row_instead_of_removing_it() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -104,7 +104,7 @@ struct GetUser {
     name: String,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn get_treats_a_soft_deleted_row_as_not_found() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

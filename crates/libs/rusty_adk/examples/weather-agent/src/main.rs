@@ -45,10 +45,8 @@ async fn remember_unit(unit: String, ctx: &ToolContext) -> Result<serde_json::Va
     Ok(rusty_adk::tools::success(json!({"remembered": unit})))
 }
 
-#[tokio::main]
+#[rusty_tokio::main]
 async fn main() -> Result<()> {
-    // Live models use `rusty_request`, which needs `rusty_tokio` under tokio.
-    rusty_tokio::runtime::install_fallback()?;
     println!("== 1. An agent that calls a tool ==\n");
     agent_with_tool().await?;
 

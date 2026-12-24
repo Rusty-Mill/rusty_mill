@@ -62,7 +62,7 @@ async fn accounts_engine(name: &str) -> rusty_db::Result<Engine> {
     Ok(engine)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_plain_session_never_creates_an_audit_table() -> rusty_db::Result<()> {
     let engine = file_engine("no_audit_by_default").await?;
     let mut session = engine.session();
@@ -77,7 +77,7 @@ async fn a_plain_session_never_creates_an_audit_table() -> rusty_db::Result<()> 
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn insert_update_and_delete_are_each_recorded() -> rusty_db::Result<()> {
     let engine = file_engine("records_each_operation").await?;
     let mut session = engine.session().with_audit_log();
@@ -118,7 +118,7 @@ async fn insert_update_and_delete_are_each_recorded() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn audit_entries_share_atomicity_with_the_write_they_record() -> rusty_db::Result<()> {
     let engine = file_engine("shares_atomicity").await?;
     let mut session = engine.session().with_audit_log();
@@ -148,7 +148,7 @@ async fn audit_entries_share_atomicity_with_the_write_they_record() -> rusty_db:
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn audit_log_reflects_uncommitted_writes_from_the_same_session() -> rusty_db::Result<()> {
     let engine = file_engine("sees_own_writes").await?;
     let mut session = engine.session().with_audit_log();
@@ -182,7 +182,7 @@ async fn audit_log_reflects_uncommitted_writes_from_the_same_session() -> rusty_
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_custom_audit_table_name_is_honored() -> rusty_db::Result<()> {
     let engine = file_engine("custom_table_name").await?;
     let mut session = engine.session().with_audit_log_table("change_history");
@@ -202,7 +202,7 @@ async fn a_custom_audit_table_name_is_honored() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_table_redacted_column_renders_as_a_placeholder_while_others_render_verbatim(
 ) -> rusty_db::Result<()> {
     let engine = accounts_engine("redacted_column").await?;

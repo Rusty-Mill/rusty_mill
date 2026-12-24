@@ -19,6 +19,11 @@
 //!   (`Card::exhausted`, from the builder session records): then it is reviewed on paper and the
 //!   job says so ([`Job::on_paper`]). An unbuilt sibling never holds back a
 //!   built one (1320-followup §1).
+//! - **No empty run.** A question whose candidates all dropped, with every
+//!   proposal slot settled, first revises the best of them (a new claim that
+//!   supersedes it, the critics' counter notes cited), up to `revision_rounds`
+//!   times, then opens one fresh proposal round ([`State::open_fresh_round`]).
+//!   After that nothing more is scheduled for it ([`read_back`]) (#1849).
 //! - **Fair attacks.** A candidate is attacked only while it has no more
 //!   attack passes than its least-attacked open sibling.
 //! - **One at a time.** At most one job per (lens, claim, slot) in flight.
@@ -26,7 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use orch_core::AgentId;
-use rusty_bbp::{ClaimStatus, MsgId, PrincipalId};
+use rusty_bbp::{ClaimStatus, Direction, MsgId, PrincipalId};
 
 use crate::ask::Gap;
 use crate::card::Card;
@@ -56,6 +61,8 @@ pub enum Slot {
     Propose(u8),
     /// The rebel proposal for a question.
     Rebel,
+    /// A revision of the `n`th dropped design of a question (#1849).
+    Revise(u8),
     /// The board asks a lens to close a claim's gap (lel:596:ask-slot).
     /// Made only by [`crate::ask::asks`].
     Ask(Gap),
@@ -88,6 +95,12 @@ pub struct Job {
     /// The claim has no build: its builder attempts ran out, so this
     /// review is on paper and the context must say so.
     pub on_paper: bool,
+    /// Extra question text: the revision brief, or the critic notes a fresh
+    /// proposal round starts from (#1849).
+    pub brief: Option<String>,
+    /// Messages a posted claim must cite in its `refs`: the critics' fix
+    /// notes of a revision (#1849).
+    pub cite: Vec<MsgId>,
 }
 
 /// A job the rules allow but no provider can take. For a proposal slot
@@ -97,6 +110,8 @@ pub struct Job {
 pub struct Skipped {
     pub key: JobKey,
     pub reason: &'static str,
+    /// The dropped claim a skipped revision was to replace.
+    pub revises: Option<MsgId>,
 }
 
 /// How a blind or look-harder pass went.
@@ -140,13 +155,17 @@ pub struct Proposals {
     pub retried: BTreeSet<Slot>,
     /// Attack passes per candidate, in the candidate's epoch.
     pub attacks: BTreeMap<MsgId, Attacks>,
+    /// The dropped claims whose revision round is spent, in order (#1849).
+    pub revised: Vec<MsgId>,
+    /// The one fresh proposal round after the revisions was opened.
+    pub fresh: bool,
 }
 
 impl Proposals {
-    /// Book the same-provider retry of ordinary `slot` on `provider`, if
+    /// Book the same-provider retry of ordinary or revision `slot` on `provider`, if
     /// it has one left. False for the rebel and for a spent retry.
     fn owe_retry(&mut self, slot: Slot, provider: AgentId) -> bool {
-        let Slot::Propose(_) = slot else {
+        let (Slot::Propose(_) | Slot::Revise(_)) = slot else {
             return false;
         };
         if self.retried.contains(&slot) {
@@ -156,6 +175,20 @@ impl Proposals {
         self.retry.insert(slot, provider);
         true
     }
+}
+
+impl Proposals {
+    /// Spend the revision round of dropped claim `target`, once.
+    fn spend_revision(&mut self, target: Option<MsgId>) {
+        if let Some(t) = target.filter(|t| !self.revised.contains(t)) {
+            self.revised.push(t);
+        }
+    }
+}
+
+/// The dropped claim a revision job replaces.
+fn revises(job: &Job) -> Option<MsgId> {
+    job.allowed.claims.and_then(|c| c.supersedes)
 }
 
 /// Attack passes on one candidate. Passes from an earlier epoch of the
@@ -218,6 +251,7 @@ pub fn schedule_with(
                     skipped.push(Skipped {
                         key,
                         reason: "no cleared provider",
+                        revises: None,
                     });
                     continue;
                 }
@@ -227,11 +261,25 @@ pub fn schedule_with(
                     epoch: card.epoch,
                     tools: lens.tools,
                     on_paper: card.answers.is_some() && !card.built,
+                    brief: fresh_brief(card, slot, &by_id, state),
+                    cite: Vec::new(),
                     key,
                     phase,
                     providers,
                     suffix,
                 });
+            }
+            if is_question(card) {
+                match revision(config, lens, card, &by_id, state, ordinary) {
+                    Some(job) if state.in_flight.contains(&job.key) => {}
+                    Some(job) if job.providers.is_empty() => skipped.push(Skipped {
+                        revises: job.allowed.claims.and_then(|c| c.supersedes),
+                        key: job.key,
+                        reason: "no cleared provider",
+                    }),
+                    Some(job) => jobs.push(job),
+                    None => {}
+                }
             }
         }
     }
@@ -318,6 +366,217 @@ fn proposals(config: &LensConfig, lens: &Lens, question: &Card, state: &State) -
         wanted.push((slot, Phase::Blind, vec![pick], suffix));
     }
     wanted
+}
+
+/// Counter notes shown to a reviser or a fresh round, newest first.
+const MAX_NOTES: usize = 6;
+/// Longest note quoted, in characters.
+const NOTE_CHARS: usize = 300;
+
+/// The dropped candidates of `question` once it has stalled: every proposal
+/// slot settled, none running, and every candidate dropped (#1849).
+fn stalled<'a>(
+    lens: &Lens,
+    question: &Card,
+    by_id: &BTreeMap<MsgId, &'a Card>,
+    state: &State,
+) -> Option<Vec<&'a Card>> {
+    let seen = state.questions.get(&question.id)?;
+    let rebel_settled =
+        lens.rebel.is_none() || seen.rebel_landed || seen.rebel_failures >= REBEL_TRIES;
+    if seen.settled.len() < lens.ordinary_slots() || !rebel_settled || !seen.running.is_empty() {
+        return None;
+    }
+    let cands: Vec<&Card> = question
+        .candidates
+        .iter()
+        .filter_map(|c| by_id.get(c).copied())
+        .collect();
+    let all = !cands.is_empty()
+        && cands.len() == question.candidates.len()
+        && cands.iter().all(|c| c.status == ClaimStatus::Dropped);
+    all.then_some(cands)
+}
+
+/// The least-bad dropped candidate not yet revised: highest score, then a
+/// built one over an unbuilt one, then the newest.
+fn best_dropped<'a>(cands: &[&'a Card], revised: &[MsgId]) -> Option<&'a Card> {
+    cands
+        .iter()
+        .copied()
+        .filter(|c| !revised.contains(&c.id))
+        .max_by_key(|c| (c.score, c.built, c.id))
+}
+
+/// The critics' counter notes on `card`, newest first.
+fn fix_notes(card: &Card) -> Vec<&crate::card::Item> {
+    card.evidence
+        .iter()
+        .rev()
+        .filter(|i| i.direction == Direction::Counter && !i.note.trim().is_empty())
+        .take(MAX_NOTES)
+        .collect()
+}
+
+fn quote(i: &crate::card::Item) -> String {
+    let note: String = i.note.trim().chars().take(NOTE_CHARS).collect();
+    format!("- {} ({}): {note}", i.msg, i.author.0)
+}
+
+/// The revision job a stalled question owes, if one is due. Its providers
+/// are empty when none is cleared ([`schedule_with`] reports it skipped).
+fn revision(
+    config: &LensConfig,
+    lens: &Lens,
+    question: &Card,
+    by_id: &BTreeMap<MsgId, &Card>,
+    state: &State,
+    _ordinary: usize,
+) -> Option<Job> {
+    if !lens.claims || lens.proposers.is_empty() {
+        return None;
+    }
+    let cands = stalled(lens, question, by_id, state)?;
+    let seen = state.questions.get(&question.id)?;
+    if seen.revised.len() >= usize::from(lens.revision_rounds) {
+        return None;
+    }
+    let target = best_dropped(&cands, &seen.revised)?;
+    let slot = Slot::Revise(u8::try_from(seen.revised.len()).ok()?);
+    let retry = seen.retry.get(&slot).copied();
+    let none = BTreeSet::new();
+    let providers: Vec<AgentId> = lens
+        .proposers
+        .iter()
+        .copied()
+        .chain(lens.rebel)
+        .filter(|p| retry.is_none_or(|r| r == *p))
+        .filter(|p| !seen.tried.get(&slot).unwrap_or(&none).contains(p))
+        .filter(|p| cleared_for(config, question, *p) && cleared_for(config, target, *p))
+        .take(1)
+        .collect();
+    let notes = fix_notes(target);
+    let mut brief = format!(
+        "Every design for this question was dropped. Revise the best one, {} (score {}): {}\n\
+         Post one improved design that answers {} and sets \"supersedes\": {}. Fix what the critics found.",
+        target.id, target.score, target.text, question.id, target.id.0
+    );
+    if !notes.is_empty() {
+        brief.push_str("\nThe critics' notes:\n");
+        brief.push_str(
+            &notes
+                .iter()
+                .map(|i| quote(i))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
+    Some(Job {
+        key: JobKey {
+            lens: lens.id.clone(),
+            claim: question.id,
+            slot,
+        },
+        phase: Phase::Blind,
+        providers,
+        allowed: Allowed {
+            evidence: None,
+            claims: Some(ClaimRule {
+                answers: Some(question.id),
+                supersedes: Some(target.id),
+            }),
+        },
+        suffix: None,
+        foreign_seen: foreign(question, &lens.id),
+        epoch: question.epoch,
+        tools: lens.tools,
+        on_paper: false,
+        brief: Some(brief),
+        cite: notes.iter().map(|i| i.msg).collect(),
+    })
+}
+
+/// What a proposal of the fresh round (after the revisions) is told: the
+/// critics' notes on every dropped design so far (1320-followup §3).
+fn fresh_brief(
+    question: &Card,
+    slot: Slot,
+    by_id: &BTreeMap<MsgId, &Card>,
+    state: &State,
+) -> Option<String> {
+    if !is_question(question) || !matches!(slot, Slot::Propose(_) | Slot::Rebel) {
+        return None;
+    }
+    if !state.questions.get(&question.id).is_some_and(|q| q.fresh) {
+        return None;
+    }
+    // Only notes the question's own clearance covers: every provider of a
+    // slot is cleared for the question, but not necessarily for a more
+    // sensitive dropped candidate, and the brief bypasses the context's
+    // per-item filter.
+    let lines: Vec<String> = question
+        .candidates
+        .iter()
+        .filter_map(|c| by_id.get(c))
+        .filter(|c| crate::class::admit(c.class, question.class))
+        .flat_map(|c| fix_notes(c))
+        .filter(|i| crate::class::admit(i.class, question.class))
+        .map(quote)
+        .collect();
+    (!lines.is_empty()).then(|| {
+        format!(
+            "Earlier designs for this question were dropped. Propose a different one. The critics' notes so far:\n{}",
+            lines.join("\n")
+        )
+    })
+}
+
+/// The built candidate a run with nothing accepted should put in front of
+/// Nano: highest score, then the newest. Only candidates that were built
+/// and are still open or dropped count (a replaced or voided one does not).
+pub fn best_built<'a>(question: &Card, by_id: &BTreeMap<MsgId, &'a Card>) -> Option<&'a Card> {
+    question
+        .candidates
+        .iter()
+        .filter_map(|c| by_id.get(c).copied())
+        .filter(|c| c.built && matches!(c.status, ClaimStatus::Open | ClaimStatus::Dropped))
+        .max_by_key(|c| (c.score, c.id))
+}
+
+/// The end-of-run read-back (1320-followup §3 step 3): one block per
+/// question none of whose candidates was accepted, naming the best built
+/// candidate and the critics' fix notes still on it, or saying nothing was
+/// built. Nothing is scheduled for these questions any more.
+pub fn read_back(cards: &[Card]) -> Vec<String> {
+    let by_id: BTreeMap<MsgId, &Card> = cards.iter().map(|c| (c.id, c)).collect();
+    cards
+        .iter()
+        .filter(|q| is_question(q) && q.status == ClaimStatus::Open && !q.candidates.is_empty())
+        .filter(|q| {
+            !q.candidates
+                .iter()
+                .filter_map(|c| by_id.get(c))
+                .any(|c| matches!(c.status, ClaimStatus::Accepted | ClaimStatus::Escalated))
+        })
+        .map(|q| match best_built(q, &by_id) {
+            None => format!("{}: nothing accepted, and no candidate was built.", q.id),
+            Some(c) => {
+                let mut out = format!(
+                    "{}: nothing accepted. Best built candidate {} (score {}, {}): {}",
+                    q.id,
+                    c.id,
+                    c.score,
+                    c.status.name(),
+                    c.text
+                );
+                for i in fix_notes(c) {
+                    out.push('\n');
+                    out.push_str(&quote(i));
+                }
+                out
+            }
+        })
+        .collect()
 }
 
 /// The one review job, if any, a lens owes a claim, over the claim's
@@ -469,6 +728,14 @@ pub(crate) fn allowed(lens: &Lens, card: &Card, slot: Slot) -> Allowed {
             evidence: None,
             claims: Some(ClaimRule {
                 answers: Some(card.id),
+                supersedes: None,
+            }),
+        },
+        Slot::Revise(_) => Allowed {
+            evidence: None,
+            claims: Some(ClaimRule {
+                answers: Some(card.id),
+                supersedes: None,
             }),
         },
         Slot::Review | Slot::LookHarder | Slot::Ask(_) => Allowed {
@@ -476,7 +743,10 @@ pub(crate) fn allowed(lens: &Lens, card: &Card, slot: Slot) -> Allowed {
                 claim: card.id,
                 directions: lens.evidence.clone(),
             }),
-            claims: lens.claims.then_some(ClaimRule { answers: None }),
+            claims: lens.claims.then_some(ClaimRule {
+                answers: None,
+                supersedes: None,
+            }),
         },
     }
 }
@@ -485,7 +755,9 @@ impl State {
     /// Mark a job started.
     pub fn start(&mut self, job: &Job) {
         self.in_flight.insert(job.key.clone());
-        if let (Slot::Propose(_) | Slot::Rebel, Some(p)) = (job.key.slot, job.providers.first()) {
+        if let (Slot::Propose(_) | Slot::Rebel | Slot::Revise(_), Some(p)) =
+            (job.key.slot, job.providers.first())
+        {
             let q = self.questions.entry(job.key.claim).or_default();
             q.retry.remove(&job.key.slot);
             q.running.insert(job.key.slot, *p);
@@ -501,6 +773,7 @@ impl State {
                 q.settled.insert(n);
             }
             Slot::Rebel => q.rebel_failures = q.rebel_failures.max(REBEL_TRIES),
+            Slot::Revise(_) => q.spend_revision(skipped.revises),
             Slot::Review | Slot::LookHarder | Slot::Ask(_) => {}
         }
     }
@@ -544,6 +817,14 @@ impl State {
                 if posts > 0 {
                     q.used.push(provider);
                 }
+            }
+            Slot::Revise(_) => {
+                let q = self.questions.entry(key.claim).or_default();
+                q.running.remove(&key.slot);
+                if posts == 0 && q.owe_retry(key.slot, provider) {
+                    return;
+                }
+                q.spend_revision(revises(job));
             }
             Slot::Rebel => {
                 let q = self.questions.entry(key.claim).or_default();
@@ -610,8 +891,50 @@ impl State {
             .entry(job.key.slot)
             .or_default()
             .extend(job.providers.iter().copied());
-        if job.key.slot == Slot::Rebel {
-            q.rebel_failures += 1;
+        match job.key.slot {
+            Slot::Rebel => q.rebel_failures += 1,
+            Slot::Revise(_) => q.spend_revision(revises(job)),
+            _ => {}
+        }
+    }
+
+    /// Open the one fresh proposal round of every question that stalled
+    /// with its revisions spent: its proposal slots start over, so the
+    /// scheduler asks for new designs, and it is never opened twice (#1849).
+    /// Call before [`schedule`].
+    pub fn open_fresh_round(&mut self, config: &LensConfig, cards: &[Card]) {
+        let Some(lens) = config
+            .lenses
+            .iter()
+            .find(|l| l.claims && !l.proposers.is_empty())
+        else {
+            return;
+        };
+        let by_id: BTreeMap<MsgId, &Card> = cards.iter().map(|c| (c.id, c)).collect();
+        let due: Vec<MsgId> = cards
+            .iter()
+            .filter(|q| q.status == ClaimStatus::Open && is_question(q))
+            .filter(|q| {
+                let Some(cands) = stalled(lens, q, &by_id, self) else {
+                    return false;
+                };
+                let seen = &self.questions[&q.id];
+                !seen.fresh
+                    && (seen.revised.len() >= usize::from(lens.revision_rounds)
+                        || best_dropped(&cands, &seen.revised).is_none())
+            })
+            .map(|q| q.id)
+            .collect();
+        for id in due {
+            let q = self.questions.entry(id).or_default();
+            q.used.clear();
+            q.settled.clear();
+            q.tried.clear();
+            q.retry.clear();
+            q.retried.clear();
+            q.rebel_landed = false;
+            q.rebel_failures = 0;
+            q.fresh = true;
         }
     }
 
@@ -962,7 +1285,8 @@ mod tests {
         assert_eq!(arch[2].suffix, Some(REBEL));
         assert!(arch.iter().all(|j| j.allowed.claims
             == Some(ClaimRule {
-                answers: Some(MsgId(3))
+                answers: Some(MsgId(3)),
+                supersedes: None,
             })));
         assert!(
             jobs.iter().all(|j| j.key.lens == "architect"),
@@ -1394,5 +1718,241 @@ mod tests {
         let mut c = plain(7);
         c.status = ClaimStatus::Accepted;
         assert!(schedule(&config(), &[c], &State::default()).0.is_empty());
+    }
+
+    /// A built candidate of question `q` that dropped at `score`, with one
+    /// critic note of its own.
+    fn dropped(n: u64, q: u64, score: i64) -> Card {
+        let mut c = candidate(n, q);
+        c.status = ClaimStatus::Dropped;
+        c.score = score;
+        c.text = format!("design {n}");
+        c.evidence = vec![item(
+            n * 10,
+            "adversary",
+            Direction::Counter,
+            DataClass::Internal,
+        )];
+        c
+    }
+
+    fn all_dropped(extra: &[u64]) -> Vec<Card> {
+        let mut ids = vec![10, 11];
+        ids.extend_from_slice(extra);
+        let mut cards = vec![question(3, &ids), dropped(10, 3, -9), dropped(11, 3, -12)];
+        cards.extend(extra.iter().map(|n| dropped(*n, 3, -10)));
+        cards
+    }
+
+    #[test]
+    fn all_dropped_posts_a_revision_of_the_best_with_its_fix_notes() {
+        let cfg = config();
+        let (jobs, skipped) = schedule(&cfg, &all_dropped(&[]), &proposed());
+        assert!(skipped.is_empty());
+        let rev: Vec<&Job> = jobs
+            .iter()
+            .filter(|j| matches!(j.key.slot, Slot::Revise(_)))
+            .collect();
+        assert_eq!(rev.len(), 1);
+        let j = rev[0];
+        assert_eq!(j.key.slot, Slot::Revise(0));
+        assert_eq!(j.key.claim, MsgId(3));
+        assert_eq!(j.providers.len(), 1);
+        assert_eq!(
+            j.allowed.claims,
+            Some(ClaimRule {
+                answers: Some(MsgId(3)),
+                supersedes: Some(MsgId(10)),
+            })
+        );
+        assert_eq!(j.cite, [MsgId(100)], "the best claim's counter note");
+        let brief = j.brief.as_deref().expect("brief");
+        assert!(
+            brief.contains("design 10") && brief.contains("note 100"),
+            "{brief}"
+        );
+        assert!(
+            !brief.contains("note 110"),
+            "only the revised claim's notes"
+        );
+    }
+
+    #[test]
+    fn a_live_candidate_or_a_running_slot_holds_the_revision_back() {
+        let cfg = config();
+        let mut live = all_dropped(&[]);
+        live[2].status = ClaimStatus::Open;
+        let (jobs, _) = schedule(&cfg, &live, &proposed());
+        assert!(jobs.iter().all(|j| !matches!(j.key.slot, Slot::Revise(_))));
+        let mut st = proposed();
+        st.questions
+            .get_mut(&MsgId(3))
+            .expect("q")
+            .running
+            .insert(Slot::Rebel, id("codex"));
+        let (jobs, _) = schedule(&cfg, &all_dropped(&[]), &st);
+        assert!(jobs.is_empty() || jobs.iter().all(|j| !matches!(j.key.slot, Slot::Revise(_))));
+    }
+
+    #[test]
+    fn a_spent_revision_is_not_asked_again_and_the_next_targets_another() {
+        let cfg = config();
+        let mut st = proposed();
+        let (jobs, _) = schedule(&cfg, &all_dropped(&[]), &st);
+        let job = jobs
+            .iter()
+            .find(|j| matches!(j.key.slot, Slot::Revise(_)))
+            .expect("revision")
+            .clone();
+        st.start(&job);
+        assert!(st.in_flight.contains(&job.key));
+        st.answered(&job, id("claude"), 1, 0);
+        assert_eq!(st.questions[&MsgId(3)].revised, [MsgId(10)]);
+        // The revision (12) posted and dropped too: the next one targets
+        // the best not yet revised, and is the second round.
+        let cards = all_dropped(&[12]);
+        let (jobs, _) = schedule(&cfg, &cards, &st);
+        let next = jobs
+            .iter()
+            .find(|j| matches!(j.key.slot, Slot::Revise(_)))
+            .expect("second revision");
+        assert_eq!(next.key.slot, Slot::Revise(1));
+        assert_eq!(
+            next.allowed.claims.and_then(|c| c.supersedes),
+            Some(MsgId(12))
+        );
+    }
+
+    #[test]
+    fn a_failed_revision_gets_one_retry_then_spends_its_round() {
+        let cfg = config();
+        let mut st = proposed();
+        let (jobs, _) = schedule(&cfg, &all_dropped(&[]), &st);
+        let job = jobs
+            .iter()
+            .find(|j| matches!(j.key.slot, Slot::Revise(_)))
+            .expect("revision")
+            .clone();
+        st.start(&job);
+        st.failed(&job);
+        assert!(
+            st.questions[&MsgId(3)].revised.is_empty(),
+            "one retry first"
+        );
+        let (jobs, _) = schedule(&cfg, &all_dropped(&[]), &st);
+        let again = jobs
+            .iter()
+            .find(|j| matches!(j.key.slot, Slot::Revise(_)))
+            .expect("retry");
+        assert_eq!(again.providers, job.providers, "same provider");
+        st.start(again);
+        st.failed(again);
+        assert_eq!(st.questions[&MsgId(3)].revised, [MsgId(10)]);
+    }
+
+    #[test]
+    fn after_the_revisions_one_fresh_round_runs_then_nothing_is_scheduled() {
+        let cfg = config();
+        let mut st = proposed();
+        st.questions.get_mut(&MsgId(3)).expect("q").revised = vec![MsgId(10), MsgId(12)];
+        let cards = all_dropped(&[12]);
+        let (jobs, _) = schedule(&cfg, &cards, &st);
+        assert!(
+            jobs.is_empty(),
+            "revisions spent: nothing until the fresh round opens"
+        );
+
+        st.open_fresh_round(&cfg, &cards);
+        assert!(st.questions[&MsgId(3)].fresh);
+        let (jobs, _) = schedule(&cfg, &cards, &st);
+        let slots: Vec<Slot> = jobs.iter().map(|j| j.key.slot).collect();
+        assert_eq!(slots, [Slot::Propose(0), Slot::Propose(1), Slot::Rebel]);
+        assert!(
+            jobs.iter()
+                .all(|j| j.brief.as_deref().is_some_and(|b| b.contains("note 100"))),
+            "the critics' notes so far go to every fresh proposal"
+        );
+
+        // The fresh round settles with every candidate dropped again.
+        for j in &jobs {
+            st.start(j);
+            st.answered(j, j.providers[0], 1, 0);
+        }
+        let cards = all_dropped(&[12, 13]);
+        st.open_fresh_round(&cfg, &cards);
+        let (jobs, _) = schedule(&cfg, &cards, &st);
+        assert!(
+            jobs.is_empty(),
+            "no second fresh round, nothing else scheduled"
+        );
+    }
+
+    #[test]
+    fn the_read_back_names_the_best_built_candidate_with_its_fix_notes() {
+        let mut cards = all_dropped(&[]);
+        let lines = read_back(&cards);
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].starts_with("msg:3: nothing accepted. Best built candidate msg:10 (score -9")
+        );
+        assert!(lines[0].contains("note 100"), "{}", lines[0]);
+
+        cards[1].built = false;
+        cards[2].built = false;
+        assert_eq!(
+            read_back(&cards),
+            ["msg:3: nothing accepted, and no candidate was built."]
+        );
+
+        cards[1].status = ClaimStatus::Accepted;
+        assert!(
+            read_back(&cards).is_empty(),
+            "an accepted candidate ends it"
+        );
+    }
+
+    #[test]
+    fn revision_rounds_default_to_two_and_can_be_zero() {
+        let c = config();
+        assert_eq!(c.lens("architect").expect("architect").revision_rounds, 2);
+        let text = crate::config::tests::STARTER.replace(
+            r#""proposal_slots": 3"#,
+            r#""proposal_slots": 3, "revision_rounds": 0"#,
+        );
+        let c = LensConfig::parse(&text).expect("config");
+        assert_eq!(c.lens("architect").expect("architect").revision_rounds, 0);
+        let (jobs, _) = schedule(&c, &all_dropped(&[]), &proposed());
+        assert!(jobs.iter().all(|j| !matches!(j.key.slot, Slot::Revise(_))));
+        let bad = crate::config::tests::STARTER.replace(
+            r#""proposal_slots": 3"#,
+            r#""proposal_slots": 3, "revision_rounds": 6"#,
+        );
+        assert!(LensConfig::parse(&bad).is_err());
+    }
+
+    #[test]
+    fn a_fresh_brief_leaves_out_notes_above_the_questions_clearance() {
+        let cfg = config();
+        let mut st = proposed();
+        st.questions.get_mut(&MsgId(3)).expect("q").revised = vec![MsgId(10), MsgId(12)];
+        let mut cards = all_dropped(&[12]);
+        st.open_fresh_round(&cfg, &cards);
+        let (jobs, _) = schedule(&cfg, &cards, &st);
+        let brief = jobs[0].brief.clone().expect("brief");
+        assert!(
+            brief.contains("note 100") && brief.contains("note 110"),
+            "{brief}"
+        );
+        // Claim 11 turns sensitive: its notes no longer reach an internal question.
+        cards[2].class = DataClass::Sensitive;
+        for i in &mut cards[2].evidence {
+            i.class = DataClass::Sensitive;
+        }
+        let (jobs, _) = schedule(&cfg, &cards, &st);
+        let brief = jobs[0].brief.clone().expect("brief");
+        assert!(
+            brief.contains("note 100") && !brief.contains("note 110"),
+            "{brief}"
+        );
     }
 }

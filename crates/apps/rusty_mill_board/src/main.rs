@@ -50,6 +50,7 @@ use rusty_mill_board::store::{MemStore, Store};
 use rusty_mill_board::syncer::Syncer;
 use rusty_mill_board::tick::{TickHttp, TickStore};
 use rusty_mill_board::web::{Auth, Web, check_bind, issuer_hosts};
+use rusty_mill_board::weekly;
 use rusty_oauth_server::{Issuer, validate_issuer};
 
 /// OAuth's grant file, by default.
@@ -101,6 +102,17 @@ struct Cli {
     /// Requires --projects; emits the existing projects file format.
     #[arg(long, requires = "projects")]
     export_projects: bool,
+    /// Move an older projects file to version 3 and exit (card #1873): fold each repository
+    /// project that doubles another project of its repository, re-point its cards in --db and
+    /// save the file. Stop the board first. Takes `projects.json.pre-v3` and `<db>.pre-v3`
+    /// snapshots before changing anything, and refuses to run if either exists. Starting the
+    /// board never does this.
+    #[arg(long, requires = "db", conflicts_with_all = ["export_projects", "migrate_from_tick", "restore_projects_snapshot", "http"])]
+    migrate_projects: bool,
+    /// Undo --migrate-projects after a failure or a rollback: put the two snapshots back over
+    /// the projects file and --db, and remove them. Stop the board first.
+    #[arg(long, requires = "db", conflicts_with_all = ["export_projects", "migrate_from_tick", "http"])]
+    restore_projects_snapshot: bool,
     /// Re-file cards between columns and exit, e.g. `qa=v_and_ving,review=v_and_ving` when
     /// the workflow drops columns. Prints the plan as JSON; nothing is written without
     /// `--apply`.
@@ -225,6 +237,10 @@ struct Cli {
     /// port can act as any role, including human. Almost never what you want.
     #[arg(long)]
     accept_unauthenticated_public: bool,
+    /// Serve the folder of the Rust board page (`rusty_board_web`: index.html, scripts, wasm,
+    /// fonts) under /board/. Off by default; the page calls the board's own /api.
+    #[arg(long, env = "MILL_BOARD_WEB_DIR")]
+    web_dir: Option<PathBuf>,
     /// Serve OAuth sign-in for /mcp under this public origin (an https URL, e.g.
     /// `https://board.example.com`), so a claude.ai connector can "Sign in now". The consent
     /// page takes one of the board's own tokens. Its host is accepted as a Host name.
@@ -264,6 +280,22 @@ struct Cli {
     /// default) is off; needs the BBP host above.
     #[arg(long, env = "MILL_BOARD_BBP_ANCHOR_SECS", default_value_t = 0)]
     bbp_anchor_secs: u64,
+    /// Seconds between reconciler passes (#1783): the read-only disagreement report is logged
+    /// (and written to `--reconcile-report`). 0 (the default) is off; 604800 is weekly.
+    #[arg(long, env = "MILL_BOARD_RECONCILE_SECS", default_value_t = 0)]
+    reconcile_secs: u64,
+    /// File the latest reconciler report replaces on each pass.
+    #[arg(long, env = "MILL_BOARD_RECONCILE_REPORT")]
+    reconcile_report: Option<PathBuf>,
+    /// File holding the time of the last pass, so the period survives restarts. Without it the
+    /// period counts from each start (uptime-based): restarts more often than the period
+    /// postpone the pass indefinitely.
+    #[arg(long, env = "MILL_BOARD_RECONCILE_STATE")]
+    reconcile_state: Option<PathBuf>,
+    /// Also post the stale notes each pass: the only phase that writes card comments. Off by
+    /// default, so a schedule alone only reads.
+    #[arg(long, env = "MILL_BOARD_RECONCILE_NOTES", default_value_t = false)]
+    reconcile_notes: bool,
 }
 
 /// The decision log behind a short cache, when `--remind-me-url` is given.
@@ -324,6 +356,56 @@ fn start_anchoring(board: &Arc<Shared>, cli: &Cli) -> Result<(), String> {
         })
         .map_err(|e| format!("could not start the anchor timer: {e}"))?;
     rusty_log::info!(secs = cli.bbp_anchor_secs, "claim-log anchoring is on");
+    Ok(())
+}
+
+/// The reconciler timer (#1783), when `--reconcile-secs` is set: one pass per period on its
+/// own thread, each failure logged, never fatal. With `--reconcile-state` the due time survives
+/// restarts (an overdue pass runs at once); without it the period counts from each start.
+fn start_reconciler(board: &Arc<Shared>, cli: &Cli) -> Result<(), String> {
+    if cli.reconcile_secs == 0 {
+        return Ok(());
+    }
+    let period_ms = i64::try_from(cli.reconcile_secs.saturating_mul(1000)).unwrap_or(i64::MAX);
+    let (board, report) = (Arc::clone(board), cli.reconcile_report.clone());
+    let (state, notes) = (cli.reconcile_state.clone(), cli.reconcile_notes);
+    if let Some(state) = state.as_deref().filter(|s| weekly::last_pass(s).is_none()) {
+        weekly::record_pass(state, system_ms())?;
+    }
+    std::thread::Builder::new()
+        .name("reconciler".into())
+        .spawn(move || {
+            let mut cadence = weekly::Cadence::default();
+            loop {
+                let last = state.as_deref().and_then(weekly::last_pass);
+                let wait = cadence.wait_ms(last, system_ms(), period_ms);
+                std::thread::sleep(Duration::from_millis(u64::try_from(wait).unwrap_or(0)));
+                let pass = weekly::run(&board, report.as_deref(), notes);
+                cadence.attempted(system_ms());
+                match &pass.notes {
+                    Some(Ok(n)) => rusty_log::info!(commented = *n, "reconciler: stale notes done"),
+                    Some(Err(e)) => rusty_log::warn!(error = %e, "reconciler: stale notes failed"),
+                    None => {}
+                }
+                match &pass.report {
+                    Ok(text) => rusty_log::info!(report = %text, "reconciler: report done"),
+                    Err(e) => rusty_log::warn!(error = %e, "reconciler: report failed"),
+                }
+                if let Some(Err(e)) = state
+                    .as_deref()
+                    .map(|s| weekly::record_pass(s, system_ms()))
+                {
+                    rusty_log::warn!(error = %e, "reconciler: could not record the pass");
+                }
+            }
+        })
+        .map_err(|e| format!("could not start the reconciler timer: {e}"))?;
+    rusty_log::info!(
+        secs = cli.reconcile_secs,
+        notes,
+        durable = cli.reconcile_state.is_some(),
+        "reconciler schedule is on"
+    );
     Ok(())
 }
 
@@ -611,6 +693,23 @@ fn open_stores(cli: &Cli) -> Result<Stores, String> {
     }
 }
 
+/// `--migrate-projects` and `--restore-projects-snapshot`: see [`rusty_mill_board::projects_v3`].
+fn run_projects_v3(cli: &Cli) -> Result<(), String> {
+    let (Some(file), Some(db)) = (files(cli).projects, &cli.db) else {
+        return Err("this needs --projects (or --settings-dir) and --db".into());
+    };
+    if cli.restore_projects_snapshot {
+        rusty_mill_board::projects_v3::restore(&file, db)?;
+        eprintln!("restored the projects file and the card database from their snapshots");
+        return Ok(());
+    }
+    match rusty_mill_board::projects_v3::run(&file, db)? {
+        Some(report) => println!("{}", json(&report)?),
+        None => eprintln!("{} is already version 3: nothing to do", file.display()),
+    }
+    Ok(())
+}
+
 /// `--migrate-from-tick`: copy, compare, print the report; an inexact copy is an error.
 fn run_migrate(cli: &Cli) -> Result<(), String> {
     let (Some(url), Some(path)) = (&cli.tick_url, &cli.db) else {
@@ -667,6 +766,9 @@ fn run(cli: Cli) -> Result<(), String> {
     }
     if cli.migrate_from_tick {
         return run_migrate(&cli);
+    }
+    if cli.migrate_projects || cli.restore_projects_snapshot {
+        return run_projects_v3(&cli);
     }
     // A plan that writes nothing reads the file read-only: opening the store would create it and
     // migrate its schema.
@@ -754,6 +856,7 @@ fn run(cli: Cli) -> Result<(), String> {
         );
     }
     start_anchoring(&board, &cli)?;
+    start_reconciler(&board, &cli)?;
     // Cards made before numbering, or directly in rusty_tick, get their numbers now. A store
     // that is not up yet is not fatal: the next new card numbers them.
     match board.number_cards() {
@@ -864,6 +967,10 @@ fn run(cli: Cli) -> Result<(), String> {
     )
     .with_settings(settings.clone())
     .with_in_flight(in_flight.clone());
+    if let Some(dir) = cli.web_dir {
+        rusty_log::info!(dir = %dir.display(), "serving the board page under /board/");
+        web = web.with_page_dir(dir);
+    }
     if let Some((issuer, state)) = oauth {
         rusty_log::info!(%issuer, state = %state.display(), "OAuth sign-in on");
         web = web.with_oauth(issuer, state)?;

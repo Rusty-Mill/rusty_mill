@@ -12,3 +12,4 @@ layer = "libs"
 [dependencies]
 rusty_json = { workspace = true }
 rusty_render = { workspace = true }
+rusty_ui = { workspace = true }

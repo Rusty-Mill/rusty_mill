@@ -94,6 +94,13 @@ and rolls up into per-player counts. Thresholds are the `SkillConfig` defaults
 | **Boost steal** | Boost | per pickup | Full big-pad grab in opponent's half | →≥250 byte, gain ≥100, attack-frame y ≥2000 |
 | **Demo** | Aggression | per event | Demolition credited to attacker | authoritative event |
 
+**Shot attempts** (`replay_scoring::attempts`, `attempts-v1`): every scoreboard shot plus any
+other touch that sends the ball toward the opponent goal. Defaults: post-touch speed ≥800 uu/s,
+goal-plane crossing within 3 s and within 300 uu of the posts/bar, ball upfield of midfield, one
+attempt per player per 1 s. `extract` still returns the scoreboard shots; `attempts()` and
+`xg_total()` give the Spire-style version. Thresholds are untuned first guesses: the xG model is
+fitted on scoreboard shots, so it must be refit on attempts before the Spire ratio means anything.
+
 **Verification API** (`SkillReport`, the "was this performed?" surface):
 `performed` · `performed_by` / `performed_by_name` · `count_for` · `total` ·
 `performed_in_window` · `performed_by_in_window` · `instances_of`. Sliceable by

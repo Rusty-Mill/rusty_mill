@@ -727,4 +727,169 @@ mod tests {
         assert_eq!(u32_at(&b, 20), Some(8)); // DT_REG
         assert_eq!(u32_at(&b, 32 + 20), Some(4)); // DT_DIR
     }
+
+    /// xorshift64*: a fixed seed makes a failure reproducible with no dependency.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+
+        fn bytes(&mut self, max: usize) -> Vec<u8> {
+            let len = self.next() as usize % (max + 1);
+            // Zero-heavy, as real headers are, so NUL-terminated names turn up.
+            (0..len)
+                .map(|_| match self.next() % 4 {
+                    0 => 0,
+                    _ => self.next() as u8,
+                })
+                .collect()
+        }
+    }
+
+    /// Cases per property: a bounded run, a fraction of a second.
+    const CASES: usize = 20_000;
+
+    #[test]
+    fn fuzz_header_and_parse_never_panic_on_arbitrary_bytes() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..CASES {
+            let mut buf = rng.bytes(IN_HEADER + 96);
+            // Half the time make the length field honest so parsing goes on.
+            if rng.next().is_multiple_of(2) && buf.len() >= 4 {
+                let len = buf.len() as u32;
+                buf[..4].copy_from_slice(&len.to_le_bytes());
+            }
+            // Mostly opcodes the adapter knows, otherwise any.
+            if buf.len() >= 8 && !rng.next().is_multiple_of(4) {
+                let op = (rng.next() % 50) as u32;
+                buf[4..8].copy_from_slice(&op.to_le_bytes());
+            }
+            let Some(h) = header(&buf) else { continue };
+            assert_eq!(buf.len() as u32, u32_at(&buf, 0).expect("len"));
+            let body = buf.get(IN_HEADER..).unwrap_or(&[]);
+            let _ = parse(h, body);
+        }
+    }
+
+    #[test]
+    fn fuzz_a_header_needs_exactly_its_stated_length() {
+        let mut rng = Rng(7);
+        for _ in 0..CASES {
+            let mut buf = rng.bytes(64);
+            if buf.len() < IN_HEADER {
+                buf.resize(IN_HEADER, 0);
+            }
+            let stated = rng.next() as u32 % 128;
+            buf[..4].copy_from_slice(&stated.to_le_bytes());
+            assert_eq!(header(&buf).is_some(), stated as usize == buf.len());
+        }
+    }
+
+    #[test]
+    fn fuzz_names_split_on_the_first_nuls_and_nothing_else() {
+        let mut rng = Rng(11);
+        for _ in 0..CASES {
+            let body = rng.bytes(40);
+            let Some((first, second)) = names(&body) else {
+                assert!(!body.contains(&0), "a NUL means a first name");
+                continue;
+            };
+            assert!(!first.contains(&0));
+            assert_eq!(first, &body[..first.len()]);
+            assert_eq!(body[first.len()], 0);
+            if let Some(second) = second {
+                assert!(!second.contains(&0));
+                assert_eq!(
+                    second,
+                    &body[first.len() + 1..first.len() + 1 + second.len()]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fuzz_name_requests_round_trip_and_truncation_is_refused() {
+        let mut rng = Rng(13);
+        for _ in 0..CASES {
+            let name: Vec<u8> = rng.bytes(24).into_iter().filter(|&b| b != 0).collect();
+            let mut body = name.clone();
+            body.push(0);
+            assert_eq!(parsed(LOOKUP, &body), Some(Request::Lookup { name: &name }));
+            assert_eq!(parsed(UNLINK, &body), Some(Request::Unlink { name: &name }));
+            assert_eq!(parsed(RMDIR, &body), Some(Request::Rmdir { name: &name }));
+            // Without its terminator a name request is malformed, never a short name.
+            assert_eq!(parsed(LOOKUP, &name), None);
+
+            let mut mkdir = vec![0; 8];
+            mkdir.extend_from_slice(&body);
+            assert_eq!(parsed(MKDIR, &mkdir), Some(Request::Mkdir { name: &name }));
+
+            let new_name: Vec<u8> = rng.bytes(24).into_iter().filter(|&b| b != 0).collect();
+            let mut rename = (rng.next()).to_le_bytes().to_vec();
+            rename.extend_from_slice(&body);
+            rename.extend_from_slice(&new_name);
+            rename.push(0);
+            let Some(Request::Rename {
+                name: a,
+                new_name: b,
+                flags: 0,
+                ..
+            }) = parsed(RENAME, &rename)
+            else {
+                panic!("rename of {name:?} to {new_name:?}");
+            };
+            assert_eq!((a, b), (&name[..], &new_name[..]));
+        }
+    }
+
+    #[test]
+    fn fuzz_write_data_is_exactly_the_stated_size_or_refused() {
+        let mut rng = Rng(17);
+        for _ in 0..CASES {
+            let data = rng.bytes(48);
+            let stated = if rng.next().is_multiple_of(2) {
+                data.len() as u32
+            } else {
+                // Includes sizes that overflow `40 + size` on a 32-bit usize.
+                rng.next() as u32
+            };
+            let mut body = vec![0u8; 40];
+            body[16..20].copy_from_slice(&stated.to_le_bytes());
+            body.extend_from_slice(&data);
+            match parsed(WRITE, &body) {
+                Some(Request::Write { data: got, .. }) => {
+                    assert_eq!(got.len(), stated as usize);
+                    assert_eq!(got, &data[..got.len()]);
+                }
+                None => assert!(stated as usize > data.len()),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn fuzz_batch_forget_count_cannot_outrun_the_body() {
+        let mut rng = Rng(19);
+        for _ in 0..CASES {
+            let entries = rng.next() as usize % 4;
+            let stated = if rng.next().is_multiple_of(2) {
+                entries as u32
+            } else {
+                rng.next() as u32 // up to u32::MAX: must fail fast, not allocate
+            };
+            let mut body = vec![0u8; 8];
+            body[..4].copy_from_slice(&stated.to_le_bytes());
+            body.extend((0..entries * 16).map(|_| rng.next() as u8));
+            match parsed(BATCH_FORGET, &body) {
+                Some(Request::BatchForget(v)) => assert_eq!(v.len(), stated as usize),
+                None => assert!(stated as usize > entries),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
 }

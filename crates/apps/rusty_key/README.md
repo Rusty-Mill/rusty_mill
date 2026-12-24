@@ -20,11 +20,12 @@ native async runtime tokio provides.
 
 ## LLM Provider
 
-Powered by [aisdk](https://aisdk.rs) — a provider-agnostic Rust LLM library
-covering 70+ providers (Anthropic, OpenAI, Google, Ollama, OpenRouter, …) with
-native async streaming and a `#[tool]` proc macro for type-safe tool registration.
-The kernel drives aisdk's `LanguageModelRequest` loop and enforces policy from
-inside each tool's dispatch (see [`docs/spike/01-aisdk-tool-seam.md`](docs/spike/01-aisdk-tool-seam.md)).
+Models are reached through `rk-model`'s `ChatModel` port; its `OpenAiCompatible`
+adapter speaks to any OpenAI-compatible endpoint (OpenAI, Ollama, OpenRouter, …)
+with streaming, on the workspace's own `rusty_request`/`rusty_stream`. The kernel
+owns the bounded tool loop and enforces policy by sending every tool call through
+`ToolDispatch` (the original aisdk design is kept in
+[`docs/spike/01-aisdk-tool-seam.md`](docs/spike/01-aisdk-tool-seam.md)).
 
 ## Quick start
 
@@ -83,7 +84,7 @@ the frontend.
 
 ## Architecture
 
-Four harness verbs wrap the aisdk agent kernel:
+Four harness verbs wrap the agent kernel:
 
 ```
 ┌─────────────────────────────────────────────────┐
@@ -93,12 +94,12 @@ Four harness verbs wrap the aisdk agent kernel:
 │  └────┬─────┘  └──┬───┘  └───┬───┘  └───┬────┘ │
 │       │           │          │           │      │
 │  ┌────▼───────────▼──────────▼───────────▼────┐ │
-│  │              aisdk Kernel                   │ │
+│  │                Kernel                       │ │
 │  └────────────────────────────────────────────┘ │
 └─────────────────────────────────────────────────┘
 ```
 
-**Nine crates** (DAG: `config ← observe ← constrain ← feed`; `kernel → constrain`;
+**Ten crates** (DAG: `config ← observe ← constrain ← feed`; `kernel → constrain`;
 `compose → feed`; `app → all`; `agui → app`):
 
 | Crate | Responsibility |
@@ -107,7 +108,8 @@ Four harness verbs wrap the aisdk agent kernel:
 | `observe` | `ToolOutcome`, `Tracer`/`Episode`, redaction, `InterventionLogger` (M-HIR) |
 | `constrain` | `Policy` + `ToolDispatch`, `WorkspacePolicy`, `BashGuard` |
 | `feed` | tool registry + suite, memory (`Stream`/`Store`/recall/consolidation), `TaskStore`, `SessionFactory` |
-| `kernel` | the aisdk loop + the policy-vetting bridge |
+| `kernel` | the bounded tool loop over `ChatModel`, dispatching through `ToolDispatch` |
+| `model` | the `ChatModel` port and its OpenAI-compatible adapter |
 | `mcp` | MCP client (manager/policy/namespacing/inspection) + `rmcp` transport (feature-gated) + server mode |
 | `compose` | `Verifier`/`Check`, `FailureType` attribution, `CriteriaJudge`, evidence journal |
 | `app` | `Session` (the centre) + the CLI |

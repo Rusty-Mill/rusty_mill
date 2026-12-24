@@ -49,6 +49,35 @@ impl Presenter {
         Ok(Self { surface, config })
     }
 
+    /// A renderer and its presenter for `window` (anything wgpu takes as a
+    /// surface target, such as an `Arc<winit::window::Window>`), `size` px, on
+    /// the first adapter of `backends` that can present to it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn for_window(
+        window: impl Into<wgpu::SurfaceTarget<'static>>,
+        size: (u32, u32),
+        backends: wgpu::Backends,
+    ) -> Result<(Self, Gpu), Error> {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = backends;
+        let instance = wgpu::Instance::new(desc);
+        let surface = instance
+            .create_surface(window)
+            .map_err(|e| Error::Surface(e.to_string()))?;
+        let options = wgpu::RequestAdapterOptions {
+            compatible_surface: Some(&surface),
+            ..Default::default()
+        };
+        let adapter =
+            pollster::block_on(instance.request_adapter(&options)).map_err(|_| Error::NoAdapter)?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
+            .map_err(|e| Error::Device(e.to_string()))?;
+        let presenter = Self::new(surface, &adapter, &device, size)?;
+        let mut gpu = Gpu::new(device, queue, presenter.format())?;
+        gpu.software = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+        Ok((presenter, gpu))
+    }
+
     pub fn format(&self) -> wgpu::TextureFormat {
         self.config.format
     }

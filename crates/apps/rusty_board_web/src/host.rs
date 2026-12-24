@@ -2,7 +2,8 @@
 
 use rusty_board_ui::paint::{INSET, STRIP_H, extra, paint, scene, scroll, size, visible};
 use rusty_board_ui::tab::{Key as TabKey, Tab};
-use rusty_render::{Chrome, Scene, Skin, Theme, UiText};
+use rusty_render::{Chrome, Scene, Theme, UiText};
+use rusty_ui::Skin;
 
 /// A key the page may send. Nothing here writes: a comment, a move and an
 /// approval are not on it.
@@ -165,6 +166,12 @@ impl Host {
             op: read.op(),
             args: read.args(),
         });
+    }
+
+    /// What is on screen as JSON, for the page's accessibility mirror
+    /// ([`crate::mirror`]).
+    pub fn mirror(&self) -> String {
+        crate::mirror::json(&self.tab.shown())
     }
 
     /// The painted view, repainted if anything changed since the last call.

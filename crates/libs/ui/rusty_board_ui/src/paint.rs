@@ -3,9 +3,10 @@
 //! scrolled by whole rows. App tabs are drawn in pixels (Nano, 2026-12-07);
 //! colours are the chrome's, none is new. Status is words, never colour alone.
 
-use super::tab::{Line, Shown, Status};
+use super::tab::{Line, Over, Popover, Sheet, Shown, Status};
 use rusty_render::paint::mix;
-use rusty_render::{Flags, Material, Node, Pixmap, Rect, Scene, Skin, UiText, Weight, compose};
+use rusty_render::{Flags, Id, Material, Node, Pixmap, Rect, Scene, UiText, Weight, compose};
+use rusty_ui::Skin;
 
 /// The strip above the view and the view's inset from it and the sides.
 pub const STRIP_H: f32 = 52.0;
@@ -22,6 +23,41 @@ const HEAD_H: f32 = 40.0;
 const COLS_H: f32 = 32.0;
 const PANEL_ROW_H: f32 = 22.0;
 const BAR_W: f32 = 120.0;
+
+/// What a click can land on: a column of the strip, or a card row (its index
+/// in the column, counted from the first card, not from the scrolled one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Column(usize),
+    Card(usize),
+}
+
+/// Card ids start here, past any column's.
+const CARD_ID: Id = 1 << 16;
+
+/// How many px one card row takes at scale `s`.
+pub fn row_px(s: f32) -> f32 {
+    ROW_H * s
+}
+
+impl Target {
+    /// The id of the node a click on this lands on.
+    pub fn id(self) -> Id {
+        match self {
+            Target::Column(i) => i as Id + 1,
+            Target::Card(i) => CARD_ID + i as Id,
+        }
+    }
+
+    /// The target an id belongs to; `None` for an id this view never gives.
+    pub fn from_id(id: Id) -> Option<Self> {
+        match id {
+            0 => None,
+            i if i < CARD_ID => Some(Target::Column(i as usize - 1)),
+            i => Some(Target::Card((i - CARD_ID) as usize)),
+        }
+    }
+}
 
 /// The view's size in px for a window `view` px wide and high at `s`.
 pub fn size(view: (f32, f32), s: f32) -> (usize, usize) {
@@ -132,10 +168,106 @@ pub fn view_with(
             .child(gap_h(8.0 * s))
             .children(cards(what, skip, Skin::new(c, s), font, (w, h))),
     };
+    let look = Skin::new(c, s);
     Node::stack()
         .fill(c.base, RADIUS * s)
         .border(s, c.line)
         .child(body)
+        .children(floating(
+            &what.over,
+            look,
+            glass,
+            font,
+            (w as f32, h as f32),
+        ))
+}
+
+const TOAST_H: f32 = 32.0;
+const POP_W: f32 = 240.0;
+
+/// `node` as a floating surface: chrome glass when there is a material
+/// (opaque when the flags say so), else a raised opaque panel with an edge.
+/// It sits over content, so it blurs the card passing beneath it.
+fn float(
+    node: Node,
+    glass: Option<Material>,
+    Skin {
+        chrome: c,
+        scale: s,
+    }: Skin,
+) -> Node {
+    match glass {
+        Some(m) => node.glass(m, 8.0 * s),
+        None => node.fill(c.raised, 8.0 * s).border(s, c.line),
+    }
+}
+
+/// The overlays over the open card (card #1885), in painting order: the move
+/// popover under the header at the right, the comment sheet and the toast at
+/// the foot. Text on them is the primary colour, as on the bars.
+fn floating(
+    over: &Over,
+    look: Skin,
+    glass: Option<Material>,
+    font: &UiText,
+    (w, h): (f32, f32),
+) -> Vec<Node> {
+    let Skin {
+        chrome: c,
+        scale: s,
+    } = look;
+    let (m, inner) = (MARGIN * s, w - 2.0 * MARGIN * s);
+    let row = |text: &str, weight: Weight, px: f32, room: f32| {
+        let text = font.fit(text, weight, px, room - 2.0 * m);
+        padded(
+            PANEL_ROW_H * s,
+            m,
+            label(&text, weight, px, c.text, PANEL_ROW_H * s),
+        )
+    };
+    let mut out = Vec::new();
+    if let Some(Popover { rows, hint }) = &over.popover {
+        let pw = (POP_W * s).min(inner);
+        let ph = (rows.len() as f32 + 2.0) * PANEL_ROW_H * s;
+        let mut col =
+            Node::column()
+                .height(ph)
+                .child(row("Move to", Weight::Medium, NAME_PX * s, pw));
+        for (name, target) in rows {
+            let (mark, weight) = if *target {
+                ("› ", Weight::Medium)
+            } else {
+                ("   ", Weight::Regular)
+            };
+            col = col.child(row(&format!("{mark}{name}"), weight, SMALL_PX * s, pw));
+        }
+        col = col.child(row(hint, Weight::Regular, SMALL_PX * s, pw));
+        let top = (MARGIN + HEAD_H + 8.0) * s + m;
+        out.push(float(col, glass, look).inset(w - m - pw, top, m, h - top - ph));
+    }
+    let foot = m + if over.toast.is_some() {
+        (TOAST_H * s) + m
+    } else {
+        0.0
+    };
+    if let Some(Sheet { title, hint, text }) = &over.sheet {
+        let sh = 3.0 * PANEL_ROW_H * s;
+        let col = Node::column()
+            .height(sh)
+            .child(row(title, Weight::Medium, SMALL_PX * s, inner))
+            .child(row(hint, Weight::Regular, SMALL_PX * s, inner))
+            .child(row(text, Weight::Regular, NAME_PX * s, inner));
+        out.push(float(col, glass, look).inset(m, h - foot - sh, m, foot));
+    }
+    if let Some(said) = &over.toast {
+        let t = float(
+            row(said, Weight::Regular, SMALL_PX * s, inner).height(TOAST_H * s),
+            glass,
+            look,
+        );
+        out.push(t.inset(m, h - m - TOAST_H * s, m, m));
+    }
+    out
 }
 
 /// Title at the left, the status note fitted into what is left at the right.
@@ -324,7 +456,7 @@ fn columns(
         .map(|line| peek(Skin::new(c, s), font, inner, line));
     let cell = inner / what.heads.len().max(1) as f32;
     let px = NAME_PX * s;
-    let cells = what.heads.iter().map(|head| {
+    let cells = what.heads.iter().enumerate().map(|(i, head)| {
         let weight = if head.picked {
             Weight::Medium
         } else {
@@ -338,6 +470,7 @@ fn columns(
             c.muted
         };
         let mut stack = Node::stack()
+            .id(Target::Column(i).id())
             .width(cell)
             .child(Node::text(&text, weight, px, color));
         if head.picked {
@@ -503,8 +636,8 @@ fn cards(
             label(word, Weight::Regular, spx, c.muted, 28.0 * s),
         )];
     }
-    let row = |line: &Line| {
-        let mut row = Node::stack().height(ROW_H * s);
+    let row = |(at, line): (usize, &Line)| {
+        let mut row = Node::stack().id(Target::Card(at).id()).height(ROW_H * s);
         if line.picked {
             let bar = Node::row()
                 .inset(6.0 * s, -OVERSCAN * s, 6.0 * s, 6.0 * s)
@@ -541,6 +674,7 @@ fn cards(
     let window = what
         .lines
         .iter()
+        .enumerate()
         .skip(skip - above)
         .take(shown + above + 1)
         .map(row);
@@ -615,6 +749,20 @@ pub fn paint_with(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_target_round_trips_through_its_id_and_zero_is_none() {
+        for t in [
+            Target::Column(0),
+            Target::Column(7),
+            Target::Card(0),
+            Target::Card(500),
+        ] {
+            assert_eq!(Target::from_id(t.id()), Some(t));
+        }
+        assert_eq!(Target::from_id(0), None);
+        assert_ne!(Target::Column(65_000).id(), Target::Card(0).id());
+    }
+
     use super::*;
     use rusty_render::Chrome;
 
@@ -638,6 +786,7 @@ mod tests {
 
     fn line(t: &str, d: &str, picked: bool) -> Line {
         Line {
+            id: String::new(),
             title: t.into(),
             detail: d.into(),
             picked,
@@ -655,6 +804,7 @@ mod tests {
             status,
             detail: None,
             backend: None,
+            over: Over::default(),
         }
     }
 
@@ -1151,4 +1301,90 @@ detail 250@1: (234, 940, 13427878264941597504)
 detail 160@1: (144, 940, 10316700654747025372)
 detail 330@2: (298, 880, 2818108641570986715)
 ";
+
+    /// The open card with everything that can float over it.
+    fn floating_card() -> Shown {
+        let mut what = busy();
+        what.detail = Some(vec!["#1885 Glass chrome".into(), "column: ready".into()]);
+        what.over = Over {
+            toast: Some("Moved to Done.".into()),
+            popover: Some(Popover {
+                rows: vec![("Review".into(), false), ("Done".into(), true)],
+                hint: "Up and Down choose, Right moves",
+            }),
+            sheet: Some(Sheet {
+                title: "Comment: note, resolves nothing".into(),
+                hint: "Enter: send  ·  Esc: discard".into(),
+                text: "> draft_".into(),
+            }),
+        };
+        what
+    }
+
+    /// Sheets, popovers and toasts are chrome: each is one glass surface, and
+    /// none is drawn when nothing floats (card #1885).
+    #[test]
+    fn the_sheet_popover_and_toast_are_glass_over_the_open_card() {
+        let bars = glass_items(
+            &{
+                let mut w = floating_card();
+                w.over = Over::default();
+                w
+            },
+            Some(Flags::default()),
+        )
+        .len();
+        let all = glass_items(&floating_card(), Some(Flags::default()));
+        assert_eq!(all.len(), bars + 3, "a sheet, a popover and a toast");
+        assert!(
+            glass_items(&floating_card(), None).is_empty(),
+            "plain stays opaque"
+        );
+        let mut quiet = floating_card();
+        quiet.over = Over::default();
+        assert_eq!(glass_items(&quiet, Some(Flags::default())).len(), bars);
+    }
+
+    /// Reduced transparency or increased contrast make every overlay opaque,
+    /// and on glass the text is the primary colour (4.5:1 floor).
+    #[test]
+    fn overlays_are_opaque_under_the_flags_and_their_text_is_primary() {
+        let c = Chrome::from_theme(&rusty_render::Theme::default());
+        for f in [
+            Flags {
+                reduce_transparency: true,
+                ..Flags::default()
+            },
+            Flags {
+                high_contrast: true,
+                ..Flags::default()
+            },
+        ] {
+            for g in glass_items(&floating_card(), Some(f)) {
+                let rusty_render::Item::Glass { material, .. } = g else {
+                    panic!()
+                };
+                assert!(material.opacity >= 1.0, "{f:?}");
+            }
+        }
+        let mut font = UiText::embedded().expect("fonts");
+        let (scene, _) = scene_with(
+            &floating_card(),
+            0,
+            Skin::new(&c, 1.0),
+            Some(Flags::default()),
+            &mut font,
+            (700.0, 500.0),
+        );
+        let at = scene
+            .items
+            .iter()
+            .position(|i| matches!(i, rusty_render::Item::Glass { rect, .. } if rect.y > 200.0))
+            .expect("a foot overlay");
+        for i in &scene.items[at..] {
+            if let rusty_render::Item::Text(rusty_render::TextRun { color, .. }) = i {
+                assert_eq!(*color, c.text);
+            }
+        }
+    }
 }

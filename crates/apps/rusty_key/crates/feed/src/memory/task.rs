@@ -289,7 +289,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn set_task_tool_updates_store() {
         let dir = std::env::temp_dir().join(format!("rk-task-tool-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

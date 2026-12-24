@@ -4,7 +4,7 @@ use std::sync::{Arc, RwLock};
 use rp_core::RateLimiter;
 use rp_router::{ClientConfig, Router};
 use rusty_mcp_server::Server as McpServer;
-use tokio::sync::Semaphore;
+use rusty_tokio::sync::Semaphore;
 
 use crate::jwt::JwtVerifier;
 

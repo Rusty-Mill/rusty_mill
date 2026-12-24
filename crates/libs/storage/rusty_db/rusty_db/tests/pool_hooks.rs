@@ -35,7 +35,7 @@ async fn like_is_case_sensitive(engine: &Engine) -> rusty_db::Result<bool> {
     Ok(row.get_by_name::<i64>("matched")? == 0)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn without_on_connect_like_stays_case_insensitive() -> rusty_db::Result<()> {
     let engine = file_engine("baseline", PoolConfig::new(1)).await?;
     assert!(
@@ -46,7 +46,7 @@ async fn without_on_connect_like_stays_case_insensitive() -> rusty_db::Result<()
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn on_connect_runs_once_per_new_connection_and_actually_takes_effect() -> rusty_db::Result<()>
 {
     let engine = file_engine(

@@ -44,7 +44,7 @@ async fn engine_with_schema() -> rusty_db::Result<Engine> {
     Ok(engine)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn text_mode_enum_field_round_trips() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -72,7 +72,7 @@ async fn text_mode_enum_field_round_trips() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn default_snake_case_text_for_unrenamed_variants() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 
@@ -91,7 +91,7 @@ async fn default_snake_case_text_for_unrenamed_variants() -> rusty_db::Result<()
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn as_int_mode_enum_field_round_trips_using_the_variants_own_discriminant(
 ) -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
@@ -116,7 +116,7 @@ async fn as_int_mode_enum_field_round_trips_using_the_variants_own_discriminant(
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn unknown_stored_text_reports_a_conversion_error() -> rusty_db::Result<()> {
     let engine = engine_with_schema().await?;
 

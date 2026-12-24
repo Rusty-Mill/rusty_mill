@@ -84,6 +84,33 @@ impl NodeTable {
         }
     }
 
+    /// Moves the node at `from`, and everything below it, to `to`. Ids stay;
+    /// a node already at `to` (a replaced file) is dropped.
+    pub(crate) fn rename(&mut self, from: &Path, to: &Path) {
+        if let Some(old) = self.by_path.remove(to) {
+            self.by_id.remove(&old);
+        }
+        let moved: Vec<PathBuf> = self
+            .by_path
+            .keys()
+            .filter(|p| p.starts_with(from))
+            .cloned()
+            .collect();
+        for old in moved {
+            let Some(id) = self.by_path.remove(&old) else {
+                continue;
+            };
+            let new = match old.strip_prefix(from) {
+                Ok(tail) => to.join(tail),
+                Err(_) => continue,
+            };
+            if let Some(record) = self.by_id.get_mut(&id) {
+                record.rel.clone_from(&new);
+            }
+            self.by_path.insert(new, id);
+        }
+    }
+
     #[cfg(test)]
     fn len(&self) -> usize {
         self.by_id.len()
@@ -125,6 +152,25 @@ mod tests {
         assert_eq!(table.len(), 1);
         let again = table.lookup(PathBuf::from("a"));
         assert_ne!(again, a, "ids are never reused");
+    }
+
+    #[test]
+    fn rename_moves_a_subtree_and_drops_a_replaced_node() {
+        let mut table = NodeTable::new();
+        let dir = table.intern(PathBuf::from("d"));
+        let child = table.intern(PathBuf::from("d/f"));
+        let other = table.intern(PathBuf::from("dx"));
+        let victim = table.intern(PathBuf::from("e"));
+        table.rename(Path::new("d"), Path::new("e"));
+        assert_eq!(table.path(dir), Some(Path::new("e")));
+        assert_eq!(table.path(child), Some(Path::new("e/f")));
+        assert_eq!(
+            table.path(other),
+            Some(Path::new("dx")),
+            "not a prefix match"
+        );
+        assert_eq!(table.path(victim), None, "replaced node is gone");
+        assert_eq!(table.intern(PathBuf::from("e")), dir);
     }
 
     #[test]

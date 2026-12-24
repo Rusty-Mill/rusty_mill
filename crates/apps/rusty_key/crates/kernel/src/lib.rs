@@ -2,29 +2,21 @@
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
-//! `kernel` — the aisdk `LanguageModelRequest` loop, dispatching through the
-//! abstract `constrain::ToolDispatch` seam (ARCHITECTURE §4-5, §54).
+//! `kernel` — the bounded tool loop over [`rk_model::ChatModel`], dispatching
+//! through the abstract `constrain::ToolDispatch` seam (ARCHITECTURE §4-5, §54).
 //!
-//! ## Strategy A (spike 01)
-//!
-//! aisdk's high-level loop owns multi-step tool calling, but `handle_tool_call`
-//! is `pub(crate)` — there is no interception point, and the low-level options
-//! type is not externally constructible (`pub(crate)` `TaggedMessage`). So we
-//! enforce policy from *inside* each tool's (synchronous) `execute` closure: it
-//! bridges to our async [`ToolDispatch`] via the current runtime handle and
-//! always returns `Ok(outcome.render())`, keeping the structural
-//! `rk_observe::ToolOutcome` ours rather than aisdk's re-stringified error.
+//! The model port does one step; this crate owns the loop. Each requested tool
+//! runs through [`ToolDispatch`], so policy vetting stays in one place and the
+//! structural `rk_observe::ToolOutcome` is rendered exactly once, here, into the
+//! text the model reads.
 
 #[cfg(feature = "fake")]
 pub mod fake;
 
 use std::sync::Arc;
 
-use aisdk::core::capabilities::{TextInputSupport, ToolCallSupport};
-use aisdk::core::language_model::LanguageModel;
-use aisdk::core::tools::{Tool, ToolExecute};
-use aisdk::core::LanguageModelRequest;
 use rk_constrain::ToolDispatch;
+use rk_model::{ChatModel, Message, ModelError, Request, Step, ToolDef};
 
 /// Kernel errors (ADR-0023).
 #[derive(Debug, thiserror::Error)]
@@ -32,6 +24,12 @@ pub enum KernelError {
     /// The underlying model/provider failed.
     #[error("model error: {0}")]
     Model(String),
+}
+
+impl From<ModelError> for KernelError {
+    fn from(e: ModelError) -> Self {
+        Self::Model(e.to_string())
+    }
 }
 
 /// Real provider token usage for a turn (P4). `None` fields mean the provider
@@ -45,146 +43,118 @@ pub struct TurnUsage {
     pub output_tokens: Option<usize>,
 }
 
-/// Build an aisdk [`Tool`] that advertises `(name, schema)` and, when invoked by
-/// aisdk's loop, bridges to our policy-vetted async dispatcher.
-fn bridge_tool(name: String, schema: serde_json::Value, dispatch: Arc<dyn ToolDispatch>) -> Tool {
-    let exec_name = name.clone();
-    Tool {
-        name,
-        description: String::new(),
-        input_schema: serde_json::from_value(schema).unwrap_or_default(),
-        execute: ToolExecute::new(Box::new(move |args| {
-            // aisdk runs this closure inside a spawned task on the multi-thread
-            // runtime, so block_in_place + the current handle is sound.
-            let dispatch = dispatch.clone();
-            let name = exec_name.clone();
-            let outcome = tokio::task::block_in_place(|| {
-                tokio::runtime::Handle::current()
-                    .block_on(async move { dispatch.dispatch(&name, args).await })
-            });
-            // Always Ok: status is carried structurally in our ToolOutcome; we
-            // hand aisdk the rendered string so it is not re-prefixed as "Error".
-            Ok(outcome.render())
-        })),
+/// Add `b` to `a`, keeping `None` only when neither side reported.
+fn add(a: Option<usize>, b: Option<usize>) -> Option<usize> {
+    match (a, b) {
+        (None, None) => None,
+        (x, y) => Some(x.unwrap_or(0) + y.unwrap_or(0)),
     }
 }
 
-/// Build the aisdk request with the system prompt, user turn, and the
-/// policy-vetting bridge tools advertised from `dispatch`.
-///
-/// `max_steps` caps the agent loop via aisdk's `stop_when`/`step_count_is`
-/// (ADR-0039, the P0 safety floor): without it the loop only terminates when the
-/// model stops emitting tool calls, so a model that calls tools indefinitely
-/// would never return. When the cap is hit the loop exits without a final
-/// answer, which `compose::CleanTermination` then classifies as a failed turn.
-fn build_request<M>(
-    model: M,
+impl TurnUsage {
+    fn absorb(&mut self, step: &Step) {
+        self.input_tokens = add(self.input_tokens, step.usage.input_tokens);
+        self.output_tokens = add(self.output_tokens, step.usage.output_tokens);
+    }
+}
+
+/// Token sink for the streaming loop.
+type OnToken<'a> = &'a mut (dyn for<'s> FnMut(&'s str) + Send);
+
+/// The loop, bounded by `max_steps` model calls (ADR-0039, the P0 safety
+/// floor): a model that calls tools indefinitely stops at the cap, returning no
+/// final answer, which `compose::CleanTermination` classifies as a failed turn.
+async fn drive<M: ChatModel>(
+    model: &M,
     system: &str,
     user_prompt: &str,
     dispatch: &Arc<dyn ToolDispatch>,
     max_steps: usize,
-) -> aisdk::core::LanguageModelRequest<M>
-where
-    M: LanguageModel + TextInputSupport + ToolCallSupport,
-{
-    let mut builder = LanguageModelRequest::builder()
-        .model(model)
-        .system(system.to_string())
-        .prompt(user_prompt.to_string())
-        .stop_when(aisdk::core::utils::step_count_is(max_steps));
-
-    for (name, schema) in dispatch.schemas() {
-        builder = builder.with_tool(bridge_tool(name, schema, dispatch.clone()));
+    mut on_token: Option<OnToken<'_>>,
+) -> Result<(String, TurnUsage), KernelError> {
+    let mut request = Request {
+        system: system.to_string(),
+        messages: vec![Message::User(user_prompt.to_string())],
+        tools: dispatch
+            .schemas()
+            .into_iter()
+            .map(|(name, schema)| ToolDef { name, schema })
+            .collect(),
+    };
+    let mut usage = TurnUsage::default();
+    for _ in 0..max_steps {
+        let step = match on_token.as_deref_mut() {
+            Some(sink) => model.step_streaming(&request, sink).await?,
+            None => model.step(&request).await?,
+        };
+        usage.absorb(&step);
+        if step.tool_calls.is_empty() {
+            return Ok((step.text, usage));
+        }
+        request.messages.push(Message::Assistant {
+            text: step.text,
+            tool_calls: step.tool_calls.clone(),
+        });
+        for call in step.tool_calls {
+            let outcome = dispatch.dispatch(&call.name, call.args).await;
+            request.messages.push(Message::ToolResult {
+                call_id: call.id,
+                content: outcome.render(),
+            });
+        }
     }
-    builder.build()
+    Ok((String::new(), usage))
 }
 
-/// Run one user turn to completion. aisdk's loop drives multi-step tool calling;
-/// each tool call is vetted + executed via `dispatch`. The loop is bounded by
-/// `max_steps` (the P0 safety floor); returns the final text and the provider's
-/// real token usage (P4).
-pub async fn run_turn<M>(
+/// Run one user turn to completion. Each tool call is vetted + executed via
+/// `dispatch`; the loop is bounded by `max_steps` (the P0 safety floor).
+/// Returns the final text and the provider's real token usage (P4), summed
+/// over the steps taken.
+pub async fn run_turn<M: ChatModel>(
     model: M,
     system: &str,
     user_prompt: &str,
     dispatch: Arc<dyn ToolDispatch>,
     max_steps: usize,
-) -> Result<(String, TurnUsage), KernelError>
-where
-    M: LanguageModel + TextInputSupport + ToolCallSupport,
-{
-    let mut request = build_request(model, system, user_prompt, &dispatch, max_steps);
-    let response = request
-        .generate_text()
-        .await
-        .map_err(|e| KernelError::Model(e.to_string()))?;
-
-    let usage = response.options.usage();
-    Ok((
-        response.text().unwrap_or_default(),
-        TurnUsage {
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
-        },
-    ))
+) -> Result<(String, TurnUsage), KernelError> {
+    drive(&model, system, user_prompt, &dispatch, max_steps, None).await
 }
 
 /// A single no-tools completion (system + prompt → text). Used for the post-turn
 /// memory work — consolidation and grooming JSON emits (PRD 03) — which do not
 /// dispatch tools.
-pub async fn complete<M>(model: M, system: &str, prompt: &str) -> Result<String, KernelError>
-where
-    M: LanguageModel + TextInputSupport,
-{
-    let mut request = LanguageModelRequest::builder()
-        .model(model)
-        .system(system.to_string())
-        .prompt(prompt.to_string())
-        .build();
-    let response = request
-        .generate_text()
-        .await
-        .map_err(|e| KernelError::Model(e.to_string()))?;
-    Ok(response.text().unwrap_or_default())
+pub async fn complete<M: ChatModel>(
+    model: M,
+    system: &str,
+    prompt: &str,
+) -> Result<String, KernelError> {
+    let request = Request {
+        system: system.to_string(),
+        messages: vec![Message::User(prompt.to_string())],
+        tools: Vec::new(),
+    };
+    Ok(model.step(&request).await?.text)
 }
 
 /// Run one user turn with streaming. Identical dispatch semantics to
 /// [`run_turn`], but each text delta is handed to `on_token` as it arrives;
 /// returns the accumulated final text and the provider's real token usage (P4).
-pub async fn stream_turn<M>(
+pub async fn stream_turn<M: ChatModel>(
     model: M,
     system: &str,
     user_prompt: &str,
     dispatch: Arc<dyn ToolDispatch>,
     max_steps: usize,
     mut on_token: impl FnMut(&str) + Send,
-) -> Result<(String, TurnUsage), KernelError>
-where
-    M: LanguageModel + TextInputSupport + ToolCallSupport,
-{
-    use aisdk::core::language_model::LanguageModelStreamChunkType;
-    use futures::StreamExt;
-
-    let mut request = build_request(model, system, user_prompt, &dispatch, max_steps);
-    let mut response = request
-        .stream_text()
-        .await
-        .map_err(|e| KernelError::Model(e.to_string()))?;
-
-    let mut text = String::new();
-    while let Some(chunk) = response.stream.next().await {
-        if let LanguageModelStreamChunkType::Text(delta) = chunk {
-            on_token(&delta);
-            text.push_str(&delta);
-        }
-    }
-    // Usage is aggregated only after the stream is fully drained.
-    let usage = response.usage().await;
-    Ok((
-        text,
-        TurnUsage {
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
-        },
-    ))
+) -> Result<(String, TurnUsage), KernelError> {
+    let sink: OnToken<'_> = &mut on_token;
+    drive(
+        &model,
+        system,
+        user_prompt,
+        &dispatch,
+        max_steps,
+        Some(sink),
+    )
+    .await
 }

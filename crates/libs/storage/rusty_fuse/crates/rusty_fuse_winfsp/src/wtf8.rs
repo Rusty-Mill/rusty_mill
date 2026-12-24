@@ -69,4 +69,82 @@ mod tests {
             assert_eq!(decode(bad), None, "{bad:x?}");
         }
     }
+
+    /// xorshift64*: a fixed seed makes a failure reproducible with no dependency.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+    }
+
+    const CASES: usize = 20_000;
+
+    /// Units drawn so that surrogates, lone and paired, are common.
+    fn units(rng: &mut Rng) -> Vec<u16> {
+        (0..rng.next() % 12)
+            .map(|_| match rng.next() % 3 {
+                0 => 0xD800 + (rng.next() % 0x800) as u16,
+                1 => rng.next() as u16,
+                _ => 0x20 + (rng.next() % 0x5F) as u16,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn fuzz_every_unit_sequence_round_trips() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..CASES {
+            let u = units(&mut rng);
+            assert_eq!(decode(&encode(&u)), Some(u.clone()), "{u:x?}");
+        }
+    }
+
+    #[test]
+    fn fuzz_text_encodes_as_plain_utf8() {
+        let mut rng = Rng(3);
+        for _ in 0..CASES {
+            let u = units(&mut rng);
+            if let Ok(text) = String::from_utf16(&u) {
+                assert_eq!(encode(&u), text.as_bytes(), "{u:x?}");
+            }
+        }
+    }
+
+    #[test]
+    fn fuzz_arbitrary_bytes_never_panic_and_accepted_ones_re_encode_exactly() {
+        let mut rng = Rng(5);
+        for _ in 0..CASES {
+            let bytes: Vec<u8> = (0..rng.next() % 10)
+                .map(|_| match rng.next() % 4 {
+                    0 => 0xED,
+                    1 => 0xA0 + (rng.next() % 0x20) as u8,
+                    _ => rng.next() as u8,
+                })
+                .collect();
+            if let Some(u) = decode(&bytes) {
+                // WTF-8 is canonical: what decodes comes back byte for byte, except
+                // for the known gap below (a high then a low surrogate, each encoded alone).
+                if u.windows(2)
+                    .any(|w| (0xD800..0xDC00).contains(&w[0]) && (0xDC00..0xE000).contains(&w[1]))
+                {
+                    continue;
+                }
+                assert_eq!(encode(&u), bytes, "{bytes:x?}");
+            }
+        }
+    }
+
+    /// Finding of card #1942: `decode` takes a surrogate pair written as two 3-byte
+    /// sequences (CESU-8 style), which `encode` never emits, so two byte names reach one
+    /// UTF-16 name. Un-ignore when `decode` refuses it (a runtime change, not made here).
+    #[test]
+    #[ignore = "known gap: decode accepts a split surrogate pair; see doc comment"]
+    fn a_split_surrogate_pair_is_not_wtf8() {
+        assert_eq!(decode(&[0xED, 0xA0, 0x80, 0xED, 0xB0, 0x80]), None);
+    }
 }

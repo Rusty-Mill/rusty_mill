@@ -53,7 +53,7 @@ async fn table_exists(engine: &Engine, table: &str) -> rusty_db::Result<bool> {
     Ok(!rows.is_empty())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn migrate_is_invisible_to_other_connections_until_commit() -> rusty_db::Result<()> {
     let (owner, observer) = two_engines_on_the_same_file("invisible_until_commit").await?;
     let mut session = owner.session();
@@ -79,7 +79,7 @@ async fn migrate_is_invisible_to_other_connections_until_commit() -> rusty_db::R
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn migrate_and_a_regular_write_commit_together() -> rusty_db::Result<()> {
     let (owner, observer) = two_engines_on_the_same_file("commit_together").await?;
     let mut session = owner.session();
@@ -108,7 +108,7 @@ async fn migrate_and_a_regular_write_commit_together() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn rollback_undoes_a_migration_and_a_write_together() -> rusty_db::Result<()> {
     let (owner, observer) = two_engines_on_the_same_file("rollback_together").await?;
     let mut session = owner.session();
@@ -126,7 +126,7 @@ async fn rollback_undoes_a_migration_and_a_write_together() -> rusty_db::Result<
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn migrate_failure_rolls_back_the_whole_session_transaction() -> rusty_db::Result<()> {
     let (owner, observer) = two_engines_on_the_same_file("migrate_failure").await?;
     let mut session = owner.session();

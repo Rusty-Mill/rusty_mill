@@ -37,7 +37,7 @@ async fn run(engine: &Engine, args: &[&str]) -> rusty_db::Result<String> {
     Ok(String::from_utf8(out).expect("output is valid UTF-8"))
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn up_prints_each_applied_version_then_reports_up_to_date() -> rusty_db::Result<()> {
     let engine = SqliteDriver::engine("sqlite::memory:").await?;
 
@@ -62,7 +62,7 @@ async fn up_prints_each_applied_version_then_reports_up_to_date() -> rusty_db::R
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn down_prints_the_reverted_version_then_nothing_to_revert() -> rusty_db::Result<()> {
     let engine = SqliteDriver::engine("sqlite::memory:").await?;
     run(&engine, &["up"]).await?;
@@ -79,7 +79,7 @@ async fn down_prints_the_reverted_version_then_nothing_to_revert() -> rusty_db::
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn status_marks_each_migration_applied_or_not() -> rusty_db::Result<()> {
     let engine = SqliteDriver::engine("sqlite::memory:").await?;
     // Only apply the first migration.
@@ -95,7 +95,7 @@ async fn status_marks_each_migration_applied_or_not() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn an_unknown_command_is_a_migration_error() -> rusty_db::Result<()> {
     let engine = SqliteDriver::engine("sqlite::memory:").await?;
     let result = run(&engine, &["frobnicate"]).await;
@@ -103,7 +103,7 @@ async fn an_unknown_command_is_a_migration_error() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn no_command_at_all_is_a_migration_error() -> rusty_db::Result<()> {
     let engine = SqliteDriver::engine("sqlite::memory:").await?;
     let result = run(&engine, &[]).await;

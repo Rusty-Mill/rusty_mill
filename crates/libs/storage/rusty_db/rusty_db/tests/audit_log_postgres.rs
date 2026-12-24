@@ -49,7 +49,7 @@ struct User {
     name: String,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn insert_update_and_delete_are_each_recorded() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -110,7 +110,7 @@ async fn insert_update_and_delete_are_each_recorded() -> rusty_db::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn audit_entries_share_atomicity_with_the_write_they_record() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

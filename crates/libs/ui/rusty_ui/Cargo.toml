@@ -1,0 +1,13 @@
+[package]
+name = "rusty_ui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "The UI SDK above rusty_render: widgets, scroll behaviour, input routing and theming. Pure computation: no I/O, no windowing; builds native and wasm."
+
+[package.metadata.rusty_mill]
+layer = "libs"
+
+[dependencies]
+rusty_render = { workspace = true }

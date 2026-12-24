@@ -13,8 +13,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use aisdk::core::capabilities::{TextInputSupport, ToolCallSupport};
-use aisdk::core::language_model::LanguageModel;
+use rk_model::ChatModel;
 use rk_app::contract::TurnResult;
 use rk_app::Session;
 use rk_config::Config;
@@ -45,7 +44,7 @@ pub trait SessionApi: Send + Sync {
     ) -> Result<TurnResult, BoundaryErrorPayload>;
     /// Install (or clear) the live `bash` output sink for the next turn — the
     /// bridge mirrors chunks as `rk://bash_output`.
-    fn set_bash_sink(&self, tx: Option<mpsc::UnboundedSender<String>>);
+    fn set_bash_sink(&self, tx: Option<rusty_tokio::sync::mpsc::UnboundedSender<String>>);
     /// The tool events from the most recent turn, redacted, as `rk://tool_event`
     /// payloads.
     fn last_tool_events(&self) -> Vec<Value>;
@@ -90,7 +89,7 @@ pub trait SessionApi: Send + Sync {
 #[async_trait::async_trait]
 impl<M> SessionApi for Session<M>
 where
-    M: LanguageModel + TextInputSupport + ToolCallSupport + Clone + Send + Sync + 'static,
+    M: ChatModel + Clone + Send + Sync + 'static,
 {
     async fn send(
         &self,
@@ -108,7 +107,7 @@ where
         }
     }
 
-    fn set_bash_sink(&self, tx: Option<mpsc::UnboundedSender<String>>) {
+    fn set_bash_sink(&self, tx: Option<rusty_tokio::sync::mpsc::UnboundedSender<String>>) {
         Session::set_bash_sink(self, tx);
     }
 
@@ -307,19 +306,16 @@ impl AppState {
 /// ends in an [`ApprovalGate`] (first bash, new-file writes), plus the approval
 /// receiver the bridge drains. Mirrors the CLI's provider wiring (`main.rs`).
 pub fn build_production_state() -> anyhow::Result<(AppState, ApprovalRx)> {
-    use aisdk::core::capabilities::DynamicModel;
-    use aisdk::providers::OpenAICompatible;
+    use rk_model::OpenAiCompatible;
 
+    // The model client runs on rusty_tokio; this app's runtime is tokio.
+    rusty_tokio::runtime::install_fallback()?;
     let config = Config::from_env()?;
     let base_url = std::env::var("RUSTYKEYS_BASE_URL")
         .unwrap_or_else(|_| "http://localhost:11434/v1".to_string());
     let api_key = std::env::var("RUSTYKEYS_API_KEY").unwrap_or_else(|_| "ollama".to_string());
 
-    let model = OpenAICompatible::<DynamicModel>::builder()
-        .model_name(config.model.clone())
-        .base_url(base_url.clone())
-        .api_key(api_key.clone())
-        .build()?;
+    let model = OpenAiCompatible::new(base_url.clone(), api_key.clone(), config.model.clone());
 
     let (tx, rx) = approval_channel(8);
     let gate = ApprovalGate::new(
@@ -329,12 +325,8 @@ pub fn build_production_state() -> anyhow::Result<(AppState, ApprovalRx)> {
     let mut session = Session::new_with_policy(&config, model, Arc::new(gate))?;
 
     if let Some(embed_model) = &config.embed_model {
-        let em = OpenAICompatible::<DynamicModel>::builder()
-            .model_name(embed_model.clone())
-            .base_url(base_url)
-            .api_key(api_key)
-            .build()?;
-        session = session.with_embedder(Arc::new(rk_app::AiSdkEmbedder::new(em)));
+        let em = OpenAiCompatible::new(base_url, api_key, embed_model.clone());
+        session = session.with_embedder(Arc::new(rk_app::ModelEmbedder::new(em)));
     }
 
     let state = AppState {

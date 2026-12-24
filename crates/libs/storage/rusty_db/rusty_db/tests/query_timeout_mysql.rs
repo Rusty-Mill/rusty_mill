@@ -26,7 +26,7 @@ async fn test_engine() -> Option<Engine> {
     }
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn an_operation_finishing_within_the_timeout_succeeds_normally() -> Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -42,7 +42,7 @@ async fn an_operation_finishing_within_the_timeout_succeeds_normally() -> Result
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_slow_query_is_cancelled_by_its_timeout() -> Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -61,7 +61,7 @@ async fn a_slow_query_is_cancelled_by_its_timeout() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn cancelling_a_slow_query_leaves_the_pool_usable() -> Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -85,13 +85,13 @@ async fn cancelling_a_slow_query_leaves_the_pool_usable() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn aborting_the_task_running_a_slow_query_also_cancels_it() -> Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
     };
 
-    let handle = tokio::spawn(async move {
+    let handle = rusty_tokio::spawn(async move {
         engine
             .connect()
             .await?
@@ -99,7 +99,7 @@ async fn aborting_the_task_running_a_slow_query_also_cancels_it() -> Result<()> 
             .await
     });
 
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    rusty_tokio::time::sleep(Duration::from_millis(200)).await;
     handle.abort();
     let result = handle.await;
     assert!(result.unwrap_err().is_cancelled());

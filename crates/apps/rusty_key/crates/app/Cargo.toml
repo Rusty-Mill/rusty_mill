@@ -19,9 +19,7 @@ rk-feed.workspace = true
 rk-kernel.workspace = true
 rk-compose.workspace = true
 rk-mcp.workspace = true
-# `openaicompatible` references `providers::openai` internally, so `openai`
-# must be enabled alongside it (aisdk 0.5.2 feature-wiring quirk).
-aisdk = { workspace = true, features = ["openaicompatible", "openai"] }
+rk-model.workspace = true
 anyhow = { workspace = true }
 async-trait.workspace = true
 serde = { workspace = true }
@@ -30,11 +28,11 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", 
 rusty_mcp_server = { workspace = true, optional = true }
 # The gateway's HTTP/SSE surface (#879 pilot): `rusty_axum` served on a
 # `rusty_tokio` runtime; `rusty_axum_tokio` lets its handlers keep calling
-# the tokio-based session (aisdk/reqwest, tokio::spawn) until rk-app leaves
+# the tokio-based session (`tokio::spawn`) until rk-app leaves
 # tokio.
 rusty_axum = { workspace = true, optional = true }
 rusty_axum_tokio = { workspace = true, optional = true }
-rusty_tokio = { workspace = true, optional = true }
+rusty_tokio.workspace = true
 futures = { workspace = true, optional = true }
 rusty_stream = { workspace = true, optional = true, features = ["futures-core"] }
 
@@ -44,10 +42,10 @@ rusty_stream = { workspace = true, optional = true, features = ["futures-core"] 
 # for IDE integration. `rk-mcp/rmcp` is the client side, for connecting the
 # servers declared in the config; its OAuth fetch runs on rusty_tokio's
 # fallback runtime, which `main` installs.
-mcp-server = ["dep:rusty_mcp_server", "rk-mcp/rmcp", "dep:rusty_tokio"]
+mcp-server = ["dep:rusty_mcp_server", "rk-mcp/rmcp"]
 # Web gateway (`rusty-keys --gateway`): HTTP/SSE over Session::send()
 # (PRD 06). Off by default; enable for web/desktop clients.
-gateway = ["dep:rusty_axum", "dep:rusty_axum_tokio", "dep:rusty_tokio", "dep:futures", "dep:rusty_stream"]
+gateway = ["dep:rusty_axum", "dep:rusty_axum_tokio", "dep:futures", "dep:rusty_stream"]
 
 [[bin]]
 name = "rusty-keys"

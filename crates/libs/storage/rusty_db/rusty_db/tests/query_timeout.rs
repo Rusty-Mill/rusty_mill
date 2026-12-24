@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use rusty_db::prelude::*;
 use rusty_db::{with_timeout, Error};
-use tokio::task::{spawn_local, LocalSet};
+use rusty_tokio::task::{spawn_local, LocalSet};
 
 #[derive(Debug, Clone, PartialEq, Mapped)]
 #[table(name = "counters")]
@@ -68,7 +68,7 @@ async fn value_of(engine: &Engine) -> rusty_db::Result<i64> {
     Ok(rows.into_iter().next().unwrap().value)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn an_operation_finishing_within_the_timeout_succeeds_normally() -> rusty_db::Result<()> {
     let engine = file_engine("fast").await?;
 
@@ -82,7 +82,7 @@ async fn an_operation_finishing_within_the_timeout_succeeds_normally() -> rusty_
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_write_blocked_on_a_lock_is_cancelled_by_its_timeout() -> rusty_db::Result<()> {
     let engine = file_engine("blocked_write").await?;
 
@@ -108,7 +108,7 @@ async fn a_write_blocked_on_a_lock_is_cancelled_by_its_timeout() -> rusty_db::Re
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn aborting_the_task_running_a_blocked_write_also_frees_the_pool() -> rusty_db::Result<()> {
     let engine = file_engine("aborted_task").await?;
 
@@ -116,21 +116,19 @@ async fn aborting_the_task_running_a_blocked_write_also_frees_the_pool() -> rust
     lock_holder.execute("BEGIN IMMEDIATE", &[]).await?;
 
     let local = LocalSet::new();
-    local
-        .run_until(async {
-            let blocked_engine = engine.clone();
-            let handle = spawn_local(async move { blocked_engine.execute(&bump(2)).await });
+    local.run_until(async {
+        let blocked_engine = engine.clone();
+        let handle = spawn_local(async move { blocked_engine.execute(&bump(2)).await });
 
-            // Give it a moment to actually start waiting on the lock, then
-            // cancel it directly — `JoinHandle::abort` is the other
-            // standard way (besides a timeout) to cancel a running async
-            // task in Rust.
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            handle.abort();
-            let result = handle.await;
-            assert!(result.unwrap_err().is_cancelled());
-        })
-        .await;
+        // Give it a moment to actually start waiting on the lock, then
+        // cancel it directly — `JoinHandle::abort` is the other
+        // standard way (besides a timeout) to cancel a running async
+        // task in Rust.
+        rusty_tokio::time::sleep(Duration::from_millis(100)).await;
+        handle.abort();
+        let result = handle.await;
+        assert!(result.unwrap_err().is_cancelled());
+    });
 
     lock_holder.execute("ROLLBACK", &[]).await?;
     drop(lock_holder);
@@ -140,7 +138,7 @@ async fn aborting_the_task_running_a_blocked_write_also_frees_the_pool() -> rust
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_timeout_on_one_call_does_not_affect_later_calls() -> rusty_db::Result<()> {
     let engine = file_engine("not_sticky").await?;
 

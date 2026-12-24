@@ -230,7 +230,7 @@ mod tests {
         s
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn ranks_relevant_memory_first_and_renders_block() {
         let now = 1_000_000.0;
         let mut auth = Memory::new(
@@ -257,7 +257,7 @@ mod tests {
         assert_eq!(out.entries[0].contribution, "primary");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn empty_corpus_yields_empty_block() {
         let store = SqliteStore::in_memory().unwrap();
         let out = recall(&store, "anything", 6, 1.0, None, None)
@@ -267,7 +267,7 @@ mod tests {
         assert!(out.entries.is_empty());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn validated_skill_floor_outranks_equal_relevance_fact() {
         let now = 1_000_000.0;
         let old = now - 90.0 * 86_400.0;
@@ -302,7 +302,7 @@ mod tests {
         (skill, fact)
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn failure_boost_lifts_a_matching_validated_skill() {
         let now = 1_000_000.0;
         let attr = AttributionContext {
@@ -323,7 +323,7 @@ mod tests {
         assert_eq!(boosted.entries[0].artifact, "tools lesson");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn boost_skips_unvalidated_candidate_skill() {
         let now = 1_000_000.0;
         let attr = AttributionContext {
@@ -340,7 +340,7 @@ mod tests {
         assert_eq!(boosted.entries[0].artifact, "tools doc");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn expands_one_hop_neighbor_as_supporting() {
         let now = 1_000_000.0;
         let mut a = Memory::new(

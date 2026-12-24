@@ -103,6 +103,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | libs | rusty_channel | rusty_channel | Chat channels for AG-UI agents: a sans-IO Channel trait mapping an inbound message to a RunAgentInput and reply events back, with Slack, Microsoft Teams and SMS (Twilio) adapters |
 | libs | rusty_conhost | rusty_conhost | Our own Windows console host: a sans-I/O console engine over ConDrv, with a pty-shaped front end. |
 | libs | rusty_db | rusty-db | A database-agnostic query builder and connection abstraction, in the spirit of SQLAlchemy Core |
+| libs | rusty_db | rusty-db-bridge | Runs sqlx-backed rusty_db drivers on a private tokio runtime so callers need none (ADR-0015) |
 | libs | rusty_db | rusty-db-core | Database-agnostic query builder and driver abstraction (the SQLAlchemy-Core-like layer of rusty_db) |
 | libs | rusty_db | rusty-db-derive | #[derive(Mapped)] macro for rusty_db: maps a struct to a table |
 | libs | rusty_db | rusty-db-mysql | MySQL/MariaDB driver for rusty_db, built on sqlx |
@@ -115,7 +116,8 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | libs | rusty_fuse | rusty_fuse | rusty_fuse port: the backend-agnostic Filesystem trait and its types. No I/O, no unsafe, no OS calls. |
 | libs | rusty_fuse | rusty_fuse_conformance | Test support for rusty_fuse: an in-memory memfs backend, a shared fixture tree and assertions every backend must pass. |
 | libs | rusty_fuse | rusty_fuse_linux | rusty_fuse Linux adapter: serves a rusty_fuse Filesystem over raw /dev/fuse, read-only. No libfuse, no external crates. |
-| libs | rusty_fuse | rusty_fuse_passthrough | Read-only rusty_fuse reference backend that mirrors a plain host directory (NTFS, ext4, APFS) through the Filesystem port. |
+| libs | rusty_fuse | rusty_fuse_passthrough | rusty_fuse reference backend (read-only unless made writable) that mirrors a plain host directory (NTFS, ext4, APFS) through the Filesystem port. |
+| libs | rusty_fuse | rusty_fuse_union | rusty_fuse backend that merges a real folder with a virtual (vmd) tree into one root: real wins a name clash, write routing, staged saves. |
 | libs | rusty_fuse | rusty_fuse_vmd | rusty_fuse backend over the rusty_vmd document and report surface: documents at their paths, rendered reports under reports/; read-only unless made writable. |
 | libs | rusty_fuse | rusty_fuse_winfsp | rusty_fuse Windows adapter, read-only or writable, for the WinFsp driver (Tier A, ADR-0014). Binds winfsp-x64.dll at run time; no external crates. |
 | libs | rusty_git | rusty_git | Pure Rust implementation of Git object model, index, refs, and CLI binary |
@@ -175,6 +177,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | libs | rusty_tokio | rusty_tokio-macros | Proc-macro attributes (#[main], #[test]) for rusty_tokio -- not meant to be depended on directly, use rusty_tokio's re-exports. |
 | libs | rusty_tonic | rusty_tonic | Dependency-free gRPC protocol core: status codes and error details, validated metadata, message framing with a receive limit, grpc-timeout, and request/response header lists. Sans-IO; no async, no HTTP/2, no code generation. |
 | libs | rusty_ttf_parser | rusty-ttf-parser | A #![no_std], allocation-free, zero-dependency TrueType/OpenType reader: cmap, GSUB lookups and PNG colour bitmaps |
+| libs | rusty_ui | rusty_ui | The UI SDK above rusty_render: widgets, scroll behaviour, input routing and theming. Pure computation: no I/O, no windowing; builds native and wasm. |
 | libs | rusty_vmd | rusty_vmd | Virtualized markdown: authored documents and read-only reports behind separate storage ports. Domain only: no I/O, no unsafe. |
 | libs | rusty_vmd_files | rusty_vmd_files | Files-on-disk DocStore adapter for rusty_vmd: a directory of markdown files, no symlink followed on Linux, atomic publication, no history. |
 | libs | rusty_vmd_remind_me | rusty_vmd_remind_me | remind-me adapter for rusty_vmd: fetches a project's ADR export by running the rusty-remind-me CLI. |
@@ -267,6 +270,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | rusty_key | rk-feed |  |
 | apps | rusty_key | rk-kernel |  |
 | apps | rusty_key | rk-mcp |  |
+| apps | rusty_key | rk-model |  |
 | apps | rusty_key | rk-observe |  |
 | apps | rusty_meshed | rusty-meshed-cli | The meshed operator CLI (health/lineage/metrics/slo commands), ported from meshed.cli. |
 | apps | rusty_meshed | rusty-meshed-core | Shared platform config for rusty_meshed: env-prefixed settings loaded once, injected into every other rusty_meshed crate. |

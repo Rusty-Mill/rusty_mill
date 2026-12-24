@@ -1,6 +1,6 @@
 //! The one focus owner of a view: which target has the keyboard.
 
-use crate::tree::{Frame, Id};
+use rusty_render::{Frame, Id};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Way {
@@ -57,9 +57,7 @@ impl Focus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::paint::Rect;
-    use crate::text::UiText;
-    use crate::tree::{Node, compose};
+    use rusty_render::{Node, Rect, UiText, compose};
 
     fn frame(ids: &[Id]) -> Frame {
         let tree = Node::column().children(

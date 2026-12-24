@@ -422,7 +422,12 @@ fn setup_rows_with_erp(
 
     let relative_velocity = body.velocity_at_point(&rel_pos);
     let rel_vel = contact.normal.dot(&relative_velocity);
-    let restitution = restitution_curve(rel_vel, body.restitution, RESTITUTION_VELOCITY_THRESHOLD);
+    let rel_vel_before_gravity = rel_vel - contact.normal.dot(&body.gravity_dv);
+    let restitution = restitution_curve(
+        rel_vel_before_gravity,
+        body.restitution,
+        RESTITUTION_VELOCITY_THRESHOLD,
+    );
 
     let gap_with_slop = -contact.penetration_depth + LINEAR_SLOP;
     // RocketSim's Bullet drops vanilla Bullet's speculative
@@ -1061,7 +1066,7 @@ const CONTACT_MATCH_DISTANCE: f32 = 4.0;
 /// channel, which Bullet's own warm-starting doesn't persist either (a
 /// resting contact's penetration should already be near zero, so there's
 /// nothing meaningful to carry over).
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct CachedContact {
     position: Vec3,
     /// `[normal, friction]`, in the same row order
@@ -1079,7 +1084,7 @@ struct CachedContact {
 /// `PhysicsWorld` keys one per ball-vs-car/car-vs-car body-index pair) and
 /// passes it back in on every call for that same manifold; passing a fresh
 /// `ContactCache::new()` is exactly equivalent to a cold start.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ContactCache {
     entries: Vec<CachedContact>,
 }

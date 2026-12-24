@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::identities::new_token;
 
 /// Live agents one connector may hold.
-pub const MAX_PER_CONNECTOR: usize = 64;
+pub const MAX_PER_CONNECTOR: usize = 256;
 /// At the cap, an agent unused this long (7 days) gives up its slot to a new registration.
 pub const RECLAIM_MS: i64 = 7 * 24 * 3600 * 1000;
 /// An agent idle this long (30 days) is forgotten.

@@ -67,7 +67,7 @@ fn two_keys_on_different_shards(router: &ShardRouter) -> (i64, i64) {
     (first, second)
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_write_lands_on_exactly_the_shard_its_key_routes_to() -> rusty_db::Result<()> {
     let shards = three_shards("write_lands").await?;
     let shard_handles = shards.clone();
@@ -113,7 +113,7 @@ async fn a_write_lands_on_exactly_the_shard_its_key_routes_to() -> rusty_db::Res
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn the_same_key_always_routes_to_the_same_shard() -> rusty_db::Result<()> {
     let router = ShardRouter::new(three_shards("same_key").await?)?;
 
@@ -125,7 +125,7 @@ async fn the_same_key_always_routes_to_the_same_shard() -> rusty_db::Result<()> 
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn fetch_and_session_helpers_all_route_the_same_key_consistently() -> rusty_db::Result<()> {
     let router = ShardRouter::new(three_shards("fetch_session").await?)?;
     let key = "customer-123";
@@ -155,7 +155,7 @@ async fn fetch_and_session_helpers_all_route_the_same_key_consistently() -> rust
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn shard_and_shards_expose_every_engine_by_index() -> rusty_db::Result<()> {
     let router = ShardRouter::new(three_shards("expose_by_index").await?)?;
 
@@ -169,13 +169,13 @@ async fn shard_and_shards_expose_every_engine_by_index() -> rusty_db::Result<()>
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn new_rejects_an_empty_shard_list() {
     let outcome = ShardRouter::new(Vec::new());
     assert!(outcome.is_err(), "a router needs at least one shard");
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn a_consistent_hash_router_routes_writes_the_same_way_a_modulo_router_does(
 ) -> rusty_db::Result<()> {
     let shards = three_shards("consistent_write").await?;
@@ -218,13 +218,13 @@ async fn a_consistent_hash_router_routes_writes_the_same_way_a_modulo_router_doe
     Ok(())
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn new_consistent_rejects_an_empty_shard_list() {
     let outcome = ShardRouter::new_consistent(Vec::new(), 100);
     assert!(outcome.is_err(), "a router needs at least one shard");
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn new_consistent_rejects_zero_virtual_nodes() -> rusty_db::Result<()> {
     let outcome = ShardRouter::new_consistent(three_shards("zero_virtual_nodes").await?, 0);
     assert!(

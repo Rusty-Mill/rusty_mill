@@ -55,7 +55,7 @@ struct UpdateDocument {
     title: String,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn updating_with_a_stale_version_fails_with_conflict() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());
@@ -120,7 +120,7 @@ struct DeleteDocument {
     title: String,
 }
 
-#[tokio::test]
+#[rusty_tokio::test]
 async fn deleting_with_a_stale_version_fails_with_conflict() -> rusty_db::Result<()> {
     let Some(engine) = test_engine().await else {
         return Ok(());

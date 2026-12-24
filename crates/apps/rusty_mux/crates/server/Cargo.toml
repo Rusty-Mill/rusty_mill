@@ -36,12 +36,10 @@ rusty_uuid = { workspace = true }
 # Compares takeover tokens in constant time.
 rusty_crypto_key = { workspace = true }
 platform = { workspace = true }
-# The session store (C45): sessions, windows, layouts and blocks as records
-# (owner's pick, rusty_term D73). Its record bound needs serde derives, and
-# its ids are the `uuid` crate's.
-rusty_multimodal_db_engine = { workspace = true }
-serde = { workspace = true }
-uuid = { workspace = true }
+# The session store (C45): sessions, windows, layouts and blocks as SQLite
+# rows (Nano, 2026-12-21, replacing rusty_term D73's engine). First-party
+# wrapper over bundled SQLite; the same rusqlite as the rest of the workspace.
+rusty_sqlite = { workspace = true }
 
 [features]
 # `rusty-mux-server --hub` (Linux): runs the mesh hub instead of a server.

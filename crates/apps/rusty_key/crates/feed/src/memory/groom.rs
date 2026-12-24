@@ -135,7 +135,7 @@ mod tests {
     use super::*;
     use crate::memory::SqliteStore;
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn merge_removes_sources_and_writes_candidate() {
         let store = SqliteStore::in_memory().unwrap();
         let mut a = Memory::new(
@@ -167,7 +167,7 @@ mod tests {
         assert!(!skills[0].validated);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn refine_updates_body_as_candidate() {
         let store = SqliteStore::in_memory().unwrap();
         let mut s = Memory::new("lesson", "old body", MemType::Skill, 1.0);
@@ -182,7 +182,7 @@ mod tests {
         assert!(!skills[0].validated); // body changed ⇒ re-candidate
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn malformed_groom_is_non_fatal() {
         let store = SqliteStore::in_memory().unwrap();
         let stats = apply(&store, "garbage", 1.0).await.unwrap();
