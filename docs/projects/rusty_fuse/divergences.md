@@ -39,3 +39,15 @@ Tests are in `rusty_fuse_winfsp/tests/write.rs`.
 | WF-19 | A document renamed to a scratch name is only hidden: unmounting, or deleting the scratch name, brings it back | the rename persists | `a_backup_rename_save_keeps_one_history`; `a_backup_renamed_back_or_removed_brings_the_document_back` in `rusty_fuse_vmd/tests/namespace.rs` |
 | WF-20 | An emptied file waits up to two seconds for a write to follow before the empty state is stored, so truncate-close-write saves are one revision, and a read from the store alone sees the old content meanwhile | the truncation is visible at once | `emptying_a_file_and_writing_it_in_a_second_open_is_one_revision`, `powershell_saves_and_appends` |
 | WF-21 | A write that would take a file past 64 MiB fails and the file is refused whole: the stored file stays as it was and what fitted is in the recovery folder | a full-size file | `a_file_over_the_size_cap_is_refused_whole` |
+
+## Linux FUSE (`rusty_fuse_linux`) and Windows adapters: operations not offered (card #1945)
+
+Decided by the rusty_fuse expert (D9: `Xattrs` wait for a named consumer; no `Writable` change for
+exchange). Windows adapters (WinFsp, ProjFS) have no equivalent call in the port either: extended
+attributes, exchange rename and preallocation are not offered there.
+
+| # | Behaviour | Instead of | Asserted by |
+|---|---|---|---|
+| LX-1 | `SETXATTR`, `GETXATTR`, `LISTXATTR`, `REMOVEXATTR` answer `ENOSYS`; the kernel then returns `ENOTSUP` to the caller | extended attributes | `xattr_and_fallocate_answer_enosys` |
+| LX-2 | `renameat2(RENAME_EXCHANGE)` fails with `EINVAL`, writable mount or not | an atomic swap | `rename_exchange_is_refused` |
+| LX-3 | `FALLOCATE` answers `ENOSYS`; the kernel returns `EOPNOTSUPP` to `fallocate(2)` | preallocation | `xattr_and_fallocate_answer_enosys` |

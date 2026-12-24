@@ -383,3 +383,50 @@ fn send(dev: &File, unique: u64, result: Result<Vec<u8>, i32>) -> std::io::Resul
         Err(e) => Err(e),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusty_fuse_conformance::MemFs;
+
+    const SETXATTR: u32 = 21;
+    const GETXATTR: u32 = 22;
+    const LISTXATTR: u32 = 23;
+    const REMOVEXATTR: u32 = 24;
+    const FALLOCATE: u32 = 43;
+    const RENAME_EXCHANGE: u32 = 2;
+
+    fn answer(opcode: u32, request: Request<'_>) -> Result<Vec<u8>, i32> {
+        let session = Session::writable(Arc::new(MemFs::new()));
+        let h = Header {
+            opcode,
+            unique: 1,
+            nodeid: 1,
+        };
+        match session.handle(h, request) {
+            Step::Reply(r) => r,
+            _ => panic!("expected a reply"),
+        }
+    }
+
+    /// Extended attributes and `fallocate` are unsupported (divergences LX-1, LX-3): `ENOSYS`
+    /// makes the kernel answer the caller `ENOTSUP` and stop asking.
+    #[test]
+    fn xattr_and_fallocate_answer_enosys() {
+        for op in [SETXATTR, GETXATTR, LISTXATTR, REMOVEXATTR, FALLOCATE] {
+            assert_eq!(answer(op, Request::Other(op)), Err(ENOSYS), "opcode {op}");
+        }
+    }
+
+    /// `RENAME_EXCHANGE` is refused with `EINVAL`, even on a writable mount (divergence LX-2).
+    #[test]
+    fn rename_exchange_is_refused() {
+        let req = Request::Rename {
+            newdir: 1,
+            flags: RENAME_EXCHANGE,
+            name: b"a",
+            new_name: b"b",
+        };
+        assert_eq!(answer(45, req), Err(EINVAL));
+    }
+}

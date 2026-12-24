@@ -12,7 +12,8 @@
 //!   `GETATTR`, `OPENDIR`, `READDIR`, `RELEASEDIR`, `OPEN`, `READ`, `RELEASE`,
 //!   `READLINK`, `STATFS`, `INTERRUPT`. Write: `WRITE`, `SETATTR` (size only),
 //!   `FLUSH`, `FSYNC`, `CREATE`, `MKDIR`, `UNLINK`, `RMDIR`, `RENAME`,
-//!   `RENAME2` (`RENAME_NOREPLACE` only). Every other opcode answers `ENOSYS`.
+//!   `RENAME2` (`RENAME_NOREPLACE` only; `RENAME_EXCHANGE` is `EINVAL`). Every other opcode,
+//!   including the xattr four and `FALLOCATE`, answers `ENOSYS`: unsupported by design (divergences LX-1 to LX-3).
 //! - **Read-only.** [`mount_ro`] mounts with `MS_RDONLY`, so changes fail with
 //!   `EROFS` before they reach the backend.
 //! - **Saves.** The backend commits on `FLUSH` (one `close(2)` of a descriptor,
