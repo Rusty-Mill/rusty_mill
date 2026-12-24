@@ -894,4 +894,39 @@ mod tests {
         assert!(all.filter(|&i| inside(i) && moved(i)).count() > 0);
         assert_eq!(plain.rows, glass.rows, "the hit rows do not move");
     }
+
+    /// Tiny and odd viewports with glass paint without a panic and keep the
+    /// pixmap the plain tab would have.
+    #[test]
+    fn glass_survives_tiny_viewports() {
+        let mut font = UiText::embedded().expect("fonts");
+        let (tab, map) = (tab(), a_map());
+        let flags = rusty_board_ui::Flags::default();
+        let raster = crate::glass::Raster::new("test", flags)
+            .with_glass(Some(flags))
+            .without_gpu();
+        let mut bars = crate::lel::bars::Bars::new(raster).expect("glass");
+        for view in [
+            (1.0, 1.0),
+            (20.0, 20.0),
+            (60.0, 300.0),
+            (300.0, 60.0),
+            (1400.0, 130.0),
+        ] {
+            let plain = paint(&tab, Some(&map), (&chrome(), 1.0), &mut font, view, None);
+            let mut lay = |out: &mut Pixmap, r: Rect, font: &mut UiText| {
+                bars.lay(out, (&chrome(), 1.0), r, font);
+            };
+            let glass = paint(
+                &tab,
+                Some(&map),
+                (&chrome(), 1.0),
+                &mut font,
+                view,
+                Some(&mut lay),
+            );
+            let size = |p: &Painted| (p.pixmap.width, p.pixmap.height);
+            assert_eq!(size(&plain), size(&glass), "{view:?}");
+        }
+    }
 }

@@ -13,6 +13,10 @@ use rusty_term::gui::{Chrome, Node, Pixmap, Rect, UiText, compose};
 /// The corner of a bar, in px at scale 1.
 const RADIUS: f32 = 8.0;
 
+/// How many sizes are kept. A frame needs the strip and three headings, so
+/// a resize drops the oldest sizes instead of keeping every width it passes.
+const KEPT: usize = 8;
+
 /// What a bar was drawn for: any change drops the cache.
 type Look = (Chrome, f32);
 
@@ -45,6 +49,9 @@ impl Bars {
     ) {
         let size = (r.w.round() as usize, r.h.round() as usize);
         let at = (r.x.round().max(0.0) as usize, r.y.round().max(0.0) as usize);
+        if size.0 == 0 || size.1 == 0 {
+            return;
+        }
         blit(out, self.bar(look, size, font), at);
     }
 
@@ -69,6 +76,9 @@ impl Bars {
             None => {
                 let pixmap = self.draw(c, s, size, font);
                 let (_, bars) = self.drawn.as_mut().expect("set above");
+                if bars.len() >= KEPT {
+                    bars.remove(0);
+                }
                 bars.push((size, pixmap));
                 bars.len() - 1
             }
@@ -100,6 +110,9 @@ pub(super) fn blit(out: &mut Pixmap, bar: &Pixmap, (x, y): (usize, usize)) {
     let (ow, oh) = (out.width, out.height);
     let w = bar.width.min(ow.saturating_sub(x));
     let h = bar.height.min(oh.saturating_sub(y));
+    if w == 0 || h == 0 {
+        return;
+    }
     let pixels = out.pixels_mut();
     for row in 0..h {
         let src = &bar.pixels()[row * bar.width..row * bar.width + w];
@@ -170,6 +183,45 @@ mod tests {
         .bar((&c, 1.0), (160, 28), &mut font)
         .clone();
         assert_ne!(glass.pixels(), opaque.pixels());
+    }
+
+    #[test]
+    fn a_resize_keeps_a_bounded_set_of_bars() {
+        let mut bars = cpu(Flags::default());
+        let mut font = UiText::embedded().expect("fonts");
+        let c = chrome();
+        for w in 40..360 {
+            bars.bar((&c, 1.0), (w, 20), &mut font);
+            let kept = bars.drawn.as_ref().map_or(0, |(_, b)| b.len());
+            assert!(kept <= KEPT, "{kept} kept at width {w}");
+        }
+        let (_, kept) = bars.drawn.as_ref().expect("drawn");
+        assert_eq!(kept.len(), KEPT);
+        assert_eq!(kept.last().map(|(z, _)| *z), Some((359, 20)));
+        // The sizes of one frame stay drawn between frames.
+        let first = bars.bar((&c, 1.0), (359, 20), &mut font).pixels().to_vec();
+        assert_eq!(bars.bar((&c, 1.0), (359, 20), &mut font).pixels(), first);
+    }
+
+    #[test]
+    fn a_blit_off_screen_or_into_a_tiny_pixmap_changes_nothing_and_does_not_panic() {
+        let bar = Pixmap::new(6, 6, 0xFFAA_BBCC);
+        for (w, h, at) in [
+            (10, 10, (10, 0)),
+            (10, 10, (50, 3)),
+            (10, 10, (3, 10)),
+            (10, 10, (3, 90)),
+            (10, 10, (usize::MAX, usize::MAX)),
+            (0, 0, (0, 0)),
+            (1, 1, (0, 0)),
+            (3, 1, (2, 0)),
+        ] {
+            let mut out = Pixmap::new(w, h, 0xFF11_2233);
+            blit(&mut out, &bar, at);
+            let lit = out.pixels().iter().filter(|&&p| p == 0xFFAA_BBCC).count();
+            let inside = w.saturating_sub(at.0).min(6) * h.saturating_sub(at.1).min(6);
+            assert_eq!(lit, inside, "{w}x{h} at {at:?}");
+        }
     }
 
     #[test]
