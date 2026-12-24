@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use rb_domain::{ControllerInput, PhysicsFrame};
 use rb_rlbot_bridge::observation;
+use rb_rlbot_wire::GamePacket;
 
 use crate::tick::{Clump, TickTracker};
 
@@ -25,17 +26,32 @@ const UNKNOWN_INPUT: ControllerInput = ControllerInput {
     handbrake: false,
 };
 
+/// Who a slot's car is, as far as the packet says; an input is only trusted for the same one.
+type Who = (String, u32, bool);
+
+#[derive(Debug)]
+struct Bound {
+    input: ControllerInput,
+    /// Set from the first packet after `set_input`; `None` until then.
+    who: Option<Who>,
+}
+
 /// Folds the game's messages into one frame per physics tick.
 ///
-/// A tick is a message that advanced game time ([`TickTracker`], as RLBot decides it); repeats
-/// and ball-less messages (menus, between matches) produce nothing. Timestamps start at 0 and
-/// never go back: a restarted match clock is rebased, like the plugin's respawned ball.
+/// A tick is a message that advanced game time ([`TickTracker`], as RLBot decides it); repeats,
+/// ball-less messages (menus, between matches) and ticks whose clock cannot be stamped
+/// strictly after the last (non-finite, or too large for `f32` to move) produce nothing.
+/// Timestamps start at 0: a restarted match clock is rebased, like the plugin's respawned ball.
+///
 /// The socket carries no input for a car we do not drive (`PlayerInputChange` is not decoded),
-/// so the caller that sends inputs reports them with [`Recorder::set_input`].
+/// so the caller that sends inputs reports them with [`Recorder::set_input`], by packet slot.
+/// A reported input is dropped (the car reads as unrecovered again) on a map load, when its
+/// slot's name, team or bot flag changes, when the slot disappears, and while the slot has no
+/// car. A same-slot, same-name replacement within one map is not detectable here.
 #[derive(Debug, Default)]
 pub struct Recorder {
     tracker: TickTracker,
-    inputs: HashMap<u32, ControllerInput>,
+    inputs: HashMap<u32, Bound>,
     origin: Option<f32>,
     last: Option<f32>,
 }
@@ -45,9 +61,9 @@ impl Recorder {
         Recorder::default()
     }
 
-    /// The input the game is applying to car `index` (its position in the packet) from now on.
+    /// The input the game is applying to the car in packet slot `index` from now on.
     pub fn set_input(&mut self, index: u32, input: ControllerInput) {
-        self.inputs.insert(index, input);
+        self.inputs.insert(index, Bound { input, who: None });
     }
 
     /// The frame for this message, if it began a new tick with a ball in play.
@@ -56,29 +72,50 @@ impl Recorder {
         let advanced = self.tracker.observe(info.seconds_elapsed, info.frame_num);
         if clump.map_just_loaded {
             self.tracker.map_loaded();
+            self.inputs.clear();
         }
+        self.rebind(&clump.packet);
         if !advanced {
             return None;
         }
         let mut frame = observation(&clump.packet)?;
-        frame.timestamp_secs = self.stamp(frame.timestamp_secs);
-        for car in &mut frame.cars {
-            car.input = Some(*self.inputs.get(&car.player_id).unwrap_or(&UNKNOWN_INPUT));
+        frame.timestamp_secs = self.stamp(frame.timestamp_secs)?;
+        for (car, player) in frame.cars.iter_mut().zip(&clump.packet.players) {
+            let driven = player.demolished_timeout != 0.0;
+            let bound = self.inputs.get(&car.player_id).filter(|_| driven);
+            car.input = Some(bound.map_or(UNKNOWN_INPUT, |b| b.input));
         }
         Some(frame)
     }
 
-    fn stamp(&mut self, clock: f32) -> f32 {
+    /// Binds new inputs to the slot's current car and drops those whose car has changed.
+    fn rebind(&mut self, packet: &GamePacket) {
+        let slots = &packet.players;
+        self.inputs.retain(|&index, bound| {
+            let Some(p) = slots.get(index as usize) else {
+                return false;
+            };
+            let now: Who = (p.name.clone(), p.team, p.is_bot);
+            bound.who.get_or_insert_with(|| now.clone()) == &now
+        });
+    }
+
+    /// Seconds since the first tick, strictly increasing; `None` if that cannot be kept.
+    fn stamp(&mut self, clock: f32) -> Option<f32> {
+        if !clock.is_finite() {
+            return None;
+        }
         let origin = *self.origin.get_or_insert(clock);
         let mut t = clock - origin;
-        if let Some(last) = self.last {
-            if t <= last {
-                t = last + STEP;
-                self.origin = Some(clock - t);
+        if let Some(last) = self.last.filter(|&last| t <= last) {
+            t = last + STEP;
+            if t.is_nan() || t <= last {
+                return None;
             }
+            self.origin = Some(clock - t);
         }
         self.last = Some(t);
-        t
+        Some(t)
     }
 }
 
@@ -95,7 +132,7 @@ mod tests {
         let car = PlayerInfo {
             physics: Physics::default(),
             air_state: AirState::OnGround,
-            demolished_timeout: 0.0,
+            demolished_timeout: -1.0,
             is_bot: true,
             name: String::new(),
             team: 0,
@@ -175,5 +212,81 @@ mod tests {
         let back = rb_capture_ingest::CaptureFileSource::new(path.clone()).frames();
         std::fs::remove_file(&path).ok();
         assert_eq!(back.unwrap(), frames);
+    }
+
+    fn driven() -> ControllerInput {
+        ControllerInput {
+            throttle: 1.0,
+            pitch: Some(0.5),
+            ..UNKNOWN_INPUT
+        }
+    }
+
+    fn input_of(r: &mut Recorder, c: &Clump) -> Option<ControllerInput> {
+        r.on_clump(c).unwrap().cars[0].input
+    }
+
+    #[test]
+    fn a_map_load_forgets_inputs() {
+        let mut r = Recorder::new();
+        r.set_input(0, driven());
+        assert_eq!(input_of(&mut r, &clump(1.0, 1, true, 1)), Some(driven()));
+        let mut load = clump(2.0, 2, true, 1);
+        load.map_just_loaded = true;
+        assert_eq!(input_of(&mut r, &load), Some(UNKNOWN_INPUT));
+        assert_eq!(
+            input_of(&mut r, &clump(3.0, 3, true, 1)),
+            Some(UNKNOWN_INPUT)
+        );
+    }
+
+    #[test]
+    fn a_slot_taken_by_another_player_or_removed_loses_its_input() {
+        let mut r = Recorder::new();
+        r.set_input(0, driven());
+        assert_eq!(input_of(&mut r, &clump(1.0, 1, true, 1)), Some(driven()));
+        let mut other = clump(2.0, 2, true, 1);
+        other.packet.players[0].name = "someone else".into();
+        assert_eq!(input_of(&mut r, &other), Some(UNKNOWN_INPUT));
+        // The original player coming back does not resurrect it.
+        assert_eq!(
+            input_of(&mut r, &clump(3.0, 3, true, 1)),
+            Some(UNKNOWN_INPUT)
+        );
+
+        r.set_input(0, driven());
+        assert_eq!(input_of(&mut r, &clump(4.0, 4, true, 1)), Some(driven()));
+        assert!(r.on_clump(&clump(5.0, 5, true, 0)).unwrap().cars.is_empty());
+        assert_eq!(
+            input_of(&mut r, &clump(6.0, 6, true, 1)),
+            Some(UNKNOWN_INPUT)
+        );
+    }
+
+    #[test]
+    fn a_slot_without_a_car_reads_as_unrecovered() {
+        let mut r = Recorder::new();
+        r.set_input(0, driven());
+        let mut gone = clump(1.0, 1, true, 1);
+        gone.packet.players[0].demolished_timeout = 0.0;
+        assert_eq!(input_of(&mut r, &gone), Some(UNKNOWN_INPUT));
+    }
+
+    #[test]
+    fn an_unstampable_clock_makes_no_frame() {
+        let mut r = Recorder::new();
+        assert!(r.on_clump(&clump(1.0, 1, true, 0)).is_some());
+        assert!(r.on_clump(&clump(f32::NAN, 2, true, 0)).is_none());
+        assert!(r.on_clump(&clump(f32::INFINITY, 3, true, 0)).is_none());
+        // 1e9 s: one step no longer moves an f32, so a tick that does not advance the clock
+        // cannot be stamped after the last.
+        assert!(r.on_clump(&clump(1.0e9, 4, true, 0)).is_some());
+        assert!(r.on_clump(&clump(1.0e9, 5, true, 0)).is_none());
+        // Nothing was stamped out of order in between.
+        let t = r
+            .on_clump(&clump(1.0e9 + 128.0, 6, true, 0))
+            .unwrap()
+            .timestamp_secs;
+        assert!(t > 0.0 && t.is_finite());
     }
 }
