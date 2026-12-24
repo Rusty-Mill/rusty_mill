@@ -179,7 +179,7 @@ tapes): systematic one-step bias per regime under 0.02 rad/s in spin and under 0
 tick in velocity, touchdown median 0.2 to 0.7 uu/s over four ticks. The remaining error is
 events (bounces on geometry, landings with spin, hits on a resting ball). Those figures are
 averages over bot tapes, not per-regime median and p95 on the human fixtures, and they were not
-produced for this purpose. **#211 (PR #2631) reports a four-tick measured floor
+produced for this purpose. **#211 ([SIM-FIDELITY-GAPS-FOR-INPUT-RECOVERY.md](../research/SIM-FIDELITY-GAPS-FOR-INPUT-RECOVERY.md), PR #2631) reports a four-tick measured floor
 and neighbouring-input separability; once that PR is reviewed this section may cite them as
 measurements. They are not an acceptance threshold and do not choose a method. Until then every
 bound in this note is provisional.**
