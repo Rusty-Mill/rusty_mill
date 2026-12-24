@@ -9,13 +9,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use super::act::Button;
+use super::bars::{self, Bars};
 use super::feed::{Board, NO_BOARD, Reply};
 use super::inbox::chip;
 use super::poll::Poll;
 use super::tab::{Call, Key, Tab};
 use super::view::{Painted, paint};
+use crate::glass::Raster;
+use rusty_board_ui::Flags;
 use rusty_term::gui::Chrome;
 use rusty_term::gui::Pixmap;
+use rusty_term::gui::Rect;
 use rusty_term::gui::UiText;
 use rusty_term::gui::{Badge, ExternalTab, Poster, TabConfirm, TabKey};
 
@@ -65,6 +69,8 @@ pub(crate) struct LelUi {
     seq: u64,
     /// For the strip chip; kept after the tab is closed.
     waiting: Waiting,
+    /// The glass bars; `None` is the plain tab.
+    bars: Option<Bars>,
 }
 
 impl LelUi {
@@ -78,6 +84,7 @@ impl LelUi {
             out: None,
             seq: 0,
             waiting: Waiting::default(),
+            bars: None,
         })
     }
 
@@ -238,7 +245,19 @@ impl LelUi {
             return;
         }
         self.scale = scale;
-        let painted = paint(tab, None, (&chrome, scale), &mut self.text, view);
+        let mut draw = self.bars.as_mut().map(|b| {
+            move |out: &mut Pixmap, r: Rect, font: &mut UiText| {
+                b.lay(out, (&chrome, scale), r, font);
+            }
+        });
+        let painted = paint(
+            tab,
+            None,
+            (&chrome, scale),
+            &mut self.text,
+            view,
+            draw.as_mut().map(|d| d as &mut bars::Draw<'_>),
+        );
         self.painted = Some((look, painted));
     }
 
@@ -274,9 +293,10 @@ impl LelHost {
     /// A closed tab for `board` (`None`: every call fails with
     /// [`NO_BOARD`]) whose chip shows `waiting`, shared with the other
     /// windows' tabs; `None` if the interface font is broken.
-    pub fn new(board: Option<Board>, waiting: Waiting) -> Option<Self> {
+    pub fn new(board: Option<Board>, waiting: Waiting, glass: Flags) -> Option<Self> {
         let mut ui = LelUi::new()?;
         ui.waiting = waiting;
+        ui.bars = Bars::new(Raster::new("let em loose", glass));
         Some(Self { ui, board })
     }
 
@@ -467,7 +487,7 @@ mod tests {
 
     #[test]
     fn the_chip_shows_only_with_something_waiting() {
-        let host = LelHost::new(None, Waiting::default()).expect("font");
+        let host = LelHost::new(None, Waiting::default(), Flags::default()).expect("font");
         assert_eq!(host.badge(), None);
         host.ui.waiting.set(1);
         let badge = host.badge().expect("one waiting");
@@ -566,8 +586,8 @@ mod tests {
     fn a_second_window_shows_the_chip_without_opening_its_tab() {
         let t0 = Instant::now();
         let waiting = Waiting::default();
-        let mut first = LelHost::new(None, waiting.clone()).expect("font");
-        let mut second = LelHost::new(None, waiting).expect("font");
+        let mut first = LelHost::new(None, waiting.clone(), Flags::default()).expect("font");
+        let mut second = LelHost::new(None, waiting, Flags::default()).expect("font");
         assert_eq!(second.badge(), None);
         let ask = first.ui.tick(t0).0.expect("first window's start read");
         assert_eq!(second.ui.tick(t0), (None, None), "one read per process");

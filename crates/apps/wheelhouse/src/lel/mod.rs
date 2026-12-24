@@ -12,6 +12,7 @@
 use rusty_json::Value;
 
 mod act;
+mod bars;
 mod dismiss;
 mod feed;
 mod inbox;
