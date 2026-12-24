@@ -291,3 +291,24 @@ fn dropping_the_launcher_kills_a_descendant_that_outlived_its_shell() {
         .status();
     assert!(gone, "descendant {pid} survived the drop");
 }
+
+#[test]
+fn a_bot_config_with_an_empty_base_dir_starts_in_the_current_dir() {
+    // `load_bot("bot.toml")` has the empty path as its base; the default root_dir is then empty.
+    let out = scratch("emptyroot").join("seen.txt");
+    let src = format!(
+        "[settings]\nname = \"rel_bot\"\nagent_id = \"test/rel\"\nrun_command = '{} env \"{}\"'\n",
+        quoted(),
+        out.display()
+    );
+    let bot = parse_bot(&src, std::path::Path::new("")).unwrap();
+    assert_eq!(bot.root_dir, PathBuf::new());
+    let mut launcher = Launcher::new(1);
+    assert!(launcher.start_bot(&bot).unwrap());
+    launcher.wait_all(WAIT).unwrap();
+    let seen = fs::read_to_string(&out).unwrap();
+    assert_eq!(
+        fs::canonicalize(seen.lines().nth(2).unwrap()).unwrap(),
+        fs::canonicalize(std::env::current_dir().unwrap()).unwrap()
+    );
+}

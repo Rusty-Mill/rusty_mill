@@ -19,7 +19,7 @@ use rb_rlbot_match::BotConfig;
 use std::{
     collections::BTreeMap,
     fmt, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -160,7 +160,14 @@ impl Launcher {
     /// Starts one process and keeps its handle.
     pub fn start(&mut self, spec: &ProcessSpec) -> Result<(), LaunchError> {
         let mut cmd = shell(&spec.command);
-        cmd.current_dir(&spec.root_dir)
+        // An empty root_dir (a bare `bot.toml` path has an empty parent) means the current
+        // directory; an empty path would make the spawn fail with ENOENT.
+        let root_dir = if spec.root_dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            spec.root_dir.as_path()
+        };
+        cmd.current_dir(root_dir)
             .envs(&spec.environment)
             .env("RLBOT_SERVER_PORT", self.server_port.to_string())
             .env("RLBOT_AGENT_ID", &spec.agent_id)
