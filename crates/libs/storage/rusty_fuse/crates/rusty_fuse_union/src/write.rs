@@ -135,6 +135,8 @@ impl<R: Writable, V: Writable> UnionFs<R, V> {
 
     /// Places every staged file on `placement`, for unmount: staged content
     /// lives only in memory, so what stays unplaced is lost with the mount.
+    /// Creates are not blocked: stop the mount first, or a file staged after
+    /// the final check is lost. A file staged during the drain is reported.
     ///
     /// # Errors
     /// [`Unplaced`], naming each file left (open ones included), with the
