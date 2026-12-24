@@ -827,7 +827,8 @@ fn scratch_files_are_never_stored_and_leftovers_are_kept_aside() {
     assert_eq!(rejected.len(), 1, "the empty one is dropped");
     assert_eq!(rejected[0].reason, Errno::NotSupported);
     assert_eq!(recovered(&rejected[0]), b"\xffscratch");
-    assert!(names(&fs, NodeId::ROOT).is_empty());
+    // The recovered file is something to report; nothing else is listed.
+    assert_eq!(names(&fs, NodeId::ROOT), ["reports"]);
 }
 
 #[test]
@@ -1119,4 +1120,128 @@ fn a_write_at_an_overflowing_offset_refuses_the_whole_file() {
     assert_eq!(fs.finish(id, fh), Err(Errno::FileTooLarge));
     fs.release(id, fh);
     assert_eq!(saved(&store, "a.md"), (1, "one".into()));
+}
+
+/// The health report as a program reading the drive sees it.
+fn health(fs: &impl Filesystem) -> String {
+    let id = walk(fs, "reports/mount-health.md")
+        .expect("the report is listed")
+        .id;
+    let fh = fs.open(id, OpenFlags::READ).expect("open");
+    let mut buf = vec![0; 4096];
+    let n = fs.read(id, fh, 0, &mut buf).expect("read");
+    String::from_utf8(buf[..n].to_vec()).expect("utf-8")
+}
+
+#[test]
+fn the_health_report_is_clean_until_a_save_is_refused_and_then_names_it() {
+    let store = Shared::default();
+    store.put("a.md", "one", 1);
+    let (_dir, fs) = writable_of(&store);
+    assert_eq!(
+        walk(&fs, "reports").err(),
+        Some(Errno::NoEnt),
+        "nothing to report"
+    );
+
+    let (id, fh) = rewrite(&fs, "a.md", b"mine");
+    store.put("a.md", "theirs", 2);
+    fs.release(id, fh);
+    let (bad, fh) = fs.create(NodeId::ROOT, name("bad.md")).expect("create");
+    fs.write(bad.id, fh, 0, b"\xff\xfe").expect("write");
+    fs.release(bad.id, fh);
+
+    let reports = walk(&fs, "reports").expect("something to report").id;
+    assert_eq!(names(&fs, reports), ["mount-health.md"]);
+    let report = health(&fs);
+    let copy = format!("a ({AT}).md");
+    assert!(
+        report.contains("**2 refused save(s), 1 conflict copy(ies), 1 recovery file(s).**"),
+        "{report}"
+    );
+    assert!(
+        report.contains(&format!("- `a.md`: Conflict, kept as `{copy}`")),
+        "{report}"
+    );
+    assert!(
+        report.contains(&format!("- `{copy}` (of `a.md`)")),
+        "{report}"
+    );
+    assert!(report.contains("- `bad.md`: Inval, kept in"), "{report}");
+    assert!(
+        report.contains("## Files in the recovery folder\n\n- `"),
+        "{report}"
+    );
+
+    // Read-only, and not a document.
+    let report_id = walk(&fs, "reports/mount-health.md").expect("listed").id;
+    assert_eq!(fs.open(report_id, OpenFlags::WRITE), Err(Errno::ReadOnly));
+    assert!(!saved_paths(&store).contains(&"reports/mount-health.md".to_owned()));
+}
+
+#[test]
+fn a_conflict_copy_that_conflicts_again_is_a_copy_of_the_original() {
+    let store = Shared::default();
+    store.put("a.md", "one", 1);
+    let (_dir, fs) = writable_of(&store);
+    let (id, fh) = rewrite(&fs, "a.md", b"mine");
+    store.put("a.md", "theirs", 2);
+    fs.release(id, fh);
+    let copy = format!("a ({AT}).md");
+
+    // Someone edits the copy while a program holds it, so its save is refused too.
+    let (id, fh) = rewrite(&fs, &copy, b"edited copy");
+    store.put(&copy, "changed elsewhere", 3);
+    fs.release(id, fh);
+
+    let paths = saved_paths(&store);
+    assert!(
+        paths.iter().all(|p| p.matches("conflict").count() <= 1),
+        "{paths:?}"
+    );
+    assert!(health(&fs).contains("(of `a.md`)"));
+}
+
+#[test]
+fn a_read_only_mount_has_no_health_report() {
+    let store = Shared::default();
+    store.put("a.md", "one", 1);
+    let fs = VmdFs::new(Vmd::new(store.clone(), store));
+    assert_eq!(
+        walk(&fs, "reports/mount-health.md").err(),
+        Some(Errno::NoEnt)
+    );
+}
+
+#[test]
+fn a_stored_report_directory_of_the_same_name_is_never_hidden_by_the_health_report() {
+    let store = Shared::default();
+    store.report("reports/mount-health.md/detail.md", "{{ x }}");
+    let (_dir, fs) = writable_of(&store);
+    let (bad, fh) = fs.create(NodeId::ROOT, name("bad.md")).expect("create");
+    fs.write(bad.id, fh, 0, b"\xff").expect("write");
+    fs.release(bad.id, fh);
+    assert_eq!(fs.rejected().len(), 1);
+    let reports = walk(&fs, "reports").expect("reports").id;
+    assert_eq!(names(&fs, reports), ["mount-health.md"]);
+    let dir = walk(&fs, "reports/mount-health.md").expect("lookup");
+    assert_eq!(fs.getattr(dir.id).expect("getattr").kind, NodeKind::Dir);
+}
+
+#[test]
+fn the_health_report_still_opens_when_the_store_cannot_be_listed() {
+    let store = Shared::default();
+    let (_dir, fs) = writable_of(&store);
+    let (bad, fh) = fs.create(NodeId::ROOT, name("bad.md")).expect("create");
+    fs.write(bad.id, fh, 0, b"\xff").expect("write");
+    fs.release(bad.id, fh);
+    // A program that already has the report open can still read why.
+    let id = walk(&fs, "reports/mount-health.md").expect("listed").id;
+    store.with(|_, faults| faults.list = true);
+    let fh = fs.open(id, OpenFlags::READ).expect("open");
+    let mut buf = vec![0; 4096];
+    let n = fs.read(id, fh, 0, &mut buf).expect("read");
+    let report = String::from_utf8(buf[..n].to_vec()).expect("utf-8");
+    assert!(report.contains("- `bad.md`: Inval"), "{report}");
+    assert!(report.contains("the store could not be listed"), "{report}");
 }
