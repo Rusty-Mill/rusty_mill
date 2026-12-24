@@ -396,6 +396,8 @@ pub fn assert_xattrs<F: Xattrs + ?Sized>(fs: &F) {
     let dir = lookup(fs, NodeId::ROOT, "dir").id;
     assert_eq!(fs.list_xattrs(dir), Ok(vec![]), "per node");
     assert_eq!(fs.get_xattr(id, b""), Err(Errno::Inval), "empty name");
+    let nul = fs.set_xattr(id, b"user.a\0user.b", v, SetMode::Any);
+    assert_eq!(nul, Err(Errno::Inval), "a NUL cannot be listed back");
     fs.remove_xattr(id, k).expect("remove");
     assert_eq!(fs.remove_xattr(id, k), Err(Errno::NoAttr), "removed once");
     assert_eq!(fs.list_xattrs(id), Ok(vec![b"user.a".to_vec()]));

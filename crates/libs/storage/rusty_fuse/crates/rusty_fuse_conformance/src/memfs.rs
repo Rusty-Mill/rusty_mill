@@ -377,9 +377,9 @@ impl Xattrs for MemFs {
     }
 }
 
-/// A name is 1 to [`NAME_MAX`] bytes.
+/// A name is 1 to [`NAME_MAX`] bytes with no NUL: the kernel lists names NUL-separated.
 fn check_xattr_name(name: &[u8]) -> Result<(), Errno> {
-    if name.is_empty() || name.len() > NAME_MAX {
+    if name.is_empty() || name.len() > NAME_MAX || name.contains(&0) {
         return Err(Errno::Inval);
     }
     Ok(())

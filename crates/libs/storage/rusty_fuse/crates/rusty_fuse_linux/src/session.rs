@@ -314,7 +314,8 @@ impl Session {
             }
             _ if !writable => Err(errno(Errno::ReadOnly)),
             Request::SetXattr { flags, name, value } => {
-                let mode = match flags & (XATTR_CREATE | XATTR_REPLACE) {
+                // Unknown bits are refused, not masked off into a valid request.
+                let mode = match flags {
                     XATTR_CREATE => SetMode::Create,
                     XATTR_REPLACE => SetMode::Replace,
                     0 => SetMode::Any,
@@ -566,7 +567,11 @@ mod tests {
         assert_eq!(ask(setx(2, b"user.k", b"vv")), Err(ENODATA)); // XATTR_REPLACE, absent
         assert_eq!(ask(setx(1, b"user.k", b"vv")), Ok(vec![]));
         assert_eq!(ask(setx(1, b"user.k", b"vv")), Err(EEXIST)); // XATTR_CREATE, present
-        assert_eq!(ask(setx(3, b"user.k", b"vv")), Err(EINVAL)); // both flags
+        for bad in [3, 4, 5] {
+            // both flags, an unknown bit, an unknown bit with CREATE: refused, nothing stored
+            assert_eq!(ask(setx(bad, b"user.z", b"vv")), Err(EINVAL), "flags {bad}");
+        }
+        assert_eq!(ask(getx(GETXATTR, 16, b"user.z")), Err(ENODATA));
         assert_eq!(ask(getx(GETXATTR, 16, b"user.k")), Ok(b"vv".to_vec()));
         assert_eq!(
             ask(getx(GETXATTR, 0, b"user.k")),
