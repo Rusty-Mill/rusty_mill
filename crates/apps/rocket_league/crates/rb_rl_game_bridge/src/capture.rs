@@ -32,8 +32,8 @@ type Who = (String, u32, bool);
 #[derive(Debug)]
 struct Bound {
     input: ControllerInput,
-    /// Set from the first packet after `set_input`; `None` until then.
-    who: Option<Who>,
+    /// The slot's occupant when the input was reported.
+    who: Who,
 }
 
 /// Folds the game's messages into one frame per physics tick.
@@ -45,13 +45,15 @@ struct Bound {
 ///
 /// The socket carries no input for a car we do not drive (`PlayerInputChange` is not decoded),
 /// so the caller that sends inputs reports them with [`Recorder::set_input`], by packet slot.
-/// A reported input is dropped (the car reads as unrecovered again) on a map load, when its
+/// An input binds to the slot's occupant in the latest packet seen (no packet, no binding), and is dropped (the car reads as unrecovered again) on a map load, when its
 /// slot's name, team or bot flag changes, when the slot disappears, and while the slot has no
 /// car. A same-slot, same-name replacement within one map is not detectable here.
 #[derive(Debug, Default)]
 pub struct Recorder {
     tracker: TickTracker,
     inputs: HashMap<u32, Bound>,
+    /// Who held each slot in the latest packet.
+    slots: Vec<Who>,
     origin: Option<f32>,
     last: Option<f32>,
 }
@@ -61,9 +63,15 @@ impl Recorder {
         Recorder::default()
     }
 
-    /// The input the game is applying to the car in packet slot `index` from now on.
-    pub fn set_input(&mut self, index: u32, input: ControllerInput) {
-        self.inputs.insert(index, Bound { input, who: None });
+    /// The input the game is applying to the car in packet slot `index` from now on. Bound to
+    /// that slot's occupant in the latest packet; `false` (nothing recorded) if no packet has
+    /// shown the slot yet, since the occupant is then unknown.
+    pub fn set_input(&mut self, index: u32, input: ControllerInput) -> bool {
+        let Some(who) = self.slots.get(index as usize).cloned() else {
+            return false;
+        };
+        self.inputs.insert(index, Bound { input, who });
+        true
     }
 
     /// The frame for this message, if it began a new tick with a ball in play.
@@ -88,33 +96,35 @@ impl Recorder {
         Some(frame)
     }
 
-    /// Binds new inputs to the slot's current car and drops those whose car has changed.
+    /// Drops inputs whose slot is gone or now holds someone else, then notes the occupants.
     fn rebind(&mut self, packet: &GamePacket) {
-        let slots = &packet.players;
-        self.inputs.retain(|&index, bound| {
-            let Some(p) = slots.get(index as usize) else {
-                return false;
-            };
-            let now: Who = (p.name.clone(), p.team, p.is_bot);
-            bound.who.get_or_insert_with(|| now.clone()) == &now
-        });
+        let now: Vec<Who> = packet
+            .players
+            .iter()
+            .map(|p| (p.name.clone(), p.team, p.is_bot))
+            .collect();
+        self.inputs
+            .retain(|&index, bound| now.get(index as usize) == Some(&bound.who));
+        self.slots = now;
     }
 
     /// Seconds since the first tick, strictly increasing; `None` if that cannot be kept.
     fn stamp(&mut self, clock: f32) -> Option<f32> {
-        if !clock.is_finite() {
+        let origin = self.origin.unwrap_or(clock);
+        let mut t = clock - origin;
+        // Finite extremes of opposite sign overflow; nothing is kept unless it is all finite.
+        if !t.is_finite() {
             return None;
         }
-        let origin = *self.origin.get_or_insert(clock);
-        let mut t = clock - origin;
+        let mut new_origin = origin;
         if let Some(last) = self.last.filter(|&last| t <= last) {
             t = last + STEP;
-            if t.is_nan() || t <= last {
+            new_origin = clock - t;
+            if t <= last || !t.is_finite() || !new_origin.is_finite() {
                 return None;
             }
-            self.origin = Some(clock - t);
         }
-        self.last = Some(t);
+        (self.origin, self.last) = (Some(new_origin), Some(t));
         Some(t)
     }
 }
@@ -187,13 +197,13 @@ mod tests {
 
     #[test]
     fn cars_carry_the_reported_input_else_the_unrecovered_default() {
-        let mut r = Recorder::new();
+        let mut r = primed(2);
         let driven = ControllerInput {
             throttle: 1.0,
             pitch: Some(0.5),
             ..UNKNOWN_INPUT
         };
-        r.set_input(1, driven);
+        assert!(r.set_input(1, driven));
         let frame = r.on_clump(&clump(1.0, 1, true, 2)).unwrap();
         assert_eq!(frame.cars[0].input, Some(UNKNOWN_INPUT));
         assert_eq!(frame.cars[1].input, Some(driven));
@@ -222,14 +232,21 @@ mod tests {
         }
     }
 
+    /// Shows the recorder one tick so slots are known (`set_input` needs an occupant to bind to).
+    fn primed(cars: usize) -> Recorder {
+        let mut r = Recorder::new();
+        assert!(r.on_clump(&clump(0.5, 0, true, cars)).is_some());
+        r
+    }
+
     fn input_of(r: &mut Recorder, c: &Clump) -> Option<ControllerInput> {
         r.on_clump(c).unwrap().cars[0].input
     }
 
     #[test]
     fn a_map_load_forgets_inputs() {
-        let mut r = Recorder::new();
-        r.set_input(0, driven());
+        let mut r = primed(1);
+        assert!(r.set_input(0, driven()));
         assert_eq!(input_of(&mut r, &clump(1.0, 1, true, 1)), Some(driven()));
         let mut load = clump(2.0, 2, true, 1);
         load.map_just_loaded = true;
@@ -242,8 +259,8 @@ mod tests {
 
     #[test]
     fn a_slot_taken_by_another_player_or_removed_loses_its_input() {
-        let mut r = Recorder::new();
-        r.set_input(0, driven());
+        let mut r = primed(1);
+        assert!(r.set_input(0, driven()));
         assert_eq!(input_of(&mut r, &clump(1.0, 1, true, 1)), Some(driven()));
         let mut other = clump(2.0, 2, true, 1);
         other.packet.players[0].name = "someone else".into();
@@ -254,7 +271,7 @@ mod tests {
             Some(UNKNOWN_INPUT)
         );
 
-        r.set_input(0, driven());
+        assert!(r.set_input(0, driven()));
         assert_eq!(input_of(&mut r, &clump(4.0, 4, true, 1)), Some(driven()));
         assert!(r.on_clump(&clump(5.0, 5, true, 0)).unwrap().cars.is_empty());
         assert_eq!(
@@ -265,8 +282,8 @@ mod tests {
 
     #[test]
     fn a_slot_without_a_car_reads_as_unrecovered() {
-        let mut r = Recorder::new();
-        r.set_input(0, driven());
+        let mut r = primed(1);
+        assert!(r.set_input(0, driven()));
         let mut gone = clump(1.0, 1, true, 1);
         gone.packet.players[0].demolished_timeout = 0.0;
         assert_eq!(input_of(&mut r, &gone), Some(UNKNOWN_INPUT));
@@ -288,5 +305,32 @@ mod tests {
             .unwrap()
             .timestamp_secs;
         assert!(t > 0.0 && t.is_finite());
+    }
+
+    #[test]
+    fn an_input_with_no_known_occupant_is_refused() {
+        let mut r = Recorder::new();
+        assert!(!r.set_input(0, driven()), "no packet yet");
+        let mut r = primed(1);
+        assert!(!r.set_input(1, driven()), "no such slot");
+        assert_eq!(
+            input_of(&mut r, &clump(1.0, 1, true, 1)),
+            Some(UNKNOWN_INPUT)
+        );
+    }
+
+    #[test]
+    fn finite_extremes_that_overflow_do_not_poison_the_recorder() {
+        let mut r = Recorder::new();
+        let t =
+            |r: &mut Recorder, s, f| r.on_clump(&clump(s, f, true, 0)).map(|f| f.timestamp_secs);
+        assert_eq!(t(&mut r, -3.0e38, 1), Some(0.0));
+        // 3e38 - (-3e38) overflows f32 to +inf: no frame, and nothing is kept.
+        assert_eq!(t(&mut r, 3.0e38, 2), None);
+        // The clock coming back near the first one stamps again, after the last tick.
+        let next = t(&mut r, -3.0e38 + 1.0e31, 3).unwrap();
+        assert!(next.is_finite() && next > 0.0);
+        let after = t(&mut r, -3.0e38 + 2.0e31, 4).unwrap();
+        assert!(after > next);
     }
 }
