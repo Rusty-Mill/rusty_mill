@@ -234,8 +234,7 @@ pub trait Xattrs: Filesystem {
     /// # Errors
     /// `Exists` (`Create`), `NoAttr` (`Replace`), `FileTooLarge` (value over the
     /// backend's limit), `ReadOnly`, `Stale`, `Inval`, `Io`.
-    fn set_xattr(&self, id: NodeId, name: &[u8], value: &[u8], mode: SetMode)
-        -> Result<(), Errno>;
+    fn set_xattr(&self, id: NodeId, name: &[u8], value: &[u8], mode: SetMode) -> Result<(), Errno>;
 
     /// The names of all attributes on `id`, in a stable order.
     ///
