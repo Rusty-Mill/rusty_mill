@@ -128,44 +128,118 @@ fn expected_ids(dir: &Path) -> Result<Option<BTreeSet<String>>, String> {
     Ok(Some(replays.keys().cloned().collect()))
 }
 
-/// Game-machine corpus run: `RL_CORPUS_DIR=<dir> cargo test --release -p
-/// replay-analyzer --test differential_boxcars -- corpus --nocapture`. A no-op
-/// when the variable is unset (real replays never enter the repo). When it is
-/// set the run is an explicit qualification and fails closed: an empty,
-/// partial or unreadable inventory, an LFS placeholder or a missing expected id
-/// panics instead of reporting a clean corpus. The three committed samples do
-/// not qualify the parser switch; only this run on the real corpus can.
+/// How an `RL_CORPUS_DIR` run is classified.
+#[derive(Debug, PartialEq, Eq)]
+enum Mode {
+    /// An expected-id manifest (`ballchasing_stats.json`) was found and every
+    /// member matched; `digest` identifies the manifest's sorted id list.
+    Qualified { expected: usize, digest: String },
+    /// No manifest: the replays only show parser agreement. Never a qualification.
+    SmokeOnly,
+}
+
+#[derive(Debug)]
+struct Plan {
+    mode: Mode,
+    files: Vec<PathBuf>,
+}
+
+/// Stable identity of an id list: FNV-1a 64 over the sorted ids, one per line.
+fn manifest_digest(ids: &BTreeSet<String>) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for id in ids {
+        for b in id.bytes().chain(std::iter::once(b'\n')) {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!("{h:016x}")
+}
+
+/// Decide what an `RL_CORPUS_DIR` run is. `pin` is the reviewed manifest digest
+/// (`RL_CORPUS_MANIFEST_DIGEST`); when set, a manifest with another digest is
+/// refused. Every refusal is a list of problems, never a skip.
+fn plan(dir: &Path, pin: Option<&str>) -> Result<Plan, Vec<String>> {
+    let expected = expected_ids(dir).map_err(|e| vec![e])?;
+    let inv = inventory(dir, expected.as_ref())?;
+    let mode = match expected {
+        Some(ids) => {
+            let digest = manifest_digest(&ids);
+            if let Some(want) = pin {
+                if want != digest {
+                    return Err(vec![format!(
+                        "manifest digest {digest} does not match the pinned {want}"
+                    )]);
+                }
+            }
+            Mode::Qualified {
+                expected: ids.len(),
+                digest,
+            }
+        }
+        None => Mode::SmokeOnly,
+    };
+    Ok(Plan {
+        mode,
+        files: inv.files,
+    })
+}
+
+/// Game-machine corpus run: `RL_CORPUS_DIR=<dir> [RL_CORPUS_MANIFEST_DIGEST=<d>]
+/// cargo test --release -p replay-analyzer --test differential_boxcars --
+/// corpus --nocapture`. Unset `RL_CORPUS_DIR` is a normal skip (it prints so).
+/// When set, the run is one of two things and says which:
+/// - qualification: the directory has `ballchasing_stats.json` (the expected-id
+///   manifest), every expected id is a real replay, the floor is met, and, when
+///   `RL_CORPUS_MANIFEST_DIGEST` is set, the manifest matches that pinned
+///   digest. Only this prints `corpus qualified`.
+/// - smoke only: no manifest. Parser agreement on whatever valid replays are
+///   there; it prints that it is NOT a qualification and never says "clean".
+///
+/// A refusal (unreadable or partial inventory, LFS placeholder, missing
+/// expected id, digest mismatch) panics with `corpus qualification refused`.
 #[test]
 fn corpus_equals_boxcars_oracle() {
     let Some(dir) = std::env::var_os("RL_CORPUS_DIR") else {
+        eprintln!("skip corpus_equals_boxcars_oracle: RL_CORPUS_DIR is not set");
         return;
     };
     let dir = PathBuf::from(dir);
-    let expected = expected_ids(&dir).unwrap_or_else(|e| panic!("corpus qualification: {e}"));
-    let inv = inventory(&dir, expected.as_ref())
-        .unwrap_or_else(|p| panic!("corpus does not qualify:\n  {}", p.join("\n  ")));
-    println!(
-        "corpus inventory: dir={} replays={} expected_ids={}",
-        dir.display(),
-        inv.files.len(),
-        inv.expected
-            .map_or("none (no ballchasing_stats.json)".into(), |n| n.to_string())
-    );
-    for (i, path) in inv.files.iter().enumerate() {
+    let pin = std::env::var("RL_CORPUS_MANIFEST_DIGEST").ok();
+    let plan = plan(&dir, pin.as_deref())
+        .unwrap_or_else(|p| panic!("corpus qualification refused:\n  {}", p.join("\n  ")));
+    match &plan.mode {
+        Mode::Qualified { expected, digest } => println!(
+            "corpus inventory: dir={} replays={} expected_ids={expected} manifest_digest={digest}",
+            dir.display(),
+            plan.files.len()
+        ),
+        Mode::SmokeOnly => println!(
+            "SMOKE ONLY: no ballchasing_stats.json in {}; {} replays, parser agreement only. NOT a corpus qualification.",
+            dir.display(),
+            plan.files.len()
+        ),
+    }
+    for (i, path) in plan.files.iter().enumerate() {
         compare(path);
         let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
         println!(
             "ok {}/{} {} ({bytes} bytes)",
             i + 1,
-            inv.files.len(),
+            plan.files.len(),
             path.display()
         );
     }
-    println!(
-        "corpus clean: {} of {} replays compared",
-        inv.files.len(),
-        inv.files.len()
-    );
+    match plan.mode {
+        Mode::Qualified { expected, .. } => println!(
+            "corpus qualified: {} of {expected} expected replays compared",
+            plan.files.len()
+        ),
+        Mode::SmokeOnly => println!(
+            "smoke only: {} replays agree; not a qualification",
+            plan.files.len()
+        ),
+    }
 }
 
 fn compare(path: &std::path::Path) {
@@ -307,5 +381,64 @@ mod inventory_tests {
         std::fs::write(d.join("ballchasing_stats.json"), b"{}").unwrap();
         assert!(expected_ids(&d).is_err());
         assert_eq!(expected_ids(&dir("nofixture")).unwrap(), None);
+    }
+
+    fn manifest(d: &Path, ids: &[String]) {
+        let replays: serde_json::Map<String, serde_json::Value> = ids
+            .iter()
+            .map(|i| (i.clone(), serde_json::Value::Null))
+            .collect();
+        let v = serde_json::json!({ "replays": replays });
+        std::fs::write(d.join("ballchasing_stats.json"), v.to_string()).unwrap();
+    }
+
+    #[test]
+    fn absent_manifest_is_smoke_only_never_qualified() {
+        let d = dir("smoke");
+        ids(8).iter().for_each(|i| real(&d, i));
+        let p = plan(&d, None).unwrap();
+        assert_eq!(p.mode, Mode::SmokeOnly);
+        // A pin cannot turn a manifest-less run into a qualification.
+        let p = plan(&d, Some("0000000000000000")).unwrap();
+        assert_eq!(p.mode, Mode::SmokeOnly);
+    }
+
+    #[test]
+    fn manifest_present_qualifies_with_digest() {
+        let d = dir("qual");
+        ids(8).iter().for_each(|i| real(&d, i));
+        manifest(&d, &ids(8));
+        let want = manifest_digest(&ids(8).into_iter().collect());
+        let p = plan(&d, Some(&want)).unwrap();
+        assert_eq!(
+            p.mode,
+            Mode::Qualified {
+                expected: 8,
+                digest: want
+            }
+        );
+    }
+
+    #[test]
+    fn mismatched_pinned_inventory_is_refused() {
+        let d = dir("pin");
+        ids(8).iter().for_each(|i| real(&d, i));
+        manifest(&d, &ids(8));
+        // Same files, but the reviewed pin is for a different id list.
+        let other = manifest_digest(&ids(9).into_iter().collect());
+        let p = plan(&d, Some(&other)).unwrap_err();
+        assert!(
+            p.iter().any(|m| m.contains("does not match the pinned")),
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn digest_is_order_independent_and_member_sensitive() {
+        let a: BTreeSet<String> = ["b", "a"].map(String::from).into();
+        let b: BTreeSet<String> = ["a", "b"].map(String::from).into();
+        let c: BTreeSet<String> = ["a", "c"].map(String::from).into();
+        assert_eq!(manifest_digest(&a), manifest_digest(&b));
+        assert_ne!(manifest_digest(&a), manifest_digest(&c));
     }
 }
