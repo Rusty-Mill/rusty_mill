@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use rusty_fuse::{Filesystem, Handle, Name, NodeId, OpenFlags, Writable};
-use rusty_vmd::{DocPath, DocStore, Vmd};
+use rusty_vmd::{DocPath, DocStore, Document, Error, MemStore, Move, Rev, RevId, Ts, Vmd};
 use rusty_vmd_sqlite::{SqliteReports, SqliteStore};
 
 use crate::{Kept, VmdFs, WritableVmdFs};
@@ -252,4 +252,62 @@ fn an_unreadable_entry_does_not_cost_the_journals_found_before_it() {
     let fs = fx.mount(6_000);
     assert_eq!(fs.recover_drafts().expect("recover"), 1);
     assert_eq!(fx.head("n/a.md"), (2, "keep me".into()));
+}
+
+/// A store whose writes can be switched off.
+struct Flaky(MemStore, std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl DocStore for Flaky {
+    fn list(&self, prefix: &str) -> Result<Vec<DocPath>, Error> {
+        self.0.list(prefix)
+    }
+    fn read(&self, path: &DocPath, ts: Option<Ts>) -> Result<Document, Error> {
+        self.0.read(path, ts)
+    }
+    fn write(
+        &mut self,
+        path: &DocPath,
+        body: &str,
+        base: Option<RevId>,
+        now: Ts,
+    ) -> Result<Rev, Error> {
+        if self.1.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Error::Io("disk full".into()));
+        }
+        self.0.write(path, body, base, now)
+    }
+    fn history(&self, path: &DocPath) -> Result<Vec<Rev>, Error> {
+        self.0.history(path)
+    }
+    fn move_all(&mut self, moves: &[Move], now: Ts) -> Result<Vec<Rev>, Error> {
+        self.0.move_all(moves, now)
+    }
+}
+
+#[test]
+fn content_written_nowhere_stays_journaled_and_locked_until_the_next_mount() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let fx = Fx::new();
+    // A file where the recovery folder should be: it cannot be created.
+    std::fs::write(fx.dir.path().join("recovery"), b"in the way").expect("block");
+    let broken = Arc::new(AtomicBool::new(false));
+    let mut mem = MemStore::new();
+    let path = DocPath::parse("a.md").expect("path");
+    mem.write(&path, "saved", None, 1).expect("seed");
+    let vmd = Vmd::new(Flaky(mem, broken.clone()), MemStore::new());
+    let fs =
+        VmdFs::writable(vmd, || 5_000, fx.dir.path().join("recovery")).with_journal(fx.journal());
+    let id = fs.lookup(NodeId::ROOT, name("a.md")).expect("lookup").id;
+    let fh = fs.open(id, OpenFlags::WRITE).expect("open");
+    fs.write(id, fh, 0, b"precious").expect("write");
+    broken.store(true, Ordering::Relaxed);
+    fs.release(id, fh);
+    assert!(matches!(&fs.rejected()[0].kept, Kept::Memory(_)));
+    assert_eq!(fx.journals(), 1, "the last copy");
+    let other = fx.mount(6_000);
+    assert_eq!(other.recover_drafts().expect("recover"), 0, "still locked");
+    drop(fs);
+    assert_eq!(fx.journals(), 1, "left for the next start");
+    assert_eq!(other.recover_drafts().expect("recover"), 1);
 }

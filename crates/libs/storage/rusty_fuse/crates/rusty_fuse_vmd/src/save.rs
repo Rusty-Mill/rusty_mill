@@ -147,16 +147,6 @@ impl Draft {
     }
 }
 
-/// Leaves the draft's journal for the next mount if its content reached no
-/// file: it is then in memory and the journal only.
-fn keep_if_only_in_memory(rejected: &[Rejected], draft: &mut Draft) {
-    if let (Some(Kept::Memory(_)), Some(journal)) =
-        (rejected.last().map(|r| &r.kept), &mut draft.journal)
-    {
-        journal.keep();
-    }
-}
-
 /// Writes `body` to a new file in `dir`, never over an existing one.
 fn write_recovery(dir: &Path, path: &str, body: &[u8], at: Ts) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
@@ -355,9 +345,23 @@ where
             if !draft.kept_elsewhere() {
                 draft.recovered = Some(draft.body.clone());
                 self.recover(rejected, path, draft.body.clone(), reason);
-                keep_if_only_in_memory(rejected, draft);
+                self.strand(rejected, draft);
             }
             draft.tidy();
+        }
+    }
+
+    /// If the content reached no file, the journal is its last copy: it moves
+    /// to the mount's own keeping, locked until the process ends and then left
+    /// for the next mount to replay.
+    fn strand(&self, rejected: &[Rejected], draft: &mut Draft) {
+        let only_in_memory = matches!(rejected.last().map(|r| &r.kept), Some(Kept::Memory(_)));
+        if let (true, Some(mut journal)) = (only_in_memory, draft.journal.take()) {
+            journal.keep();
+            self.stranded
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(journal);
         }
     }
 
@@ -397,7 +401,7 @@ where
                 };
                 draft.recovered = Some(draft.body.clone());
                 self.recover(rejected, &path, draft.body.clone(), reason);
-                keep_if_only_in_memory(rejected, &mut draft);
+                self.strand(rejected, &mut draft);
                 draft.tidy();
                 continue;
             }

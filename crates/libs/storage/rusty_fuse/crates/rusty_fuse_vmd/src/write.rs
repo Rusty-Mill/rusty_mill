@@ -129,6 +129,8 @@ where
     /// Where unsaved drafts are journaled, if they are.
     pub(crate) journal: Option<PathBuf>,
     journal_warned: AtomicBool,
+    /// Journals of content that could be written nowhere else; see `strand`.
+    pub(crate) stranded: Mutex<Vec<Journal>>,
 }
 
 impl<D, R> VmdFs<D, R>
@@ -153,6 +155,7 @@ where
             recovery: recovery.into(),
             journal: None,
             journal_warned: AtomicBool::new(false),
+            stranded: Mutex::new(Vec::new()),
         }
     }
 }
