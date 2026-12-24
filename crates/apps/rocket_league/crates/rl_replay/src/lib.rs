@@ -84,6 +84,9 @@ impl Replay<'_> {
 
 /// Parse a replay file's container and header.
 ///
+/// Bytes after the content section are an error ([`Error::TrailingContentData`]),
+/// as are bytes after the header's property map.
+///
 /// Both CRCs are always checked, so a corrupt file is reported as such rather
 /// than as a confusing decode error further in. Array and struct nesting share
 /// a limit of [`MAX_PROPERTY_DEPTH`] levels; deeper headers return
@@ -93,6 +96,12 @@ pub fn parse(data: &[u8]) -> Result<Replay<'_>, Error> {
     let (header_size, header_crc, header_offset, header_data) = section(&mut r, "header")?;
     let header = header::parse(&mut Reader::new(header_data, header_offset))?;
     let (content_size, content_crc, _, content) = section(&mut r, "content")?;
+    if r.remaining() > 0 {
+        return Err(Error::TrailingContentData {
+            offset: r.offset(),
+            bytes: r.remaining(),
+        });
+    }
     Ok(Replay {
         header_size,
         header_crc,
@@ -160,6 +169,21 @@ mod tests {
         assert_eq!(replay.header.engine_version, 868);
         assert!(replay.header.properties.is_empty());
         assert_eq!(replay.content, b"body");
+    }
+
+    #[test]
+    fn bytes_after_the_content_section_are_refused() {
+        let valid = file(&minimal_header(), b"body");
+        assert!(parse(&valid).is_ok());
+        let mut data = valid.clone();
+        data.extend_from_slice(b"garbage");
+        assert_eq!(
+            parse(&data).unwrap_err(),
+            Error::TrailingContentData {
+                offset: valid.len(),
+                bytes: 7
+            }
+        );
     }
 
     #[test]
