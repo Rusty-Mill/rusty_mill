@@ -114,7 +114,12 @@ fn attributes_are_served_from_cache_until_invalidated() {
 
     m.invalidator().inode(fs.hello()).expect("invalidate");
     assert_eq!(fs::metadata(&file).expect("stat").len(), 99, "dropped");
-    assert!(fs.getattrs.load(SeqCst) > before);
+    let refreshed = fs.getattrs.load(SeqCst);
+    assert!(refreshed > before);
+
+    // The GETATTR reply carries `attr_ttl`: the next stat is cached again.
+    assert_eq!(fs::metadata(&file).expect("stat").len(), 99);
+    assert_eq!(fs.getattrs.load(SeqCst), refreshed, "GETATTR was cached");
 }
 
 #[test]
