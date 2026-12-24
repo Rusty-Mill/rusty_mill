@@ -477,3 +477,35 @@ fn readdir_resumes_and_notices_a_changed_folder() {
     let stale = fs.readdir(NodeId::ROOT, resume, verifier, &mut rest);
     assert_eq!(stale, Err(Errno::Stale));
 }
+
+#[test]
+fn drain_places_staged_files_at_unmount() {
+    let (tmp, fs) = sample();
+    let (entry, fh) = fs.create(NodeId::ROOT, name("late.md")).expect("create");
+    assert_eq!(fs.write(entry.id, fh, 0, b"kept"), Ok(4));
+    fs.release(entry.id, fh);
+    assert_eq!(fs.drain(Placement::Real), Ok(()));
+    assert_eq!(fs::read(tmp.path().join("late.md")).expect("host"), b"kept");
+    assert!(fs.pending().expect("pending").is_empty());
+}
+
+#[test]
+fn drain_names_what_it_cannot_place_instead_of_losing_it_silently() {
+    let (tmp, fs) = sample();
+    let (entry, fh) = fs.create(NodeId::ROOT, name("open.md")).expect("create");
+    assert_eq!(fs.write(entry.id, fh, 0, b"held"), Ok(4));
+    // Still open: it cannot be placed, and drain must say so.
+    let err = fs
+        .drain(Placement::Real)
+        .expect_err("an open file is not placed");
+    assert_eq!(err.cause, Errno::Conflict);
+    assert_eq!(err.files.len(), 1);
+    assert_eq!(
+        (err.files[0].name.as_slice(), err.files[0].len),
+        (&b"open.md"[..], 4)
+    );
+    assert!(err.to_string().contains("open.md (4 bytes)"));
+    assert!(!tmp.path().join("open.md").exists());
+    fs.release(entry.id, fh);
+    assert_eq!(fs.drain(Placement::Real), Ok(()), "a retry places it");
+}

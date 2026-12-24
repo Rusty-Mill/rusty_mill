@@ -173,7 +173,7 @@ impl Session {
             Request::GetAttr { fh } => reply((|| {
                 let id = node()?;
                 let attr = self.attr_of(id, fh.map(Handle))?;
-                Ok(proto::attr_out(id.get(), &attr, rusty_fuse::Ttl::ZERO))
+                Ok(proto::attr_out(id.get(), &attr, self.fs.attr_ttl(id)))
             })()),
             Request::Write { fh, offset, data } => reply((|| {
                 let n = self.writer()?.write(node()?, Handle(fh), offset, data)?;
@@ -186,7 +186,7 @@ impl Session {
                 }
                 // Mode, owner and times are not kept by the store: accepted, not applied.
                 let attr = self.attr_of(id, fh.map(Handle))?;
-                Ok(proto::attr_out(id.get(), &attr, rusty_fuse::Ttl::ZERO))
+                Ok(proto::attr_out(id.get(), &attr, self.fs.attr_ttl(id)))
             })()),
             // `close(2)` of one descriptor: commit, and tell that program if it is refused.
             Request::Flush { fh } => reply(self.commit(node(), fh, true)),
