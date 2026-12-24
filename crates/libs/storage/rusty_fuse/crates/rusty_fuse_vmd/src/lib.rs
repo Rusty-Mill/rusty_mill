@@ -37,6 +37,7 @@
 
 #![forbid(unsafe_code)]
 
+mod adr;
 mod names;
 mod namespace;
 mod overlay;
@@ -45,6 +46,7 @@ mod table;
 mod tree;
 mod write;
 
+pub use adr::{spawn_adr_sync, VmdAccess};
 pub use save::{Kept, Rejected};
 pub use write::WritableVmdFs;
 

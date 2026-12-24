@@ -168,6 +168,13 @@ impl ReportStore for SqliteReports {
         def.map(make).transpose()
     }
 
+    fn remove_report(&mut self, path: &ReportPath) -> Result<bool, Error> {
+        (self.conn)
+            .execute("DELETE FROM report WHERE path = ?1", [path.as_str()])
+            .map(|n| n > 0)
+            .map_err(io)
+    }
+
     fn reports(&self) -> Result<Vec<ReportPath>, Error> {
         let mut stmt = (self.conn)
             .prepare("SELECT path FROM report ORDER BY path")

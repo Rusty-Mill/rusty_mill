@@ -35,7 +35,13 @@ fn syncs_the_files_the_cli_wrote_and_cleans_up() {
     std::fs::create_dir(&scratch).unwrap();
     let mut v = vmd();
     let out = sync_adr(&mut v, "p", cli_fetch(bin, &scratch), 3).unwrap();
-    assert_eq!(out, Sync::Fresh { files: 2 });
+    assert_eq!(
+        out,
+        Sync::Fresh {
+            files: 2,
+            removed: 0
+        }
+    );
     assert_eq!(v.open("reports/adr/p/0001-one.md").unwrap(), "text A\n");
     assert_eq!(v.open("reports/adr/p/README.md").unwrap(), "index\n");
     assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);

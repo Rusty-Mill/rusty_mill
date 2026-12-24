@@ -46,6 +46,18 @@ fn conforms(mk: impl Fn() -> Box<dyn ReportStore>) {
     file_and_directory_cannot_share_a_path(&mut *mk());
     snapshots_are_keyed_and_replaced(&mut *mk());
     missing_is_none(&*mk());
+    removal_drops_only_that_report(&mut *mk());
+}
+
+fn removal_drops_only_that_report(s: &mut dyn ReportStore) {
+    s.put_report(report("reports/a.md")).unwrap();
+    s.put_report(report("reports/b.md")).unwrap();
+    assert!(s.remove_report(&rp("reports/a.md")).unwrap());
+    assert!(!s.remove_report(&rp("reports/a.md")).unwrap());
+    assert_eq!(s.report(&rp("reports/a.md")).unwrap(), None);
+    assert_eq!(s.reports().unwrap(), [rp("reports/b.md")]);
+    // The path is free again, even for a directory.
+    s.put_report(report("reports/a/c.md")).unwrap();
 }
 
 fn definitions_round_trip_and_replace(s: &mut dyn ReportStore) {

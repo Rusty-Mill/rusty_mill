@@ -24,7 +24,13 @@ fn vmd() -> Vmd<MemStore, MemStore> {
 fn reports_are_the_export_byte_for_byte() {
     let mut v = vmd();
     let out = sync_adr(&mut v, "p", |_| Ok(json(A)), 5).unwrap();
-    assert_eq!(out, Sync::Fresh { files: 2 });
+    assert_eq!(
+        out,
+        Sync::Fresh {
+            files: 2,
+            removed: 0
+        }
+    );
     assert_eq!(v.open("reports/adr/p/0001-one.md").unwrap(), A);
     assert_eq!(v.open("reports/adr/p/README.md").unwrap(), INDEX);
     let listed: Vec<_> = v
@@ -167,4 +173,33 @@ fn a_file_that_is_also_a_directory_changes_no_snapshot() {
     let out = sync_adr(&mut v, "p", |_| Ok(nested), 9).unwrap();
     assert!(matches!(&out, Sync::Stale { observed_at: 5, .. }));
     assert_eq!(snapshot_state(&v), before);
+}
+
+#[test]
+fn a_file_removed_upstream_leaves_the_reports_and_the_listing() {
+    let mut v = vmd();
+    sync_adr(&mut v, "p", |_| Ok(json(A)), 1).unwrap();
+    sync_adr(&mut v, "q", |_| Ok(json(A)), 1).unwrap();
+    let only_index = bundle(&[("README.md", INDEX)]);
+    let out = sync_adr(&mut v, "p", |_| Ok(only_index), 2).unwrap();
+    assert_eq!(
+        out,
+        Sync::Fresh {
+            files: 1,
+            removed: 1
+        }
+    );
+    assert!(v.open("reports/adr/p/0001-one.md").is_err());
+    assert_eq!(v.open("reports/adr/p/README.md").unwrap(), INDEX);
+    // Another project, with a name that shares the prefix text, is untouched.
+    assert_eq!(v.open("reports/adr/q/0001-one.md").unwrap(), A);
+}
+
+#[test]
+fn a_failed_sync_removes_nothing() {
+    let mut v = vmd();
+    sync_adr(&mut v, "p", |_| Ok(json(A)), 1).unwrap();
+    let out = sync_adr(&mut v, "p", |_| Ok("[]garbage".into()), 2).unwrap();
+    assert!(matches!(out, Sync::Stale { .. }));
+    assert_eq!(v.open("reports/adr/p/0001-one.md").unwrap(), A);
 }

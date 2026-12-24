@@ -119,3 +119,17 @@ fn io_error_propagates_and_keeps_baseline() {
     assert_eq!(d.poll_reports(&broken), Err(Error::Io("disk".into())));
     assert!(d.poll_reports(&s).unwrap().is_empty());
 }
+
+#[test]
+fn a_removed_report_is_reported_removed() {
+    let mut store = MemStore::new();
+    store.put_report(report("reports/a.md", "x")).unwrap();
+    let mut d = Differ::new();
+    d.poll_reports(&store).unwrap();
+    assert!(store.remove_report(&path("reports/a.md")).unwrap());
+    assert!(!store.remove_report(&path("reports/a.md")).unwrap());
+    assert_eq!(
+        d.poll_reports(&store).unwrap(),
+        [ch("reports/a.md", ChangeKind::Removed)]
+    );
+}
