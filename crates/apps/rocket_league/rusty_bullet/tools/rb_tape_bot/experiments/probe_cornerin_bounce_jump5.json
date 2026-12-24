@@ -1,0 +1,74 @@
+{
+  "name": "probe_cornerin_bounce_jump5: the 5.892 s state, jump pressed 5 ticks in (cards #1906, #208; from onewheellanding06)",
+  "settle_ticks": 0,
+  "car": {
+    "location": [
+      3186.68,
+      -3374.15,
+      49.77
+    ],
+    "rotation": [
+      0.14666621,
+      -2.2333624,
+      -3.1107795
+    ],
+    "velocity": [
+      -104.921,
+      -189.441,
+      -107.861
+    ],
+    "angular_velocity": [
+      1.52951,
+      -1.77491,
+      1.13361
+    ],
+    "boost": 100.0
+  },
+  "ball": {
+    "location": [
+      3500,
+      3500,
+      93.15
+    ],
+    "velocity": [
+      0,
+      0,
+      0
+    ]
+  },
+  "steps": [
+    {
+      "throttle": 0.0,
+      "steer": -1.0,
+      "pitch": 0.0,
+      "yaw": -1.0,
+      "roll": 0.0,
+      "boost": false,
+      "handbrake": false,
+      "jump": false,
+      "ticks": 5
+    },
+    {
+      "throttle": 0.0,
+      "steer": -1.0,
+      "pitch": 0.0,
+      "yaw": -1.0,
+      "roll": 0.0,
+      "boost": false,
+      "handbrake": false,
+      "jump": true,
+      "ticks": 8
+    },
+    {
+      "throttle": 0.0,
+      "steer": -1.0,
+      "pitch": 0.0,
+      "yaw": -1.0,
+      "roll": 0.0,
+      "boost": false,
+      "handbrake": false,
+      "jump": false,
+      "ticks": 137
+    }
+  ]
+}

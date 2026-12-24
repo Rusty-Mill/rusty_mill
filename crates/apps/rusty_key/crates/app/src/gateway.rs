@@ -8,10 +8,8 @@
 //! eviction. A bearer secret (when set) gates every request and scopes which
 //! `session_id`s a caller may reach.
 //!
-//! The server runs on `rusty_tokio` (#879). `Session` is still tokio-based
-//! (aisdk/reqwest, `tokio::spawn`), so the router's outermost layer is
-//! `rusty_axum_tokio::TokioBridge`, entering the caller's tokio runtime on
-//! every poll of a handler and of the `/stream` body.
+//! The server and the `Session` both run on `rusty_tokio`: handlers are
+//! served on the caller's runtime, no bridge layer.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -24,10 +22,9 @@ use rusty_axum::response::sse::{Event, Sse};
 use rusty_axum::routing::{get, post};
 use rusty_axum::serve::ServeOptions;
 use rusty_axum::{HeaderMap, IntoResponse, Json, Method, Query, Router, State, StatusCode};
-use rusty_axum_tokio::TokioBridge;
 use rusty_crypto_key::constant_time_eq;
+use rusty_tokio::sync::Mutex;
 use serde_json::{json, Value};
-use tokio::sync::Mutex;
 
 use crate::Session;
 use rk_constrain::{ApprovalGate, ApprovalTrigger};
@@ -207,9 +204,8 @@ where
         }
     }
 
-    /// The router over this gateway. `tokio` is the runtime its handlers'
-    /// tokio work runs on (see the module docs).
-    pub fn router(self: Arc<Self>, tokio: tokio::runtime::Handle) -> Router {
+    /// The router over this gateway.
+    pub fn router(self: Arc<Self>) -> Router {
         // Methods/headers are scoped to what the gateway's routes actually
         // use, not `Any` (round-4 finding 1). An empty/unconfigured
         // `cors_origin` allows no origin at all (same-origin default); `*`
@@ -239,7 +235,6 @@ where
             .route("/entropy", get(entropy::<M>))
             .route("/metrics", get(metrics::<M>))
             .layer(cors)
-            .layer(TokioBridge::new(tokio))
             .with_state(self)
     }
 }
@@ -351,7 +346,7 @@ where
     let turn_id = format!("turn_{}", now_tag());
     let (tx, rx) = futures::channel::mpsc::unbounded::<Result<Event, std::convert::Infallible>>();
 
-    tokio::spawn(async move {
+    rusty_tokio::spawn(async move {
         let _ = tx.unbounded_send(Ok(Event::default()
             .event(event::TURN_START)
             .id(turn_id.clone())
@@ -525,35 +520,12 @@ where
                  request unauthenticated on the network."
             );
         }
-        let app = Arc::new(self).router(tokio::runtime::Handle::current());
-        let addr = addr.to_string();
-        // Dropping this future drops `_stop`, which ends `stopped`: the
-        // server then shuts down and releases the listener, and the
-        // blocking-pool thread it occupies returns.
-        let (_stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        tokio::task::spawn_blocking(move || serve_on_rusty_tokio(app, &addr, stopped)).await?
-    }
-}
-
-/// Runs the server on a `rusty_tokio` runtime of its own until `stopped`
-/// completes.
-fn serve_on_rusty_tokio(
-    app: Router,
-    addr: &str,
-    stopped: tokio::sync::oneshot::Receiver<()>,
-) -> anyhow::Result<()> {
-    let runtime = rusty_tokio::Builder::new_multi_thread()
-        .thread_name("rk-gateway")
-        .build()?;
-    runtime.block_on(async {
+        let app = Arc::new(self).router();
         let listener = rusty_tokio::io::TcpListener::bind(addr).await?;
+        // Dropping this future drops `server`, which stops serving and
+        // releases the listener.
         let server = rusty_axum::serve(listener, None, ServeOptions::default(), app)?;
-        // A oneshot needs no reactor, so it can be awaited on rusty_tokio.
-        server
-            .shutdown_on(async {
-                let _ = stopped.await;
-            })
-            .await;
+        server.shutdown_on(std::future::pending::<()>()).await;
         Ok(())
-    })
+    }
 }

@@ -15,10 +15,19 @@
 //!   from `readlink`; they are never followed while resolving a lookup or
 //!   opening a file, and every ancestor is re-checked before each access.
 //!
-//! These checks run against the live tree, so a local process that swaps a
-//! directory for a symlink between the check and the open can still race them.
-//! The mirror is a convenience, not a security boundary against hostile local
-//! writers to the source folder.
+//! On Linux, opening a file (`open`, `read` without a handle, `create`) is
+//! race-free: the root is held as a directory descriptor and the path is walked
+//! with `openat(O_NOFOLLOW)`, so a symlink swapped in at any moment fails the
+//! open (`NotDir` for an ancestor, `Inval` for the file) instead of escaping
+//! the root. Metadata, `readdir`, `readlink`, `mkdir`, `unlink`, `rmdir` and
+//! `rename` still check the live tree by path, and elsewhere so do opens, so
+//! a local process that swaps a directory for a symlink between the check and
+//! the use can still race them. A root path moved or replaced after `new` makes
+//! Linux opens fail with `Stale` rather than mix two trees. A writer who can
+//! rename directories inside the root can also move an ancestor out of it
+//! between two steps of a walk (an accepted limit: nothing outside the root is
+//! reached, and `openat2` would not stop it). The mirror is not a security boundary against
+//! hostile local writers to the source folder.
 //!
 //! # Limits
 //! - Read-only by default: every change, including `open` for writing, fails
@@ -32,13 +41,18 @@
 //!   resolve, but to two different node ids.
 //! - Node identity is by path: a file replaced on disk keeps its id.
 
-#![forbid(unsafe_code)]
+#![cfg_attr(not(target_os = "linux"), forbid(unsafe_code))]
+#![cfg_attr(target_os = "linux", deny(unsafe_code))]
 
+#[cfg(target_os = "linux")]
+mod beneath;
 mod host;
 mod table;
 
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions};
+#[cfg(not(target_os = "linux"))]
+use std::fs::OpenOptions;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -49,6 +63,18 @@ use rusty_fuse::{
 };
 
 use table::NodeTable;
+
+#[cfg(target_os = "linux")]
+use beneath::Mode as OpenMode;
+
+/// How a file is opened (see `open_rel`).
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Copy)]
+enum OpenMode {
+    Read,
+    ReadWrite,
+    Create,
+}
 
 /// One open file: the node it was opened for and whether it takes writes.
 #[derive(Debug)]
@@ -72,6 +98,9 @@ pub struct PassthroughFs {
     handles: Mutex<HandleMap>,
     next_handle: AtomicU64,
     writable: bool,
+    /// The root held open, so Linux opens cannot leave it.
+    #[cfg(target_os = "linux")]
+    root_dir: File,
 }
 
 impl PassthroughFs {
@@ -88,6 +117,8 @@ impl PassthroughFs {
             return Err(Errno::NotDir);
         }
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            root_dir: beneath::open_root(&root)?,
             root,
             nodes: Mutex::new(NodeTable::new()),
             handles: Mutex::new(HashMap::new()),
@@ -146,9 +177,9 @@ impl PassthroughFs {
 
     /// Opens the regular file `id` for reading, without following symlinks.
     fn open_file(&self, id: NodeId) -> Result<File, Errno> {
-        let (path, _, kind) = self.stat(&self.rel(id)?)?;
-        match kind {
-            NodeKind::File => File::open(path).map_err(|e| host::errno(&e)),
+        let rel = self.rel(id)?;
+        match self.stat(&rel)?.2 {
+            NodeKind::File => self.open_rel(&rel, OpenMode::Read),
             NodeKind::Dir => Err(Errno::IsDir),
             NodeKind::Symlink => Err(Errno::Inval),
         }
@@ -156,16 +187,33 @@ impl PassthroughFs {
 
     /// Opens the regular file `id` for reading and writing.
     fn open_file_rw(&self, id: NodeId) -> Result<File, Errno> {
-        let (path, _, kind) = self.stat(&self.rel(id)?)?;
-        match kind {
-            NodeKind::File => OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(path)
-                .map_err(|e| host::errno(&e)),
+        let rel = self.rel(id)?;
+        match self.stat(&rel)?.2 {
+            NodeKind::File => self.open_rel(&rel, OpenMode::ReadWrite),
             NodeKind::Dir => Err(Errno::IsDir),
             NodeKind::Symlink => Err(Errno::Inval),
         }
+    }
+
+    /// Opens `rel` as a file; on Linux without following any symlink.
+    #[cfg(target_os = "linux")]
+    fn open_rel(&self, rel: &Path, mode: OpenMode) -> Result<File, Errno> {
+        beneath::check_root(&self.root_dir, &self.root)?;
+        beneath::open(&self.root_dir, rel, mode)
+    }
+
+    /// Opens `rel` as a file by path (no race-free primitive on this host).
+    #[cfg(not(target_os = "linux"))]
+    fn open_rel(&self, rel: &Path, mode: OpenMode) -> Result<File, Errno> {
+        let mut options = OpenOptions::new();
+        match mode {
+            OpenMode::Read => options.read(true),
+            OpenMode::ReadWrite => options.read(true).write(true),
+            OpenMode::Create => options.read(true).write(true).create_new(true),
+        };
+        options
+            .open(self.root.join(rel))
+            .map_err(|e| host::errno(&e))
     }
 
     fn check_writable(&self) -> Result<(), Errno> {
@@ -395,12 +443,7 @@ impl Writable for PassthroughFs {
         if existing.is_some() {
             return Err(Errno::Exists);
         }
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(self.root.join(&rel))
-            .map_err(|e| host::errno(&e))?;
+        let file = self.open_rel(&rel, OpenMode::Create)?;
         let entry = self.entry(rel)?;
         let fh = self.add_handle(entry.id, file, true)?;
         Ok((entry, fh))

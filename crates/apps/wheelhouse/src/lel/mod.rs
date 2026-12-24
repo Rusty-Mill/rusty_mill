@@ -20,6 +20,7 @@ mod spend;
 mod tab;
 mod ui;
 mod view;
+mod waiting;
 
 pub use feed::Board;
 pub(crate) use feed::NO_BOARD;
