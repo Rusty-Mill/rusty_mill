@@ -11182,6 +11182,10 @@ name = "rusty_wiremock"
 version = "0.1.0"
 
 [[package]]
+name = "rusty_workbench"
+version = "0.1.0"
+
+[[package]]
 name = "rusty_worktree"
 version = "0.1.0"
 dependencies = [
