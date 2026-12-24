@@ -469,7 +469,8 @@ mod tests {
     fn the_adr_sync_needs_a_project_and_a_binary_together() {
         let adr = |all: &[&str]| match parse(&args(all)) {
             Ok(Command::Mount { adr, .. }) => Ok(adr),
-            other => Err(other),
+            Ok(Command::About) => Err("about".to_owned()),
+            Err(usage) => Err(usage),
         };
         assert_eq!(adr(&["d", "X:"]), Ok(None));
         let both = adr(&[
