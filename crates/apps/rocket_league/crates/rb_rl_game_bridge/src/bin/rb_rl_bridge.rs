@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! rb_rl_bridge [--game-port N] [--port N] [--launch RocketLeague.exe] [--no-spawn]
-//!              [--record-in FILE] [--record-out FILE] AGENT_ID:TEAM...
+//!              [--record-in FILE] [--record-out FILE]
+//!              [--open CONSOLE_COMMAND] [--capture FILE [--stop-after SECS]] AGENT_ID:TEAM...
 //! ```
 //!
 //! Listens for the game on `--game-port` (default 23233) and serves bots on `--port` (default
@@ -15,15 +16,23 @@
 //! The bridge must be running before the game starts: the game dials it once at launch, and
 //! spawning waits for the map announcement that follows. `--record-in` / `--record-out` files
 //! contain the players' display names; scrub them before sharing.
+//!
+//! `--open` sends one console command after the game's first message, which is how RLBot core
+//! loads a match with no menu input (`Open Stadium_P?game=TAGame.GameInfo_Soccar_TA?Playtest?
+//! GameTags=PlayerCount8,Freeplay,UnlimitedTime` is core's Freeplay). `--capture FILE` writes the
+//! session in the capture format, one frame per physics tick, with each bot's own input recorded
+//! as it sent it (no BakkesMod, no RLBot core); `--stop-after SECS` ends the run that long after
+//! the first frame. Offline only.
 
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::process::ExitCode;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use rb_capture_ingest::write_frames;
 use rb_rl_game_bridge::{
     needs_epic_login, rlbot_args, GameLaunch, GameListener, LinkBackend, EPIC_LAUNCH_WARNING,
     IDEAL_GAME_PORT, RLBOT_SOCKETS_PORT,
@@ -79,6 +88,9 @@ struct Args {
     record_out: Option<String>,
     players: Vec<(String, u32)>,
     length: MatchLengthMutator,
+    open: Option<String>,
+    capture: Option<String>,
+    stop_after: Option<Duration>,
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -91,6 +103,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         record_out: None,
         players: Vec::new(),
         length: MatchLengthMutator::FiveMinutes,
+        open: None,
+        capture: None,
+        stop_after: None,
     };
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
@@ -116,6 +131,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
                     _ => return Err("--match-length: expected 5, 10, 20 or unlimited".into()),
                 }
             }
+            "--open" => parsed.open = Some(value("--open")?),
+            "--capture" => parsed.capture = Some(value("--capture")?),
+            "--stop-after" => {
+                let secs: u64 = value("--stop-after")?
+                    .parse()
+                    .map_err(|_| "--stop-after: not a number of seconds".to_string())?;
+                parsed.stop_after = Some(Duration::from_secs(secs));
+            }
             "--record-in" => parsed.record_in = Some(value("--record-in")?),
             "--record-out" => parsed.record_out = Some(value("--record-out")?),
             player => {
@@ -134,6 +157,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     }
     if parsed.players.is_empty() {
         return Err("name at least one AGENT_ID:TEAM".into());
+    }
+    if parsed.stop_after.is_some() && parsed.capture.is_none() {
+        return Err("--stop-after needs --capture".into());
     }
     Ok(parsed)
 }
@@ -173,6 +199,36 @@ fn say(line: &str) {
         "{}",
         stamped(START.get_or_init(Instant::now).elapsed(), line)
     );
+}
+
+/// Ends `Core::run` (set by the `--stop-after` timer).
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// A sink that appends each frame to `path` (which must not exist) and, on the first frame,
+/// starts the `--stop-after` timer.
+fn capture_sink(
+    path: &str,
+    stop_after: Option<Duration>,
+) -> io::Result<impl FnMut(rb_domain::PhysicsFrame) -> io::Result<()>> {
+    let mut out = File::create_new(path)?;
+    let mut frames = 0u64;
+    Ok(move |frame: rb_domain::PhysicsFrame| {
+        if frames == 0 {
+            say("capture: first frame");
+            if let Some(after) = stop_after {
+                std::thread::spawn(move || {
+                    std::thread::sleep(after);
+                    STOP.store(true, Ordering::SeqCst);
+                });
+            }
+        }
+        frames += 1;
+        write_frames(&[frame], &mut out).map_err(|e| io::Error::other(e.to_string()))?;
+        if frames % 1_000 == 0 {
+            say(&format!("capture: {frames} frames"));
+        }
+        Ok(())
+    })
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -215,10 +271,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         inbound,
         outbound,
     };
-    let backend = LinkBackend::new(tee, configuration).with_spawning(args.spawn);
+    let mut backend = LinkBackend::new(tee, configuration).with_spawning(args.spawn);
+    if let Some(command) = args.open.clone() {
+        backend = backend.with_open_command(command);
+    }
+    if let Some(path) = &args.capture {
+        backend = backend.with_capture(capture_sink(path, args.stop_after)?);
+    }
     // Pacing is ignored for a game: it decides when a packet exists.
     let mut core = Core::from_listener(bots, backend, Pacing::RealTime)?;
-    let end = core.run(&AtomicBool::new(false), |event| match event {
+    let end = core.run(&STOP, |event| match event {
         // Already announced above, when the port was taken.
         Event::Listening(_) => {}
         event => say(&format!("{event:?}")),
