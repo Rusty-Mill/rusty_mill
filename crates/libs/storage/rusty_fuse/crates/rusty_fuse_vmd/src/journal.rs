@@ -203,6 +203,35 @@ fn record(tag: u8, b: &[u8], out: &mut Option<Replayed>) -> Option<(usize, bool)
     Some((12 + n, true))
 }
 
+/// Locks and reads one journal file; `None` if a live mount holds it or there
+/// is nothing to replay.
+fn open_one(path: PathBuf) -> io::Result<Option<Found>> {
+    let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Ok(None),
+        Err(TryLockError::Error(e)) => return Err(e),
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let mut journal = Journal {
+        file: Some(file),
+        path,
+        broken: true,
+        keep: false,
+    };
+    match parse(&bytes) {
+        Some(replayed) => Ok(Some(Found { replayed, journal })),
+        // Ours but killed before its first record: nothing to replay.
+        None if bytes.starts_with(MAGIC) => Ok(None),
+        // Not ours: left as it is.
+        None => {
+            journal.keep();
+            Ok(None)
+        }
+    }
+}
+
 /// A journal found on disk and held (locked) until it is dealt with.
 pub(crate) struct Found {
     pub(crate) replayed: Replayed,
@@ -224,30 +253,13 @@ pub(crate) fn find(dir: &Path) -> io::Result<Vec<Found>> {
         .collect();
     paths.sort();
     let mut found = Vec::new();
+    // One bad entry never ends the scan: the journals already held would be
+    // dropped, which deletes them before their drafts are saved.
     for path in paths {
-        let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => continue,
-            Err(TryLockError::Error(e)) => return Err(e),
-        }
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        let journal = Journal {
-            file: Some(file),
-            path,
-            broken: true,
-            keep: false,
-        };
-        match parse(&bytes) {
-            Some(replayed) => found.push(Found { replayed, journal }),
-            // Ours but killed before its first record: nothing to replay.
-            None if bytes.starts_with(MAGIC) => drop(journal),
-            // Not ours: left as it is.
-            None => {
-                let mut journal = journal;
-                journal.keep();
-            }
+        match open_one(path.clone()) {
+            Ok(Some(one)) => found.push(one),
+            Ok(None) => {}
+            Err(e) => eprintln!("rusty_fuse_vmd: journal {} skipped: {e}", path.display()),
         }
     }
     Ok(found)

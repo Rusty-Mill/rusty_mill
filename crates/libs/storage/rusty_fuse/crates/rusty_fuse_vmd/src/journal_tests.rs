@@ -221,3 +221,35 @@ fn without_a_journal_nothing_is_written_or_replayed() {
     assert!(!fx.journal().exists());
     assert_eq!(fs.recover_drafts().expect("recover"), 0);
 }
+
+#[test]
+fn writes_to_a_deleted_file_are_not_journaled() {
+    let fx = Fx::new();
+    let fs = fx.mount(5_000);
+    let dir = walk(&fs, "n");
+    let (entry, fh) = fs.create(dir, name("new.md")).expect("create");
+    fs.write(entry.id, fh, 0, b"before").expect("write");
+    assert_eq!(fx.journals(), 1);
+    fs.unlink(dir, name("new.md")).expect("unlink");
+    assert_eq!(fx.journals(), 0, "delete removes it");
+    fs.write(entry.id, fh, 6, b" after")
+        .expect("write to the open handle");
+    assert_eq!(fx.journals(), 0, "and it stays removed");
+    kill(fs);
+    let fs = fx.mount(6_000);
+    assert_eq!(fs.recover_drafts().expect("recover"), 0);
+    assert_eq!(fx.listed(), ["n/a.md"]);
+}
+
+#[test]
+fn an_unreadable_entry_does_not_cost_the_journals_found_before_it() {
+    let fx = Fx::new();
+    let fs = fx.mount(5_000);
+    edit(&fs, "n/a.md", b"keep me");
+    kill(fs);
+    // A directory named like a journal cannot be opened for writing.
+    std::fs::create_dir(fx.journal().join("zzz.draft")).expect("dir");
+    let fs = fx.mount(6_000);
+    assert_eq!(fs.recover_drafts().expect("recover"), 1);
+    assert_eq!(fx.head("n/a.md"), (2, "keep me".into()));
+}

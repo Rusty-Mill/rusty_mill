@@ -196,7 +196,8 @@ where
             return;
         };
         let Open { path, draft } = open;
-        if draft.is_scratch(path) {
+        // A deleted file's writes must not bring it back after a kill.
+        if draft.gone || draft.is_scratch(path) {
             return;
         }
         let done = match &mut draft.journal {
