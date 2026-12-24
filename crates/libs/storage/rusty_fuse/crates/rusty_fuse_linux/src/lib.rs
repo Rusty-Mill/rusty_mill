@@ -5,7 +5,9 @@
 //! [`rusty_fuse::Writable`] one; both return a [`Mount`] that detaches when
 //! dropped or on [`Mount::unmount`]. The step that attaches the device to a
 //! directory is a [`Mounter`]: [`Fusermount3`] for an ordinary user,
-//! [`DirectMount`] (root `mount(2)`) where that is not possible.
+//! [`DirectMount`] (root `mount(2)`) where that is not possible, and [`UserNs`]
+//! (no helper binary, no root, but a private mount) where the kernel allows
+//! user namespaces; [`Auto`] tries it and falls back to [`Fusermount3`].
 //!
 //! # Behaviour
 //! - **Opcodes.** Read: `INIT`, `DESTROY`, `LOOKUP`, `FORGET`, `BATCH_FORGET`,
@@ -39,8 +41,10 @@
 mod mounter;
 mod proto;
 mod session;
+mod userns;
 
 pub use mounter::{DirectMount, Fusermount3, MountError, MountOptions, Mounter};
+pub use userns::{Auto, UserNs};
 
 use std::fs::File;
 use std::io::{self, Write};
