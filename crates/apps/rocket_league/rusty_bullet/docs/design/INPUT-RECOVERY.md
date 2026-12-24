@@ -2,8 +2,9 @@
 
 Status: proposed, 2026-12-24 (board card #228, track r6). Research and design only: no sim
 changes, no code. Board card #214 builds from this note; the
-numeric pass bars in section 6 are proposals that wait on #211's one-step floors and on the
-owner (open questions Q1 to Q6 at the end).
+numeric pass bars in section 5 are proposals that wait on the measured floors of #211 (PR #2631,
+once reviewed) and on the owner (open questions Q1 to Q6 at the end). Nothing here implies an
+acceptance threshold or a method choice; capture and data execution are each separately gated.
 
 Goal: given a recorded trajectory, recover the controller inputs that produced it, and say per
 input how sure we are.
@@ -30,7 +31,8 @@ timestamps step 0.00833 s). Between two consecutive 30 Hz samples there are four
 observation of the three in the middle. So the inputs of a window are constrained only through
 their combined effect on the next sample. Recovered inputs are therefore a window-level
 quantity (four ticks held constant), never a per-tick one, unless a replicated hint says
-otherwise.
+otherwise. Window summaries used below (the 4-tick mean, "any press in window") describe a window;
+they are not proof of the exact per-tick onset or per-tick value.
 
 What we do not know yet, and P5 must settle by reading real replays against a capture-style
 truth: whether `ReplicatedTorqueInput` carries the pitch, yaw and roll stick values or only a
@@ -71,7 +73,7 @@ reads -0.5). The grid is therefore at most 256 levels per axis, and no finer.
 
 | Input | Type | Distinguishable levels | Mostly constrained by | Regime |
 |---|---|---|---|---|
-| throttle | analog | 256 (byte); replicated byte as a prior | forward speed change, brake or coast behaviour near 25 uu/s | ground |
+| throttle | analog | 256 (byte); replicated byte as a prior | ground: forward speed change, brake or coast behaviour near 25 uu/s. Air: a small forward push (see below), absent while boosting | ground, and air (candidate) |
 | steer | analog | 256; replicated byte as a prior | yaw rate and heading change | ground |
 | handbrake | bool | 2 | sideways grip loss; replicated flag as a prior | ground |
 | boost | bool | 2 | speed gain along the nose and boost amount drain (a burn lasts at least a tenth of a second, ADR-0052) | any |
@@ -82,9 +84,18 @@ Cost. Treating the five analog axes as independent grids of 256 would be 256^5 c
 per window; that is not feasible and not needed, because regimes switch most axes off:
 
 - Ground (no air control): throttle, steer, handbrake, boost, jump. The air axes are not
-  observable at all, and the search says so rather than guessing.
-- Air without a dodge: pitch, yaw, roll, boost. Throttle and steer do not act in the air
-  (ADR-0015 describes the air-control model); they are not observable either.
+  observable on the ground, and the search says so rather than guessing.
+- Air without a dodge: pitch, yaw, roll, boost and throttle. Airborne throttle does act on the
+  trajectory: `rb_physics_bullet/src/drive/air.rs` `apply_air_throttle` applies a central force
+  `throttle * THROTTLE_AIR_ACCELERATION * mass` along the car's forward axis, with
+  `THROTTLE_AIR_ACCELERATION = 200/3` uu/s^2 (about 0.56 uu/s per tick, 2.2 uu/s over a
+  four-tick window at full throttle). It is applied in `drive/mod.rs` only when the car was not on
+  the ground last tick and no wheel touches, and `air_throttle` zeroes it while boosting (boost
+  already carries it). So throttle is a candidate dimension in the air, with two limits: it is
+  masked while boost is on, and its effect is small next to the one-step floor of section 4.
+  Whether it is `identified`, `bounded` or `unobservable` in a window is decided by separability
+  of the candidate set, not by regime. Steer does not act in the air; it is `unobservable` there
+  (ADR-0015 describes the air-control model).
 - Dodge in flight: the dodge direction is a function of pitch and yaw/roll at the press
   (ADR-0013, ADR-0023); ADR-0070 makes the throttle part of the rule for keyboard
   captures only (`dodge_forward_from_throttle`).
@@ -117,9 +128,13 @@ best):
   tolerance of the pass bar (Q2).
 - `bounded` when the set shrinks the input to an interval but not a point (steer in a gentle
   curve, throttle near zero).
-- `unobservable` when the set spans the whole allowed range: the air axes on the ground,
-  throttle and steer in the air, handbrake when the car is not turning, boost with the tank at
-  zero, any input when the window is a contact event the sim does not model well.
+- `unobservable` when the set spans the whole allowed range: the air axes on the ground, steer
+  in the air, airborne throttle while boosting or when its small effect is inside the floor,
+  handbrake when the car is not turning, boost with the tank at zero, any input when the window is
+  a contact event the sim does not model well. `unobservable` is a property of the evidence in the
+  window, not an error: a truly constant input (constant airborne steer, constant boost with an
+  empty tank) can be correctly unobservable. Ambiguity is therefore reported on its own and is
+  never folded into calibration or error rates.
 
 Windows in a car-ball or car-car contact, wall climb, ceiling and similar regimes the scoreboard
 lists under "Does not agree yet" are flagged `degraded`: the floor there is the model error,
@@ -145,15 +160,18 @@ tapes): systematic one-step bias per regime under 0.02 rad/s in spin and under 0
 tick in velocity, touchdown median 0.2 to 0.7 uu/s over four ticks. The remaining error is
 events (bounces on geometry, landings with spin, hits on a resting ball). Those figures are
 averages over bot tapes, not per-regime median and p95 on the human fixtures, and they were not
-produced for this purpose. **#211 produces the per-regime median and p95 and the
-neighbouring-input separability table; section 4 of this note adopts them when #211 merges
-and until then every bound in this note is provisional.**
+produced for this purpose. **#211 (PR #2631) reports a four-tick measured floor
+and neighbouring-input separability; once that PR is reviewed this section may cite them as
+measurements. They are not an acceptance threshold and do not choose a method. Until then every
+bound in this note is provisional.**
 
 How the floor is used:
 
 1. For each regime, the separability of two inputs differing by one byte step or by a chosen
-   tolerance Δ is `|Δ predicted state over 4 ticks|` against the regime's p95 one-step error.
-   Steer 0.5 against 0.6 over four ticks is the card's example; #211 shows the calculation.
+   tolerance Δ is `|Δ predicted state over 4 ticks|` against the regime's measured one-step error.
+   Steer 0.5 against 0.6 over four ticks is the card's example; #211 shows the calculation. A
+   difference above one observed error is not by itself proof that two inputs are identifiable;
+   see #211 for how that evidence is labelled.
 2. The noise floor weights the score in section 2 step 3 and sets the width of "within the noise
    floor of the best".
 3. Where the floor exceeds the separation, the input is `bounded` or `unobservable` in that
@@ -175,7 +193,9 @@ tick (ADR-0005). Procedure for each capture:
 1. Take frames at every 4th tick (30 Hz), drop the inputs: this is a replay-shaped trajectory.
 2. Run the recovery of sections 2 and 3 on it.
 3. Compare recovered against the recorded input, window by window, using the 4-tick mean of
-   the recorded input (analog) or "any press in window" and onset tick (bool).
+   the recorded input (analog) or "any press in window" (bool). Both are window summaries; they do
+   not prove the exact per-tick onset or per-tick value, and an onset tick is reported only as
+   "within the window".
 4. Report per input, per regime, never pooled across inputs.
 
 The set. The card's "11 captures with real inputs" corresponds to the ten whole clips in
@@ -204,11 +224,12 @@ Metrics, each per input and per regime:
 | Metric | Definition |
 |---|---|
 | Value error | mean and p95 absolute error of the recovered analog value against the window mean, on `identified` windows only |
-| Interval cover | share of windows whose `bounded` interval contains the true value (a calibration check; target near the nominal share, not 100 percent) |
+| Interval cover | share of windows whose `bounded` interval contains the true value (a calibration check; target near the nominal share, not 100 percent), on evidence-separable windows only |
 | Coverage | share of windows with status `identified`, `bounded`, `unobservable`, `degraded`, `conflict` |
-| Button precision and recall | per window; onset error in ticks (at best within the 4-tick window) |
+| Button precision and recall | per window, on any-press-in-window; onset is localised only to the window, not the tick |
 | Trajectory replay error | re-simulate the recovered inputs from the first sample with re-anchoring, and score the car and ball position against the capture with the same `DivergenceScore` the fixtures already use; reported next to the same score for the true inputs, which is the best the sim can do on that clip |
-| Honest-unobservable rate | share of windows whose input is truly constant over the window yet marked unobservable (should be low) and share marked `identified` that are wrong (must be low) |
+| False-identified rate | share of `identified` windows whose value is wrong, measured on evidence-separable windows only (should be low) |
+| Ambiguity rate | share of windows marked `unobservable` or `bounded`, reported independently of calibration and false-identified. A truly constant input marked `unobservable` is not counted as a miss |
 
 Proposed shape of pass bars for #214, to be given numbers by the owner after #211 (Q2):
 (a) on `identified` windows, p95 value error of each analog input at most a stated multiple of
@@ -218,9 +239,12 @@ precision above stated floors on windows in ground and air regimes, excluding `d
 `human_captures.rs`, using the same bounds table. A bar that depends on a regime the sim does
 not model (wall climb, ball contact) is stated as "no worse than the floor", not as accuracy.
 
-A negative control belongs in the test: run recovery on a capture whose windows are shuffled or
-whose inputs are replaced by neutral. A recovery that still "finds" a confident answer there
-is broken.
+Controls belong in the test. Negative control: run recovery on a trajectory with physically
+inconsistent state transitions (for example windows shuffled or spliced so that the next sample
+cannot follow from the previous one). A recovery that still "finds" a confident answer there is
+broken. Invariance test, not a negative control: replacing a capture's input labels with neutral
+values must change nothing, because recovery drops the labels anyway; a result that moves
+under label replacement means the labels leaked in.
 
 Replay-real validation (a replay with no truth) is out of scope for pass bars here. The only
 check available is consistency: re-simulate the recovered inputs and compare, plus agreement
