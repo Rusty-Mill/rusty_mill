@@ -27,7 +27,7 @@ gone: the PR that removes a dependency deletes its entry.
   (`tokio`, `rmcp`, `h2`, `tonic`, `wiremock`; M6).
 - **`futures` / `async-stream`: G7 is closed.** `rusty_stream` has its own
   `Stream` trait, combinators, macros and SSE decoder. `futures`/`futures-util`
-  remain only in `rk-app` (optional) and `rusty_a2a`'s optional
+  remain only in `rk-app` (optional gateway SSE channel) and `rusty_a2a`'s optional
   `server`/`grpc` features (M2, M5).
 - **`reqwest`: 2 crates left**, `rp-server` (dev, #1284 moved the JWKS
   fetch) and `rusty_a2a` (optional server, #1323). `rk-feed` left it for
@@ -59,10 +59,10 @@ dependents on main. The 2026-11-09 count was 41.
 | `reqwest` | 2 | 1 | 1 | `rusty_request` (#1312, #1323; dev client #1372) |
 | `futures-core` | 3 | 1 | 2 | `rusty_stream` (#1323, #1370, #1201) |
 | `futures` | 2 | 0 | 1 | `rusty_stream` (#1312, #1328) |
-| `tonic`, `h2` | 2 each | 1 / 2 | 1 / 0 | oracle removal (#1370) |
+| `tonic`, `h2` | 0 after #1370 | 0 | 0 | removed (#1370) |
 | `tokio-postgres` | 1 | 0 | 0 | per SDK ADR (#1305); `meilisearch-sdk` removed by #1309 |
 | `async-stream`, `futures-util`, `tokio-stream`, `tokio-util` | 1 each | 0 | 1 each | `rusty_stream`, `rusty_tokio` (#1323) |
-| `tower` | 1 | 1 | 0 | oracle removal (#1370) |
+| `tower` | 0 after #1370 | 0 | 0 | removed (#1370) |
 
 
 ## 2. Gaps
@@ -165,10 +165,10 @@ once #1066 made it cancellation-safe (#1064); `rk-mcp` no longer depends on toki
 `rk-compose`, `rk-feed` and `rk-agui` (card #1314) are on `rusty_tokio` with their
 tests. `rk-agui`'s `KeyAgent::new` takes a `rusty_tokio` `Handle`; `rk-feed`'s
 `ToolExecutor::build` returns a `rusty_tokio` `Command` and `BashStream::set` takes a
-`rusty_tokio` sender (so `Session::set_bash_sink` does too). `rk-app`'s own tokio
-use (runtime, `acp`, gateway bridge, and the tests of those) stays for #1328; its
-other tests moved. The tool code reaches `rusty_tokio` from a tokio runtime through
-`install_fallback()` (called in `main` and the desktop shell).
+`rusty_tokio` sender (so `Session::set_bash_sink` does too). `rk-app` (card #1328) is
+on `rusty_tokio` too: runtime, `acp`, `mcp_server` signals, gateway (no `TokioBridge`,
+no `rusty_axum_tokio`) and tests. `main` no longer calls `install_fallback()`; the
+desktop shell still does, as Tauri's runtime is tokio.
 `skillopt-model` and `skillopt-cli` (card #1283) left tokio and `reqwest`: HTTP
 is `rusty_request` (body cap via `max_response_body_len`), subprocesses and timers
 are `rusty_tokio`.
@@ -212,8 +212,7 @@ starts one process-wide `rusty_tokio` runtime. After it runs, I/O, timers,
 worker, say) use the fallback runtime instead of panicking. A tokio application
 that calls it at startup can depend on crates that moved to `rusty_tokio`, so
 the boundary above no longer forces a library to wait for its consumers.
-`Handle::current`/`try_current` are unchanged. `rp-server` and `rk-app` (with
-`mcp-server`) call it at startup, so `rusty_request`'s real-tokio backend,
+`Handle::current`/`try_current` are unchanged. `rp-server` calls it at startup, so `rusty_request`'s real-tokio backend,
 `Body::streaming_tokio` and `rusty-mcp-client`'s `tokio` feature are gone
 (#906). `adk-mcp`'s client is stdio-only and makes no HTTP call.
 
@@ -240,7 +239,6 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | `rusty_axum_tokio` | tokio (`rt`, normal+dev) | Bridge crate to a foreign tokio `Handle`; deleted when its last consumers go | #1330 |
 | `rusty_a2a` | futures-core, futures-util, tokio (optional `grpc`); reqwest, tokio, tonic (dev) | `server` feature is clean (#1323); the `grpc` client bridge and the tests still use tokio | #1370, #1372 |
 | `rp-server` | tokio, reqwest, rmcp, wiremock (dev only) | none in production: #1326 dropped the `TokioBridge` layer, `rusty_axum_tokio` and `install_fallback()`; `main` is `#[rusty_tokio::main]`. Dev test client and mock stay on tokio | #1372 |
-| `rk-app` | tokio; futures (opt) | `TokioBridge` layer and optional gateway bridge | #1328 |
 | `a2a-agent-server` | tokio | Example server runtime on axum | #1325 |
 | `adk-a2a` | tokio (dev) | Tests serve `rusty_a2a` over axum | #1325 |
 | `adk-agui` | tokio (normal, dev) | `AdkAgent::new` takes a tokio `Handle` (public API change, needs Nano) | #412 |
@@ -260,7 +258,7 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | `rusty_sqlite` | none | sqlx/tokio compat test moved to `rusty-db` (`tests/sqlite_shared_wal.rs`) | #1307 (done) |
 | `rusty-search-meilisearch` | wiremock (dev) | Test oracle only; meilisearch-sdk and tokio are gone (REST over `rusty_request`, #1309) | #1372 |
 
-### Test oracles (M6) (15)
+### Test oracles (M6) (12)
 
 | Crate | Direct deps | Blocker | Card |
 |---|---|---|---|
@@ -274,9 +272,6 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | `rusty_mcp_client_native` | rmcp, tokio (dev) | Test oracle | #1369 |
 | `rusty_mcp_server` | rmcp, tokio (dev) | Test oracle | #1369 |
 | `rusty_mcp_proto` | rmcp (dev) | Test oracle; not on the ratchet list (rmcp is not in its family) | #1369 |
-| `rusty_h2` | h2, tokio (dev) | h2 oracle | #1370 |
-| `rusty_hyper` | h2, tokio (dev) | hyper/h2 oracle | #1370 |
-| `rusty_tonic` | tonic, tower, tokio, futures-core (dev; tonic also optional) | tonic oracle server | #1370 |
 
 ### Done (no tokio-family edge on main)
 

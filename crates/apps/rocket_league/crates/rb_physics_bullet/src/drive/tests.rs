@@ -4150,3 +4150,34 @@ fn a_wheel_on_a_ball_rising_into_it_gets_more_pushback_than_on_a_still_one() {
     .unwrap();
     assert!(rising.pushback > still.pushback);
 }
+
+/// Cards #1906/#208: a jump press that fires the roof auto-flip is the
+/// whole press. The game shows no dodge on top of it: in the
+/// `probe_cornerin_bounce_*` captures (car on its roof, one corner within
+/// the box margin of the floor, yaw -1 and steer -1 held) the velocity
+/// change on the press is the auto-flip's 200 uu/s away from the roof and
+/// no horizontal change at all, where the port added a ~540 uu/s dodge.
+#[test]
+fn an_auto_flip_press_does_not_also_dodge() {
+    let mut car = level_car_at_height(46.0);
+    car.orientation = Quat::new(1.0, 0.0, 0.0, 0.0);
+    car.update_inertia_tensor();
+    let mut state = DriveState::new();
+    state.world_contact_normal = Some(Vec3::new(0.0, 0.0, 1.0));
+    let input = ControllerInput {
+        jump: true,
+        steer: -1.0,
+        yaw: Some(-1.0),
+        ..Default::default()
+    };
+    let before = car.linear_velocity;
+    car.clear_forces();
+    apply_driven_forces(&mut car, &input, &NO_WHEEL_CONTACTS, None, &mut state, TICK);
+    let change = car.linear_velocity - before;
+    assert!(state.flip.is_none(), "dodge started: {:?}", state.flip);
+    assert!(
+        change.x.abs() < 1.0 && change.y.abs() < 1.0,
+        "dodge impulse {change:?}"
+    );
+    assert!((change.z - AUTO_FLIP_SPEED).abs() < 1.0, "{change:?}");
+}

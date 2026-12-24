@@ -19,8 +19,10 @@
 
 mod doc_source;
 mod error;
+mod exporter;
 mod mem;
 mod path;
+mod read_log;
 mod remind_me;
 mod store;
 mod subscribe;
@@ -31,8 +33,10 @@ mod watch;
 
 pub use doc_source::DocSource;
 pub use error::Error;
+pub use exporter::{ingest_export, ExportBundle, Ingested};
 pub use mem::MemStore;
 pub use path::{conflicts, DocPath, ReportPath, REPORTS_PREFIX};
+pub use read_log::{check_read_path, MemReadLog, ReadCount, ReadLog};
 pub use remind_me::{sync_adr, AdrBundle, Sync, ADR_PREFIX};
 pub use store::{DocStore, Document, Move, ReportStore, Rev, RevId};
 pub use subscribe::{spawn_watch, Subscription};

@@ -4,7 +4,6 @@
 //! colours are the chrome's, none is new. Status is words, never colour alone.
 
 use super::tab::{Line, Over, Popover, Sheet, Shown, Status};
-use rusty_render::paint::mix;
 use rusty_render::{Flags, Id, Material, Node, Pixmap, Rect, Scene, UiText, Weight, compose};
 use rusty_ui::Skin;
 
@@ -271,49 +270,6 @@ fn floating(
 }
 
 /// Title at the left, the status note fitted into what is left at the right.
-/// How many strips make the wash, and how much accent its brightest strip
-/// holds (Nano, D1163: a soft accent wash behind the glass bars).
-const WASH_STRIPS: usize = 64;
-const WASH_PEAK: f32 = 0.8;
-
-/// A soft accent glow `w` by `h` px for glass to blur: opaque strips from the
-/// panel colour toward the accent, brightest a quarter of the way across, so
-/// the hard steps between them are what the blur softens. Drawn under the
-/// bar, which is the only place it shows.
-fn wash(Skin { chrome: c, .. }: Skin, w: f32, h: f32) -> Node {
-    let strip = w / WASH_STRIPS as f32;
-    let peak = WASH_STRIPS as f32 * 0.25;
-    let mut row = Node::row().height(h);
-    for i in 0..WASH_STRIPS {
-        let near = 1.0 - ((i as f32 + 0.5 - peak).abs() / (WASH_STRIPS as f32 - peak)).min(1.0);
-        let color = mix(c.base, c.accent, WASH_PEAK * near);
-        row = row.child(Node::row().width(strip).fill(color, 0.0));
-    }
-    row
-}
-
-/// `bar`, `h` px high and `w` px wide, as chrome glass over its wash (and
-/// `under`, drawn between them) when there is a material, else as it was. An opaque material (reduced
-/// transparency, increased contrast) hides the backdrop, so it gets no wash.
-fn on_glass(
-    bar: Node,
-    glass: Option<Material>,
-    radius: f32,
-    look: Skin,
-    (w, h): (f32, f32),
-    under: Option<Node>,
-) -> Node {
-    match glass {
-        Some(m) if m.opacity < 1.0 => Node::stack()
-            .height(h)
-            .child(wash(look, w, h))
-            .children(under)
-            .child(bar.glass(m, radius)),
-        Some(m) => bar.glass(m, radius),
-        None => bar,
-    }
-}
-
 fn header(
     what: &Shown,
     Skin {
@@ -365,14 +321,7 @@ fn header(
     padded(
         HEAD_H * s,
         MARGIN * s,
-        on_glass(
-            row,
-            glass,
-            8.0 * s,
-            Skin::new(c, s),
-            (inner, HEAD_H * s),
-            None,
-        ),
+        c.on_glass(row, glass, 8.0 * s, (inner, HEAD_H * s), None),
     )
 }
 
@@ -485,14 +434,7 @@ fn columns(
     padded(
         COLS_H * s,
         MARGIN * s,
-        on_glass(
-            row,
-            glass,
-            8.0 * s,
-            Skin::new(c, s),
-            (inner, COLS_H * s),
-            peek,
-        ),
+        c.on_glass(row, glass, 8.0 * s, (inner, COLS_H * s), peek),
     )
 }
 
@@ -765,6 +707,8 @@ mod tests {
 
     use super::*;
     use rusty_render::Chrome;
+    use rusty_render::chrome::{WASH_PEAK, WASH_STRIPS};
+    use rusty_render::paint::mix;
 
     #[test]
     fn size_never_collapses_and_visible_is_at_least_one() {

@@ -5,7 +5,7 @@
 //! evidence journal as a CLI turn. Behind the `mcp-server` feature.
 //!
 //! The server runs its tools on plain threads, while a turn is async: each
-//! `chat` call drives its turn on the caller's tokio runtime with
+//! `chat` call drives its turn on the caller's rusty_tokio runtime with
 //! [`Handle::block_on`], so the runtime must be multi-threaded (the binary's
 //! is).
 
@@ -16,7 +16,7 @@ use rk_model::ChatModel;
 use rusty_mcp_server::json::Value;
 use rusty_mcp_server::proto::{CallToolResult, ContentBlock, Tool};
 use rusty_mcp_server::Server;
-use tokio::runtime::Handle;
+use rusty_tokio::runtime::Handle;
 
 use crate::Session;
 
@@ -72,13 +72,14 @@ where
 /// Resolves on ctrl-c or SIGTERM.
 async fn shutdown_signal() {
     let ctrl_c = async {
-        if tokio::signal::ctrl_c().await.is_err() {
+        if rusty_tokio::signal::ctrl_c().await.is_err() {
             std::future::pending::<()>().await;
         }
     };
     #[cfg(unix)]
     let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        match rusty_tokio::signal::unix::signal(rusty_tokio::signal::unix::SignalKind::terminate())
+        {
             Ok(mut sig) => {
                 sig.recv().await;
             }
@@ -87,7 +88,7 @@ async fn shutdown_signal() {
     };
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
-    tokio::select! {
+    rusty_tokio::select! {
         () = ctrl_c => {}
         () = terminate => {}
     }
@@ -103,14 +104,14 @@ where
     let server = Arc::new(build_server(Arc::new(session), Handle::current())?);
     // A plain thread, not `spawn_blocking`: reading stdin cannot be
     // interrupted, and the runtime would wait for a blocking task forever.
-    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    let (done_tx, done_rx) = rusty_tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("mcp-stdio".into())
         .spawn(move || {
             let _ = done_tx.send(rusty_mcp_server::serve_stdio(server));
         })
         .context("starting the MCP stdio thread")?;
-    tokio::select! {
+    rusty_tokio::select! {
         done = done_rx => done
             .context("the MCP stdio thread ended without a result")?
             .context("MCP server"),

@@ -16,13 +16,15 @@
 //! already be a store; a format 1 store is upgraded (after a copy beside it) when it is opened
 //! for writing, which happens **before** the mount is attempted. Saves the store cannot hold
 //! go to the recovery folder, `<documents.db>.recovery` unless another is named. Unmount with
+//! Enter: ending the process another way loses what programs still have open. A save the store refused is an alert on stderr and listed in
+//! `reports/mount-health.md` while mounted. Content that
+//! could be written nowhere is named on screen and makes the exit status a failure.
+//!
 //! With `--adr`, the project's remind-me ADR export (run through the `rusty-remind-me` CLI,
 //! same machine) is synced into `reports/adr/<project>/` when the mount opens and then every
 //! `--adr-every` seconds (default 60); files removed upstream disappear. Reports are written
 //! to `--reports` (opened for writing, created if new) or, without it, kept in memory. A
 //! failing sync is printed once and the last snapshot keeps being served.
-//! Enter: ending the process another way loses what programs still have open. Content that
-//! could be written nowhere is named on screen and makes the exit status a failure.
 
 #[cfg(target_os = "linux")]
 mod app {
@@ -266,7 +268,16 @@ mod app {
         fs.save_leftovers();
         report_left_out(fs.unnameable(), fs.failures());
         let mut lost = Vec::new();
-        for rejected in fs.rejected() {
+        let refused = fs.rejected();
+        if !refused.is_empty() {
+            // Not an error exit: the content is kept, but someone should look.
+            eprintln!(
+                "ALERT: {} save(s) were not stored under their own name; see below, and \
+                 reports/mount-health.md while mounted",
+                refused.len()
+            );
+        }
+        for rejected in refused {
             let path = rejected.path;
             match rejected.kept {
                 Kept::Copy(copy) => println!("conflict: {path:?} was also saved as {copy:?}"),
