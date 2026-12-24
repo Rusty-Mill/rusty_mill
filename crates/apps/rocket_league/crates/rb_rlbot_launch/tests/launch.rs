@@ -82,7 +82,7 @@ fn wait_all_times_out_naming_what_still_runs() {
         .unwrap();
     let err = launcher.wait_all(Duration::from_millis(100)).unwrap_err();
     assert!(matches!(err, LaunchError::Timeout { ref names } if names == &["idle_bot"]));
-    launcher.shutdown(Duration::from_secs(5));
+    launcher.shutdown(Duration::from_secs(5)).unwrap();
     assert_eq!(launcher.running(), 0);
 }
 
@@ -92,7 +92,7 @@ fn shutdown_stops_a_running_bot() {
     launcher
         .start(&spec("idle_bot", "sleep", std::env::temp_dir()))
         .unwrap();
-    launcher.shutdown(Duration::from_secs(10));
+    launcher.shutdown(Duration::from_secs(10)).unwrap();
     assert_eq!(launcher.running(), 0);
 }
 
@@ -151,7 +151,7 @@ fn a_bot_that_ignores_the_polite_stop_is_killed_after_the_timeout() {
     let mut launcher = Launcher::new(1);
     launcher.start(&s).unwrap();
     std::thread::sleep(Duration::from_millis(200));
-    let killed = launcher.shutdown(Duration::from_millis(300));
+    let killed = launcher.shutdown(Duration::from_millis(300)).unwrap();
     assert_eq!(killed, 1);
     assert_eq!(launcher.running(), 0);
 }
@@ -179,4 +179,115 @@ fn a_bot_config_converts_and_an_empty_command_means_start_it_yourself() {
     .unwrap();
     assert!(ProcessSpec::for_bot(&without).is_none());
     assert!(!Launcher::new(1).start_bot(&without).unwrap());
+}
+
+/// Starts `command` as its own process, waits for it to write a descendant pid into `pidfile`.
+#[cfg(unix)]
+fn start_with_pidfile(
+    launcher: &mut Launcher,
+    name: &str,
+    command: String,
+    pidfile: &std::path::Path,
+) -> String {
+    let mut s = spec(name, "sleep", std::env::temp_dir());
+    s.command = command;
+    launcher.start(&s).unwrap();
+    let end = std::time::Instant::now() + WAIT;
+    while !pidfile.exists() || fs::read_to_string(pidfile).unwrap().trim().is_empty() {
+        assert!(std::time::Instant::now() < end, "no pid written");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    fs::read_to_string(pidfile).unwrap().trim().to_string()
+}
+
+/// Polls until the shell (the group leader) has been reaped.
+#[cfg(unix)]
+fn wait_for_leader_exit(launcher: &mut Launcher, name: &str) {
+    let end = std::time::Instant::now() + WAIT;
+    loop {
+        if launcher.poll().iter().any(|e| e.name == name) {
+            return;
+        }
+        assert!(std::time::Instant::now() < end, "{name} never exited");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// Offline probe 1: the shell backgrounds a harmless `sleep` and exits first. The group still has a
+// live member, so the launcher must keep owning it and tear it down.
+#[cfg(unix)]
+#[test]
+fn a_descendant_outliving_its_shell_is_still_torn_down_by_shutdown() {
+    let dir = scratch("leader_first");
+    let pidfile = dir.join("pid.txt");
+    let mut launcher = Launcher::new(1);
+    let pid = start_with_pidfile(
+        &mut launcher,
+        "orphaning_bot",
+        format!("sleep 300 & echo $! > \"{}\"", pidfile.display()),
+        &pidfile,
+    );
+    wait_for_leader_exit(&mut launcher, "orphaning_bot");
+    assert!(alive(&pid), "descendant should outlive its shell");
+    assert_eq!(launcher.lingering(), 1, "the group must stay owned");
+    // A plain sleep dies on the polite stop, so no kill is needed.
+    assert_eq!(launcher.shutdown(Duration::from_millis(300)).unwrap(), 0);
+    assert_eq!((launcher.running(), launcher.lingering()), (0, 0));
+    assert!(wait_gone(&pid), "descendant {pid} survived shutdown");
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", &pid])
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+// Offline probe 2: the leader exits on SIGTERM but a descendant ignores it, so only the final
+// SIGKILL to the group can remove it, and the leader is already gone by then.
+#[cfg(unix)]
+#[test]
+fn a_term_ignoring_descendant_is_killed_after_its_leader_exited_on_term() {
+    let dir = scratch("term_ignored");
+    let pidfile = dir.join("pid.txt");
+    let mut launcher = Launcher::new(1);
+    let pid = start_with_pidfile(
+        &mut launcher,
+        "stubborn_child_bot",
+        format!(
+            "(trap '' TERM; exec sleep 300) & echo $! > \"{}\"; trap 'exit 0' TERM; wait",
+            pidfile.display()
+        ),
+        &pidfile,
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    // The leader exits on TERM; only the final kill can remove the survivor.
+    assert_eq!(launcher.shutdown(Duration::from_millis(500)).unwrap(), 1);
+    assert_eq!(launcher.lingering(), 0);
+    let gone = wait_gone(&pid);
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", &pid])
+        .stderr(std::process::Stdio::null())
+        .status();
+    assert!(gone, "TERM-ignoring descendant {pid} survived shutdown");
+}
+
+#[cfg(unix)]
+#[test]
+fn dropping_the_launcher_kills_a_descendant_that_outlived_its_shell() {
+    let dir = scratch("drop_orphan");
+    let pidfile = dir.join("pid.txt");
+    let mut launcher = Launcher::new(1);
+    let pid = start_with_pidfile(
+        &mut launcher,
+        "orphaning_bot",
+        format!("sleep 300 & echo $! > \"{}\"", pidfile.display()),
+        &pidfile,
+    );
+    wait_for_leader_exit(&mut launcher, "orphaning_bot");
+    assert_eq!(launcher.lingering(), 1);
+    drop(launcher);
+    let gone = wait_gone(&pid);
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", &pid])
+        .stderr(std::process::Stdio::null())
+        .status();
+    assert!(gone, "descendant {pid} survived the drop");
 }

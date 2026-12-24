@@ -8228,6 +8228,7 @@ name = "rb_rlbot_launch"
 version = "0.1.0"
 dependencies = [
  "rb_rlbot_match",
+ "rusty_libc",
 ]
 
 [[package]]

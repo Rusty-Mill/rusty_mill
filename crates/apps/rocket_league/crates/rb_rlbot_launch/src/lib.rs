@@ -28,6 +28,9 @@ use std::{
 /// How often waits poll the children.
 const POLL: Duration = Duration::from_millis(20);
 
+/// How long teardown waits, after the final kill, for a group to be confirmed gone.
+const KILL_CONFIRM: Duration = Duration::from_secs(5);
+
 /// Everything needed to start one process.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProcessSpec {
@@ -67,6 +70,9 @@ pub enum LaunchError {
     Failed { name: String, code: Option<i32> },
     /// A wait ran out before every process ended.
     Timeout { names: Vec<String> },
+    /// Teardown could not confirm these bots' processes are gone, or a stop signal failed. They
+    /// stay owned by the launcher, so another `shutdown` (or drop) tries again.
+    Teardown { names: Vec<String>, detail: String },
 }
 
 impl fmt::Display for LaunchError {
@@ -85,6 +91,13 @@ impl fmt::Display for LaunchError {
                 write!(f, "bot `{name}` was ended by a signal")
             }
             LaunchError::Timeout { names } => write!(f, "still running: {}", names.join(", ")),
+            LaunchError::Teardown { names, detail } => {
+                write!(
+                    f,
+                    "teardown of {} not confirmed: {detail}",
+                    names.join(", ")
+                )
+            }
         }
     }
 }
@@ -112,9 +125,13 @@ impl Exit {
     }
 }
 
+/// One owned process group. On Unix `leader` is the shell (`None` once reaped) and `pgid` stays
+/// owned until no live member is left, even after the shell has gone. Windows has no group
+/// handle, so there the entry ends with the shell.
 struct Running {
     name: String,
-    child: Child,
+    leader: Option<Child>,
+    pgid: u32,
 }
 
 /// Owns the child processes of one match. Dropping it kills what is left.
@@ -154,44 +171,58 @@ impl Launcher {
         })?;
         self.running.push(Running {
             name: spec.name.clone(),
-            child,
+            pgid: child.id(),
+            leader: Some(child),
         });
         Ok(())
     }
 
-    /// How many processes have not been seen to end.
+    /// How many started processes (shells) have not been seen to end.
     pub fn running(&self) -> usize {
-        self.running.len()
+        self.running.iter().filter(|r| r.leader.is_some()).count()
     }
 
-    /// Reaps every process that has ended since the last call and reports it.
+    /// How many process groups are still owned after their shell ended because a descendant is
+    /// alive. Always 0 on Windows, where descendants of an exited shell are not tracked.
+    pub fn lingering(&self) -> usize {
+        self.running.iter().filter(|r| r.leader.is_none()).count()
+    }
+
+    /// Reaps every shell that has ended since the last call and reports it. A group whose shell
+    /// ended stays owned (see [`Launcher::lingering`]) until none of its members is alive.
     pub fn poll(&mut self) -> Vec<Exit> {
         let mut exits = Vec::new();
-        self.running.retain_mut(|r| match r.child.try_wait() {
-            Ok(Some(status)) => {
+        for r in &mut self.running {
+            let Some(child) = r.leader.as_mut() else {
+                continue;
+            };
+            // A wait error leaves the handle in place; teardown still covers it.
+            if let Ok(Some(status)) = child.try_wait() {
                 exits.push(Exit {
                     name: r.name.clone(),
                     code: status.code(),
                 });
-                false
+                r.leader = None;
             }
-            // A wait error leaves the handle in place; drop's kill still covers it.
-            Ok(None) | Err(_) => true,
-        });
+        }
+        // Forget a group only when it is confirmed empty. If that cannot be read it stays owned.
+        self.running
+            .retain(|r| r.leader.is_some() || group::has_live_members(r.pgid) != Ok(false));
         exits
     }
 
-    /// Waits up to `timeout` for every process to end. The first failing exit is the error.
+    /// Waits up to `timeout` for every shell to end. The first failing exit is the error.
+    /// Descendants that outlive their shell do not hold the wait; `shutdown` and drop own them.
     pub fn wait_all(&mut self, timeout: Duration) -> Result<(), LaunchError> {
         let deadline = Instant::now() + timeout;
         let mut first_failure = None;
-        while !self.running.is_empty() {
+        while self.running() > 0 {
             for exit in self.poll() {
                 if let Err(e) = exit.into_result() {
                     first_failure.get_or_insert(e);
                 }
             }
-            if self.running.is_empty() || Instant::now() >= deadline {
+            if self.running() == 0 || Instant::now() >= deadline {
                 break;
             }
             thread::sleep(POLL);
@@ -199,44 +230,79 @@ impl Launcher {
         if let Some(e) = first_failure {
             return Err(e);
         }
-        match self.running.is_empty() {
-            true => Ok(()),
-            false => Err(LaunchError::Timeout {
-                names: self.running.iter().map(|r| r.name.clone()).collect(),
+        match self.running() {
+            0 => Ok(()),
+            _ => Err(LaunchError::Timeout {
+                names: self
+                    .running
+                    .iter()
+                    .filter(|r| r.leader.is_some())
+                    .map(|r| r.name.clone())
+                    .collect(),
             }),
         }
     }
 
-    /// Asks every process to stop, waits up to `grace`, then kills the rest. Returns how many
-    /// had to be killed.
-    pub fn shutdown(&mut self, grace: Duration) -> usize {
+    /// Stops everything owned: `SIGTERM` (`taskkill /T`) to every group, a wait of up to `grace`,
+    /// then `SIGKILL` (`taskkill /T /F`) to what is left and a bounded wait for confirmation.
+    /// Returns how many groups needed the kill. A group is released only once it is confirmed
+    /// gone; anything unconfirmed, and any signal that failed, comes back as
+    /// [`LaunchError::Teardown`] and stays owned so a later call or drop retries.
+    pub fn shutdown(&mut self, grace: Duration) -> Result<usize, LaunchError> {
+        let mut problems = Vec::new();
         for r in &self.running {
-            signal(&r.child, false);
+            if let Err(e) = group::signal(r, false) {
+                problems.push(format!("`{}`: polite stop: {e}", r.name));
+            }
         }
-        let deadline = Instant::now() + grace;
-        while !self.running.is_empty() && Instant::now() < deadline {
-            self.poll();
-            thread::sleep(POLL);
+        self.wait_until_gone(grace);
+        let killed = self.running.len();
+        for r in &self.running {
+            if let Err(e) = group::signal(r, true) {
+                problems.push(format!("`{}`: kill: {e}", r.name));
+            }
         }
-        self.poll();
-        self.kill_all()
+        self.wait_until_gone(KILL_CONFIRM);
+        self.finish(killed, problems)
     }
 
-    fn kill_all(&mut self) -> usize {
-        let killed = self.running.len();
-        for mut r in self.running.drain(..) {
-            signal(&r.child, true);
-            // Also the direct handle, in case the group signal found nothing.
-            let _ = r.child.kill();
-            let _ = r.child.wait();
+    fn wait_until_gone(&mut self, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        loop {
+            self.poll();
+            if self.running.is_empty() || Instant::now() >= deadline {
+                return;
+            }
+            thread::sleep(POLL);
         }
-        killed
+    }
+
+    fn finish(&mut self, killed: usize, mut problems: Vec<String>) -> Result<usize, LaunchError> {
+        if self.running.is_empty() {
+            // Everything is confirmed gone; a failed signal to a group that then vanished is moot.
+            return Ok(killed);
+        }
+        let names: Vec<String> = self.running.iter().map(|r| r.name.clone()).collect();
+        problems.push(format!("not confirmed gone: {}", names.join(", ")));
+        Err(LaunchError::Teardown {
+            names,
+            detail: problems.join("; "),
+        })
     }
 }
 
 impl Drop for Launcher {
     fn drop(&mut self) {
-        self.kill_all();
+        let mut problems = Vec::new();
+        for r in &self.running {
+            if let Err(e) = group::signal(r, true) {
+                problems.push(format!("`{}`: kill: {e}", r.name));
+            }
+        }
+        self.wait_until_gone(KILL_CONFIRM);
+        if let Err(e) = self.finish(0, problems) {
+            eprintln!("rb_rlbot_launch: {e}");
+        }
     }
 }
 
@@ -256,25 +322,125 @@ fn shell(command: &str) -> Command {
     cmd
 }
 
-/// Sends the polite (`force == false`) or the final signal to the child's whole tree. Errors are
-/// ignored: the process may already be gone, and the caller kills and reaps the handle after.
-#[cfg(unix)]
-fn signal(child: &Child, force: bool) {
-    let sig = if force { "-KILL" } else { "-TERM" };
-    let group = format!("-{}", child.id());
-    let _ = Command::new("kill")
-        .args([sig, "--", &group])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
+/// Group-level signalling and liveness. Unix: the process group led by the shell. Windows: the
+/// shell's tree through `taskkill`, only while the shell itself is still alive.
+mod group {
+    use super::Running;
+    #[cfg(not(target_os = "linux"))]
+    use super::Stdio;
+    #[cfg(not(target_os = "linux"))]
+    use std::process::Command;
 
-#[cfg(windows)]
-fn signal(child: &Child, force: bool) {
-    let mut cmd = Command::new("taskkill");
-    cmd.args(["/PID", &child.id().to_string(), "/T"]);
-    if force {
-        cmd.arg("/F");
+    /// Sends the polite (`force == false`) or the final signal to the whole group or tree. A
+    /// group that is already gone is not an error.
+    #[cfg(target_os = "linux")]
+    pub(super) fn signal(r: &Running, force: bool) -> Result<(), String> {
+        use rusty_libc::{signal, Errno};
+        // A group with no live member may have had its id reused: never signal that.
+        if has_live_members(r.pgid) == Ok(false) {
+            return Ok(());
+        }
+        let sig = if force {
+            signal::SIGKILL
+        } else {
+            signal::SIGTERM
+        };
+        match rusty_libc::process::killpg(r.pgid as i32, sig) {
+            Ok(()) => Ok(()),
+            Err(e) if e == Errno::ESRCH => Ok(()),
+            Err(e) => Err(format!("killpg({}): {e}", r.pgid)),
+        }
     }
-    let _ = cmd.stdout(Stdio::null()).stderr(Stdio::null()).status();
+
+    /// Other Unix: the system `kill` program; its failure only counts when the group still exists.
+    #[cfg(all(unix, not(target_os = "linux")))]
+    pub(super) fn signal(r: &Running, force: bool) -> Result<(), String> {
+        let sig = if force { "-KILL" } else { "-TERM" };
+        let target = format!("-{}", r.pgid);
+        let ok = Command::new("kill")
+            .args([sig, "--", &target])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("running kill: {e}"))?
+            .success();
+        match ok || has_live_members(r.pgid) == Ok(false) {
+            true => Ok(()),
+            false => Err(format!("kill {sig} {target} failed")),
+        }
+    }
+
+    /// Whether any non-zombie process is in group `pgid`.
+    #[cfg(target_os = "linux")]
+    pub(super) fn has_live_members(pgid: u32) -> Result<bool, String> {
+        let entries = std::fs::read_dir("/proc").map_err(|e| format!("listing /proc: {e}"))?;
+        for entry in entries.flatten() {
+            if !entry
+                .file_name()
+                .to_string_lossy()
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+            {
+                continue;
+            }
+            // The process may exit between the listing and the read: not a member then.
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+                continue;
+            };
+            // `pid (comm) state ppid pgrp ...`; comm may contain `)` or spaces.
+            let Some((_, rest)) = stat.rsplit_once(')') else {
+                continue;
+            };
+            let mut f = rest.split_whitespace();
+            let (state, _ppid, pgrp) = (f.next(), f.next(), f.next());
+            if pgrp.and_then(|p| p.parse::<u32>().ok()) == Some(pgid)
+                && !matches!(state, Some("Z") | Some("X"))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Other Unix: `kill -0` on the group (a zombie member still counts, so this errs towards
+    /// "alive" and the bounded wait then reports it instead of hiding it).
+    #[cfg(all(unix, not(target_os = "linux")))]
+    pub(super) fn has_live_members(pgid: u32) -> Result<bool, String> {
+        let target = format!("-{pgid}");
+        Command::new("kill")
+            .args(["-0", "--", &target])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .map_err(|e| format!("running kill: {e}"))
+    }
+
+    /// Windows: `taskkill /T` on the shell. Once the shell has exited its pid can no longer name
+    /// the tree, so descendants are not tracked (documented, unverified on a Windows runner).
+    #[cfg(windows)]
+    pub(super) fn signal(r: &Running, force: bool) -> Result<(), String> {
+        let Some(child) = r.leader.as_ref() else {
+            return Ok(());
+        };
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/PID", &child.id().to_string(), "/T"]);
+        if force {
+            cmd.arg("/F");
+        }
+        let st = cmd
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("running taskkill: {e}"))?;
+        match st.success() {
+            true => Ok(()),
+            false => Err(format!("taskkill exited with {st}")),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn has_live_members(_pgid: u32) -> Result<bool, String> {
+        Ok(false)
+    }
 }

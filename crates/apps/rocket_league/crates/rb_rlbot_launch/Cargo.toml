@@ -1,9 +1,9 @@
 [package]
 name = "rb_rlbot_launch"
-description = "RLBot v5 bot and script process lifecycle: starts run_command in root_dir with the RLBot environment, reports exits by bot name, stops politely then kills. No dependencies."
+description = "RLBot v5 bot and script process lifecycle: starts run_command in root_dir with the RLBot environment, reports exits by bot name, stops politely then kills, keeping ownership of the process group until it is confirmed gone."
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Rusty-Mill/rusty_mill"
 publish = false
@@ -18,6 +18,10 @@ panic = "warn"
 
 [dependencies]
 rb_rlbot_match = { path = "../rb_rlbot_match" }
+
+# Linux group signals (killpg) without `unsafe` here; the same primitive rusty_sandbox uses.
+[target.'cfg(target_os = "linux")'.dependencies]
+rusty_libc = { workspace = true, features = ["std"] }
 
 [package.metadata.rusty_mill]
 layer = "apps"
