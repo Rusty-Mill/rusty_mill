@@ -27,9 +27,9 @@ rusty_request.workspace = true
 jsonwebtoken.workspace = true
 
 [dev-dependencies]
-# wiremock and the reqwest test client need a tokio runtime (#1372).
+# The reqwest test client needs a tokio runtime (#1372).
 tokio.workspace = true
 # Test client for the HTTP endpoints; the server itself no longer uses reqwest.
 reqwest.workspace = true
-wiremock.workspace = true
+rusty_wiremock = { workspace = true, features = ["server"] }
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }

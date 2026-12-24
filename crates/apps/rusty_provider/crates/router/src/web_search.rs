@@ -167,8 +167,8 @@ pub(crate) fn prepend_to_last_user_message(req: &mut ChatRequest, prefix: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wiremock::matchers::{header, method, query_param};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use rusty_wiremock::mock::{header, method, query_param};
+    use rusty_wiremock::mock::{Mock, MockServer, ResponseTemplate};
 
     fn config(base_url: &str) -> WebSearchConfig {
         WebSearchConfig {
@@ -293,9 +293,8 @@ mod tests {
 
     // --- WebSearchClient::search -------------------------------------------------
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn search_parses_brave_style_results() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(header("X-Subscription-Token", "test-key"))
@@ -318,9 +317,8 @@ mod tests {
         assert_eq!(results[0].snippet, "A systems language");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn search_returns_an_empty_vec_when_the_backend_reports_no_web_results() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
@@ -332,9 +330,8 @@ mod tests {
         assert!(results.is_empty());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn search_fails_on_a_non_success_status() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(500))
@@ -345,18 +342,16 @@ mod tests {
         assert!(client.search("hello").await.is_err());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn search_fails_when_the_endpoint_is_unreachable() {
-        crate::http::install_fallback_for_test();
         // Port 0 never accepts connections -- a real network-level
         // failure, not just a non-2xx response.
         let client = WebSearchClient::new(&config("http://127.0.0.1:0"), "test-key".to_string());
         assert!(client.search("hello").await.is_err());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn search_fails_when_the_backend_outlasts_timeout_secs() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .respond_with(

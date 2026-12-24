@@ -375,9 +375,9 @@ fn sort_to_meili(sort: &Sort) -> Option<String> {
 mod tests {
     use super::*;
     use rusty_search_core::{FieldOptions, Query, Schema};
+    use rusty_wiremock::mock::{method, path};
+    use rusty_wiremock::mock::{Mock, MockServer, ResponseTemplate};
     use serde_json::json;
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn task_info_json(uid: u32, index_uid: &str) -> Value {
         json!({

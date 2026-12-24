@@ -24,7 +24,7 @@ pub(crate) fn json<T: DeserializeOwned>(resp: &rusty_request::Response) -> Resul
 }
 
 /// Installs `rusty_tokio`'s fallback runtime so a `#[tokio::test]` can
-/// drive `rusty_request` (wiremock needs tokio, so these tests stay on it).
+/// drive `rusty_request` (the tokio-postgres persistence tests stay on tokio).
 #[cfg(test)]
 pub(crate) fn install_fallback_for_test() {
     rusty_tokio::runtime::install_fallback().expect("rusty_tokio fallback runtime should start");

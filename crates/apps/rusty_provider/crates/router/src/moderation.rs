@@ -134,8 +134,8 @@ fn collect_text(req: &ChatRequest) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wiremock::matchers::{header, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use rusty_wiremock::mock::{header, method, path};
+    use rusty_wiremock::mock::{Mock, MockServer, ResponseTemplate};
 
     fn config(base_url: &str) -> ModerationConfig {
         ModerationConfig {
@@ -185,9 +185,8 @@ mod tests {
         assert_eq!(collect_text(&req), "a caption");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn check_is_ok_when_nothing_is_flagged() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/moderations"))
@@ -205,9 +204,8 @@ mod tests {
             .is_ok());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn check_returns_flagged_categories_when_the_backend_flags_it() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/moderations"))
@@ -236,7 +234,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn check_is_a_noop_with_no_text_content_at_all() {
         // No mock mounted -- a call would 404 the mock server and fail the
         // test, proving the client never even makes a request here.
@@ -247,9 +245,8 @@ mod tests {
         assert!(client.check(&req).await.is_ok());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn check_fails_with_requestfailed_on_a_non_success_status() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/moderations"))
@@ -262,9 +259,8 @@ mod tests {
         assert!(matches!(err, ModerationError::RequestFailed(_)));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn check_fails_with_requestfailed_when_the_endpoint_is_unreachable() {
-        crate::http::install_fallback_for_test();
         // Port 0 never accepts connections -- proves a network-level
         // failure (not just a non-2xx) also maps to RequestFailed.
         let client = ModerationClient::new(&config("http://127.0.0.1:0"), "test-key".to_string());
@@ -272,9 +268,8 @@ mod tests {
         assert!(matches!(err, ModerationError::RequestFailed(_)));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn check_fails_with_requestfailed_when_the_backend_outlasts_timeout_secs() {
-        crate::http::install_fallback_for_test();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/moderations"))

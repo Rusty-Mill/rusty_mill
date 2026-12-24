@@ -13,6 +13,8 @@ categories = ["development-tools::testing"]
 layer = "libs"
 
 [dependencies]
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [features]
 default = []
@@ -20,3 +22,6 @@ default = []
 # sequence of responses -- what the workspace's REST-client test suites
 # actually need. Off by default; without it the crate is empty.
 std = []
+# `server`: the matcher-driven `mock` server with `wiremock`'s call shape,
+# for suites that need path/header/body matchers, request capture and delays.
+server = ["std", "dep:serde", "dep:serde_json"]
