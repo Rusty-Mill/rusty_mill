@@ -61,6 +61,8 @@ impl Group {
 /// An open board card waiting on Nano, reduced to what the pane shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CardRow {
+    /// The card's immutable identity: what a later write is addressed to.
+    pub id: Uuid,
     pub number: u64,
     pub title: String,
     /// Where the work stands, in the card's own `state` line.
@@ -130,44 +132,26 @@ pub(crate) fn parse_cards(text: &str, tag: &str) -> Result<Vec<CardRow>, Error> 
         let miss = |name| Error::Field { index, name };
         // Identity, tags and column are read on every card, so a malformed
         // card cannot slip out through the filter and leave a false empty list.
-        // The producer's `id` is a UUID; compare parsed values so two spellings
-        // of one UUID (case) are one card.
-        let raw = v.get("id").and_then(Value::as_str).ok_or(miss("id"))?;
-        let id: Uuid = raw.parse().map_err(|_| miss("id"))?;
-        if ids.contains(&id) {
+        let c = card_of(v, index)?;
+        if ids.contains(&c.id) {
+            let raw = v.get("id").and_then(Value::as_str).unwrap_or_default();
             return Err(Error::DuplicateId(raw.to_owned()));
         }
-        ids.push(id);
-        // The board leaves `number` null until it numbers a card made in
-        // rusty_tick, so a missing one is legal on a card we drop. A present
-        // one must be a number, and a kept card must have one to be addressed.
-        let number = match v.get("number").filter(|n| !n.is_null()) {
-            None => None,
-            Some(n) => Some(n.as_u64().ok_or(miss("number"))?),
-        };
-        if let Some(n) = number {
+        ids.push(c.id);
+        if let Some(n) = c.number {
             if seen.contains(&n) {
                 return Err(Error::Duplicate(n));
             }
             seen.push(n);
         }
-        let tags = v
-            .get("tags")
-            .and_then(Value::as_array)
-            .ok_or(miss("tags"))?;
-        let mut tagged = false;
-        for t in tags {
-            tagged |= t.as_str().ok_or(miss("tags"))? == tag;
-        }
-        let column = v
-            .get("column")
-            .and_then(Value::as_str)
-            .ok_or(miss("column"))?;
+        let tagged = c.tags.iter().any(|t| t == tag);
+        let column = c.column.as_str();
         if !tagged || column == "done" {
             continue;
         }
         rows.push(CardRow {
-            number: number.ok_or(miss("number"))?,
+            id: c.id,
+            number: c.number.ok_or(miss("number"))?,
             title: v
                 .get("title")
                 .and_then(Value::as_str)
@@ -185,6 +169,53 @@ pub(crate) fn parse_cards(text: &str, tag: &str) -> Result<Vec<CardRow>, Error> 
     Ok(rows)
 }
 
+/// The identity and typed fields every card reply must carry, however it was
+/// asked for (a `board_list` entry or a `card_get` card).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Card {
+    pub id: Uuid,
+    /// Null until the board numbers a card made in rusty_tick.
+    pub number: Option<u64>,
+    pub tags: Vec<String>,
+    pub column: String,
+}
+
+/// Reads [`Card`] from one card object, strictly: a UUID `id` (parsed, so two
+/// spellings are one card), a numeric or null `number`, a list of string
+/// `tags` and a string `column`. `index` only names the card in the error.
+///
+/// # Errors
+/// [`Error::Field`] for the first field that is missing or mistyped.
+pub(crate) fn card_of(v: &Value, index: usize) -> Result<Card, Error> {
+    let miss = |name| Error::Field { index, name };
+    let raw = v.get("id").and_then(Value::as_str).ok_or(miss("id"))?;
+    let id: Uuid = raw.parse().map_err(|_| miss("id"))?;
+    // The board leaves `number` null until it numbers a card made in
+    // rusty_tick: a missing one is legal, a present one must be a number.
+    let number = match v.get("number").filter(|n| !n.is_null()) {
+        None => None,
+        Some(n) => Some(n.as_u64().ok_or(miss("number"))?),
+    };
+    let tags = v
+        .get("tags")
+        .and_then(Value::as_array)
+        .ok_or(miss("tags"))?
+        .iter()
+        .map(|t| t.as_str().map(str::to_owned).ok_or(miss("tags")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let column = v
+        .get("column")
+        .and_then(Value::as_str)
+        .ok_or(miss("column"))?
+        .to_owned();
+    Ok(Card {
+        id,
+        number,
+        tags,
+        column,
+    })
+}
+
 /// A card's `state` line: absent, null, empty or blank is no step; a string is
 /// the step; any other type is a malformed card (`None`), never "no step".
 fn step(state: Option<&Value>) -> Option<Option<String>> {
@@ -198,10 +229,19 @@ fn step(state: Option<&Value>) -> Option<Option<String>> {
 /// What a card row says when its card has no `state` line.
 pub(crate) const NO_STEP: &str = "No step recorded on the card";
 
+/// A card's immutable identity and its number, as `board_list` showed them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CardKey {
+    pub id: Uuid,
+    pub number: u64,
+}
+
 /// One displayed row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Line {
     pub group: Group,
+    /// The board card behind a Choose or Do row: what a write is addressed to.
+    pub card: Option<CardKey>,
     /// The inbox escalation id, or `#<card number>`.
     pub id: String,
     pub title: String,
@@ -228,6 +268,10 @@ impl Pane {
     ) -> Self {
         let card = |g, c: &CardRow| Line {
             group: g,
+            card: Some(CardKey {
+                id: c.id,
+                number: c.number,
+            }),
             id: format!("#{}", c.number),
             title: c.title.clone(),
             step: c.step.clone().unwrap_or_else(|| NO_STEP.to_owned()),
@@ -238,6 +282,7 @@ impl Pane {
                 let i = Item::new(r);
                 Line {
                     group: Group::Decisions,
+                    card: None,
                     id: i.id,
                     step: i.detail.unwrap_or(i.reason),
                     title: i.title,
@@ -581,7 +626,8 @@ mod tests {
 
     #[test]
     fn a_card_with_both_tags_is_shown_once_in_do_and_cannot_be_dismissed() {
-        let row = |n| CardRow {
+        let row = |n: u64| CardRow {
+            id: Uuid::from_bytes([n as u8; 16]),
             number: n,
             title: format!("c{n}"),
             step: None,
