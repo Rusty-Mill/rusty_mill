@@ -44,11 +44,16 @@ impl<T> ChangeLog<T> {
         Seq(self.dropped + self.items.len() as u64)
     }
 
-    /// Appends `items` in order and compacts to the retention limit.
+    /// Appends `items` in order, evicting the oldest as each one is consumed, so
+    /// neither the peak nor the retained storage grows with the batch.
     pub fn append(&mut self, items: impl IntoIterator<Item = T>) {
-        self.items.extend(items);
-        let excess = self.items.len().saturating_sub(self.retention);
-        self.compact_through(Seq(self.dropped + excess as u64));
+        for item in items {
+            if self.items.len() == self.retention {
+                self.items.pop_front();
+                self.dropped += 1;
+            }
+            self.items.push_back(item);
+        }
     }
 
     /// Drops entries up to and including `through` (clamped to the head).
@@ -74,5 +79,40 @@ impl<T> ChangeLog<T> {
         let skip = (cursor.0 - self.dropped) as usize;
         let first = cursor.0 + 1;
         Ok((first..).map(Seq).zip(self.items.iter().skip(skip)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_huge_batch_never_holds_more_than_retention_plus_one() {
+        let mut log = ChangeLog::new(2);
+        log.append(0..1_000_000u64);
+        assert_eq!(log.head(), Seq(1_000_000));
+        assert_eq!(log.items.len(), 2);
+        // VecDeque may round up its capacity, but never toward the batch size.
+        assert!(
+            log.items.capacity() <= 8,
+            "capacity {}",
+            log.items.capacity()
+        );
+        let kept: Vec<_> = log
+            .since(Seq(999_998))
+            .unwrap()
+            .map(|(s, t)| (s.0, *t))
+            .collect();
+        assert_eq!(kept, [(999_999, 999_998), (1_000_000, 999_999)]);
+    }
+
+    #[test]
+    fn a_batch_is_consumed_lazily() {
+        let mut log = ChangeLog::new(1);
+        let mut pulled = 0;
+        let lazy = (0..5).inspect(|_| pulled += 1);
+        log.append(lazy);
+        assert_eq!(pulled, 5);
+        assert!(log.items.capacity() <= 4);
     }
 }
