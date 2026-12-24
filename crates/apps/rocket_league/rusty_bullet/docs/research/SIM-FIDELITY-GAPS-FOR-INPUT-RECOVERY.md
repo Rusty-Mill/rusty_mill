@@ -6,8 +6,13 @@ changed. Feeds the input recovery design,
 takes its floors from here.
 
 Question: when the port is fed a recorded car state and asked what one window of controller
-input produced the next recorded state, how big is the port's own error, and which inputs does
-that error let us tell apart?
+input produced the next recorded state, how big is the port's own error, and how large is the
+change one input makes next to that error?
+
+Reading rule for the whole report. The separability shares in section 4 are exploratory
+sensitivity evidence: the measured size of an input change next to the measured one-window error
+on the recorded input. They are not calibrated recoverability. They do not show that any pair of
+inputs is identifiable, and they set no acceptance threshold or method choice.
 
 Short answer.
 
@@ -15,15 +20,17 @@ Short answer.
   sample. The one-step error, and its four-tick version (the actual window), is what bounds it.
 - On the ground and in free flight the four-tick floor is small: about 0.6 uu/s of velocity
   and 0.033 rad/s of yaw rate on the ground, and 0.0002 rad/s median in free flight.
-- Boost, throttle and the three air axes are separable by a 0.1 step in most free-flight
-  windows. Steer is separable by 0.1 but not by one byte step, and the ground floor is a constant
-  bias, not noise (so it could be calibrated out). Handbrake is only separable when the car
+- Boost, throttle and the three air axes: a 0.1 step changes the end state by more than the
+  measured four-tick error in most free-flight windows (exploratory sensitivity, section 4). For
+  steer the 0.1 step exceeds that error but one byte step does not, and the ground floor is a
+  constant bias, not noise (so it could be calibrated out). Handbrake exceeds it only when the car
   actually slides.
 - Four regimes are not usable as they are: wheels on the ball, corner and wall bounces
   (geometry contact in a window), powerslide, and anything with a car-ball contact in the window.
   Section 5 lists them with the backlog item each belongs to.
 - Not measured here, and needed before #214: the effect of the replay's own state quantization
-  (a capture is full precision; a replay is not).
+  (a capture is full precision; a replay is not), calibrated recoverability (section 6), and
+  held-out validation per clip.
 
 ## 1. Method
 
@@ -161,26 +168,37 @@ Why drift does not bound recovery and one-step error does:
 3. The floor for telling two inputs apart in a window is therefore the four-tick re-anchored error
    in that regime (section 2), not the clip's drift.
 
-## 4. Can neighbouring inputs be told apart?
+## 4. How large is a neighbouring-input change next to the measured error?
+
+Exploratory sensitivity evidence only. "Exceeds" below means the difference between two what-if
+rollouts is larger than that window's one observed error on the recorded input. That does not
+prove the two inputs are identifiable: the two end states each carry an uncertainty, and the
+uncertainty balls can still overlap until the difference is above about twice a common error
+radius. The residual measured on the recorded input is also not a bound for the counterfactual
+rollouts, whose error is not measured. Read "separable" in this section as "exceeds one observed
+error" and nothing stronger.
 
 The calculation, for a window with the state `s_i` and recorded inputs: roll the four ticks twice
 with axis `a` set to value A and then B over all four ticks, take the end states `s_A` and `s_B`,
 and compare `|s_A - s_B|` on the channel the axis drives (spin for steer, pitch, yaw, roll;
 velocity for throttle, boost, handbrake) with that window's actual four-tick error
-(`|recorded - predicted|`, measured in step 3). The pair is separable in the window when the
-difference exceeds the error, and separable with margin when it exceeds three times the error.
+(`|recorded - predicted|`, measured in step 3). The difference is counted as exceeding the error in
+the window when it is larger than that error, and as exceeding it with a 3x margin when it is
+larger than three times the error. The three-fold margin is a reporting cut, not a calibrated
+guarantee.
 The pairs: 0.5 against 0.6 (the card's example), and 0.5 against 0.5 plus one byte step (1/127,
 `drive/quantize.rs`). Other inputs stay as recorded.
 
 Worked example, steer on the ground (human excerpts, n 2,540 windows). The median difference
 between steer 0.5 and 0.6 over four ticks is 0.082 rad/s of yaw rate. The ground four-tick spin
-error is 0.033 rad/s (median and p95). 0.082 / 0.033 is 2.5. So 86 percent of windows separate 0.5
-from 0.6, and 15 percent do it with a threefold margin. The slope is 0.082 / 0.1, about 0.82
+error is 0.033 rad/s (median and p95). 0.082 / 0.033 is 2.5. So in 86 percent of windows the 0.5 against 0.6 difference exceeds one
+observed error, and in 15 percent it exceeds three times it. The slope is 0.082 / 0.1, about 0.82
 rad/s per unit of steer, so a floor of 0.033 rad/s corresponds to a resolution of about 0.04, five
-byte steps: one byte step (difference 0.007 rad/s) separates in 1 percent of windows.
+byte steps: one byte step (difference 0.007 rad/s) exceeds it in 1 percent of windows.
 
-Share of windows where the difference exceeds the actual four-tick error (share with a 3x margin
-in brackets), by regime and pair:
+Share of windows where the difference exceeds the window's observed four-tick error (share with a
+3x margin in brackets), by regime and pair. Exploratory sensitivity, not calibrated
+recoverability; the three columns are not independent samples (section 6):
 
 | Regime | Axis, pair | Median difference | Human excerpts | Tape-bot | Human raw |
 |---|---|---|---|---|---|
@@ -196,24 +214,26 @@ in brackets), by regime and pair:
 | air | pitch, yaw, roll, one byte | 0.002 to 0.010 | 0.85 to 0.94 | 0.62 to 0.69 | 0.75 to 0.83 |
 | air roll | roll 0.5 / 0.6 | 0.114 | 1.00 (24 windows) | 0.70 | 0.91 |
 
-Reading, per regime (verdict: distinguishes 0.5 from 0.6 / one byte):
+Reading, per regime (whether the 0.5 against 0.6 and one-byte differences exceed one observed
+error; this is not an identifiability verdict):
 
-- **Ground steer**: yes for 0.1 when the car is moving (86 percent in the human excerpts, where
+- **Ground steer**: exceeds for 0.1 when the car is moving (86 percent in the human excerpts, where
   it mostly is; 32 to 43 percent over the bot and raw sets, where much of the time the car stands
-  or goes straight so the input has no effect); no for one byte. Resolution about 0.04.
-  A recovered steer is `bounded`, not `identified`, to better than about 0.04 (#228 section 3).
-- **Ground throttle**: yes for 0.1 when throttle acts (the 74 to 79 percent over the bot and raw
+  or goes straight so the input has no effect); not for one byte. Apparent resolution about 0.04 (slope against the observed floor; not a
+  calibrated resolution). #228 section 3 decides statuses; this suggests steer would be at best
+  `bounded` near that width pending validation.
+- **Ground throttle**: exceeds for 0.1 when throttle acts (the 74 to 79 percent over the bot and raw
   sets); the excerpts' 37 percent is because the owner is mostly boosting or at the speed cap,
   where throttle does nothing (an input with no effect is `unobservable`, not an error). One
-  byte, no: 0.41 uu/s against 0.6 uu/s. Slope 5.0 / 0.1 = 50 uu/s per unit, floor 0.67, so the
-  resolution is about 0.013 or two byte steps.
+  byte, not: 0.41 uu/s against 0.6 uu/s. Slope 5.0 / 0.1 = 50 uu/s per unit, floor 0.67, so the
+  apparent resolution is about 0.013 or two byte steps.
 - **Handbrake**: only in the windows where the car slides (27 to 43 percent), median effect 0.28
-  uu/s on a 0.6 floor. Not recoverable from a straight roll; use the replicated flag (parser P5).
-- **Boost**: yes. 33 uu/s (air) and 85 uu/s (ground) over four ticks against a 0.6 to 2.5 floor.
+  uu/s on a 0.6 floor. Not distinguishable from a straight roll on this evidence; use the replicated flag (parser P5).
+- **Boost**: exceeds by a wide margin. 33 uu/s (air) and 85 uu/s (ground) over four ticks against a 0.6 to 2.5 floor.
   The ground excerpts' 73 percent is the car at the supersonic cap, where boost does not change
   speed; again `unobservable`, not a failure. Boost amount drain is a second, independent signal.
-- **Air pitch, yaw, roll** (no ball, no geometry in the window): yes for 0.1 (70 to 95 percent) and
-  mostly yes even for one byte (62 to 94 percent), because the free-flight floor is 0.0002 rad/s
+- **Air pitch, yaw, roll** (no ball, no geometry in the window): exceeds for 0.1 (70 to 95 percent)
+  and for one byte as well in most windows (62 to 94 percent), because the free-flight floor is 0.0002 rad/s
   median. The shares are below 1.0 only because of the event tail (ball, corner and wall bounces,
   section 5) and the p95 floor there (0.007 to 0.1 rad/s).
 - **Dodge and air roll**: no measurable model error where nothing else happens (p95 four-tick
@@ -222,7 +242,7 @@ Reading, per regime (verdict: distinguishes 0.5 from 0.6 / one byte):
 - **Wall, ceiling, ball contact**: floors of 0.17 to 0.65 rad/s and 7 to 20 uu/s (p95, p99): a
   0.1 steer step (0.08 rad/s on the ground) is below it. Mark `degraded`.
 
-What these shares do not include: the replay's own quantization. This report feeds the port the
+What these shares do not include: the replay's own quantization, and the limits listed in section 6. This report feeds the port the
 capture's full-precision state; a replay stores a coarser one at about 30 Hz, so every floor above
 is a lower bound for replays (#228 Q4).
 
@@ -245,8 +265,9 @@ board card numbers for them in the repo, so "proposed" means a card to be opened
 | 9 | Two-car contact | the game itself is not repeatable once two cars touch (scoreboard) | O018 | any two-car window, bounded by the game's own spread |
 | 10 | Replay state precision | not measured here | #228 Q4 | all floors above are lower bounds for replays; measure first in #214 (proposed G3) |
 
-What does not block: dodge and air roll on open ground, boost, free flight, ground throttle (to
-about 0.013), ground steer (to about 0.04), and long-run drift, which does not bound recovery.
+What this evidence does not flag as a blocker (it does not establish recoverability): dodge and air
+roll on open ground, boost, free flight, ground throttle (apparent resolution about 0.013), ground
+steer (apparent resolution about 0.04), and long-run drift, which does not bound recovery.
 
 ## 6. Caveats
 
@@ -257,6 +278,21 @@ about 0.013), ground steer (to about 0.04), and long-run drift, which does not b
 - The human sets are the owner's keyboard play: analog axes are mostly at -1, 0, 1, so
   steer 0.5 and the neighbouring pairs are what-if rollouts from real states, not observed
   inputs. The shares are properties of the state and the model, not of what the owner pressed.
+- Sample independence. The three sets overlap: the human excerpts are cut from the raw clips, and
+  consecutive windows start one frame apart and share three of four ticks. Window counts are not
+  independent samples, and the three columns of the section 4 table are not independent replications.
+  Shares carry no confidence interval here.
+- Regime sample sizes are uneven (24 human air-roll windows, 257 human dodge windows, against
+  thousands on the ground); a share over a small regime is weakly supported. Some tails come from one
+  or two files (section 2).
+- Not calibrated recoverability. An observed error on the recorded input is not a bound for the
+  counterfactual rollouts. A difference above one observed error does not show identifiability;
+  overlap of the uncertainty balls is only ruled out above about twice a common error radius.
+- Hidden state and replay quantization. The drive state (jump and flip timers) carries on from the
+  run and is not part of a replay; the replay's coarser stored state is not measured here (gap 10).
+  Floors are lower bounds for replays.
+- Held-out validation. Nothing here was fitted and held out per clip; a per-clip held-out validation
+  of any recovery built on these numbers is still needed.
 - The separability uses the window's recorded other inputs; in a real recovery they are also
   unknown, and the search over them (#228 section 2) adds ambiguity this report does not count.
 - The p95 and p99 columns contain event windows, so they describe the regime including its
