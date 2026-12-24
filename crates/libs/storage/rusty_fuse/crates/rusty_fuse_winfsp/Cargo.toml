@@ -33,7 +33,8 @@ test = true
 rusty_win32 = { workspace = true, optional = true }
 
 [features]
-# ADR-0014: on by default, so the Windows build carries the adapter (D25). `--no-default-features`
-# turns the WinFsp binding off everywhere; `probe()` then says so instead of loading anything.
-default = ["winfsp"]
+# ADR-0014: opt-in (D1169, D1176). The default build carries no WinFsp binding and so no third-party
+# kernel driver dependency; `probe()` then says so instead of loading anything. Build the adapter
+# with `--features winfsp` (Windows only).
+default = []
 winfsp = ["dep:rusty_win32"]

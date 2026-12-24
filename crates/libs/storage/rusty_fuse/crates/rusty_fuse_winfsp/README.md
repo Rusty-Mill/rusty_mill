@@ -23,7 +23,7 @@ The `mount_vmd` example serves a SQLite document store (`rusty_vmd_sqlite`), and
 report database under `reports/`, through `rusty_fuse_vmd`, until Enter is pressed:
 
 ```
-cargo run -p rusty_fuse_winfsp --example mount_vmd -- documents.db X: --reports reports.db
+cargo run -p rusty_fuse_winfsp --features winfsp --example mount_vmd -- documents.db X: --reports reports.db
 ```
 
 A report that cannot render yet is listed with size 0, and opening it fails.
@@ -81,5 +81,5 @@ cargo run -p rusty_vmd_sqlite --example vmd_transfer -- export <documents.db> <f
 
 ## Tests
 
-`cargo test -p rusty_fuse_winfsp -- --nocapture`. The mount tests print `SKIPPED` on a
+`cargo test -p rusty_fuse_winfsp --features winfsp -- --nocapture`. The mount tests print `SKIPPED` on a
 machine without WinFsp.

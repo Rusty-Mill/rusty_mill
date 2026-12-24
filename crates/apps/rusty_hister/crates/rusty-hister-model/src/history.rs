@@ -744,7 +744,7 @@ mod tests {
         assert_eq!(HistoryLink::TABLE_NAME, "history_links");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn history_link_joins_a_history_and_a_link() {
         let engine = migrated_engine().await;
 
@@ -789,7 +789,7 @@ mod tests {
         assert!(fetched.pinned);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn duplicate_history_link_pair_is_rejected() {
         let engine = migrated_engine().await;
         let history = History {
@@ -827,7 +827,7 @@ mod tests {
         assert!(engine.execute(&duplicate.insert()).await.is_err());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn duplicate_user_query_pair_is_rejected() {
         let engine = migrated_engine().await;
         let history = History {
@@ -844,7 +844,7 @@ mod tests {
         assert!(engine.execute(&duplicate.insert()).await.is_err());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn link_get_or_create_creates_a_new_link() {
         let engine = migrated_engine().await;
         let link = Link::get_or_create(&engine, "https://example.com", "Example")
@@ -855,7 +855,7 @@ mod tests {
         assert!(link.id > 0);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn link_get_or_create_returns_the_existing_link_by_url() {
         let engine = migrated_engine().await;
         let first = Link::get_or_create(&engine, "https://example.com", "Example")
@@ -867,7 +867,7 @@ mod tests {
         assert_eq!(first.id, second.id);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn link_get_or_create_updates_the_title_when_it_changes() {
         let engine = migrated_engine().await;
         let first = Link::get_or_create(&engine, "https://example.com", "Old Title")
@@ -880,7 +880,7 @@ mod tests {
         assert_eq!(updated.title, "New Title");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn link_get_or_create_keeps_the_title_when_the_new_one_is_empty() {
         let engine = migrated_engine().await;
         let first = Link::get_or_create(&engine, "https://example.com", "Old Title")
@@ -893,7 +893,7 @@ mod tests {
         assert_eq!(unchanged.title, "Old Title");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn history_get_or_create_creates_and_reuses_a_history_row() {
         let engine = migrated_engine().await;
         let first = History::get_or_create(&engine, 1, "rust ownership")
@@ -910,7 +910,7 @@ mod tests {
         assert_ne!(first.id, other_user.id);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_selection_creates_a_history_link_with_count_one() {
         let engine = migrated_engine().await;
         HistoryLink::record_selection(&engine, 1, "go", "https://example.com/go", "Go")
@@ -924,7 +924,7 @@ mod tests {
         assert!(!urls[0].pinned);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_selection_increments_the_count_on_repeat_selection() {
         let engine = migrated_engine().await;
         for _ in 0..3 {
@@ -938,7 +938,7 @@ mod tests {
         assert_eq!(urls[0].count, 3);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn record_selection_rejects_missing_data() {
         let engine = migrated_engine().await;
         assert!(
@@ -956,7 +956,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn set_pinned_creates_a_pinned_history_link_when_none_exists() {
         let engine = migrated_engine().await;
         HistoryLink::set_pinned(&engine, 1, "go", "https://example.com/go", "Go", true)
@@ -969,7 +969,7 @@ mod tests {
         assert_eq!(urls[0].count, 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn set_pinned_pins_an_existing_unpinned_history_link_without_resetting_count() {
         let engine = migrated_engine().await;
         for _ in 0..2 {
@@ -988,7 +988,7 @@ mod tests {
         assert_eq!(urls[0].count, 2);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn set_pinned_false_unpins_without_creating_a_row() {
         let engine = migrated_engine().await;
         HistoryLink::set_pinned(&engine, 1, "go", "https://example.com/go", "Go", false)
@@ -998,7 +998,7 @@ mod tests {
         assert!(urls.is_empty());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn set_pinned_false_unpins_a_pinned_row() {
         let engine = migrated_engine().await;
         HistoryLink::set_pinned(&engine, 1, "go", "https://example.com/go", "Go", true)
@@ -1013,7 +1013,7 @@ mod tests {
         assert!(!urls[0].pinned);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn set_pinned_rejects_missing_data() {
         let engine = migrated_engine().await;
         assert!(
@@ -1026,7 +1026,7 @@ mod tests {
             .is_err());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn delete_by_user_and_url_removes_the_url_across_every_query() {
         let engine = migrated_engine().await;
         HistoryLink::record_selection(&engine, 1, "go", "https://example.com/go", "Go")
@@ -1050,7 +1050,7 @@ mod tests {
             .is_empty());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn delete_by_user_query_and_url_removes_only_the_matching_row() {
         let engine = migrated_engine().await;
         HistoryLink::record_selection(&engine, 1, "go", "https://example.com/go", "Go")
@@ -1077,7 +1077,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn urls_by_query_ranks_pinned_first_then_by_count() {
         let engine = migrated_engine().await;
         HistoryLink::record_selection(&engine, 1, "rust", "https://example.com/a", "A")
@@ -1101,7 +1101,7 @@ mod tests {
         assert_eq!(urls[2].url, "https://example.com/a");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn latest_items_returns_newest_first() {
         let engine = migrated_engine().await;
         HistoryLink::record_selection(&engine, 0, "go", "https://example.com/go", "Golang")
@@ -1119,7 +1119,7 @@ mod tests {
         assert_eq!(items[1].url, "https://example.com/go");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn latest_items_filters_by_title_or_url_case_insensitively() {
         let engine = migrated_engine().await;
         HistoryLink::record_selection(
@@ -1170,7 +1170,7 @@ mod tests {
         assert_eq!(by_url[0].url, "https://docs.example.com/rust");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn latest_items_treats_sql_wildcards_in_the_filter_literally() {
         let engine = migrated_engine().await;
         HistoryLink::record_selection(
@@ -1201,7 +1201,7 @@ mod tests {
         assert_eq!(items[0].url, "https://example.com/coverage");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn latest_items_paginates_with_a_stable_updated_at_id_cursor() {
         let engine = migrated_engine().await;
         HistoryLink::record_selection(&engine, 0, "newer", "https://example.com/newer", "Newer")
@@ -1233,7 +1233,7 @@ mod tests {
         assert_eq!(second_page[0].url, "https://example.com/newer");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn latest_items_filters_by_date_range() {
         let engine = migrated_engine().await;
         HistoryLink::record_selection(&engine, 0, "go", "https://example.com/go", "Go")
@@ -1269,7 +1269,7 @@ mod tests {
         assert!(out_of_range.is_empty());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn timestamps_returns_the_updated_at_of_matching_items() {
         let engine = migrated_engine().await;
         HistoryLink::record_selection(&engine, 0, "go", "https://example.com/go", "Go")
@@ -1282,7 +1282,7 @@ mod tests {
         assert_eq!(timestamps.len(), 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn suggest_query_returns_the_most_used_query_matching_the_prefix() {
         let engine = migrated_engine().await;
         for _ in 0..3 {
@@ -1300,7 +1300,7 @@ mod tests {
         assert_eq!(suggestion, Some("rust ownership".to_string()));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn suggest_query_returns_none_when_nothing_matches() {
         let engine = migrated_engine().await;
         HistoryLink::record_selection(&engine, 0, "rust ownership", "https://a", "A")

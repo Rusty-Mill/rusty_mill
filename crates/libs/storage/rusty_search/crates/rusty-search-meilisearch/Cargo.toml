@@ -15,14 +15,15 @@ layer = "libs"
 rusty-search-core = { workspace = true, features = ["serde-json"] }
 async-trait = { workspace = true }
 rusty_serde = { workspace = true }
-# meilisearch-sdk's document methods take/return real serde_json::Value,
-# so this stays alongside rusty_serde rather than being replaced by it -
-# see convert.rs.
+# The Meilisearch wire protocol is serde_json::Value, so this stays
+# alongside rusty_serde rather than being replaced by it - see convert.rs.
 serde_json = { workspace = true }
-meilisearch-sdk = "0.33"
-tokio = { workspace = true, features = ["sync"] }
+rusty_request = { workspace = true }
+rusty_tokio.workspace = true
 rusty_uuid.workspace = true
+# Percent-encodes caller-supplied index/id path segments (same crate and
+# version as rusty-search-elasticsearch).
+percent-encoding = "2"
 
 [dev-dependencies]
-tokio = { workspace = true }
 wiremock = { workspace = true }

@@ -36,8 +36,7 @@ fn server_runtime() -> &'static rusty_tokio::runtime::Runtime {
 
 /// Builds an `AppState` from a TOML config string and starts the real app
 /// on an ephemeral localhost port through `rp_server::serve`, exactly as
-/// `main` does. Returns the base URL to hit with a plain HTTP client. The
-/// test's own (multi-threaded) tokio runtime is the handlers' tokio.
+/// `main` does. Returns the base URL to hit with a plain HTTP client.
 async fn spawn_app(config_toml: &str) -> String {
     // As `main` does: the providers send on rusty_request, which runs on
     // rusty_tokio, and the MCP tools call them from blocking threads.
@@ -91,7 +90,7 @@ async fn spawn_app(config_toml: &str) -> String {
     let concurrency_limiter = config
         .server
         .max_concurrent_requests
-        .map(|max| Arc::new(tokio::sync::Semaphore::new(max)));
+        .map(|max| Arc::new(rusty_tokio::sync::Semaphore::new(max)));
 
     let state = AppState {
         router,
@@ -110,7 +109,6 @@ async fn spawn_app(config_toml: &str) -> String {
         allow_unauthenticated: true,
     };
 
-    let tokio = tokio::runtime::Handle::current();
     let runtime = server_runtime();
     let server = {
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
@@ -118,7 +116,7 @@ async fn spawn_app(config_toml: &str) -> String {
         let _entered = runtime.enter();
         let listener =
             rusty_tokio::io::TcpListener::from_std(std_listener).expect("register listener");
-        rp_server::serve(state, tokio, listener).expect("serve")
+        rp_server::serve(state, listener).expect("serve")
     };
     let addr = server.local_addr();
     // Dropping the server would stop it; it lives as long as the test binary.

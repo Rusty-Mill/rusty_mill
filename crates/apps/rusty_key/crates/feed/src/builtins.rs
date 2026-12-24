@@ -333,10 +333,20 @@ async fn wait_within(
     }
 }
 
-/// Kills the child and waits for it, so it leaves no zombie behind.
-async fn kill_and_reap(child: &mut rusty_tokio::process::Child) {
+/// How long a killed child gets to exit before the tool gives up on reaping it.
+const REAP_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Kills the child and reaps it so it leaves no zombie behind, bounded by
+/// [`REAP_LIMIT`]: a failed kill or a child stuck in uninterruptible I/O
+/// must not hold up the timeout error. Polls `try_wait`, so the child stays
+/// owned here and a later drop can still clean up.
+async fn kill_and_reap(child: &mut rusty_tokio::process::Child, limit: std::time::Duration) {
+    // Best effort: the caller reports `ToolError::Timeout` either way. A child
+    // that outlives the limit is dropped by the caller with `kill_on_drop` set,
+    // so rusty_tokio signals it again and detaches a reaper on the current or
+    // fallback runtime; no second reaper lives here.
     let _ = child.kill();
-    let _ = child.wait().await;
+    let _ = wait_within(child, limit).await;
 }
 
 async fn bash_impl(
@@ -358,7 +368,11 @@ async fn bash_impl(
     // with piped stdio and drain incrementally so output streams to the sink as
     // it is produced, while still capturing the full text for the outcome.
     let mut cmd = executor.build(&command, &root)?;
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // A child still alive when we give up is killed and reaped by rusty_tokio's
+    // drop path instead of lingering as an orphan or zombie.
+    cmd.stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     let mut child = cmd.spawn()?;
 
     let out_reader = child.stdout.take();
@@ -370,7 +384,7 @@ async fn bash_impl(
         Ok(Some(status)) => status,
         Ok(None) => {
             // Kill the process; the detached drains end when its pipes close.
-            kill_and_reap(&mut child).await;
+            kill_and_reap(&mut child, REAP_LIMIT).await;
             return Err(ToolError::Timeout);
         }
         Err(e) => return Err(e.into()),
@@ -574,12 +588,39 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = child.id();
-        kill_and_reap(&mut child).await;
+        kill_and_reap(&mut child, REAP_LIMIT).await;
         assert!(child.try_wait().unwrap().is_some(), "child not reaped");
         // Reaped means gone from the process table, not just signalled.
         #[cfg(target_os = "linux")]
         assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
         let _ = pid;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[rusty_tokio::test]
+    async fn expired_reap_hands_the_child_to_the_drop_reaper() {
+        let mut child = rusty_tokio::process::Command::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let proc_dir = std::path::PathBuf::from(format!("/proc/{}", child.id()));
+        // The expiry path with an unreaped handle, deterministically: the child
+        // is alive, so a zero-limit wait must return `None` (nothing killed it
+        // yet, so `try_wait` cannot race an exit), and the caller then drops it
+        // exactly as `bash_impl` does.
+        assert!(wait_within(&mut child, std::time::Duration::ZERO)
+            .await
+            .unwrap()
+            .is_none());
+        drop(child);
+        for _ in 0..200 {
+            if !proc_dir.exists() {
+                return;
+            }
+            rusty_tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("dropped child was never reaped");
     }
 
     #[rusty_tokio::test]

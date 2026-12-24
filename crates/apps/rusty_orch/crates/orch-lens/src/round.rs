@@ -263,6 +263,7 @@ pub fn round(
         meter,
         save,
     } = ctx;
+    state.open_fresh_round(config, view.cards);
     let (jobs, skipped) = schedule_with(config, view.cards, state, ordinary_slots(view.whole));
     for s in &skipped {
         state.unservable(s);
@@ -446,7 +447,7 @@ fn review(job: &Job, items: Vec<MsgId>) -> Option<Review> {
     let blind = match job.key.slot {
         Slot::Review => job.phase == Phase::Blind,
         Slot::LookHarder => true,
-        Slot::Propose(_) | Slot::Rebel | Slot::Ask(_) => false,
+        Slot::Propose(_) | Slot::Rebel | Slot::Revise(_) | Slot::Ask(_) => false,
     };
     blind.then(|| Review {
         lens: job.key.lens.clone(),
@@ -478,6 +479,7 @@ fn settle(
                 state.abandon(job);
                 return Settled::abandoned(Some(Halt::Unsaved(e)));
             }
+            let posts = &cite(job, posts);
             let ids = match post(board, &job.key.lens, posts) {
                 Ok(ids) => ids,
                 Err(e) => return partial(job, card, *provider, posts, e, state),
@@ -627,6 +629,27 @@ fn write_ahead(job: &Job, ahead: Ahead<'_>) -> Result<(), String> {
 }
 
 /// An empty answer posts nothing.
+/// `posts` with the job's `cite` added to the `refs` of each claim: a
+/// revision always cites the critics' fix notes it was shown (#1849).
+fn cite(job: &Job, posts: &[Post]) -> Vec<Post> {
+    posts
+        .iter()
+        .cloned()
+        .map(|p| match p {
+            Post::Claim { body, mut refs } if !job.cite.is_empty() => {
+                for m in &job.cite {
+                    let r = rusty_bbp::Ref::Msg(*m);
+                    if !refs.contains(&r) {
+                        refs.push(r);
+                    }
+                }
+                Post::Claim { body, refs }
+            }
+            other => other,
+        })
+        .collect()
+}
+
 fn post(board: &mut dyn Board, lens: &str, posts: &[Post]) -> Result<Vec<MsgId>, PostError> {
     if posts.is_empty() {
         return Ok(Vec::new());
@@ -1298,6 +1321,35 @@ mod tests {
         assert!(matches!(out.report.halt, Some(Halt::NoPrefix(_))));
         assert!(out.report.ran.is_empty());
         assert!(out.state.in_flight.is_empty());
+    }
+
+    #[test]
+    fn a_revision_cites_its_fix_notes_without_repeating_a_ref() {
+        use rusty_bbp::{ClaimBody, Ref, Stakes};
+        let mut q = plain(3);
+        q.domains = vec![crate::schedule::QUESTION_DOMAIN.to_owned()];
+        let (jobs, _) = schedule(&config(), &[q], &State::default());
+        let mut job = jobs.into_iter().next().expect("a proposal job");
+        job.cite = vec![MsgId(100), MsgId(5)];
+        let body = ClaimBody {
+            text: "better".to_owned(),
+            domains: vec!["dedup".to_owned()],
+            deps: vec![],
+            answers: Some(MsgId(3)),
+            supersedes: Some(MsgId(10)),
+            stakes: Stakes::Low,
+            reversible: true,
+        };
+        let posts = vec![Post::Claim {
+            body,
+            refs: vec![Ref::Msg(MsgId(5))],
+        }];
+        let Post::Claim { refs, .. } = &cite(&job, &posts)[0] else {
+            panic!("claim");
+        };
+        assert_eq!(refs, &[Ref::Msg(MsgId(5)), Ref::Msg(MsgId(100))]);
+        job.cite.clear();
+        assert_eq!(cite(&job, &posts), posts);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! pointed at a loopback stand-in for the Messages API, so the run crosses a
 //! real HTTP transport without credentials. `MockModel` never reaches HTTP,
 //! so only this test checks that `AdkAgent` drives runs on a runtime the live
-//! models can use (tokio plus the `rusty_tokio` fallback).
+//! models can use (`rusty_tokio`).
 
 use adk_agents::LlmAgent;
 use adk_agui::AdkAgent;
@@ -13,10 +13,10 @@ use adk_sessions::InMemorySessionService;
 use rusty_agui::client::HttpAgent;
 use rusty_agui::serve::AgentHandler;
 use rusty_agui::{EventKind, Message, Reducer, RunAgentInput, RunOutcome};
+use rusty_tokio::runtime::Runtime;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
-use tokio::runtime::Runtime;
 
 const ANSWER: &str =
     r#"{"content":[{"type":"text","text":"Hello over the wire."}],"stop_reason":"end_turn"}"#;
@@ -52,9 +52,7 @@ fn a_live_model_answers_through_the_handler() {
     let endpoint = format!("http://{}/v1/messages", api.local_addr().unwrap());
     let api = std::thread::spawn(move || answer_once(api));
 
-    // The run is driven on tokio; live models use `rusty_request`, which needs
-    // the fallback runtime there.
-    rusty_tokio::runtime::install_fallback().unwrap();
+    // The run is driven on `rusty_tokio`, which live models' `rusty_request` shares.
     let runtime = Runtime::new().unwrap();
     let model = AnthropicModel::new("claude-test", "test-key").with_endpoint(endpoint);
     let agent = LlmAgent::builder("greeter")
