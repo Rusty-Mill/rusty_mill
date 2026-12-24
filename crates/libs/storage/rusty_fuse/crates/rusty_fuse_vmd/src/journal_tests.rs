@@ -360,3 +360,17 @@ fn a_later_save_or_delete_of_the_path_removes_the_stranded_journal() {
     fs.unlink(NodeId::ROOT, name("a.md")).expect("unlink");
     assert_eq!(fx.journals(), 0, "deleted");
 }
+
+#[test]
+fn the_journal_folder_is_beside_the_recovery_folder_not_inside_it() {
+    let fx = Fx::new();
+    let vmd = Vmd::new(
+        fx.store(),
+        SqliteReports::open_in_memory().expect("reports"),
+    );
+    let recovery = fx.dir.path().join("docs.db.recovery");
+    let fs = VmdFs::writable(vmd, || 5_000, &recovery).with_journal_beside_recovery();
+    edit(&fs, "n/a.md", b"x");
+    assert!(fx.dir.path().join("docs.db.recovery.journal").is_dir());
+    assert!(!recovery.exists(), "nothing the health report would list");
+}

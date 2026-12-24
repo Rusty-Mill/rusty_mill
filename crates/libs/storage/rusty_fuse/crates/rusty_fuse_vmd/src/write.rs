@@ -196,6 +196,16 @@ where
         self
     }
 
+    /// As [`WritableVmdFs::with_journal`], in a folder named like the recovery
+    /// folder with `.journal` added, beside it and not inside, where the
+    /// mount-health listing of recovery files would count it.
+    #[must_use]
+    pub fn with_journal_beside_recovery(self) -> Self {
+        let mut dir = self.recovery.clone().into_os_string();
+        dir.push(".journal");
+        self.with_journal(PathBuf::from(dir))
+    }
+
     /// Records `op`, which `open.draft` has already undergone.
     fn journal_op(&self, open: &mut Open, op: &Op<'_>) {
         let Some(dir) = &self.journal else {

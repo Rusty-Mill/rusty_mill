@@ -15,7 +15,7 @@
 //! already be a store; a format 1 store is upgraded (after a copy beside it) when it is opened
 //! for writing, which happens **before** the mount is attempted. Saves the store cannot hold
 //! go to the recovery folder, `<documents.db>.recovery` unless another is named. Unmount with
-//! Enter. Unsaved drafts are also journaled in `journal` inside that folder, so a killed mount
+//! Enter. Unsaved drafts are also journaled in a folder named like it with `.journal` added, so a killed mount
 //! keeps them: the next `--write` mount saves them first (a conflict copy if the document
 //! changed meanwhile). A save the store refused is an alert on stderr and listed in
 //! `reports/mount-health.md` while mounted. Content that could be written nowhere is named on
@@ -189,7 +189,7 @@ mod app {
             waited?;
             return unmounted;
         };
-        let fs = VmdFs::writable(vmd, now, recovery).with_journal(recovery.join("journal"));
+        let fs = VmdFs::writable(vmd, now, recovery).with_journal_beside_recovery();
         let fs = Arc::new(fs);
         match fs.recover_drafts() {
             Ok(0) => {}

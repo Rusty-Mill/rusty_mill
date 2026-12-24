@@ -144,7 +144,7 @@ the replaced version stays in history. Usage and limits:
 ## Draft journal (card #1954)
 
 `WritableVmdFs::with_journal(dir)` (opt in; both `mount_vmd --write` examples use
-`<recovery>/journal`) keeps one file per unsaved draft: its path, base and content, then each
+`<recovery>.journal`, beside the recovery folder so the health report does not list it) keeps one file per unsaved draft: its path, base and content, then each
 write and truncation appended. Saving, a conflict copy, a recovery file or a delete removes it.
 A killed mount leaves it, and `recover_drafts()` at the next start saves each through the
 ordinary save: a revision if the base is still the head, else a conflict copy (D1109). Choices:

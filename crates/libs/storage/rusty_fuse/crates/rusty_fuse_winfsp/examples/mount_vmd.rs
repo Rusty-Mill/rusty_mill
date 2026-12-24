@@ -18,7 +18,7 @@
 //! attempted: a mount that then fails (drive letter taken, WinFsp missing) does
 //! not mean the store is unchanged. Saves the store cannot hold go to the
 //! recovery folder, `<documents.db>.recovery` unless another is named. Unmount
-//! with Enter. Unsaved drafts are also journaled in `journal` inside that folder,
+//! with Enter. Unsaved drafts are also journaled in a folder named like it with `.journal` added,
 //! so a killed mount keeps them: the next `--write` mount saves them first (a
 //! conflict copy if the document changed meanwhile). If content could not be written anywhere, even to the recovery folder,
 //! it is named on screen and the exit status is not success; a conflict copy or
@@ -210,7 +210,7 @@ where
         report_left_out(fs.unnameable(), fs.failures());
         return waited;
     };
-    let fs = VmdFs::writable(vmd, now, recovery).with_journal(recovery.join("journal"));
+    let fs = VmdFs::writable(vmd, now, recovery).with_journal_beside_recovery();
     let fs = std::sync::Arc::new(fs);
     match fs.recover_drafts() {
         Ok(0) => {}
