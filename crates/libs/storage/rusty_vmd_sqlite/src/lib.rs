@@ -20,6 +20,10 @@
 //! - **Atomic writes.** The conflict checks, the compare-and-set and the insert
 //!   run in one `IMMEDIATE` transaction, so two writers on one database file
 //!   cannot both publish from the same base.
+//! - **Single writer (cooperative).** [`SqliteStore::open_leased`] takes an exclusive OS lock on
+//!   `<db>.lock`; a second opener is read-only ([`Access`]). The OS releases the lock
+//!   when its holder dies, so a crash leaves no stale lease. Compare-and-set above
+//!   still fences writers that do not use the lease.
 //! - **File/directory rule.** Enforced with indexed lookups (each ancestor, and
 //!   the `path/` range), the same rule as [`rusty_vmd::conflicts`].
 //!
@@ -72,10 +76,12 @@
 //! reports stay separate stores, as in the port.
 
 mod history;
+mod lease;
 mod read_only;
 mod reports;
 
 pub use history::{Change, Record};
+pub use lease::Access;
 pub use reports::SqliteReports;
 
 use rusty_sqlite::rusqlite::config::DbConfig;
@@ -157,6 +163,8 @@ const COLS: &str = "rev, parent, hash, at, body";
 /// A SQLite database as a [`DocStore`].
 pub struct SqliteStore {
     conn: rusqlite::Connection,
+    /// Held while this store is the database's leased writer; see [`Access`].
+    _lease: Option<std::fs::File>,
 }
 
 pub(crate) fn io(e: impl std::fmt::Display) -> Error {
@@ -425,6 +433,7 @@ impl SqliteStore {
         let conn = connect(path, &DOCS)?;
         Ok(Self {
             conn: init(conn, &DOCS, Some(path))?.into_raw(),
+            _lease: None,
         })
     }
 
@@ -433,7 +442,27 @@ impl SqliteStore {
     /// [`DocStore::write`] on the result fails.
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, Error> {
         let conn = read_only::open(path.as_ref(), &DOCS)?;
-        Ok(Self { conn })
+        Ok(Self { conn, _lease: None })
+    }
+
+    /// Opens `path` as its single leased writer, or read-only when another
+    /// holder has the lease. See [`Access`].
+    ///
+    /// # Errors
+    /// As [`SqliteStore::open`], or [`SqliteStore::open_read_only`] when the
+    /// lease is held and the database cannot be read.
+    pub fn open_leased(path: impl AsRef<Path>) -> Result<(Self, Access), Error> {
+        let path = path.as_ref();
+        // Open the resolved path, never `path` again, and check the name still
+        // resolves to it once the database exists.
+        let (real, lease) = lease::acquire(path)?;
+        let Some(lease) = lease else {
+            return Ok((Self::open_read_only(&real)?, Access::ReadOnly));
+        };
+        let mut store = Self::open(&real)?;
+        lease::still_the_same(&real)?;
+        store._lease = Some(lease);
+        Ok((store, Access::Writer))
     }
 
     /// A private in-memory database; nothing persists.
@@ -450,6 +479,7 @@ impl SqliteStore {
     fn init(conn: Connection) -> Result<Self, Error> {
         Ok(Self {
             conn: init(conn, &DOCS, None)?.into_raw(),
+            _lease: None,
         })
     }
 
