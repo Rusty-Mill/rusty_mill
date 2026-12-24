@@ -35,9 +35,18 @@ pub(crate) enum Mode {
     Create,
 }
 
+/// `O_PATH`: a descriptor for lookups only, so a directory needs search
+/// (execute) permission to walk but no read permission. Same value on x86_64
+/// and aarch64.
+const O_PATH: i32 = 0o10_000_000;
+
 /// Opens the directory at `path`, to hold as the root of later opens.
 pub(crate) fn open_root(path: &Path) -> Result<File, Errno> {
-    File::open(path).map_err(|e| host::errno(&e))
+    let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| Errno::Inval)?;
+    adopt(
+        fd::open(&path, O_PATH | O_DIRECTORY | O_CLOEXEC, 0),
+        Errno::NotDir,
+    )
 }
 
 /// Fails closed unless `path` still names the directory `root` holds open, so
@@ -75,7 +84,7 @@ pub(crate) fn open(root: &File, rel: &Path, mode: Mode) -> Result<File, Errno> {
     let mut held: Option<File> = None;
     for name in dirs {
         let at = held.as_ref().unwrap_or(root).as_raw_fd();
-        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+        let flags = O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
         held = Some(adopt(fd::openat(at, name, flags, 0), Errno::NotDir)?);
     }
     let at = held.as_ref().unwrap_or(root).as_raw_fd();
@@ -167,6 +176,18 @@ mod tests {
             let got = open(&root, Path::new(rel), Mode::Read);
             assert_eq!(got.err(), Some(Errno::Inval), "{rel}");
         }
+        fs::remove_dir_all(base).expect("cleanup");
+    }
+
+    #[test]
+    fn traversal_needs_search_permission_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let (base, root) = tree("search");
+        let dir = base.join("root/dir");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o111)).expect("chmod");
+        let file = open(&root, Path::new("dir/a.txt"), Mode::Read);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("restore");
+        assert_eq!(text(file.expect("open")), "inside");
         fs::remove_dir_all(base).expect("cleanup");
     }
 
