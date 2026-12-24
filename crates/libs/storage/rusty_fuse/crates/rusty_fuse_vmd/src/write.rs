@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusty_fuse::{
@@ -12,6 +12,7 @@ use rusty_fuse::{
 };
 use rusty_vmd::{DocPath, DocStore, Error, ReportStore, Ts, Vmd, REPORTS_PREFIX};
 
+use crate::journal::Journal;
 use crate::save::{Draft, Rejected};
 use crate::tree::{self, Node};
 use crate::{attr, copy_at, names, time, VmdFs};
@@ -52,10 +53,13 @@ impl Writes {
         }
     }
 
-    fn draft(&mut self, id: NodeId, fh: Handle) -> Result<&mut Draft, Errno> {
+    fn open(&mut self, id: NodeId, fh: Handle) -> Result<&mut Open, Errno> {
         let key = self.key(id, fh)?;
-        let open = self.drafts.get_mut(&key).ok_or(Errno::BadHandle)?;
-        Ok(&mut open.draft)
+        self.drafts.get_mut(&key).ok_or(Errno::BadHandle)
+    }
+
+    fn draft(&mut self, id: NodeId, fh: Handle) -> Result<&mut Draft, Errno> {
+        Ok(&mut self.open(id, fh)?.draft)
     }
 
     /// The draft `path` shows, if it has one.
@@ -122,6 +126,9 @@ where
     pub(crate) clock: Box<dyn Fn() -> Ts + Send + Sync>,
     /// Where content the store cannot hold is written.
     pub(crate) recovery: PathBuf,
+    /// Where unsaved drafts are journaled, if they are.
+    pub(crate) journal: Option<PathBuf>,
+    journal_warned: AtomicBool,
 }
 
 impl<D, R> VmdFs<D, R>
@@ -144,8 +151,17 @@ where
             writes: Mutex::new(Writes::default()),
             clock: Box::new(clock),
             recovery: recovery.into(),
+            journal: None,
+            journal_warned: AtomicBool::new(false),
         }
     }
+}
+
+/// One change to a draft, as the journal records it.
+enum Op<'a> {
+    Write(u64, &'a [u8]),
+    Len(u64),
+    TooLarge,
 }
 
 /// The size `len` as one a draft may have.
@@ -161,6 +177,57 @@ where
     D: DocStore + Send,
     R: ReportStore + Send,
 {
+    /// Journals unsaved drafts in `dir` (created when first needed, outside the
+    /// mount point; not a database, so no third database file). A mount that is
+    /// killed leaves them, and [`WritableVmdFs::recover_drafts`] saves them at the
+    /// next start. Records are written as they happen but not synced, so they
+    /// survive the process being killed, not necessarily a power loss. Scratch
+    /// files are not journaled. A journal that cannot be written is reported
+    /// once on stderr and the draft goes on without it.
+    #[must_use]
+    pub fn with_journal(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.journal = Some(dir.into());
+        self
+    }
+
+    /// Records `op`, which `open.draft` has already undergone.
+    fn journal_op(&self, open: &mut Open, op: &Op<'_>) {
+        let Some(dir) = &self.journal else {
+            return;
+        };
+        let Open { path, draft } = open;
+        if draft.is_scratch(path) {
+            return;
+        }
+        let done = match &mut draft.journal {
+            Some(j) => match *op {
+                Op::Write(at, data) => j.wrote(at, data),
+                Op::Len(len) => j.truncated(len),
+                Op::TooLarge => j.too_large(),
+            },
+            None => {
+                let name = format!(
+                    "{}-{}-{}",
+                    (self.clock)(),
+                    std::process::id(),
+                    self.handle()
+                );
+                Journal::create(dir, &name, path, draft.base, &draft.body).and_then(|mut j| {
+                    if draft.too_large {
+                        j.too_large()?;
+                    }
+                    draft.journal = Some(j);
+                    Ok(())
+                })
+            }
+        };
+        if let Err(e) = done {
+            if !self.journal_warned.swap(true, Ordering::Relaxed) {
+                eprintln!("rusty_fuse_vmd: drafts are not journaled: {e}");
+            }
+        }
+    }
+
     /// Every save the store did not take under its own name, oldest first.
     #[must_use]
     pub fn rejected(&self) -> Vec<Rejected> {
@@ -239,7 +306,7 @@ where
     }
 
     // For the calls that must not lose what was written.
-    fn writes_even_if_poisoned(&self) -> MutexGuard<'_, Writes> {
+    pub(crate) fn writes_even_if_poisoned(&self) -> MutexGuard<'_, Writes> {
         self.writes.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -503,32 +570,46 @@ where
 {
     fn write(&self, id: NodeId, fh: Handle, offset: u64, data: &[u8]) -> Result<usize, Errno> {
         let mut writes = self.writes()?;
-        let draft = writes.draft(id, fh)?;
+        let open = writes.open(id, fh)?;
         let end = offset.checked_add(data.len() as u64);
         // An offset that cannot be added is as much a size the draft cannot hold.
         let end = end.ok_or(Errno::FileTooLarge).and_then(sized);
-        let end = end.inspect_err(|_| draft.too_large = true)?;
+        if let Err(e) = end {
+            open.draft.too_large = true;
+            self.journal_op(open, &Op::TooLarge);
+            return Err(e);
+        }
+        let end = end?;
         if data.is_empty() {
             return Ok(0);
         }
+        let draft = &mut open.draft;
         if draft.body.len() < end {
             draft.body.resize(end, 0);
         }
         draft.body[end - data.len()..end].copy_from_slice(data);
         draft.modified = (self.clock)();
         draft.held = None;
+        self.journal_op(open, &Op::Write(offset, data));
         Ok(data.len())
     }
 
     fn set_len(&self, id: NodeId, fh: Handle, len: u64) -> Result<(), Errno> {
         let mut writes = self.writes()?;
-        let draft = writes.draft(id, fh)?;
-        let len = sized(len).inspect_err(|_| draft.too_large = true)?;
-        draft.body.resize(len, 0);
+        let open = writes.open(id, fh)?;
+        let size = sized(len);
+        let Ok(size) = size else {
+            open.draft.too_large = true;
+            self.journal_op(open, &Op::TooLarge);
+            return size.map(drop);
+        };
+        let draft = &mut open.draft;
+        draft.body.resize(size, 0);
         // Starting over: what an earlier refused write left is gone.
-        draft.too_large &= len != 0;
+        draft.too_large &= size != 0;
         draft.modified = (self.clock)();
         draft.held = None;
+        self.journal_op(open, &Op::Len(len));
         Ok(())
     }
 

@@ -15,8 +15,9 @@
 //! already be a store; a format 1 store is upgraded (after a copy beside it) when it is opened
 //! for writing, which happens **before** the mount is attempted. Saves the store cannot hold
 //! go to the recovery folder, `<documents.db>.recovery` unless another is named. Unmount with
-//! Enter: ending the process another way loses what programs still have open. Content that
-//! could be written nowhere is named on screen and makes the exit status a failure.
+//! Enter. Unsaved drafts are also journaled in `journal` inside that folder, so a killed mount
+//! keeps them: the next `--write` mount saves them first (a conflict copy if the document
+//! changed meanwhile). Content that could be written nowhere is named on screen and makes the exit status a failure.
 
 #[cfg(target_os = "linux")]
 mod app {
@@ -186,7 +187,13 @@ mod app {
             waited?;
             return unmounted;
         };
-        let fs = Arc::new(VmdFs::writable(vmd, now, recovery));
+        let fs = VmdFs::writable(vmd, now, recovery).with_journal(recovery.join("journal"));
+        let fs = Arc::new(fs);
+        match fs.recover_drafts() {
+            Ok(0) => {}
+            Ok(n) => println!("saved {n} unsaved draft(s) left by an earlier mount"),
+            Err(e) => return Err(format!("the draft journal could not be read: {e}")),
+        }
         let mounted = match command.direct {
             true => mount_rw(fs.clone(), point, DirectMount),
             false => mount_rw(fs.clone(), point, Fusermount3),

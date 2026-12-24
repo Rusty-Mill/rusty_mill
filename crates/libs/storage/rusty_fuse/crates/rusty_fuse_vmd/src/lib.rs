@@ -37,6 +37,9 @@
 
 #![forbid(unsafe_code)]
 
+mod journal;
+#[cfg(test)]
+mod journal_tests;
 mod names;
 mod namespace;
 mod overlay;

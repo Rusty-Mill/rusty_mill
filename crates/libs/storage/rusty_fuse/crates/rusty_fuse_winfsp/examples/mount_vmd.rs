@@ -18,8 +18,9 @@
 //! attempted: a mount that then fails (drive letter taken, WinFsp missing) does
 //! not mean the store is unchanged. Saves the store cannot hold go to the
 //! recovery folder, `<documents.db>.recovery` unless another is named. Unmount
-//! with Enter: ending the process another way loses what programs still have
-//! open. If content could not be written anywhere, even to the recovery folder,
+//! with Enter. Unsaved drafts are also journaled in `journal` inside that folder,
+//! so a killed mount keeps them: the next `--write` mount saves them first (a
+//! conflict copy if the document changed meanwhile). If content could not be written anywhere, even to the recovery folder,
 //! it is named on screen and the exit status is not success; a conflict copy or
 //! a recovery file is not a failure.
 //!
@@ -209,7 +210,13 @@ where
         report_left_out(fs.unnameable(), fs.failures());
         return waited;
     };
-    let fs = std::sync::Arc::new(VmdFs::writable(vmd, now, recovery));
+    let fs = VmdFs::writable(vmd, now, recovery).with_journal(recovery.join("journal"));
+    let fs = std::sync::Arc::new(fs);
+    match fs.recover_drafts() {
+        Ok(0) => {}
+        Ok(n) => println!("saved {n} unsaved draft(s) left by an earlier mount"),
+        Err(e) => return Err(format!("the draft journal could not be read: {e}")),
+    }
     let mount = rusty_fuse_winfsp::mount_rw(fs.clone(), point).map_err(text)?;
     println!("mounted WRITABLE on {point}; press Enter to unmount");
     let waited = wait_for_enter(&mount);

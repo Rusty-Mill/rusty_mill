@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use rusty_fuse::Errno;
 use rusty_vmd::{DocPath, DocStore, Error, ReportStore, RevId, Ts, Vmd};
 
+use crate::journal::Journal;
 use crate::names;
 use crate::write::WritableVmdFs;
 
@@ -71,6 +72,8 @@ pub(crate) struct Draft {
     /// When the file was emptied and closed, if it is waiting for a write to
     /// follow before the empty state is stored.
     pub(crate) held: Option<Ts>,
+    /// The unsaved content on disk, while there is any (see `journal.rs`).
+    pub(crate) journal: Option<Journal>,
 }
 
 /// The documents beside a scratch file when it was made.
@@ -98,6 +101,25 @@ impl Draft {
             born: None,
             too_large: false,
             held: None,
+            journal: None,
+        }
+    }
+
+    /// Drops the journal once nothing in it is needed: the store holds the
+    /// content, or a conflict copy or recovery file does, or the draft is gone.
+    pub(crate) fn tidy(&mut self) {
+        if self.gone || !self.changed() || self.kept_elsewhere() {
+            self.journal = None;
+        }
+    }
+
+    /// Tells the journal the draft's path or base changed.
+    pub(crate) fn note_moved(&mut self, path: &str) {
+        let Some(journal) = &mut self.journal else {
+            return;
+        };
+        if let Err(e) = journal.moved(path, self.base) {
+            eprintln!("rusty_fuse_vmd: the draft journal of {path} failed: {e}");
         }
     }
 
@@ -122,6 +144,16 @@ impl Draft {
     pub(crate) fn kept_elsewhere(&self) -> bool {
         self.copy.as_ref().is_some_and(|c| c.body == self.body)
             || self.recovered.as_ref() == Some(&self.body)
+    }
+}
+
+/// Leaves the draft's journal for the next mount if its content reached no
+/// file: it is then in memory and the journal only.
+fn keep_if_only_in_memory(rejected: &[Rejected], draft: &mut Draft) {
+    if let (Some(Kept::Memory(_)), Some(journal)) =
+        (rejected.last().map(|r| &r.kept), &mut draft.journal)
+    {
+        journal.keep();
     }
 }
 
@@ -166,9 +198,12 @@ where
         }
         if !draft.changed() {
             self.stored(path);
+            draft.tidy();
             return Ok(());
         }
-        self.store(rejected, path, draft)
+        let result = self.store(rejected, path, draft);
+        draft.tidy();
+        result
     }
 
     /// The store holds what `path` shows: nothing of it is kept in memory.
@@ -187,6 +222,7 @@ where
     ) -> Result<(), Errno> {
         if !draft.changed() {
             self.stored(path);
+            draft.tidy();
             return Ok(());
         }
         // A write the cap refused left the draft short: never store it as the file.
@@ -319,7 +355,54 @@ where
             if !draft.kept_elsewhere() {
                 draft.recovered = Some(draft.body.clone());
                 self.recover(rejected, path, draft.body.clone(), reason);
+                keep_if_only_in_memory(rejected, draft);
             }
+            draft.tidy();
         }
+    }
+
+    /// Replays the drafts a killed mount left in the journal directory, each
+    /// through the ordinary save: a revision if its base is still the head, else
+    /// a conflict copy or a recovery file. Returns how many it dealt with.
+    ///
+    /// # Errors
+    /// The journal directory cannot be read. Without [`WritableVmdFs::with_journal`]
+    /// there is nothing to do.
+    pub fn recover_drafts(&self) -> io::Result<usize> {
+        let Some(dir) = &self.journal else {
+            return Ok(0);
+        };
+        let found = crate::journal::find(dir)?;
+        let mut writes = self
+            .writes()
+            .map_err(|_| io::Error::other("lock poisoned"))?;
+        let count = found.len();
+        for crate::journal::Found { replayed, journal } in found {
+            let rejected = &mut writes.rejected;
+            let path = replayed.path;
+            let mut draft = Draft::new(replayed.base, Vec::new(), (self.clock)());
+            draft.body = replayed.body;
+            draft.too_large = replayed.too_large;
+            draft.journal = Some(journal);
+            eprintln!("rusty_fuse_vmd: replaying the unsaved draft of {path}");
+            // An emptied stored file is half a save: as at a kill, the store
+            // keeps its content.
+            if draft.body.is_empty() && draft.base.is_some() {
+                continue;
+            }
+            if draft.too_large || names::is_scratch(&path) {
+                let reason = match draft.too_large {
+                    true => Errno::FileTooLarge,
+                    false => Errno::NotSupported,
+                };
+                draft.recovered = Some(draft.body.clone());
+                self.recover(rejected, &path, draft.body.clone(), reason);
+                keep_if_only_in_memory(rejected, &mut draft);
+                draft.tidy();
+                continue;
+            }
+            self.settle(rejected, &path, &mut draft);
+        }
+        Ok(count)
     }
 }
