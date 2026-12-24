@@ -13,27 +13,27 @@ use rusty_term::gui::{Pixmap, Rect, icons};
 use rusty_term::gui::{UiText, Weight};
 
 /// The strip above the view and the ribbon under it, which stay.
-const STRIP_H: f32 = 52.0;
+pub(super) const STRIP_H: f32 = 52.0;
 const RIBBON_H: f32 = 34.0;
 /// The view's inset from the window's sides and the strip (D47).
-const INSET: f32 = 8.0;
-const MARGIN: f32 = 16.0;
+pub(super) const INSET: f32 = 8.0;
+pub(super) const MARGIN: f32 = 16.0;
 const GAP: f32 = 12.0;
-const RADIUS: f32 = 9.0;
+pub(super) const RADIUS: f32 = 9.0;
 const INTENT_W: f32 = 300.0;
 const INBOX_W: f32 = 360.0;
 /// The least a claims panel is given before the intent panel gives way.
 const CLAIMS_MIN: f32 = 240.0;
 const STAGE_H: f32 = 36.0;
-const HEAD_H: f32 = 32.0;
+pub(super) const HEAD_H: f32 = 32.0;
 const ROW_H: f32 = 48.0;
 const CARD_H: f32 = 64.0;
-const NAME_PX: f32 = 13.0;
-const SMALL_PX: f32 = 12.0;
-const ICON: f32 = 16.0;
-const STROKE: f32 = 1.4;
+pub(super) const NAME_PX: f32 = 13.0;
+pub(super) const SMALL_PX: f32 = 12.0;
+pub(super) const ICON: f32 = 16.0;
+pub(super) const STROKE: f32 = 1.4;
 const BAR_H: f32 = 4.0;
-const RING: f32 = 2.0;
+pub(super) const RING: f32 = 2.0;
 
 /// A painted tab: its pixels and the inbox rows on them, by list index.
 pub(crate) struct Painted {
@@ -52,7 +52,7 @@ impl Painted {
 }
 
 /// The view's size in px for a window `view` px wide and high at `s`.
-fn size(view: (f32, f32), s: f32) -> (f32, f32) {
+pub(super) fn size(view: (f32, f32), s: f32) -> (f32, f32) {
     let w = (view.0 - 2.0 * INSET * s).max(1.0);
     let h = (view.1 - (STRIP_H + RIBBON_H + INSET) * s).max(1.0);
     (w.round(), h.round())
@@ -201,7 +201,7 @@ fn paint_stages(
 }
 
 /// A panel's header: a title on the left, a note on the right.
-fn paint_head(
+pub(super) fn paint_head(
     out: &mut Pixmap,
     r: Rect,
     (title, note): (&str, &str),
