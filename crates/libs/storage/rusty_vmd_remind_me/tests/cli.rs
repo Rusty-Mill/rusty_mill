@@ -83,3 +83,19 @@ fn a_missing_binary_is_an_io_error() {
     .unwrap_err();
     assert!(matches!(err, Error::Io(_)));
 }
+
+#[test]
+fn a_hung_cli_is_killed_at_the_time_limit() {
+    use std::time::{Duration, Instant};
+    let _one = serial();
+    let tmp = tempfile::tempdir().unwrap();
+    let hung = fake(tmp.path(), "exec sleep 30");
+    let start = Instant::now();
+    let fetch = rusty_vmd_remind_me::cli_fetch_within(hung, tmp.path(), Duration::from_millis(200));
+    let err = sync_adr(&mut vmd(), "p", fetch, 1).unwrap_err();
+    assert!(
+        matches!(&err, Error::Source(m) if m.contains("timed out")),
+        "{err:?}"
+    );
+    assert!(start.elapsed() < Duration::from_secs(10));
+}

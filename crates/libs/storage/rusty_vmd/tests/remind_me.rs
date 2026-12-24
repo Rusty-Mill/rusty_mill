@@ -203,3 +203,57 @@ fn a_failed_sync_removes_nothing() {
     assert!(matches!(out, Sync::Stale { .. }));
     assert_eq!(v.open("reports/adr/p/0001-one.md").unwrap(), A);
 }
+
+#[test]
+fn a_nested_project_is_not_the_parents_and_a_bad_name_is_refused() {
+    let mut v = vmd();
+    sync_adr(&mut v, "p", |_| Ok(json(A)), 1).unwrap();
+    for bad in ["p/sub", "", "p/"] {
+        let err = sync_adr(&mut v, bad, |_| Ok(json(A)), 2).unwrap_err();
+        assert!(matches!(err, Error::Source(_)), "{bad:?}");
+    }
+    assert_eq!(v.open("reports/adr/p/0001-one.md").unwrap(), A);
+    assert_eq!(v.list().unwrap().len(), 2);
+}
+
+/// A store whose removal fails, counting the calls: the removal is one step.
+struct FailingRemoval {
+    inner: MemStore,
+    calls: usize,
+}
+
+impl rusty_vmd::ReportStore for FailingRemoval {
+    fn put_report(&mut self, r: rusty_vmd::Report) -> Result<(), Error> {
+        self.inner.put_report(r)
+    }
+    fn remove_reports(&mut self, _: &[rusty_vmd::ReportPath]) -> Result<usize, Error> {
+        self.calls += 1;
+        Err(Error::Io("disk full".into()))
+    }
+    fn report(&self, p: &rusty_vmd::ReportPath) -> Result<Option<rusty_vmd::Report>, Error> {
+        self.inner.report(p)
+    }
+    fn reports(&self) -> Result<Vec<rusty_vmd::ReportPath>, Error> {
+        self.inner.reports()
+    }
+    fn snapshot(&self, k: &str) -> Result<Option<rusty_vmd::Snapshot>, Error> {
+        self.inner.snapshot(k)
+    }
+    fn put_snapshot(&mut self, k: &str, s: rusty_vmd::Snapshot) -> Result<(), Error> {
+        self.inner.put_snapshot(k, s)
+    }
+}
+
+#[test]
+fn removals_are_requested_in_one_step_so_a_failure_keeps_every_report() {
+    let reports = FailingRemoval {
+        inner: MemStore::new(),
+        calls: 0,
+    };
+    let mut v = Vmd::new(MemStore::new(), reports);
+    sync_adr(&mut v, "p", |_| Ok(json(A)), 1).unwrap();
+    let none = bundle(&[]);
+    let err = sync_adr(&mut v, "p", |_| Ok(none), 2).unwrap_err();
+    assert!(matches!(err, Error::Io(_)));
+    assert_eq!(v.list().unwrap().len(), 2, "nothing was removed");
+}

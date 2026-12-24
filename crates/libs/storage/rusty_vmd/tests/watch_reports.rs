@@ -126,8 +126,8 @@ fn a_removed_report_is_reported_removed() {
     store.put_report(report("reports/a.md", "x")).unwrap();
     let mut d = Differ::new();
     d.poll_reports(&store).unwrap();
-    assert!(store.remove_report(&path("reports/a.md")).unwrap());
-    assert!(!store.remove_report(&path("reports/a.md")).unwrap());
+    assert_eq!(store.remove_reports(&[path("reports/a.md")]).unwrap(), 1);
+    assert_eq!(store.remove_reports(&[path("reports/a.md")]).unwrap(), 0);
     assert_eq!(
         d.poll_reports(&store).unwrap(),
         [ch("reports/a.md", ChangeKind::Removed)]

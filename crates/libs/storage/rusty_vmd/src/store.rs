@@ -123,14 +123,16 @@ pub trait ReportStore {
     fn put_report(&mut self, report: Report) -> Result<(), Error>;
     /// A report by path.
     fn report(&self, path: &ReportPath) -> Result<Option<Report>, Error>;
-    /// Removes the report at `path`; `false` when there was none. Its snapshots
-    /// are left (they are keyed by query, which another report may share).
+    /// Removes the reports at `paths`, all or none: on an error nothing was
+    /// removed. Returns how many existed (a missing path is not an error). Their
+    /// snapshots are left (keyed by query, which another report may share).
     ///
     /// # Errors
-    /// [`Error::Unsupported`] (the default) for an adapter that cannot remove.
-    fn remove_report(&mut self, path: &ReportPath) -> Result<bool, Error> {
-        let _ = path;
-        Err(Error::Unsupported("remove_report"))
+    /// [`Error::Unsupported`] (the default) for an adapter that cannot remove, and
+    /// [`Error::Io`] for a durable adapter that failed.
+    fn remove_reports(&mut self, paths: &[ReportPath]) -> Result<usize, Error> {
+        let _ = paths;
+        Err(Error::Unsupported("remove_reports"))
     }
     /// Every report path, sorted.
     fn reports(&self) -> Result<Vec<ReportPath>, Error>;

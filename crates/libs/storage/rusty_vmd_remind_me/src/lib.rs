@@ -4,9 +4,13 @@
 use rusty_json::Value;
 use rusty_vmd::Error;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// How long [`cli_fetch`] lets the CLI run.
+pub const EXPORT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A fetch for [`rusty_vmd::sync_adr`]: runs `bin export --template adr
 /// --project P --out <fresh dir under scratch>`, reads the `.md` files it wrote
@@ -15,16 +19,26 @@ use std::time::{SystemTime, UNIX_EPOCH};
 ///
 /// # Errors
 /// `Error::Io` when the CLI cannot start or its files cannot be read;
-/// `Error::Source` when it exits non-zero (with the start of its stderr) or a
-/// file is not UTF-8 text.
+/// `Error::Source` when it exits non-zero (with the start of its stderr), runs
+/// longer than [`EXPORT_TIMEOUT`] (it is killed), or a file is not UTF-8 text.
 pub fn cli_fetch(
     bin: impl Into<PathBuf>,
     scratch: impl Into<PathBuf>,
 ) -> impl FnOnce(&str) -> Result<String, Error> {
+    cli_fetch_within(bin, scratch, EXPORT_TIMEOUT)
+}
+
+/// [`cli_fetch`] with its own time limit, so a hung CLI cannot hold up a caller
+/// that has to stop (a mount shutting down).
+pub fn cli_fetch_within(
+    bin: impl Into<PathBuf>,
+    scratch: impl Into<PathBuf>,
+    timeout: Duration,
+) -> impl FnOnce(&str) -> Result<String, Error> {
     let (bin, scratch) = (bin.into(), scratch.into());
     move |project| {
         let out = fresh_dir(&scratch)?;
-        let result = export(&bin, project, &out).and_then(|()| read_files(&out));
+        let result = export(&bin, project, &out, timeout).and_then(|()| read_files(&out));
         let _ = fs::remove_dir_all(&out);
         result
     }
@@ -44,20 +58,45 @@ fn fresh_dir(scratch: &Path) -> Result<PathBuf, Error> {
     Ok(dir)
 }
 
-fn export(bin: &Path, project: &str, out: &Path) -> Result<(), Error> {
-    let run = Command::new(bin)
+fn export(bin: &Path, project: &str, out: &Path, timeout: Duration) -> Result<(), Error> {
+    let mut child = Command::new(bin)
         .args(["export", "--template", "adr", "--project", project, "--out"])
         .arg(out)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| io("rusty-remind-me", e))?;
-    if run.status.success() {
+    // Drained on its own thread so a chatty CLI cannot fill the pipe and stall.
+    let mut pipe = child.stderr.take();
+    let stderr = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(p) = pipe.as_mut() {
+            let _ = p.take(64 * 1024).read_to_string(&mut text);
+        }
+        text
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait().map_err(|e| io("rusty-remind-me", e))? {
+            Some(status) => break status,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Error::Source(format!(
+                    "rusty-remind-me export timed out after {timeout:?}"
+                )));
+            }
+            None => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    if status.success() {
         return Ok(());
     }
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    let head: String = stderr.trim().chars().take(200).collect();
+    let text = stderr.join().unwrap_or_default();
+    let head: String = text.trim().chars().take(200).collect();
     Err(Error::Source(format!(
-        "rusty-remind-me export failed ({}): {head}",
-        run.status
+        "rusty-remind-me export failed ({status}): {head}"
     )))
 }
 

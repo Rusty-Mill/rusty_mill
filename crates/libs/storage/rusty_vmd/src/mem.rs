@@ -172,8 +172,11 @@ impl ReportStore for MemStore {
         Ok(self.reports.get(path).cloned())
     }
 
-    fn remove_report(&mut self, path: &ReportPath) -> Result<bool, Error> {
-        Ok(self.reports.remove(path).is_some())
+    fn remove_reports(&mut self, paths: &[ReportPath]) -> Result<usize, Error> {
+        Ok(paths
+            .iter()
+            .filter(|p| self.reports.remove(*p).is_some())
+            .count())
     }
 
     fn reports(&self) -> Result<Vec<ReportPath>, Error> {

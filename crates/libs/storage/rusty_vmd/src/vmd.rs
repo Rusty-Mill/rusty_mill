@@ -56,9 +56,10 @@ impl<D: DocStore, R: ReportStore> Vmd<D, R> {
         self.reports.put_report(report)
     }
 
-    /// Removes a report (it stops being listed and read); `false` when there was none.
-    pub fn remove_report(&mut self, path: &ReportPath) -> Result<bool, Error> {
-        self.reports.remove_report(path)
+    /// Removes reports, all or none ([`ReportStore::remove_reports`]); they stop
+    /// being listed and read. Returns how many existed.
+    pub fn remove_reports(&mut self, paths: &[ReportPath]) -> Result<usize, Error> {
+        self.reports.remove_reports(paths)
     }
 
     /// Writes a document revision (compare-and-set on `base`). A [`DocPath`]

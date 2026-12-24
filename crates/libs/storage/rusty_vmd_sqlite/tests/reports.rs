@@ -52,8 +52,9 @@ fn conforms(mk: impl Fn() -> Box<dyn ReportStore>) {
 fn removal_drops_only_that_report(s: &mut dyn ReportStore) {
     s.put_report(report("reports/a.md")).unwrap();
     s.put_report(report("reports/b.md")).unwrap();
-    assert!(s.remove_report(&rp("reports/a.md")).unwrap());
-    assert!(!s.remove_report(&rp("reports/a.md")).unwrap());
+    let (a, gone) = (rp("reports/a.md"), rp("reports/none.md"));
+    assert_eq!(s.remove_reports(&[a.clone(), gone]).unwrap(), 1);
+    assert_eq!(s.remove_reports(&[a]).unwrap(), 0);
     assert_eq!(s.report(&rp("reports/a.md")).unwrap(), None);
     assert_eq!(s.reports().unwrap(), [rp("reports/b.md")]);
     // The path is free again, even for a directory.
