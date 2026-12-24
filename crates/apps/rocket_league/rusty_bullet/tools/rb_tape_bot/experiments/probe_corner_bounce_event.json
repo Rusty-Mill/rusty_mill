@@ -1,0 +1,44 @@
+{
+  "name": "probe_corner_bounce_event: the 5.892 s state of the recording (vz -103), corner 2 uu up (cards #1906, #208; from onewheellanding06)",
+  "settle_ticks": 0,
+  "car": {
+    "location": [
+      3186.68,
+      -3374.15,
+      49.77
+    ],
+    "rotation": [
+      0.14666621,
+      -2.2333624,
+      -3.1107795
+    ],
+    "velocity": [
+      -105.071,
+      -189.721,
+      -103.471
+    ],
+    "angular_velocity": [
+      1.55,
+      -1.768,
+      1.048
+    ],
+    "boost": 0
+  },
+  "ball": {
+    "location": [
+      3500,
+      3500,
+      93.15
+    ],
+    "velocity": [
+      0,
+      0,
+      0
+    ]
+  },
+  "steps": [
+    {
+      "ticks": 150
+    }
+  ]
+}

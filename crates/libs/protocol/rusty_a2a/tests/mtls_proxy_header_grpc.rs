@@ -5,13 +5,15 @@
 //! ASCII-lowercase-only).
 
 mod common;
-use common::tonic_oracle as pb;
+use common::grpc_client as pb;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use common::grpc_client::Channel;
+use common::grpc_client::{Request, Status};
 use rusty_a2a::error::{A2aError, Result};
 use rusty_a2a::server::{
     AgentExecutor, AgentServer, AuthContext, AuthVerifier, Credentials, EventSink, RequestContext,
@@ -20,9 +22,6 @@ use rusty_a2a::types::{
     AgentCard, AgentInterface, MutualTlsSecurityScheme, SecurityRequirement, SecurityScheme, StringList,
     TaskState,
 };
-use tonic::service::interceptor::InterceptedService;
-use tonic::transport::Channel;
-use tonic::{Request, Status};
 
 struct EchoAgent;
 
@@ -85,9 +84,7 @@ async fn spawn_test_server() -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-type VersionedClient = pb::a2a_service_client::A2aServiceClient<
-    InterceptedService<Channel, fn(Request<()>) -> std::result::Result<Request<()>, Status>>,
->;
+type VersionedClient = pb::a2a_service_client::A2aServiceClient;
 
 /// Every request through this client carries `a2a-version: 1.0` gRPC
 /// metadata - matching what `client::GrpcClient` always sends, and what
@@ -143,5 +140,5 @@ async fn grpc_reads_the_configured_header_as_lowercased_metadata() {
         ..Default::default()
     });
     let rejected = client.send_message(unverified).await.unwrap_err();
-    assert_eq!(rejected.code(), tonic::Code::Unauthenticated);
+    assert_eq!(rejected.code(), pb::Code::Unauthenticated);
 }

@@ -43,6 +43,7 @@ pub mod maintenance;
 pub mod millboard;
 pub mod report;
 pub mod run;
+pub mod start;
 pub mod store;
 pub mod watch;
 

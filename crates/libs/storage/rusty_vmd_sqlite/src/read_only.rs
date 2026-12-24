@@ -74,6 +74,7 @@ mod tests {
         app_id: 42,
         version: 1,
         older: None,
+        upgrade: crate::no_upgrade,
         tables: &[("t", "CREATE TABLE t (x);")],
     };
 

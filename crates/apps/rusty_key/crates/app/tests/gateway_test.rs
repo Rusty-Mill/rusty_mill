@@ -33,7 +33,7 @@ fn router<M>(gw: Gateway<M>) -> Router
 where
     M: rk_model::ChatModel + Clone + Send + Sync + 'static,
 {
-    Arc::new(gw).router(tokio::runtime::Handle::current())
+    Arc::new(gw).router()
 }
 
 /// Sends `req`; returns the status and the whole body as text.
@@ -54,7 +54,7 @@ fn post_json(path: &str, json: &str) -> Request {
         .with_body(json.as_bytes().to_vec())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chat_and_health_round_trip() {
     let dir = tmp("chat");
     let model = FakeLanguageModel::new(vec![vec![Scripted::Text("hello from gateway".into())]]);
@@ -77,7 +77,7 @@ async fn chat_and_health_round_trip() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn metrics_pull_reflects_turn_telemetry() {
     let dir = tmp("metrics");
     let s = dir.to_string_lossy().into_owned();
@@ -107,7 +107,7 @@ async fn metrics_pull_reflects_turn_telemetry() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bearer_auth_gates_requests() {
     let dir = tmp("auth");
     let model = FakeLanguageModel::new(vec![]);
@@ -142,7 +142,7 @@ fn assert_turn_frames(body: &str) {
     assert!(body.contains("event: done"));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stream_emits_named_sse_frames() {
     let dir = tmp("stream");
     let model = FakeLanguageModel::new(vec![vec![Scripted::Text("streamed".into())]]);
@@ -155,7 +155,7 @@ async fn stream_emits_named_sse_frames() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn multi_mode_requires_session_id_and_isolates() {
     let dir = tmp("multi");
     let model = FakeLanguageModel::new(vec![
@@ -181,7 +181,7 @@ async fn multi_mode_requires_session_id_and_isolates() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_refuses_to_start_without_gateway_secret() {
     // `RUSTYKEYS_GATEWAY_SECRET` is not set anywhere in this test suite's
     // process environment — startup must refuse to bind a network-exposed,
@@ -199,7 +199,7 @@ async fn serve_refuses_to_start_without_gateway_secret() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gateway_session_gates_new_file_writes_behind_an_approval_gate() {
     let dir = tmp("approval-gate");
     let model = FakeLanguageModel::new(vec![
@@ -228,16 +228,16 @@ async fn gateway_session_gates_new_file_writes_behind_an_approval_gate() {
 }
 
 /// The production shape: the server on its own `rusty_tokio` runtime, the
-/// session's tokio work on the test's tokio runtime through the bridge, and
+/// session on the test's runtime, and
 /// the SSE body polled by the server after `/stream`'s handler has returned
-/// (its turn runs on a `tokio::spawn`ed task).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+/// (its turn runs on a `rusty_tokio::spawn`ed task).
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stream_over_a_socket_on_rusty_tokio() {
     let dir = tmp("socket");
     let model = FakeLanguageModel::new(vec![vec![Scripted::Text("streamed".into())]]);
     let app = router(Gateway::new(config_at(&dir), model).with_secret(Some("s3cr3t".into())));
 
-    let response = tokio::task::spawn_blocking(move || {
+    let response = rusty_tokio::task::spawn_blocking(move || {
         let runtime = rusty_tokio::Builder::new_multi_thread().build().unwrap();
         runtime.block_on(async move {
             let listener = rusty_tokio::io::TcpListener::bind("127.0.0.1:0")
@@ -302,7 +302,7 @@ async fn allowed_origin(configured: &str, origin: &str) -> [Option<String>; 2] {
     seen
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cors_wildcard_exact_and_empty_origins() {
     let site = "https://app.example";
     let any = Some("*".to_string());
@@ -322,11 +322,7 @@ async fn cors_wildcard_exact_and_empty_origins() {
 /// on the runtime's wait for a still-serving blocking thread.
 #[test]
 fn cancelling_serve_releases_the_listener() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = rusty_tokio::Builder::new_multi_thread().build().unwrap();
     let dir = tmp("cancel");
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -341,7 +337,7 @@ fn cancelling_serve_releases_the_listener() {
     // Checked after the runtime is shut down with a bound: a panic inside
     // `block_on` would unwind into the runtime's unbounded drop.
     let outcome: Result<(), &str> = runtime.block_on(async {
-        let serving = tokio::spawn({
+        let serving = rusty_tokio::spawn({
             let addr = addr.clone();
             async move { gw.serve(&addr).await }
         });
@@ -350,7 +346,7 @@ fn cancelling_serve_releases_the_listener() {
             if std::time::Instant::now() > deadline {
                 return Err("never started listening");
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            rusty_tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         serving.abort();
         if !serving.await.is_err_and(|e| e.is_cancelled()) {
@@ -360,7 +356,7 @@ fn cancelling_serve_releases_the_listener() {
             if std::time::Instant::now() > deadline {
                 return Err("listener still bound after cancelling serve");
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            rusty_tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         Ok(())
     });

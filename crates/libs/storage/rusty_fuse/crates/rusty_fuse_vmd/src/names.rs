@@ -4,7 +4,7 @@ use rusty_time::DateTime;
 use rusty_vmd::Ts;
 
 /// The longest stem kept in a name this crate builds, so the suffix fits.
-const STEM_MAX: usize = 160;
+pub(crate) const STEM_MAX: usize = 160;
 
 /// Whether a new file of this name is an editor's scratch file, which lives in
 /// memory and is never stored. The list is not yet checked against editor
@@ -68,8 +68,11 @@ fn labelled(name: &str, label: &str, attempt: u32) -> String {
     format!("{stem} ({label}{number}){extension}")
 }
 
-/// The path of the conflict copy of `path`, beside it (D1109).
+/// The path of the conflict copy of `path`, beside it (D1109). A copy of a
+/// conflict copy is a copy of its origin, so names never chain.
 pub(crate) fn conflict_copy(path: &str, at: Ts, attempt: u32) -> String {
+    let origin = conflict_origin(path);
+    let path = origin.as_deref().unwrap_or(path);
     let (parent, name) = match path.rsplit_once('/') {
         Some((parent, name)) => (Some(parent), name),
         None => (None, path),
@@ -79,6 +82,43 @@ pub(crate) fn conflict_copy(path: &str, at: Ts, attempt: u32) -> String {
         Some(parent) => format!("{parent}/{copy}"),
         None => copy,
     }
+}
+
+/// Whether `label` is what [`stamp`] and [`labelled`] write after `conflict, `.
+fn is_stamp(label: &str) -> bool {
+    let (time, number) = match label.rsplit_once(' ') {
+        Some((time, n)) if n != "UTC" && n.bytes().all(|b| b.is_ascii_digit()) => (time, n),
+        _ => (label, "0"),
+    };
+    let shape = "dddd-dd-dd dd-dd-dd UTC";
+    let fits = |t: &str| {
+        t.len() == shape.len()
+            && t.bytes().zip(shape.bytes()).all(|(b, s)| match s {
+                b'd' => b.is_ascii_digit(),
+                _ => b == s,
+            })
+    };
+    !number.is_empty() && (fits(time) || time == "unknown time")
+}
+
+/// The path a conflict copy was made beside, or `None` if `path` is not named
+/// like one. This is the stable key of a copy: the same for every copy of a
+/// document, whatever its time or number.
+pub(crate) fn conflict_origin(path: &str) -> Option<String> {
+    let (parent, name) = match path.rsplit_once('/') {
+        Some((parent, name)) => (Some(parent), name),
+        None => (None, path),
+    };
+    let (stem, extension) = split_extension(name);
+    let (origin, rest) = stem.rsplit_once(" (conflict, ")?;
+    let label = rest.strip_suffix(')')?;
+    if origin.is_empty() || !is_stamp(label) {
+        return None;
+    }
+    Some(match parent {
+        Some(parent) => format!("{parent}/{origin}{extension}"),
+        None => format!("{origin}{extension}"),
+    })
 }
 
 /// Whether Windows would read `name` as a device.
@@ -151,6 +191,33 @@ mod tests {
         let long = format!("{}é.md", "n".repeat(250));
         let copy = conflict_copy(&long, at, 0);
         assert!(copy.len() <= 255 && copy.ends_with(".md"));
+    }
+
+    #[test]
+    fn a_conflict_copy_names_its_origin_and_nothing_else_does() {
+        let copy = conflict_copy("d/a.b.md", 7_000, 0);
+        assert_eq!(conflict_origin(&copy).as_deref(), Some("d/a.b.md"));
+        let later = conflict_copy("d/a.b.md", 9_000, 3);
+        assert_eq!(conflict_origin(&later).as_deref(), Some("d/a.b.md"));
+        let bare = conflict_copy(".profile", 0, 1);
+        assert_eq!(conflict_origin(&bare).as_deref(), Some(".profile"));
+        for plain in [
+            "a.md",
+            "a (conflict).md",
+            "a (conflict, soon).md",
+            " (conflict, 1970-01-01 00-00-07 UTC).md",
+            "a (conflict, 1970-01-01 00-00-07 UTC) x.md",
+        ] {
+            assert_eq!(conflict_origin(plain), None, "{plain}");
+        }
+    }
+
+    #[test]
+    fn a_copy_of_a_conflict_copy_does_not_chain() {
+        let first = conflict_copy("a.md", 7_000, 0);
+        let second = conflict_copy(&first, 9_000, 0);
+        assert_eq!(conflict_origin(&second).as_deref(), Some("a.md"));
+        assert_eq!(second.matches("conflict").count(), 1, "{second}");
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! The gRPC server's behaviour at the transport, driven by a real `tonic` client (the oracle in
-//! `common/tonic_oracle.rs`): deadlines, message limits, a client that leaves, and a port that is
+//! The gRPC server's behaviour at the transport, driven by a typed `rusty_tonic` client (the oracle in
+//! `common/grpc_client.rs`): deadlines, message limits, a client that leaves, and a port that is
 //! taken. These hold whichever stack the server is built on.
 #![allow(clippy::unwrap_used)]
 
@@ -9,12 +9,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use common::tonic_oracle as pb;
+use common::grpc_client as pb;
+use common::grpc_client::Channel;
+use common::grpc_client::{Code, Request};
 use rusty_a2a::error::Result;
 use rusty_a2a::server::{AgentExecutor, AgentServer, EventSink, RequestContext};
 use rusty_a2a::types::{AgentCard, AgentInterface, TaskState};
-use tonic::transport::Channel;
-use tonic::{Code, Request};
 
 /// Accepts a task and then never finishes it, so a blocking `SendMessage` waits for ever.
 struct Stalls;
@@ -52,7 +52,7 @@ async fn start() -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-async fn connect(url: String) -> pb::a2a_service_client::A2aServiceClient<Channel> {
+async fn connect(url: String) -> pb::a2a_service_client::A2aServiceClient {
     let channel = Channel::from_shared(url).unwrap().connect().await.unwrap();
     pb::a2a_service_client::A2aServiceClient::new(channel)
 }

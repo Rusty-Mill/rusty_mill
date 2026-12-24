@@ -1,0 +1,52 @@
+{
+  "name": "probe_cornerin_rest_020: corner 0.2 uu up, at rest, throttle 1 / pitch -1 / roll -1 held (cards #1906, #208; from onewheellanding06)",
+  "settle_ticks": 0,
+  "car": {
+    "location": [
+      3754.62,
+      -2637.5,
+      41.989
+    ],
+    "rotation": [
+      -0.044135474,
+      0.51410115,
+      -1.1278895
+    ],
+    "velocity": [
+      0,
+      0,
+      0
+    ],
+    "angular_velocity": [
+      0,
+      0,
+      0
+    ],
+    "boost": 0
+  },
+  "ball": {
+    "location": [
+      3500,
+      3500,
+      93.15
+    ],
+    "velocity": [
+      0,
+      0,
+      0
+    ]
+  },
+  "steps": [
+    {
+      "throttle": 1.0,
+      "steer": 0.0,
+      "pitch": -1.0,
+      "yaw": 0.0,
+      "roll": -1.0,
+      "jump": false,
+      "boost": false,
+      "handbrake": false,
+      "ticks": 150
+    }
+  ]
+}

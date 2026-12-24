@@ -1,0 +1,44 @@
+{
+  "name": "probe_corner_rest_020: car at rest on a box corner 0.2 uu above the floor (cards #1906, #208; from onewheellanding06)",
+  "settle_ticks": 0,
+  "car": {
+    "location": [
+      3754.62,
+      -2637.5,
+      41.989
+    ],
+    "rotation": [
+      -0.044135474,
+      0.51410115,
+      -1.1278895
+    ],
+    "velocity": [
+      0,
+      0,
+      0
+    ],
+    "angular_velocity": [
+      0,
+      0,
+      0
+    ],
+    "boost": 0
+  },
+  "ball": {
+    "location": [
+      3500,
+      3500,
+      93.15
+    ],
+    "velocity": [
+      0,
+      0,
+      0
+    ]
+  },
+  "steps": [
+    {
+      "ticks": 150
+    }
+  ]
+}

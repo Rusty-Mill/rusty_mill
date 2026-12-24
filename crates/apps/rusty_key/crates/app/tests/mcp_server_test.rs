@@ -53,16 +53,13 @@ async fn exchange_with(
     requests: &[Value],
     after_session: impl FnOnce(),
 ) -> Vec<Value> {
-    // The session's file and process tools run on rusty_tokio, this test's
-    // runtime is tokio (until rk-app moves, #1328): same bridge as `main`.
-    rusty_tokio::runtime::install_fallback().unwrap();
     let session = Session::new(&config_at(ws), model).unwrap();
     after_session();
-    let server = build_server(Arc::new(session), tokio::runtime::Handle::current()).unwrap();
+    let server = build_server(Arc::new(session), rusty_tokio::runtime::Handle::current()).unwrap();
     let input: String = requests.iter().map(|r| format!("{r}\n")).collect();
     let out = Out::default();
     let sink = out.clone();
-    tokio::task::spawn_blocking(move || {
+    rusty_tokio::task::spawn_blocking(move || {
         rusty_mcp_server::serve_lines(
             Arc::new(server),
             Cursor::new(input.into_bytes()),
@@ -105,7 +102,7 @@ fn chat(id: i64, message: &str) -> Value {
         "name":"chat","arguments":{"message": message}}})
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_server_identifies_itself_and_offers_the_chat_tool() {
     let ws = workspace("list");
     let model = FakeLanguageModel::new(vec![]);
@@ -138,7 +135,7 @@ async fn the_server_identifies_itself_and_offers_the_chat_tool() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chat_call_runs_a_full_verified_turn() {
     let ws = workspace("turn");
     std::fs::write(ws.join("note.txt"), "hello from the workspace").unwrap();
@@ -162,7 +159,7 @@ async fn a_chat_call_runs_a_full_verified_turn() {
     assert!(journal.contains("\"verified\":true"), "{journal}");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_chat_call_goes_through_the_one_session() {
     let ws = workspace("two");
     let model = FakeLanguageModel::new(vec![
@@ -187,7 +184,7 @@ async fn every_chat_call_goes_through_the_one_session() {
     assert_eq!(journal.matches("\"kind\":\"turn\"").count(), 2, "{journal}");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_turn_is_a_tool_error_not_a_protocol_error() {
     let ws = workspace("fail");
     let model = FakeLanguageModel::new(vec![vec![Scripted::Text("never delivered".into())]]);
@@ -218,7 +215,7 @@ async fn a_failed_turn_is_a_tool_error_not_a_protocol_error() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unknown_tool_is_invalid_params_and_a_stateless_client_works() {
     let ws = workspace("stateless");
     let model = FakeLanguageModel::new(vec![vec![Scripted::Text("hi".into())]]);
