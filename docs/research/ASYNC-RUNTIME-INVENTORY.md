@@ -59,10 +59,10 @@ dependents on main. The 2026-11-09 count was 41.
 | `reqwest` | 2 | 1 | 1 | `rusty_request` (#1312, #1323; dev client #1372) |
 | `futures-core` | 3 | 1 | 2 | `rusty_stream` (#1323, #1370, #1201) |
 | `futures` | 2 | 0 | 1 | `rusty_stream` (#1312, #1328) |
-| `tonic`, `h2` | 2 each | 1 / 2 | 1 / 0 | oracle removal (#1370) |
+| `tonic`, `h2` | 0 after #1370 | 0 | 0 | removed (#1370) |
 | `tokio-postgres` | 1 | 0 | 0 | per SDK ADR (#1305); `meilisearch-sdk` removed by #1309 |
 | `async-stream`, `futures-util`, `tokio-stream`, `tokio-util` | 1 each | 0 | 1 each | `rusty_stream`, `rusty_tokio` (#1323) |
-| `tower` | 1 | 1 | 0 | oracle removal (#1370) |
+| `tower` | 0 after #1370 | 0 | 0 | removed (#1370) |
 
 
 ## 2. Gaps
@@ -260,7 +260,7 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | `rusty_sqlite` | none | sqlx/tokio compat test moved to `rusty-db` (`tests/sqlite_shared_wal.rs`) | #1307 (done) |
 | `rusty-search-meilisearch` | wiremock (dev) | Test oracle only; meilisearch-sdk and tokio are gone (REST over `rusty_request`, #1309) | #1372 |
 
-### Test oracles (M6) (15)
+### Test oracles (M6) (12)
 
 | Crate | Direct deps | Blocker | Card |
 |---|---|---|---|
@@ -274,9 +274,6 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | `rusty_mcp_client_native` | rmcp, tokio (dev) | Test oracle | #1369 |
 | `rusty_mcp_server` | rmcp, tokio (dev) | Test oracle | #1369 |
 | `rusty_mcp_proto` | rmcp (dev) | Test oracle; not on the ratchet list (rmcp is not in its family) | #1369 |
-| `rusty_h2` | h2, tokio (dev) | h2 oracle | #1370 |
-| `rusty_hyper` | h2, tokio (dev) | hyper/h2 oracle | #1370 |
-| `rusty_tonic` | tonic, tower, tokio, futures-core (dev; tonic also optional) | tonic oracle server | #1370 |
 
 ### Done (no tokio-family edge on main)
 
