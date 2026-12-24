@@ -5,7 +5,8 @@
 
 use super::tab::{Line, Over, Popover, Sheet, Shown, Status};
 use rusty_render::paint::mix;
-use rusty_render::{Flags, Id, Material, Node, Pixmap, Rect, Scene, Skin, UiText, Weight, compose};
+use rusty_render::{Flags, Id, Material, Node, Pixmap, Rect, Scene, UiText, Weight, compose};
+use rusty_ui::Skin;
 
 /// The strip above the view and the view's inset from it and the sides.
 pub const STRIP_H: f32 = 52.0;

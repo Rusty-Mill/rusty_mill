@@ -13,7 +13,7 @@
 //! use rk_constrain::ApprovalTrigger;
 //! use rusty_agui::serve::AgentHandler;
 //!
-//! let runtime = tokio::runtime::Runtime::new()?;
+//! let runtime = rusty_tokio::runtime::Runtime::new()?;
 //! let config = rk_config::Config::resolve(|key| std::env::var(key).ok())?;
 //! let model = rk_kernel::fake::FakeLanguageModel::new(vec![]); // any `ChatModel`
 //! let agent = KeyAgent::new(runtime.handle().clone(), config, model)
@@ -75,10 +75,10 @@ use rk_observe::{ToolEvent, ToolStatus};
 use rusty_agui::serve::{Agent, Emitter};
 use rusty_agui::{Error, Message, RunAgentInput};
 use rusty_json::Value;
+use rusty_tokio::runtime::Handle;
+use rusty_tokio::sync::mpsc;
+use rusty_tokio::task::JoinHandle;
 use serde_json::json;
-use tokio::runtime::Handle;
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
 
 /// The frontend tool an approval request is reported as.
 pub const APPROVE_TOOL: &str = "approve_tool";
@@ -118,7 +118,7 @@ impl<M> KeyAgent<M>
 where
     M: ChatModel + Clone + Send + Sync + 'static,
 {
-    /// Builds sessions from `config` and `model`; `handle` is the tokio runtime
+    /// Builds sessions from `config` and `model`; `handle` is the rusty_tokio runtime
     /// turns are driven on.
     pub fn new(handle: Handle, config: Config, model: M) -> Self {
         Self {
@@ -175,7 +175,7 @@ where
                 }
                 let (token_tx, tokens) = mpsc::unbounded_channel();
                 let session = thread.session.clone();
-                let handle = tokio::spawn(async move {
+                let handle = rusty_tokio::spawn(async move {
                     session
                         .send_streaming(&prompt, move |delta| {
                             let _ = token_tx.send(delta.to_string());
@@ -208,7 +208,7 @@ where
         relay: &mut Relay<'_, '_>,
     ) -> Result<Option<Value>, Error> {
         let outcome = loop {
-            tokio::select! {
+            rusty_tokio::select! {
                 biased;
                 Some(request) = thread.approvals.recv() => {
                     relay.close_open()?;

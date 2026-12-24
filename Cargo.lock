@@ -651,9 +651,9 @@ checksum = "e9d4ee0d472d1cd2e28c97dfa124b3d8d992e10eb0a035f33f5d12e3a177ba3b"
 
 [[package]]
 name = "ammonia"
-version = "4.1.9"
+version = "4.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "935c841d86ee68ba89a983ea6e4255436f769ab1e2b701574653baf4b30739ce"
+checksum = "efe74b508f7cb60033ac83660972f3260f69dee77fb3bd6d61e251ceb3b531f6"
 dependencies = [
  "cssparser 0.37.0",
  "html5ever 0.39.0",
@@ -8630,9 +8630,9 @@ dependencies = [
  "rusty_agui",
  "rusty_json",
  "rusty_serve",
+ "rusty_tokio",
  "serde",
  "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -8668,10 +8668,10 @@ version = "0.0.0"
 dependencies = [
  "rk-config",
  "rk-observe",
+ "rusty_tokio",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
- "tokio",
  "toml 0.8.2",
 ]
 
@@ -8712,7 +8712,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.20",
- "tokio",
 ]
 
 [[package]]
@@ -8931,7 +8930,6 @@ dependencies = [
  "rp-mcp",
  "rp-router",
  "rusty_axum",
- "rusty_axum_tokio",
  "rusty_log",
  "rusty_mcp_server",
  "rusty_oauth",
@@ -9884,6 +9882,7 @@ version = "0.1.0"
 dependencies = [
  "rusty_json",
  "rusty_render",
+ "rusty_ui",
 ]
 
 [[package]]
@@ -9892,6 +9891,7 @@ version = "0.1.0"
 dependencies = [
  "rusty_board_ui",
  "rusty_render",
+ "rusty_ui",
 ]
 
 [[package]]
@@ -10244,7 +10244,6 @@ dependencies = [
  "rusty_percent",
  "rusty_retry",
  "rusty_tokio",
- "tokio",
 ]
 
 [[package]]
@@ -10834,6 +10833,8 @@ version = "0.1.0"
 dependencies = [
  "rusty_board_ui",
  "rusty_render",
+ "rusty_render_wgpu",
+ "rusty_ui",
  "softbuffer",
  "winit",
 ]
@@ -10845,6 +10846,7 @@ dependencies = [
  "pollster 0.4.0",
  "rusty_board_ui",
  "rusty_render",
+ "rusty_ui",
  "wgpu 31.0.1",
 ]
 
@@ -10861,7 +10863,6 @@ dependencies = [
  "rusty_retry",
  "rusty_tls",
  "rusty_tokio",
- "tokio",
 ]
 
 [[package]]
@@ -10994,6 +10995,7 @@ dependencies = [
  "rusty_sha1",
  "rusty_term_core",
  "rusty_tokio",
+ "rusty_ui",
  "rusty_win32",
  "softbuffer",
  "wgpu 22.1.0",
@@ -11127,6 +11129,13 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tower",
+]
+
+[[package]]
+name = "rusty_ui"
+version = "0.1.0"
+dependencies = [
+ "rusty_render",
 ]
 
 [[package]]

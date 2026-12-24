@@ -95,7 +95,7 @@ PACKAGE_JOB_NAMES = {
     "board_web": frozenset({"rusty_board_web", "rusty_board_web_gpu"}),
     # rusty_render's tests, goldens included, run on wasm32-wasip1 under Node: the
     # fingerprints must match native bit for bit (card #1841). No other job does.
-    "render_wasm": frozenset({"rusty_render"}),
+    "render_wasm": frozenset({"rusty_render", "rusty_ui"}),
     # The glass frame budget (card #1844): the wgpu backend's counted cost per fixed scene,
     # compared with the base. Selected when the backend is affected (its own change or a dependency's).
     "render_budget": frozenset({"rusty_render_wgpu"}),

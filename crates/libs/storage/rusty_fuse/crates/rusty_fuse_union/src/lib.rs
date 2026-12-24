@@ -49,7 +49,7 @@ use rusty_fuse::{
 };
 
 pub use stage::Placement;
-pub use write::Pending;
+pub use write::{Pending, Unplaced};
 
 use names::{has_suffix, merge, Item};
 use stage::State;

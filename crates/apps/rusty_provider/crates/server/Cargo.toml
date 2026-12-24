@@ -14,13 +14,9 @@ rp-core.workspace = true
 rp-mcp.workspace = true
 rp-router.workspace = true
 rusty_mcp_server = { workspace = true, features = ["rusty-axum"] }
-# The HTTP server (#875): rusty_axum on rusty_tokio. Handlers still call
-# tokio libraries (tokio::sync), so the router's
-# outermost layer is rusty_axum_tokio's bridge.
+# The HTTP server (#875): rusty_axum on rusty_tokio, no tokio runtime (#1326).
 rusty_axum.workspace = true
-rusty_axum_tokio.workspace = true
 rusty_tokio.workspace = true
-tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rusty_stream = { workspace = true, features = ["futures-core"] }
@@ -31,6 +27,8 @@ rusty_request.workspace = true
 jsonwebtoken.workspace = true
 
 [dev-dependencies]
+# The reqwest test client needs a tokio runtime (#1372).
+tokio.workspace = true
 # Test client for the HTTP endpoints; the server itself no longer uses reqwest.
 reqwest.workspace = true
 rusty_wiremock = { workspace = true, features = ["server"] }

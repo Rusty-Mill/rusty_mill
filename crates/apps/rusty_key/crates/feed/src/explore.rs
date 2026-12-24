@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use rk_observe::ToolOutcome;
+use rusty_tokio::task::JoinSet;
 use serde_json::Value;
-use tokio::task::JoinSet;
 
 use crate::agent::SessionFactory;
 use crate::error::ToolError;
@@ -352,7 +352,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn explore_fans_out_and_synthesises() {
         let calls = Arc::new(AtomicUsize::new(0));
         let factory = Arc::new(MockFactory {

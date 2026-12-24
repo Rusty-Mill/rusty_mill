@@ -50,22 +50,17 @@ TOKIO_FAMILY = frozenset(
     "tokio-test reqwest axum eventsource-stream wiremock".split()
 )
 TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
-    "rk-agui": {"tokio": "session runtime and tests; #1314"},
     "rk-app": {"futures": "optional gateway bridge; #1328", "tokio": "TokioBridge layer; #1328"},
-    "rk-compose": {"tokio": "tier C runtime boundary; #1314"},
-    "rk-feed": {"tokio": "fs, process, sync and tests; #1314"},
     "rp-router": {"tokio": "tokio-postgres connection task and tests; #1305"},
-    "rp-server": {"reqwest": "JWKS fetch; #1284", "tokio": "TokioBridge layer; #1326"},
+    "rp-server": {"reqwest": "JWKS fetch; #1284", "tokio": "dev: the reqwest test client needs it; #1372"},
     "rusty-db-bridge": {"tokio": "private runtime that contains sqlx (ADR-0015); ends when sqlx is replaced"},
     "rusty-mcp-demo": {"tokio": "dev: test oracle; #1369"},
     "rusty_a2a": {"futures-core": "grpc client bridge; #1323", "futures-util": "grpc client bridge; #1323", "reqwest": "dev: raw HTTP oracle; #1372", "tokio": "grpc client bridge and tests; #1370"},
     "rusty_axum_tokio": {"tokio": "bridge crate; #1330"},
     "rusty_h2": {"tokio": "dev: h2 oracle; #1370"},
-    "rusty_http": {"tokio": "optional foreign-executor feature and tests; #1371"},
     "rusty_hyper": {"tokio": "dev: hyper oracle; #1370"},
     "rusty_mcp_client_native": {"tokio": "dev: test oracle; #1369"},
     "rusty_mcp_server": {"tokio": "dev: test oracle; #1369"},
-    "rusty_request": {"tokio": "dev: foreign-executor test; #1371"},
     "rusty_stream": {"futures-core": "optional interop feature; #1201"},
     "rusty_tokio": {"tokio": "dev: parity oracle; #1239"},
     "rusty_tonic": {"futures-core": "dev: oracle; #1370", "tokio": "dev: oracle; #1370"},

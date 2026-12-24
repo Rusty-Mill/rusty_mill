@@ -34,3 +34,4 @@ wgpu = { version = "31", default-features = false, features = ["wgsl", "vulkan"]
 
 [dev-dependencies]
 rusty_board_ui = { workspace = true }
+rusty_ui = { workspace = true }

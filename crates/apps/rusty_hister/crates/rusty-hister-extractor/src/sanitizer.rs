@@ -688,6 +688,9 @@ mod tests {
         // RUSTSEC-2026-0373: quoted URL functions must pass through the
         // scheme filter regardless of CSS function-name casing. Exercise
         // both production policies without allowing network-image styles.
+        // Ammonia 4.1.11 recovers after rejecting a declaration's URL rather
+        // than treating it as end of input. Only the safe font-weight survives:
+        // an exact output check still rejects the unsafe URL and any extra CSS.
         for function in ["url", "URL", "uRl", "Url"] {
             for denied in [
                 "ftp://tracking.example.invalid/pixel",
@@ -698,7 +701,7 @@ mod tests {
                 for sanitize in [sanitize_html, sanitize_trusted_html] {
                     assert_eq!(
                         sanitize(&html),
-                        r#"<p style="">text</p>"#,
+                        r#"<p style="font-weight:bold">text</p>"#,
                         "{function}: {denied}"
                     );
                 }

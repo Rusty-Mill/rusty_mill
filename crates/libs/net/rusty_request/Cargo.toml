@@ -63,12 +63,3 @@ rustls = { version = "0.23", default-features = false, features = [
     "ring",
 ] }
 rcgen = "0.13"
-# Oracle for `tests/foreign_executor.rs`: requests made from tasks a real
-# tokio runtime drives, served by `rusty_tokio`'s fallback runtime.
-tokio = { version = "1", default-features = false, features = [
-    "macros",
-    "rt",
-    "net",
-    "time",
-    "io-util",
-] }
