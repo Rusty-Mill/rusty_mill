@@ -64,6 +64,7 @@ pub(crate) struct CardRow {
     /// The card's immutable identity: what a later write is addressed to.
     pub id: Uuid,
     pub number: u64,
+    pub project: String,
     pub title: String,
     /// Where the work stands, in the card's own `state` line.
     pub step: Option<String>,
@@ -113,7 +114,8 @@ impl core::fmt::Display for Error {
 /// [`Error`] on text that is not JSON, not cards, a paged reply, a repeated
 /// number or UUID `id` (even on a card the tag filter would drop), a card
 /// without a parseable UUID `id`, a non-numeric `number`,
-/// a kept card without one (unnumbered cards are otherwise fine), a card without a
+/// a kept card without one (unnumbered cards are otherwise fine), a kept card
+/// without a string `project`, a card without a
 /// list of string `tags`, a non-string `column`, or a kept card
 /// missing `title`, `rev` or `created_ms`.
 pub(crate) fn parse_cards(text: &str, tag: &str) -> Result<Vec<CardRow>, Error> {
@@ -152,6 +154,7 @@ pub(crate) fn parse_cards(text: &str, tag: &str) -> Result<Vec<CardRow>, Error> 
         rows.push(CardRow {
             id: c.id,
             number: c.number.ok_or(miss("number"))?,
+            project: c.project.clone().ok_or(miss("project"))?,
             title: v
                 .get("title")
                 .and_then(Value::as_str)
@@ -176,6 +179,8 @@ pub(crate) struct Card {
     pub id: Uuid,
     /// Null until the board numbers a card made in rusty_tick.
     pub number: Option<u64>,
+    /// `None` when the card has no `project` field.
+    pub project: Option<String>,
     pub tags: Vec<String>,
     pub column: String,
 }
@@ -196,6 +201,10 @@ pub(crate) fn card_of(v: &Value, index: usize) -> Result<Card, Error> {
         None => None,
         Some(n) => Some(n.as_u64().ok_or(miss("number"))?),
     };
+    let project = match v.get("project") {
+        None => None,
+        Some(p) => Some(p.as_str().ok_or(miss("project"))?.to_owned()),
+    };
     let tags = v
         .get("tags")
         .and_then(Value::as_array)
@@ -211,6 +220,7 @@ pub(crate) fn card_of(v: &Value, index: usize) -> Result<Card, Error> {
     Ok(Card {
         id,
         number,
+        project,
         tags,
         column,
     })
@@ -229,11 +239,12 @@ fn step(state: Option<&Value>) -> Option<Option<String>> {
 /// What a card row says when its card has no `state` line.
 pub(crate) const NO_STEP: &str = "No step recorded on the card";
 
-/// A card's immutable identity and its number, as `board_list` showed them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A card's immutable identity, number and project, as `board_list` showed them.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CardKey {
     pub id: Uuid,
     pub number: u64,
+    pub project: String,
 }
 
 /// One displayed row.
@@ -271,6 +282,7 @@ impl Pane {
             card: Some(CardKey {
                 id: c.id,
                 number: c.number,
+                project: c.project.clone(),
             }),
             id: format!("#{}", c.number),
             title: c.title.clone(),
@@ -355,10 +367,10 @@ mod tests {
     const INBOX: &str = include_str!("testdata/lel_inbox.json");
 
     const CARDS: &str = r#"{"cards":[
-        {"id":"00000000-0000-4000-8000-000000000001","number":7,"title":"Pick the colour","rev":3,"created_ms":200,"column":"ready","tags":["needs-nano"],"state":"Two options on the card"},
-        {"id":"00000000-0000-4000-8000-000000000002","number":5,"title":"Old pick","rev":1,"created_ms":100,"column":"ready","tags":["needs-nano","gui"]},
-        {"id":"00000000-0000-4000-8000-000000000003","number":9,"title":"Shipped","rev":2,"created_ms":50,"column":"done","tags":["needs-nano"],"state":"Done"},
-        {"id":"00000000-0000-4000-8000-000000000004","number":3,"title":"Other tag","rev":2,"created_ms":10,"column":"ready","tags":["needs-hands-on"]}
+        {"id":"00000000-0000-4000-8000-000000000001","number":7,"title":"Pick the colour","rev":3,"project":"p","created_ms":200,"column":"ready","tags":["needs-nano"],"state":"Two options on the card"},
+        {"id":"00000000-0000-4000-8000-000000000002","number":5,"title":"Old pick","rev":1,"project":"p","created_ms":100,"column":"ready","tags":["needs-nano","gui"]},
+        {"id":"00000000-0000-4000-8000-000000000003","number":9,"title":"Shipped","rev":2,"project":"p","created_ms":50,"column":"done","tags":["needs-nano"],"state":"Done"},
+        {"id":"00000000-0000-4000-8000-000000000004","number":3,"title":"Other tag","rev":2,"project":"p","created_ms":10,"column":"ready","tags":["needs-hands-on"]}
     ],"next_cursor":null}"#;
     const TAG: &str = "needs-nano";
 
@@ -381,7 +393,7 @@ mod tests {
 
     #[test]
     fn a_bare_array_reads_like_a_wrapped_one() {
-        let bare = r#"[{"id":"00000000-0000-4000-8000-000000000005","number":1,"title":"A","rev":1,"created_ms":1,"tags":["needs-nano"],"column":"ready"}]"#;
+        let bare = r#"[{"id":"00000000-0000-4000-8000-000000000005","number":1,"title":"A","rev":1,"project":"p","created_ms":1,"tags":["needs-nano"],"column":"ready"}]"#;
         assert_eq!(parse_cards(bare, TAG).unwrap().len(), 1);
     }
 
@@ -396,7 +408,7 @@ mod tests {
     fn a_state_of_the_wrong_type_refuses_the_read_but_blank_ones_do_not() {
         let card = |state: &str| {
             format!(
-                "[{{\"id\":\"00000000-0000-4000-8000-000000000000\",\"number\":1,\"title\":\"A\",\"rev\":1,\"created_ms\":1,\"tags\":[\"needs-nano\"],\"column\":\"ready\"{state}}}]"
+                "[{{\"id\":\"00000000-0000-4000-8000-000000000000\",\"number\":1,\"title\":\"A\",\"rev\":1,\"project\":\"p\",\"created_ms\":1,\"tags\":[\"needs-nano\"],\"column\":\"ready\"{state}}}]"
             )
         };
         for ok in [
@@ -454,7 +466,7 @@ mod tests {
         let done = r#"{"id":"00000000-0000-4000-8000-000000000009","tags":["needs-nano"],"column":"done"}"#;
         let list = format!("[{other},{done}]");
         assert!(parse_cards(&list, TAG).unwrap().is_empty());
-        let kept = r#"{"id":"00000000-0000-4000-8000-000000000010","tags":["needs-nano"],"column":"ready","title":"A","rev":1,"created_ms":1}"#;
+        let kept = r#"{"id":"00000000-0000-4000-8000-000000000010","tags":["needs-nano"],"column":"ready","title":"A","rev":1,"project":"p","created_ms":1}"#;
         assert_eq!(
             parse_cards(&format!("[{other},{kept}]"), TAG),
             Err(Error::Field {
@@ -466,7 +478,7 @@ mod tests {
 
     #[test]
     fn a_repeated_number_refuses_even_when_one_copy_is_filtered_out() {
-        let dup = r#"[{"id":"00000000-0000-4000-8000-000000000011","number":1,"tags":["needs-nano"],"column":"ready","title":"A","rev":1,"created_ms":1},
+        let dup = r#"[{"id":"00000000-0000-4000-8000-000000000011","number":1,"tags":["needs-nano"],"column":"ready","title":"A","rev":1,"project":"p","created_ms":1},
                       {"id":"00000000-0000-4000-8000-000000000012","number":1,"tags":["other"],"column":"ready"}]"#;
         assert_eq!(parse_cards(dup, TAG), Err(Error::Duplicate(1)));
     }
@@ -482,7 +494,7 @@ mod tests {
             })
         );
         let same = r#"[{"id":"00000000-0000-4000-8000-0000000000aa","number":1,"tags":["x"],"column":"ready"},
-                       {"id":"00000000-0000-4000-8000-0000000000aa","number":2,"tags":["needs-nano"],"column":"ready","title":"T","rev":1,"created_ms":1}]"#;
+                       {"id":"00000000-0000-4000-8000-0000000000aa","number":2,"tags":["needs-nano"],"column":"ready","title":"T","rev":1,"project":"p","created_ms":1}]"#;
         assert_eq!(
             parse_cards(same, TAG),
             Err(Error::DuplicateId(
@@ -520,6 +532,26 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_card_needs_a_string_project_and_a_dropped_one_may_lack_it() {
+        let card = |project: &str| {
+            format!(
+                r#"[{{"id":"00000000-0000-4000-8000-000000000020","number":1,"title":"A","rev":1,"created_ms":1,{project}"tags":["needs-nano"],"column":"ready"}}]"#
+            )
+        };
+        let want = Err(Error::Field {
+            index: 0,
+            name: "project",
+        });
+        assert_eq!(parse_cards(&card(""), TAG), want);
+        assert_eq!(parse_cards(&card(r#""project":3,"#), TAG), want);
+        assert_eq!(
+            parse_cards(&card(r#""project":"p","#), TAG).unwrap()[0].project,
+            "p"
+        );
+        assert_eq!(parse_cards(&card(""), "other"), Ok(vec![]));
+    }
+
+    #[test]
     fn a_paged_reply_is_refused_not_shown_short() {
         let paged = r#"{"cards":[],"next_cursor":"abc"}"#;
         assert_eq!(parse_cards(paged, TAG), Err(Error::Paged));
@@ -529,8 +561,8 @@ mod tests {
 
     #[test]
     fn a_repeated_number_refuses_the_read() {
-        let dup = r#"[{"id":"00000000-0000-4000-8000-000000000013","number":1,"title":"A","rev":1,"created_ms":1,"tags":["needs-nano"],"column":"ready"},
-                      {"id":"00000000-0000-4000-8000-000000000014","number":1,"title":"B","rev":2,"created_ms":2,"tags":["needs-nano"],"column":"ready"}]"#;
+        let dup = r#"[{"id":"00000000-0000-4000-8000-000000000013","number":1,"title":"A","rev":1,"project":"p","created_ms":1,"tags":["needs-nano"],"column":"ready"},
+                      {"id":"00000000-0000-4000-8000-000000000014","number":1,"title":"B","rev":2,"project":"p","created_ms":2,"tags":["needs-nano"],"column":"ready"}]"#;
         assert_eq!(parse_cards(dup, TAG), Err(Error::Duplicate(1)));
     }
 
@@ -545,7 +577,7 @@ mod tests {
 
     #[test]
     fn one_bad_card_refuses_the_whole_read() {
-        let bad = r#"[{"id":"00000000-0000-4000-8000-000000000015","number":1,"title":"A","rev":1,"created_ms":1,"tags":["needs-nano"],"column":"ready"},{"id":"00000000-0000-4000-8000-000000000016","title":"B","rev":1,"created_ms":2,"tags":["needs-nano"],"column":"ready"}]"#;
+        let bad = r#"[{"id":"00000000-0000-4000-8000-000000000015","number":1,"title":"A","rev":1,"project":"p","created_ms":1,"tags":["needs-nano"],"column":"ready"},{"id":"00000000-0000-4000-8000-000000000016","title":"B","rev":1,"project":"p","created_ms":2,"tags":["needs-nano"],"column":"ready"}]"#;
         assert_eq!(
             parse_cards(bad, TAG),
             Err(Error::Field {
@@ -629,6 +661,7 @@ mod tests {
         let row = |n: u64| CardRow {
             id: Uuid::from_bytes([n as u8; 16]),
             number: n,
+            project: "p".to_owned(),
             title: format!("c{n}"),
             step: None,
             rev: 1,

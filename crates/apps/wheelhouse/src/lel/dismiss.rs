@@ -120,7 +120,7 @@ impl Dismiss {
         }
         self.note = None;
         let line = line?;
-        let Some(key) = line.card.filter(|_| line.group.can_dismiss()) else {
+        let Some(key) = line.card.clone().filter(|_| line.group.can_dismiss()) else {
             self.note = Some("Only a Choose card can be dismissed".to_owned());
             return None;
         };
@@ -226,10 +226,9 @@ impl Dismiss {
             self.note = Some("This credential cannot move or comment on cards".to_owned());
             return None;
         }
+        let id = key.id.to_string();
         self.phase = Phase::Card { key };
-        Some(self.step(Call::Read(Read::Card {
-            id: key.id.to_string(),
-        })))
+        Some(self.step(Call::Read(Read::Card { id })))
     }
 
     fn carded(&mut self, key: CardKey, reply: &Reply) -> Option<Step> {
@@ -241,7 +240,7 @@ impl Dismiss {
         if !reply.ok {
             return fail(self, format!("Could not read {label}: {}", reply.body));
         }
-        match open_card(key, &reply.body) {
+        match open_card(&key, &reply.body) {
             Ok((title, rev)) => {
                 self.phase = Phase::Confirm(Target { key, title, rev });
                 None
@@ -258,7 +257,7 @@ impl Dismiss {
                 self.moved = true;
                 if let Err(why) = receipt(&t, &reply.body) {
                     self.note = Some(format!(
-                        "{} was moved, but the board's answer {why}; no note was added, read the card again",
+                        "Whether {} was moved is unknown: the board's answer {why}; no note was added, read the card again",
                         t.label()
                     ));
                     return None;
@@ -282,10 +281,12 @@ fn card_object(text: &str) -> Result<Value, String> {
     Ok(v.get("card").cloned().unwrap_or(v))
 }
 
-/// Reads the card's identity from a reply and checks it is `key`'s card.
-fn same_card(key: CardKey, c: &Value) -> Result<super::waiting::Card, String> {
+/// Reads the card's identity from a reply and checks it is `key`'s card:
+/// same id, number and project.
+fn same_card(key: &CardKey, c: &Value) -> Result<super::waiting::Card, String> {
     let card = card_of(c, 0).map_err(|e| format!("answer is unusable: {e}"))?;
-    if card.id != key.id || card.number != Some(key.number) {
+    let same_project = card.project.as_deref() == Some(key.project.as_str());
+    if card.id != key.id || card.number != Some(key.number) || !same_project {
         return Err("answer is for a different card".to_owned());
     }
     Ok(card)
@@ -293,7 +294,7 @@ fn same_card(key: CardKey, c: &Value) -> Result<super::waiting::Card, String> {
 
 /// What a `card_get` reply must show for the confirm: the selected card, open,
 /// unclaimed, still waiting on a choice. Returns its title and `rev`.
-fn open_card(key: CardKey, text: &str) -> Result<(String, u64), String> {
+fn open_card(key: &CardKey, text: &str) -> Result<(String, u64), String> {
     let c = card_object(text)?;
     let card = same_card(key, &c)?;
     let title = c.get("title").and_then(Value::as_str);
@@ -305,11 +306,13 @@ fn open_card(key: CardKey, text: &str) -> Result<(String, u64), String> {
     if card.column.is_empty() {
         return Err("answer has no column".to_owned());
     }
-    match c.get("claim").filter(|v| !v.is_null()) {
-        None => {}
+    // The board always writes `claim` (null when nobody holds the card), so a
+    // missing one proves nothing about ownership.
+    match c.get("claim") {
+        None => return Err("answer does not say whether it is claimed".to_owned()),
+        Some(v) if v.is_null() => {}
         Some(v) => {
-            let who = v.as_str().filter(|w| !w.is_empty());
-            return Err(match who {
+            return Err(match v.as_str().filter(|w| !w.is_empty()) {
                 Some(w) => format!("is claimed by {w}, so it is not dismissed"),
                 None => "answer has an unusable claim".to_owned(),
             });
@@ -326,15 +329,18 @@ fn open_card(key: CardKey, text: &str) -> Result<(String, u64), String> {
     }
 }
 
-/// The move's receipt must show the intended card in Done before a note is
-/// added to it.
+/// The move's receipt must show the intended card in Done at a newer revision
+/// than the one confirmed, before a note is added to it: only a move that
+/// happened writes a new revision.
 fn receipt(t: &Target, text: &str) -> Result<(), String> {
     let c = card_object(text).map_err(|_| "is not a card".to_owned())?;
-    let card = same_card(t.key, &c).map_err(|_| "is not for this card".to_owned())?;
-    if card.column == "done" {
-        Ok(())
-    } else {
-        Err(format!("shows it in {}, not Done", card.column))
+    let card = same_card(&t.key, &c).map_err(|_| "is not for this card".to_owned())?;
+    if card.column != "done" {
+        return Err(format!("shows it in {}, not Done", card.column));
+    }
+    match c.get("rev").and_then(Value::as_u64) {
+        Some(rev) if rev > t.rev => Ok(()),
+        _ => Err("shows no newer revision than the one confirmed".to_owned()),
     }
 }
 
@@ -383,7 +389,12 @@ mod tests {
     const UUID7: &str = "00000000-0000-4000-8000-000000000007";
 
     fn card(tags: &str, column: &str, rev: u64) -> String {
-        card_with(&format!(r#""id":"{UUID7}","number":7"#), tags, column, rev)
+        card_with(
+            &format!(r#""id":"{UUID7}","number":7,"claim":null"#),
+            tags,
+            column,
+            rev,
+        )
     }
 
     fn card_with(who: &str, tags: &str, column: &str, rev: u64) -> String {
@@ -408,7 +419,7 @@ mod tests {
 
     fn rows(n: u64, tag: &str) -> Vec<CardRow> {
         let json = format!(
-            r#"[{{"id":"00000000-0000-4000-8000-0000000000{n:02}","number":{n},"title":"c{n}","rev":1,"created_ms":{n},"column":"ready","tags":["{tag}"]}}]"#
+            r#"[{{"id":"00000000-0000-4000-8000-0000000000{n:02}","number":{n},"title":"c{n}","rev":1,"project":"p","created_ms":{n},"column":"ready","tags":["{tag}"]}}]"#
         );
         parse_cards(&json, tag).expect("cards")
     }
@@ -527,9 +538,9 @@ mod tests {
 
     #[test]
     fn a_reply_for_another_card_is_never_confirmed() {
-        let other_id = r#""id":"00000000-0000-4000-8000-000000000008","number":7"#;
-        let other_no = format!(r#""id":"{UUID7}","number":8"#);
-        let no_id = r#""number":7"#;
+        let other_id = r#""id":"00000000-0000-4000-8000-000000000008","number":7,"claim":null"#;
+        let other_no = format!(r#""id":"{UUID7}","number":8,"claim":null"#);
+        let no_id = r#""number":7,"claim":null"#;
         for who in [other_id, other_no.as_str(), no_id] {
             let d = read_as(&card_with(who, r#""needs-nano""#, "ready", 5));
             assert!(d.panel().is_none() && !d.busy(), "{who}");
@@ -539,7 +550,15 @@ mod tests {
 
     #[test]
     fn a_reply_with_missing_or_mistyped_fields_is_never_confirmed() {
-        let who = format!(r#""id":"{UUID7}","number":7"#);
+        let who = format!(r#""id":"{UUID7}","number":7,"project":"p","claim":null"#);
+        let no_claim = card_with(
+            &format!(r#""id":"{UUID7}","number":7"#),
+            r#""needs-nano""#,
+            "ready",
+            5,
+        );
+        let other_project = no_claim.replace(r#""project":"p""#, r#""project":"q""#);
+        let other_project = other_project.replace(r#""number":7"#, r#""number":7,"claim":null"#);
         let untyped = format!(
             r#"{{"card":{{{who},"rev":5,"title":"t","column":"ready","tags":["needs-nano",3]}}}}"#
         );
@@ -549,7 +568,15 @@ mod tests {
         let blank = card(r#""needs-nano""#, "", 5);
         let no_rev =
             format!(r#"{{"card":{{{who},"title":"t","column":"ready","tags":["needs-nano"]}}}}"#);
-        for body in [untyped, no_tags, no_column, blank, no_rev] {
+        for body in [
+            untyped,
+            no_tags,
+            no_column,
+            blank,
+            no_rev,
+            no_claim,
+            other_project,
+        ] {
             let d = read_as(&body);
             assert!(d.panel().is_none() && !d.busy(), "{body}");
             assert!(d.note().is_some(), "{body}");
@@ -575,10 +602,17 @@ mod tests {
             "done",
             6,
         );
+        let no_rev = format!(
+            r#"{{"card":{{"id":"{UUID7}","number":7,"project":"p","column":"done","tags":[]}}}}"#
+        );
         for body in [
             "{}".to_owned(),
             wrong_id,
             card(r#""needs-nano""#, "ready", 6),
+            card("", "done", 5),
+            card("", "done", 4),
+            no_rev,
+            done().replace(r#""project":"p""#, r#""project":"q""#),
         ] {
             let mut d = Dismiss::default();
             to_confirm(&mut d);

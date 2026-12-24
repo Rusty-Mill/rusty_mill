@@ -214,7 +214,7 @@ mod tests {
 
     fn cards(n: u32, rev: u32, tag: &str) -> String {
         format!(
-            r#"{{"cards":[{{"id":"{ID}{n:02}","number":{n},"title":"c{n}","rev":{rev},"created_ms":{n},"column":"ready","tags":["{tag}"]}}],"next_cursor":null}}"#
+            r#"{{"cards":[{{"id":"{ID}{n:02}","number":{n},"title":"c{n}","rev":{rev},"project":"p","created_ms":{n},"column":"ready","tags":["{tag}"]}}],"next_cursor":null}}"#
         )
     }
 
@@ -375,7 +375,7 @@ mod tests {
         let mut ask = v.refresh();
         let both = |rev, tag: &str| {
             format!(
-                r#"{{"cards":[{{"id":"{ID}01","number":1,"title":"c","rev":{rev},"created_ms":1,"column":"ready","tags":["needs-nano","needs-hands-on"]}}],"next_cursor":null}}"#
+                r#"{{"cards":[{{"id":"{ID}01","number":1,"title":"c","rev":{rev},"project":"p","created_ms":1,"column":"ready","tags":["needs-nano","needs-hands-on"]}}],"next_cursor":null}}"#
             )
             .replace("needs-nano\",\"needs-hands-on", tag)
         };
