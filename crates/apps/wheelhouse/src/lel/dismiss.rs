@@ -7,19 +7,21 @@
 //! (D1229) and D1261 for the write flow.
 //!
 //! The flow is: `board_whoami` (once) must show a credential that may move
-//! and comment; `card_get` re-reads the card, which must be open and must not
-//! carry `needs-hands-on` (Done would strip both wait tags and hide the
-//! step); a confirm shows exactly what will be sent and sends nothing until
-//! Confirm; then `card_move` to Done fenced on the `rev` shown, and only when
-//! the board accepted it, one `card_comment`. The two writes are separate ops,
+//! and comment; `card_get` re-reads the card by its immutable id, and the
+//! reply must be that very card (same id and number) with typed tags and an
+//! open column, unclaimed, tagged `needs-nano` and not `needs-hands-on` (Done
+//! would strip both wait tags and hide the step); a confirm shows exactly what
+//! will be sent and sends nothing until Confirm; then `card_move` to Done
+//! fenced on the `rev` shown, and only when the board's receipt shows that
+//! card in Done, one `card_comment`. The two writes are separate ops,
 //! never composed and never retried. The board stays the judge of every one.
 
-use rusty_board_ui::view::detail;
 use rusty_board_ui::write::{Access, CommentKind, Kind, Settled};
 use rusty_board_ui::{Read, Reply, Write};
+use rusty_json::Value;
 use rusty_term::gui::TabConfirm;
 
-use super::waiting::Line;
+use super::waiting::{CardKey, Line, card_of};
 
 /// The `card_move` state line of a dismissed card.
 const STATE: &str = "dismissed by Nano";
@@ -48,9 +50,21 @@ pub(crate) struct Step {
 /// The card the confirm is about, as `card_get` just showed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Target {
-    id: String,
+    key: CardKey,
     title: String,
     rev: u64,
+}
+
+impl Target {
+    /// What every call addresses: the card's immutable id, never its number.
+    fn id(&self) -> String {
+        self.key.id.to_string()
+    }
+
+    /// What the person reads.
+    fn label(&self) -> String {
+        format!("#{}", self.key.number)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -58,9 +72,9 @@ enum Phase {
     #[default]
     Idle,
     /// `board_whoami` is out for this card.
-    Access { id: String },
+    Access { key: CardKey },
     /// `card_get` is out.
-    Card { id: String },
+    Card { key: CardKey },
     /// The confirm is up; nothing has been sent.
     Confirm(Target),
     /// The move is out.
@@ -106,15 +120,14 @@ impl Dismiss {
         }
         self.note = None;
         let line = line?;
-        if !line.group.can_dismiss() {
+        let Some(key) = line.card.clone().filter(|_| line.group.can_dismiss()) else {
             self.note = Some("Only a Choose card can be dismissed".to_owned());
             return None;
-        }
-        let id = line.id.clone();
+        };
         match &self.access {
-            Some(a) => self.after_access(a.clone(), id),
+            Some(a) => self.after_access(a.clone(), key),
             None => {
-                self.phase = Phase::Access { id };
+                self.phase = Phase::Access { key };
                 Some(self.step(Call::Read(Read::Whoami)))
             }
         }
@@ -126,7 +139,7 @@ impl Dismiss {
             return None;
         };
         Some(TabConfirm {
-            title: format!("Dismiss {}?", t.id),
+            title: format!("Dismiss {}?", t.label()),
             body: format!(
                 "{}\n\nThis moves the card to Done and adds the note \"{COMMENT}\". It is sent as two board calls, fenced on revision {}. Nothing is sent until you press Dismiss.",
                 t.title, t.rev
@@ -148,12 +161,7 @@ impl Dismiss {
         let Phase::Confirm(t) = std::mem::take(&mut self.phase) else {
             return None;
         };
-        let write = Write::Move {
-            id: t.id.clone(),
-            to: "done".to_owned(),
-            state: Some(STATE.to_owned()),
-            if_rev: t.rev,
-        };
+        let write = mv(&t);
         self.phase = Phase::Moving(t);
         Some(self.step(Call::Write(write)))
     }
@@ -166,15 +174,15 @@ impl Dismiss {
         }
         self.out = None;
         match std::mem::take(&mut self.phase) {
-            Phase::Access { id } => self.accessed(id, reply),
-            Phase::Card { id } => self.carded(&id, reply),
+            Phase::Access { key } => self.accessed(key, reply),
+            Phase::Card { key } => self.carded(key, reply),
             Phase::Moving(t) => self.moved_to_done(t, reply),
             Phase::Commenting(t) => {
                 self.note = Some(match comment(&t).settle(reply) {
-                    Settled::Done => format!("Dismissed {}", t.id),
+                    Settled::Done => format!("Dismissed {}", t.label()),
                     other => format!(
                         "Moved {} to Done, but the note was not added: {}",
-                        t.id,
+                        t.label(),
                         why(&other)
                     ),
                 });
@@ -196,7 +204,7 @@ impl Dismiss {
         }
     }
 
-    fn accessed(&mut self, id: String, reply: &Reply) -> Option<Step> {
+    fn accessed(&mut self, key: CardKey, reply: &Reply) -> Option<Step> {
         if !reply.ok {
             self.note = Some(format!("Could not check the credential: {}", reply.body));
             return None;
@@ -204,7 +212,7 @@ impl Dismiss {
         match Access::parse(&reply.body) {
             Ok(a) => {
                 self.access = Some(a.clone());
-                self.after_access(a, id)
+                self.after_access(a, key)
             }
             Err(e) => {
                 self.note = Some(format!("Could not check the credential: {e}"));
@@ -213,77 +221,141 @@ impl Dismiss {
         }
     }
 
-    fn after_access(&mut self, a: Access, id: String) -> Option<Step> {
+    fn after_access(&mut self, a: Access, key: CardKey) -> Option<Step> {
         if !(a.allows(Kind::Move) && a.allows(Kind::Comment)) {
             self.note = Some("This credential cannot move or comment on cards".to_owned());
             return None;
         }
-        self.phase = Phase::Card { id: id.clone() };
+        let id = key.id.to_string();
+        self.phase = Phase::Card { key };
         Some(self.step(Call::Read(Read::Card { id })))
     }
 
-    fn carded(&mut self, id: &str, reply: &Reply) -> Option<Step> {
-        if !reply.ok {
-            self.note = Some(format!("Could not read {id}: {}", reply.body));
-            return None;
-        }
-        let d = match detail(&reply.body) {
-            Ok(d) => d,
-            Err(e) => {
-                self.note = Some(format!("Could not read {id}: {e}"));
-                return None;
-            }
-        };
-        let refusal = if d.column == "done" {
-            Some(format!("{id} is already Done"))
-        } else if d.tags.iter().any(|t| t == HANDS_ON) {
-            Some(format!(
-                "{id} still needs hands-on work, so it is not dismissed"
-            ))
-        } else if !d.tags.iter().any(|t| t == NANO) {
-            Some(format!("{id} is no longer waiting on a choice"))
-        } else if d.rev.is_none() {
-            Some(format!("{id} has no revision to fence on"))
-        } else {
+    fn carded(&mut self, key: CardKey, reply: &Reply) -> Option<Step> {
+        let label = format!("#{}", key.number);
+        let fail = |this: &mut Self, why: String| {
+            this.note = Some(why);
             None
         };
-        if let Some(why) = refusal {
-            self.note = Some(why);
-            return None;
+        if !reply.ok {
+            return fail(self, format!("Could not read {label}: {}", reply.body));
         }
-        self.phase = Phase::Confirm(Target {
-            id: id.to_owned(),
-            title: d.title,
-            rev: d.rev.unwrap_or_default(),
-        });
-        None
+        match open_card(&key, &reply.body) {
+            Ok((title, rev)) => {
+                self.phase = Phase::Confirm(Target { key, title, rev });
+                None
+            }
+            Err(why) => fail(self, format!("{label} {why}")),
+        }
     }
 
     fn moved_to_done(&mut self, t: Target, reply: &Reply) -> Option<Step> {
-        let write = Write::Move {
-            id: t.id.clone(),
-            to: "done".to_owned(),
-            state: Some(STATE.to_owned()),
-            if_rev: t.rev,
-        };
-        match write.settle(reply) {
+        match mv(&t).settle(reply) {
             Settled::Done => {
+                // The pane reads again whatever the receipt says: the board
+                // accepted a move.
                 self.moved = true;
+                if let Err(why) = receipt(&t, &reply.body) {
+                    self.note = Some(format!(
+                        "Whether {} was moved is unknown: the board's answer {why}; no note was added, read the card again",
+                        t.label()
+                    ));
+                    return None;
+                }
                 let c = comment(&t);
                 self.phase = Phase::Commenting(t);
                 Some(self.step(Call::Write(c)))
             }
             other => {
-                self.note = Some(format!("{} not dismissed: {}", t.id, why(&other)));
+                self.note = Some(format!("{} not dismissed: {}", t.label(), why(&other)));
                 None
             }
         }
     }
 }
 
+/// The card object of a `card_get` or `card_move` reply: `{"card": {...}}` or
+/// the bare card.
+fn card_object(text: &str) -> Result<Value, String> {
+    let v = Value::parse(text).map_err(|e| format!("is not JSON ({e})"))?;
+    Ok(v.get("card").cloned().unwrap_or(v))
+}
+
+/// Reads the card's identity from a reply and checks it is `key`'s card:
+/// same id, number and project.
+fn same_card(key: &CardKey, c: &Value) -> Result<super::waiting::Card, String> {
+    let card = card_of(c, 0).map_err(|e| format!("answer is unusable: {e}"))?;
+    let same_project = card.project.as_deref() == Some(key.project.as_str());
+    if card.id != key.id || card.number != Some(key.number) || !same_project {
+        return Err("answer is for a different card".to_owned());
+    }
+    Ok(card)
+}
+
+/// What a `card_get` reply must show for the confirm: the selected card, open,
+/// unclaimed, still waiting on a choice. Returns its title and `rev`.
+fn open_card(key: &CardKey, text: &str) -> Result<(String, u64), String> {
+    let c = card_object(text)?;
+    let card = same_card(key, &c)?;
+    let title = c.get("title").and_then(Value::as_str);
+    let rev = c.get("rev").and_then(Value::as_u64);
+    let (Some(title), Some(rev)) = (title, rev) else {
+        return Err("answer has no title or revision to fence on".to_owned());
+    };
+    let has = |tag: &str| card.tags.iter().any(|t| t == tag);
+    if card.column.is_empty() {
+        return Err("answer has no column".to_owned());
+    }
+    // The board always writes `claim` (null when nobody holds the card), so a
+    // missing one proves nothing about ownership.
+    match c.get("claim") {
+        None => return Err("answer does not say whether it is claimed".to_owned()),
+        Some(v) if v.is_null() => {}
+        Some(v) => {
+            return Err(match v.as_str().filter(|w| !w.is_empty()) {
+                Some(w) => format!("is claimed by {w}, so it is not dismissed"),
+                None => "answer has an unusable claim".to_owned(),
+            });
+        }
+    }
+    if card.column == "done" {
+        Err("is already Done".to_owned())
+    } else if has(HANDS_ON) {
+        Err("still needs hands-on work, so it is not dismissed".to_owned())
+    } else if !has(NANO) {
+        Err("is no longer waiting on a choice".to_owned())
+    } else {
+        Ok((title.to_owned(), rev))
+    }
+}
+
+/// The move's receipt must show the intended card in Done at a newer revision
+/// than the one confirmed, before a note is added to it: only a move that
+/// happened writes a new revision.
+fn receipt(t: &Target, text: &str) -> Result<(), String> {
+    let c = card_object(text).map_err(|_| "is not a card".to_owned())?;
+    let card = same_card(&t.key, &c).map_err(|_| "is not for this card".to_owned())?;
+    if card.column != "done" {
+        return Err(format!("shows it in {}, not Done", card.column));
+    }
+    match c.get("rev").and_then(Value::as_u64) {
+        Some(rev) if rev > t.rev => Ok(()),
+        _ => Err("shows no newer revision than the one confirmed".to_owned()),
+    }
+}
+
+fn mv(t: &Target) -> Write {
+    Write::Move {
+        id: t.id(),
+        to: "done".to_owned(),
+        state: Some(STATE.to_owned()),
+        if_rev: t.rev,
+    }
+}
+
 fn comment(t: &Target) -> Write {
     Write::Comment {
-        id: t.id.clone(),
+        id: t.id(),
         text: COMMENT.to_owned(),
         kind: CommentKind::Note,
         resolves: None,
@@ -314,15 +386,40 @@ mod tests {
 
     const ADMIN: &str = r#"{"authenticated":true,"capabilities":["admin"]}"#;
 
+    const UUID7: &str = "00000000-0000-4000-8000-000000000007";
+
     fn card(tags: &str, column: &str, rev: u64) -> String {
-        format!(
-            r#"{{"card":{{"number":7,"rev":{rev},"title":"Pick the colour","project":"p","column":"{column}","tags":[{tags}]}}}}"#
+        card_with(
+            &format!(r#""id":"{UUID7}","number":7,"claim":null"#),
+            tags,
+            column,
+            rev,
         )
+    }
+
+    fn card_with(who: &str, tags: &str, column: &str, rev: u64) -> String {
+        format!(
+            r#"{{"card":{{{who},"rev":{rev},"title":"Pick the colour","project":"p","column":"{column}","tags":[{tags}]}}}}"#
+        )
+    }
+
+    /// The board's receipt for a move of card 7 to Done.
+    fn done() -> String {
+        card(r#""needs-nano""#, "done", 6)
+    }
+
+    /// The flow up to the card read, with `body` as the board's answer.
+    fn read_as(body: &str) -> Dismiss {
+        let mut d = Dismiss::default();
+        let whoami = d.start(Some(&choose_line())).unwrap();
+        let get = d.reply(whoami.token, &ok(ADMIN)).unwrap();
+        assert_eq!(d.reply(get.token, &ok(body)), None);
+        d
     }
 
     fn rows(n: u64, tag: &str) -> Vec<CardRow> {
         let json = format!(
-            r#"[{{"id":"00000000-0000-4000-8000-0000000000{n:02}","number":{n},"title":"c{n}","rev":1,"created_ms":{n},"column":"ready","tags":["{tag}"]}}]"#
+            r#"[{{"id":"00000000-0000-4000-8000-0000000000{n:02}","number":{n},"title":"c{n}","rev":1,"project":"p","created_ms":{n},"column":"ready","tags":["{tag}"]}}]"#
         );
         parse_cards(&json, tag).expect("cards")
     }
@@ -347,7 +444,7 @@ mod tests {
         let whoami = d.start(Some(&choose_line())).expect("whoami");
         assert_eq!(whoami.call, Call::Read(Read::Whoami));
         let get = d.reply(whoami.token, &ok(ADMIN)).expect("card_get");
-        assert_eq!(get.call, Call::Read(Read::Card { id: "#7".into() }));
+        assert_eq!(get.call, Call::Read(Read::Card { id: UUID7.into() }));
         assert_eq!(
             d.reply(get.token, &ok(&card(r#""needs-nano""#, "ready", 5))),
             None
@@ -366,9 +463,12 @@ mod tests {
         let Call::Write(Write::Move { id, to, if_rev, .. }) = &mv.call else {
             panic!("{:?}", mv.call)
         };
-        assert_eq!((id.as_str(), to.as_str(), *if_rev), ("#7", "done", 5));
-        let note = d.reply(mv.token, &ok("{}")).expect("comment");
-        assert!(matches!(note.call, Call::Write(Write::Comment { .. })));
+        assert_eq!((id.as_str(), to.as_str(), *if_rev), (UUID7, "done", 5));
+        let note = d.reply(mv.token, &ok(&done())).expect("comment");
+        let Call::Write(Write::Comment { id, .. }) = &note.call else {
+            panic!("{:?}", note.call)
+        };
+        assert_eq!(id, UUID7, "the note goes to the same immutable id");
         assert!(d.take_moved() && !d.take_moved());
         assert_eq!(d.reply(note.token, &ok("{}")), None);
         assert_eq!(d.note(), Some("Dismissed #7"));
@@ -437,6 +537,107 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_for_another_card_is_never_confirmed() {
+        let other_id = r#""id":"00000000-0000-4000-8000-000000000008","number":7,"claim":null"#;
+        let other_no = format!(r#""id":"{UUID7}","number":8,"claim":null"#);
+        let no_id = r#""number":7,"claim":null"#;
+        for who in [other_id, other_no.as_str(), no_id] {
+            let d = read_as(&card_with(who, r#""needs-nano""#, "ready", 5));
+            assert!(d.panel().is_none() && !d.busy(), "{who}");
+            assert!(d.note().is_some(), "{who}");
+        }
+    }
+
+    #[test]
+    fn a_reply_with_missing_or_mistyped_fields_is_never_confirmed() {
+        let who = format!(r#""id":"{UUID7}","number":7,"project":"p","claim":null"#);
+        let no_claim = card_with(
+            &format!(r#""id":"{UUID7}","number":7"#),
+            r#""needs-nano""#,
+            "ready",
+            5,
+        );
+        let other_project = no_claim.replace(r#""project":"p""#, r#""project":"q""#);
+        let other_project = other_project.replace(r#""number":7"#, r#""number":7,"claim":null"#);
+        let untyped = format!(
+            r#"{{"card":{{{who},"rev":5,"title":"t","column":"ready","tags":["needs-nano",3]}}}}"#
+        );
+        let no_tags = format!(r#"{{"card":{{{who},"rev":5,"title":"t","column":"ready"}}}}"#);
+        let no_column =
+            format!(r#"{{"card":{{{who},"rev":5,"title":"t","tags":["needs-nano"]}}}}"#);
+        let blank = card(r#""needs-nano""#, "", 5);
+        let no_rev =
+            format!(r#"{{"card":{{{who},"title":"t","column":"ready","tags":["needs-nano"]}}}}"#);
+        for body in [
+            untyped,
+            no_tags,
+            no_column,
+            blank,
+            no_rev,
+            no_claim,
+            other_project,
+        ] {
+            let d = read_as(&body);
+            assert!(d.panel().is_none() && !d.busy(), "{body}");
+            assert!(d.note().is_some(), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_claimed_card_is_not_dismissed() {
+        let who = format!(r#""id":"{UUID7}","number":7,"claim":"claude-cloud#1""#);
+        let d = read_as(&card_with(&who, r#""needs-nano""#, "building", 5));
+        assert!(d.panel().is_none());
+        assert!(
+            d.note()
+                .is_some_and(|n| n.contains("claimed by claude-cloud#1"))
+        );
+    }
+
+    #[test]
+    fn a_move_receipt_for_another_card_or_column_sends_no_comment() {
+        let wrong_id = card_with(
+            r#""id":"00000000-0000-4000-8000-000000000008","number":7"#,
+            "",
+            "done",
+            6,
+        );
+        let no_rev = format!(
+            r#"{{"card":{{"id":"{UUID7}","number":7,"project":"p","column":"done","tags":[]}}}}"#
+        );
+        for body in [
+            "{}".to_owned(),
+            wrong_id,
+            card(r#""needs-nano""#, "ready", 6),
+            card("", "done", 5),
+            card("", "done", 4),
+            no_rev,
+            done().replace(r#""project":"p""#, r#""project":"q""#),
+        ] {
+            let mut d = Dismiss::default();
+            to_confirm(&mut d);
+            let mv = d.confirm().unwrap();
+            assert_eq!(d.reply(mv.token, &ok(&body)), None, "{body}");
+            assert!(
+                d.note().is_some_and(|n| n.contains("no note was added")),
+                "{body}"
+            );
+            assert!(d.take_moved(), "the board accepted a move: read again");
+            assert!(!d.busy());
+        }
+    }
+
+    #[test]
+    fn an_unreadable_move_answer_is_an_unknown_outcome_with_no_comment() {
+        let mut d = Dismiss::default();
+        to_confirm(&mut d);
+        let mv = d.confirm().unwrap();
+        assert_eq!(d.reply(mv.token, &ok("not json")), None);
+        assert!(d.note().is_some_and(|n| n.contains("unknown")));
+        assert!(!d.take_moved() && !d.busy());
+    }
+
+    #[test]
     fn a_stray_reply_is_dropped() {
         let mut d = Dismiss::default();
         let whoami = d.start(Some(&choose_line())).unwrap();
@@ -478,7 +679,7 @@ mod tests {
         let mut d = Dismiss::default();
         to_confirm(&mut d);
         let mv = d.confirm().unwrap();
-        let note = d.reply(mv.token, &ok("{}")).unwrap();
+        let note = d.reply(mv.token, &ok(&done())).unwrap();
         let refused = Reply {
             ok: false,
             body: "card_comment: HTTP 403: no".to_owned(),
