@@ -6,16 +6,16 @@
 //! model — none of it lives here.
 //!
 //! Two layers, separated by the [`decode::ReplayParser`] port:
-//! - **decode** — adapters (currently [`decode::boxcars_adapter`]) turn raw
+//! - **decode** — adapters (currently [`decode::rl_replay_adapter`]) turn raw
 //!   bytes into a neutral [`decode::DecodedReplay`] event stream.
 //! - **analyze** — pure reconstruction of world state and player tracks into the
 //!   [`model::CanonicalMatch`].
 //!
 //! # Example
 //! ```no_run
-//! use replay_analyzer::{decode::{ReplayParser, boxcars_adapter::BoxcarsParser}, analyze};
+//! use replay_analyzer::{decode::{ReplayParser, rl_replay_adapter::RlReplayParser}, analyze};
 //! let data = std::fs::read("match.replay").unwrap();
-//! let decoded = BoxcarsParser::new().parse(&data).unwrap();
+//! let decoded = RlReplayParser::new().parse(&data).unwrap();
 //! let canonical = analyze::build_canonical(&decoded, "match");
 //! println!("{} coalesced player tracks", canonical.tracks.len());
 //! ```

@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use replay_analyzer::analyze::build_canonical;
 use replay_analyzer::analyze::validate::GroundTruth;
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_scoring::calibrate::{
     composite_with, fit_tiers, fit_weights, fit_weights_ridge, join_ranks, raws_from_report,
@@ -189,7 +189,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 continue;
                             }
                         };
-                        let decoded = match BoxcarsParser::new().parse(&data) {
+                        let decoded = match RlReplayParser::new().parse(&data) {
                             Ok(d) => d,
                             Err(err) => {
                                 eprintln!("decode {}: {err}", e.file);

@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use replay_analyzer::decode::{boxcars_adapter::BoxcarsParser, ReplayParser};
+use replay_analyzer::decode::{rl_replay_adapter::RlReplayParser, ReplayParser};
 use replay_analyzer::{
     model::{Event, PlayerMeta},
     CanonicalMatch,
@@ -23,7 +23,7 @@ static M: LazyLock<CanonicalMatch> = LazyLock::new(|| {
         env!("CARGO_MANIFEST_DIR")
     );
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
-    let decoded = BoxcarsParser::new().parse(&bytes).expect("decode 419a");
+    let decoded = RlReplayParser::new().parse(&bytes).expect("decode 419a");
     replay_analyzer::build_canonical(&decoded, "419a")
 });
 

@@ -15,7 +15,7 @@ use replay_analyzer::analyze::build_canonical;
 use replay_analyzer::analyze::validate::{
     agreement, evaluate, pair_replay, spearman, GroundTruth, GtPlayer, GtReplay, Pair, Samples,
 };
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_analyzer::model::PlayerFeatures;
 
@@ -276,7 +276,7 @@ fn bcstats_agrees_with_ballchasing() {
             continue;
         }
         present += 1;
-        let decoded = BoxcarsParser::new()
+        let decoded = RlReplayParser::new()
             .parse(&std::fs::read(&path).expect("read"))
             .expect("decode");
         let canonical = build_canonical(&decoded, (*id).clone());
@@ -549,7 +549,7 @@ fn bcstats_full_agrees_with_ballchasing() {
             continue;
         }
         present += 1;
-        let decoded = BoxcarsParser::new()
+        let decoded = RlReplayParser::new()
             .parse(&std::fs::read(&path).expect("read"))
             .expect("decode");
         let stats = ballchasing_stats(&build_canonical(&decoded, id.clone()));
@@ -701,7 +701,7 @@ fn corpus_agrees_with_ballchasing() {
         }
         present += 1;
         let data = std::fs::read(&path).expect("read replay");
-        let decoded = BoxcarsParser::new().parse(&data).expect("decode replay");
+        let decoded = RlReplayParser::new().parse(&data).expect("decode replay");
         let canonical = build_canonical(&decoded, (*id).clone());
         let entry = &truth.replays[*id];
         let dur = entry.duration_s.unwrap_or(canonical.duration_s);

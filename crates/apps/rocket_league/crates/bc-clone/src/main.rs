@@ -3,7 +3,7 @@
 
 use bc_clone::{ballchasing_document, html};
 use replay_analyzer::analyze::build_canonical;
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use std::path::Path;
 use std::process::ExitCode;
@@ -45,7 +45,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let replay = replay.ok_or(USAGE)?;
 
     let data = std::fs::read(&replay)?;
-    let decoded = BoxcarsParser::new().parse(&data)?;
+    let decoded = RlReplayParser::new().parse(&data)?;
     let id = Path::new(&replay)
         .file_stem()
         .and_then(|s| s.to_str())

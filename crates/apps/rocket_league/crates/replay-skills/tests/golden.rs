@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use replay_analyzer::analyze::build_canonical;
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_skills::{detect_all, Skill, SkillConfig};
 use serde::Serialize;
@@ -37,7 +37,7 @@ fn skill_report_matches_golden() {
         .join("../../rleval/assets/replays")
         .join(format!("{SAMPLE}.replay"));
     let data = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let decoded = BoxcarsParser::new().parse(&data).expect("decode");
+    let decoded = RlReplayParser::new().parse(&data).expect("decode");
     let canonical = build_canonical(&decoded, SAMPLE);
 
     let cfg = SkillConfig::default();

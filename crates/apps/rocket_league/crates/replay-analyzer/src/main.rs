@@ -3,7 +3,7 @@
 //! file via `--json <path>`).
 
 use replay_analyzer::analyze::{self, reconstruct};
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_analyzer::model::{CanonicalMatch, Event};
 use std::error::Error;
@@ -65,7 +65,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let args = parse_args()?;
 
     let data = std::fs::read(&args.replay)?;
-    let decoded = BoxcarsParser::new().parse(&data)?;
+    let decoded = RlReplayParser::new().parse(&data)?;
 
     let replay_id = Path::new(&args.replay)
         .file_stem()

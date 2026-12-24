@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use replay_analyzer::analyze::build_canonical;
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_scoring::calibrate::raws_from_report;
 use replay_scoring::config::ScoreConfig;
@@ -125,7 +125,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
                         let Ok(data) = std::fs::read(dir.join(&e.file)) else {
                             continue;
                         };
-                        let decoded = match BoxcarsParser::new().parse(&data) {
+                        let decoded = match RlReplayParser::new().parse(&data) {
                             Ok(d) => d,
                             Err(err) => {
                                 eprintln!("decode {}: {err}", e.file);

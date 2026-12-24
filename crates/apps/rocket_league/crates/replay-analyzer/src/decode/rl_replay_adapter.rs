@@ -1,12 +1,11 @@
-//! `boxcars` adapter for the [`ReplayParser`] port.
+//! First-party `rl_replay` adapter for the [`ReplayParser`] port.
 //!
 //! Translates the decoded network stream into the neutral [`DecodedReplay`],
 //! emitting only the attributes reconstruction consumes (rigid bodies, car->PRI
-//! links, PRI names) plus header metadata. All `boxcars`-specific knowledge —
+//! links, PRI names) plus header metadata. All `rl_replay`-specific knowledge —
 //! object-name lookups, attribute matching — is confined here.
 
-use boxcars::attributes::ActiveActor;
-use boxcars::{Attribute, HeaderProp, ObjectId, ParserBuilder, Replay};
+use rl_replay::{ActiveActor, Attribute, Decoded, Header, ObjectId, Property as HeaderProp};
 
 use super::{
     ActorClass, ActorUpdate, DecodeError, DecodedReplay, GoalInfo, NewActorEvent, PriStatKind,
@@ -58,26 +57,37 @@ const OBJ_PRI_MATCH: [(&str, PriStatKind); 5] = [
     ("TAGame.PRI_TA:MatchShots", PriStatKind::Shots),
 ];
 
-/// The real, resolved `boxcars` version (injected by `build.rs`).
-pub const BOXCARS_VERSION: &str = env!("BOXCARS_VERSION");
+/// Parser identity recorded in [`ReplayMeta::parser_version`] (and so in every
+/// canonical model). Bump it when `rl_replay`'s decoded output changes.
+pub const PARSER_VERSION: &str = "rl_replay-1";
 
-/// `boxcars`-backed replay parser.
+/// `rl_replay`-backed replay parser.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct BoxcarsParser;
+pub struct RlReplayParser;
 
-impl BoxcarsParser {
+impl RlReplayParser {
     pub fn new() -> Self {
-        BoxcarsParser
+        RlReplayParser
     }
 }
 
-impl ReplayParser for BoxcarsParser {
+/// The header and the decoded body, as the extractors below see them.
+struct Replay {
+    header: Header,
+    decoded: Decoded,
+}
+
+impl ReplayParser for RlReplayParser {
     fn parse(&self, data: &[u8]) -> Result<DecodedReplay, DecodeError> {
-        let replay = ParserBuilder::new(data)
-            .on_error_check_crc()
-            .must_parse_network_data()
-            .parse()
+        // `parse` checks both CRCs; `decode` fails closed on anything unknown.
+        let parsed = rl_replay::parse(data).map_err(|e| DecodeError::Parse(e.to_string()))?;
+        let decoded = parsed
+            .decode()
             .map_err(|e| DecodeError::Parse(e.to_string()))?;
+        let replay = Replay {
+            header: parsed.header,
+            decoded,
+        };
 
         let meta = extract_meta(&replay);
         let frames = extract_frames(&replay)?;
@@ -87,7 +97,7 @@ impl ReplayParser for BoxcarsParser {
 
 /// Convert a rotation quaternion to Euler `[pitch, yaw, roll]` (radians),
 /// standard ZYX (yaw-pitch-roll) extraction, with pitch clamped at the poles.
-fn quat_to_euler(q: &boxcars::Quaternion) -> [f32; 3] {
+fn quat_to_euler(q: &rl_replay::Quaternion) -> [f32; 3] {
     let (x, y, z, w) = (q.x, q.y, q.z, q.w);
 
     let sinr_cosp = 2.0 * (w * x + y * z);
@@ -111,6 +121,8 @@ fn quat_to_euler(q: &boxcars::Quaternion) -> [f32; 3] {
 /// Resolve an object name to its [`ObjectId`], if present in this replay.
 fn object_id(replay: &Replay, name: &str) -> Option<ObjectId> {
     replay
+        .decoded
+        .tables
         .objects
         .iter()
         .position(|o| o == name)
@@ -119,6 +131,7 @@ fn object_id(replay: &Replay, name: &str) -> Option<ObjectId> {
 
 fn header_prop<'a>(replay: &'a Replay, key: &str) -> Option<&'a HeaderProp> {
     replay
+        .header
         .properties
         .iter()
         .find(|(k, _)| k == key)
@@ -182,7 +195,7 @@ fn extract_meta(replay: &Replay) -> ReplayMeta {
     }
 
     ReplayMeta {
-        parser_version: format!("boxcars-{BOXCARS_VERSION}"),
+        parser_version: PARSER_VERSION.to_string(),
         map: prop_str(replay, "MapName"),
         team_size: prop_i32(replay, "TeamSize"),
         record_fps: prop_f32(replay, "RecordFPS"),
@@ -278,7 +291,7 @@ fn platform_id(row: &[(String, HeaderProp)]) -> Option<String> {
         return None;
     }
     let platform = match field("Platform")? {
-        HeaderProp::Byte { value: Some(v), .. } => platform_slug(v)?,
+        HeaderProp::Byte { value: v, .. } => platform_slug(v)?,
         _ => return None,
     };
     let id = match field("OnlineID")? {
@@ -305,10 +318,11 @@ fn platform_slug(value: &str) -> Option<&'static str> {
 
 /// Walk the network frames, emitting the neutral event stream.
 fn extract_frames(replay: &Replay) -> Result<Vec<RawFrame>, DecodeError> {
-    let network = replay
-        .network_frames
-        .as_ref()
-        .ok_or(DecodeError::NoNetworkData)?;
+    let objects = &replay.decoded.tables.objects;
+    let frames_in = &replay.decoded.frames;
+    if frames_in.is_empty() {
+        return Err(DecodeError::NoNetworkData);
+    }
 
     let rb_state_id = object_id(replay, OBJ_RB_STATE);
     let car_pri_id = object_id(replay, OBJ_CAR_PRI);
@@ -334,8 +348,7 @@ fn extract_frames(replay: &Replay) -> Result<Vec<RawFrame>, DecodeError> {
         .collect();
 
     let classify = |obj: ObjectId| -> ActorClass {
-        let n = replay
-            .objects
+        let n = objects
             .get(obj.0 as usize)
             .map(String::as_str)
             .unwrap_or("");
@@ -352,10 +365,9 @@ fn extract_frames(replay: &Replay) -> Result<Vec<RawFrame>, DecodeError> {
     // `Engine.PlayerReplicationInfo:Team` link points at. Pre-scan every spawn so
     // the index resolves regardless of spawn-vs-link frame ordering.
     let mut team_actor: BTreeMap<i32, i32> = BTreeMap::new();
-    for frame in &network.frames {
+    for frame in frames_in {
         for na in &frame.new_actors {
-            let n = replay
-                .objects
+            let n = objects
                 .get(na.object_id.0 as usize)
                 .map(String::as_str)
                 .unwrap_or("");
@@ -370,8 +382,8 @@ fn extract_frames(replay: &Replay) -> Result<Vec<RawFrame>, DecodeError> {
         }
     }
 
-    let mut frames = Vec::with_capacity(network.frames.len());
-    for frame in &network.frames {
+    let mut frames = Vec::with_capacity(frames_in.len());
+    for frame in frames_in {
         let mut raw = RawFrame {
             time: frame.time,
             delta: frame.delta,
@@ -571,7 +583,7 @@ mod tests {
                 "Platform".into(),
                 HeaderProp::Byte {
                     kind: "OnlinePlatform".into(),
-                    value: Some(p.into()),
+                    value: p.into(),
                 },
             ));
         }
