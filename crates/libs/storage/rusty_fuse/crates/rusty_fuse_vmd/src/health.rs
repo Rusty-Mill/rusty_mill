@@ -12,6 +12,13 @@ use crate::VmdFs;
 /// Where the report shows, under the reports directory so it is read-only.
 pub(crate) const PATH: &str = "reports/mount-health.md";
 
+/// Whether nothing is stored at the report's name or below it, so a document or
+/// report there is never hidden by it.
+pub(crate) fn free(paths: &[String]) -> bool {
+    let below = format!("{PATH}/");
+    !paths.iter().any(|p| p == PATH || p.starts_with(&below))
+}
+
 /// The report as markdown. `copies` are (copy, origin) and `files` are the
 /// names in the recovery folder.
 fn render(saves: &[Rejected], copies: &[(String, String)], files: &[String]) -> String {
@@ -37,6 +44,13 @@ fn render(saves: &[Rejected], copies: &[(String, String)], files: &[String]) -> 
     }
     section(&mut out, saves.is_empty());
     let _ = writeln!(out, "\n## Conflict copies in the store\n");
+    if !copies.is_empty() {
+        let _ = writeln!(
+            out,
+            "Origins are read from the names; a name over {} bytes is clipped, so its origin may be approximate.\n",
+            names::STEM_MAX
+        );
+    }
     for (copy, origin) in copies {
         let _ = writeln!(out, "- `{copy}` (of `{origin}`)");
     }
@@ -60,9 +74,11 @@ where
     D: DocStore + Send,
     R: ReportStore + Send,
 {
-    /// Whether a writable mount has something to report, given the `paths` it lists.
-    pub(crate) fn needs_a_look(&self, paths: &[String]) -> bool {
+    /// Whether the report is listed: the mount is writable, the name is free and
+    /// there is something to report, given the stored `paths`.
+    pub(crate) fn shows_health(&self, paths: &[String]) -> bool {
         self.recovery.is_some()
+            && free(paths)
             && (!self.record().saves.is_empty()
                 || paths.iter().any(|p| names::conflict_origin(p).is_some())
                 || !self.recovery_files().0.is_empty())

@@ -4,7 +4,7 @@ use rusty_time::DateTime;
 use rusty_vmd::Ts;
 
 /// The longest stem kept in a name this crate builds, so the suffix fits.
-const STEM_MAX: usize = 160;
+pub(crate) const STEM_MAX: usize = 160;
 
 /// Whether a new file of this name is an editor's scratch file, which lives in
 /// memory and is never stored. The list is not yet checked against editor

@@ -264,8 +264,9 @@ where
         nodes.path(id).map(str::to_owned).ok_or(Errno::Stale)
     }
 
-    /// Every store path this mount can list; records the ones it cannot.
-    fn listable(&self, vmd: &Vmd<D, R>) -> Result<Vec<String>, Errno> {
+    /// Every store path this mount can list, without the health report; records
+    /// the ones it cannot.
+    fn stored(&self, vmd: &Vmd<D, R>) -> Result<Vec<String>, Errno> {
         let entries = vmd.list().map_err(|e| self.fail("", e))?;
         let mut paths = Vec::with_capacity(entries.len());
         for entry in entries {
@@ -276,7 +277,14 @@ where
             }
         }
         self.overlay().add_to(&mut paths);
-        if self.needs_a_look(&paths) && !paths.iter().any(|p| p == health::PATH) {
+        Ok(paths)
+    }
+
+    /// Every store path this mount can list, plus the health report when there
+    /// is one and the name is free.
+    fn listable(&self, vmd: &Vmd<D, R>) -> Result<Vec<String>, Errno> {
+        let mut paths = self.stored(vmd)?;
+        if self.shows_health(&paths) {
             paths.push(health::PATH.to_owned());
         }
         Ok(paths)
@@ -313,7 +321,14 @@ where
             Ok(None) => None,
             Err(e) => Some(e),
         };
-        if path == health::PATH && self.listable(&vmd)?.iter().any(|p| p == path) {
+        // Only where nothing is stored under the name; a store failing to list is
+        // what the report is for, so it does not stop it.
+        let stored = || self.stored(&vmd).ok();
+        if path == health::PATH
+            && error.is_none()
+            && self.recovery.is_some()
+            && stored().is_none_or(|p| health::free(&p) && self.shows_health(&p))
+        {
             let body = self.health(&vmd);
             return Ok(Node::File {
                 content: body.into_bytes().into(),

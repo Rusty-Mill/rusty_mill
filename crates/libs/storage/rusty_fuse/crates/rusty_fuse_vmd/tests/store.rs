@@ -1212,3 +1212,36 @@ fn a_read_only_mount_has_no_health_report() {
         Some(Errno::NoEnt)
     );
 }
+
+#[test]
+fn a_stored_report_directory_of_the_same_name_is_never_hidden_by_the_health_report() {
+    let store = Shared::default();
+    store.report("reports/mount-health.md/detail.md", "{{ x }}");
+    let (_dir, fs) = writable_of(&store);
+    let (bad, fh) = fs.create(NodeId::ROOT, name("bad.md")).expect("create");
+    fs.write(bad.id, fh, 0, b"\xff").expect("write");
+    fs.release(bad.id, fh);
+    assert_eq!(fs.rejected().len(), 1);
+    let reports = walk(&fs, "reports").expect("reports").id;
+    assert_eq!(names(&fs, reports), ["mount-health.md"]);
+    let dir = walk(&fs, "reports/mount-health.md").expect("lookup");
+    assert_eq!(fs.getattr(dir.id).expect("getattr").kind, NodeKind::Dir);
+}
+
+#[test]
+fn the_health_report_still_opens_when_the_store_cannot_be_listed() {
+    let store = Shared::default();
+    let (_dir, fs) = writable_of(&store);
+    let (bad, fh) = fs.create(NodeId::ROOT, name("bad.md")).expect("create");
+    fs.write(bad.id, fh, 0, b"\xff").expect("write");
+    fs.release(bad.id, fh);
+    // A program that already has the report open can still read why.
+    let id = walk(&fs, "reports/mount-health.md").expect("listed").id;
+    store.with(|_, faults| faults.list = true);
+    let fh = fs.open(id, OpenFlags::READ).expect("open");
+    let mut buf = vec![0; 4096];
+    let n = fs.read(id, fh, 0, &mut buf).expect("read");
+    let report = String::from_utf8(buf[..n].to_vec()).expect("utf-8");
+    assert!(report.contains("- `bad.md`: Inval"), "{report}");
+    assert!(report.contains("the store could not be listed"), "{report}");
+}
