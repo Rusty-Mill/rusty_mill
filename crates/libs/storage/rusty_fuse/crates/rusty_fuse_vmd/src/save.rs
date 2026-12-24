@@ -259,11 +259,14 @@ where
                 .and_then(|doc| vmd.write(&doc, text, None, now).map(|rev| (doc, rev)));
             match written {
                 Ok((doc, rev)) => {
-                    rejected.push(Rejected {
-                        path: path.to_owned(),
-                        reason: Errno::Conflict,
-                        kept: Kept::Copy(beside),
-                    });
+                    self.reject(
+                        rejected,
+                        Rejected {
+                            path: path.to_owned(),
+                            reason: Errno::Conflict,
+                            kept: Kept::Copy(beside),
+                        },
+                    );
                     draft.copy = Some(ConflictCopy {
                         path: doc,
                         rev: rev.id,
@@ -301,11 +304,20 @@ where
                 "rusty_fuse_vmd: {path} was not stored ({reason:?}) and is only in memory"
             ),
         }
-        rejected.push(Rejected {
-            path: path.to_owned(),
-            reason,
-            kept,
-        });
+        self.reject(
+            rejected,
+            Rejected {
+                path: path.to_owned(),
+                reason,
+                kept,
+            },
+        );
+    }
+
+    /// Lists a refused save for [`WritableVmdFs::rejected`] and the health report.
+    fn reject(&self, rejected: &mut Vec<Rejected>, save: Rejected) {
+        self.fs.log_save(&save);
+        rejected.push(save);
     }
 
     /// Commits `draft` with no more writes expected: what the store will not take
