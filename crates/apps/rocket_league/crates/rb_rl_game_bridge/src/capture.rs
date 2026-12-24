@@ -45,9 +45,11 @@ struct Bound {
 ///
 /// The socket carries no input for a car we do not drive (`PlayerInputChange` is not decoded),
 /// so the caller that sends inputs reports them with [`Recorder::set_input`], by packet slot.
-/// An input binds to the slot's occupant in the latest packet seen (no packet, no binding), and is dropped (the car reads as unrecovered again) on a map load, when its
-/// slot's name, team or bot flag changes, when the slot disappears, and while the slot has no
-/// car. A same-slot, same-name replacement within one map is not detectable here.
+/// An input binds to the slot's occupant in the latest packet seen (no packet, no binding) and is
+/// dropped (the car reads as unrecovered again) on a map load, when the slot's name, team or bot
+/// flag changes, or when the slot disappears. A same-slot, same-name replacement within one map
+/// is not detectable here. A slot with no live car is left out of the frame (it is not a car at
+/// the origin); the other cars keep their slot numbers as `player_id`.
 #[derive(Debug, Default)]
 pub struct Recorder {
     tracker: TickTracker,
@@ -88,9 +90,11 @@ impl Recorder {
         }
         let mut frame = observation(&clump.packet)?;
         frame.timestamp_secs = self.stamp(frame.timestamp_secs)?;
-        for (car, player) in frame.cars.iter_mut().zip(&clump.packet.players) {
-            let driven = player.demolished_timeout != 0.0;
-            let bound = self.inputs.get(&car.player_id).filter(|_| driven);
+        // A slot with no live car is kept by the folder with default physics: not a car.
+        let live = |id: u32| clump.packet.players[id as usize].demolished_timeout != 0.0;
+        frame.cars.retain(|car| live(car.player_id));
+        for car in &mut frame.cars {
+            let bound = self.inputs.get(&car.player_id);
             car.input = Some(bound.map_or(UNKNOWN_INPUT, |b| b.input));
         }
         Some(frame)
@@ -281,12 +285,15 @@ mod tests {
     }
 
     #[test]
-    fn a_slot_without_a_car_reads_as_unrecovered() {
-        let mut r = primed(1);
-        assert!(r.set_input(0, driven()));
-        let mut gone = clump(1.0, 1, true, 1);
-        gone.packet.players[0].demolished_timeout = 0.0;
-        assert_eq!(input_of(&mut r, &gone), Some(UNKNOWN_INPUT));
+    fn a_slot_without_a_car_is_not_recorded_and_the_others_keep_their_ids() {
+        let mut r = primed(3);
+        assert!(r.set_input(2, driven()));
+        let mut gone = clump(1.0, 1, true, 3);
+        gone.packet.players[1].demolished_timeout = 0.0;
+        let frame = r.on_clump(&gone).unwrap();
+        let ids: Vec<_> = frame.cars.iter().map(|c| c.player_id).collect();
+        assert_eq!(ids, [0, 2]);
+        assert_eq!(frame.cars[1].input, Some(driven()));
     }
 
     #[test]
