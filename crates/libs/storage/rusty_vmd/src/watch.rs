@@ -1,3 +1,4 @@
+use crate::log::ChangeLog;
 use crate::mem::hash_hex;
 use crate::{DocPath, DocStore, Error, ReportPath, ReportStore, RevId};
 use std::collections::BTreeMap;
@@ -40,16 +41,54 @@ pub struct ReportChange {
 /// Documents and reports live behind separate ports, so each has its own
 /// baseline and its own poll ([`Differ::poll_reports`] works over any
 /// [`ReportStore`]).
-#[derive(Debug, Default, Clone)]
+///
+/// Every change a poll finds is also appended to a numbered [`ChangeLog`] per
+/// kind ([`Differ::doc_log`], [`Differ::report_log`]), so a second consumer
+/// replays from its own cursor instead of sharing the poll. The logs keep
+/// [`Differ::DEFAULT_RETENTION`] entries unless [`Differ::with_retention`] says
+/// otherwise.
+#[derive(Debug, Clone)]
 pub struct Differ {
     seen: BTreeMap<DocPath, RevId>,
     reports: BTreeMap<ReportPath, String>,
+    doc_log: ChangeLog<Change>,
+    report_log: ChangeLog<ReportChange>,
+}
+
+impl Default for Differ {
+    fn default() -> Self {
+        Self::with_retention(Self::DEFAULT_RETENTION)
+    }
 }
 
 impl Differ {
+    /// Entries each log keeps by default.
+    pub const DEFAULT_RETENTION: usize = 4096;
+
     /// A differ with no baseline: the first poll reports every document as created.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// As [`Differ::new`], with each log keeping at most `retention` entries.
+    pub fn with_retention(retention: usize) -> Self {
+        Self {
+            seen: BTreeMap::new(),
+            reports: BTreeMap::new(),
+            doc_log: ChangeLog::new(retention),
+            report_log: ChangeLog::new(retention),
+        }
+    }
+
+    /// Every document change found so far, numbered; the first poll's
+    /// "everything created" is in it too, so a primed differ starts past it.
+    pub fn doc_log(&self) -> &ChangeLog<Change> {
+        &self.doc_log
+    }
+
+    /// Every report change found so far, numbered.
+    pub fn report_log(&self) -> &ChangeLog<ReportChange> {
+        &self.report_log
     }
 
     /// A differ whose baseline is `store` as it is now: it reports only later changes.
@@ -69,8 +108,9 @@ impl Differ {
                 kind,
                 rev: now.get(path).copied(),
             })
-            .collect();
+            .collect::<Vec<_>>();
         self.seen = now;
+        self.doc_log.append(out.iter().cloned());
         Ok(out)
     }
 
@@ -88,8 +128,9 @@ impl Differ {
                 path: path.clone(),
                 kind,
             })
-            .collect();
+            .collect::<Vec<_>>();
         self.reports = now;
+        self.report_log.append(out.iter().cloned());
         Ok(out)
     }
 }

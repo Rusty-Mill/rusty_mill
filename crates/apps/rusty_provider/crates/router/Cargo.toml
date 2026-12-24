@@ -42,5 +42,5 @@ ring.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
-wiremock.workspace = true
+rusty_wiremock = { workspace = true, features = ["server"] }
 tokio = { workspace = true, features = ["test-util"] }

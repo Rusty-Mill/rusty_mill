@@ -1,7 +1,7 @@
 use crate::{conflicts, Error, Query, Report, ReportPath, ReportStore, Source, Ts, ViewDef, Vmd};
 use crate::{DocStore, QueryState};
 use rusty_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where ADR reports live: `reports/adr/<project>/<file>`.
 pub const ADR_PREFIX: &str = "reports/adr/";
@@ -84,8 +84,9 @@ impl Source for AdrBundle {
 /// What a sync left behind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sync {
-    /// Every file of the export was snapshotted at the sync time.
-    Fresh { files: usize },
+    /// Every file of the export was snapshotted at the sync time, and `removed`
+    /// reports of files no longer in the export were removed.
+    Fresh { files: usize, removed: usize },
     /// remind-me could not be read; the reports still serve the last snapshot.
     Stale { observed_at: Ts, why: String },
 }
@@ -94,13 +95,19 @@ pub enum Sync {
 /// When `fetch` or the parse fails and a snapshot exists, nothing changes and
 /// the result is [`Sync::Stale`]; with no snapshot the failure is returned. The
 /// whole export is validated (paths, duplicate names) before any report or snapshot is written.
-/// Files removed upstream keep their last snapshot (reports cannot be deleted).
+/// Reports under `reports/adr/<project>/` that the export no longer names are removed,
+/// after the new ones are written, in one step ([`ReportStore::remove_reports`]); a failed
+/// or stale sync removes nothing. A project name is one path segment, so one project's
+/// reports are never another's.
 pub fn sync_adr<D: DocStore, R: ReportStore>(
     vmd: &mut Vmd<D, R>,
     project: &str,
     fetch: impl FnOnce(&str) -> Result<String, Error>,
     now: Ts,
 ) -> Result<Sync, Error> {
+    if project.is_empty() || project.contains('/') {
+        return Err(Error::Source(format!("bad project name {project:?}")));
+    }
     let ready = fetch(project)
         .and_then(|json| AdrBundle::parse(project, &json))
         .and_then(|bundle| Ok((reports(&bundle, project)?, bundle)));
@@ -112,13 +119,25 @@ pub fn sync_adr<D: DocStore, R: ReportStore>(
             return Ok(Sync::Stale { observed_at, why });
         }
     };
+    let keep: BTreeSet<_> = reports.iter().map(|r| r.path.clone()).collect();
     for report in reports {
         let query = report.def.queries["file"].clone();
         vmd.put_report(report)?;
         vmd.refresh(&bundle, &query, now)?;
     }
+    let prefix = format!("{ADR_PREFIX}{project}/");
+    let gone = (vmd.list()?.iter())
+        .filter(|e| e.path.starts_with(&prefix))
+        .map(|e| ReportPath::parse(&e.path))
+        .filter(|p| p.as_ref().map_or(true, |p| !keep.contains(p)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let removed = match gone.is_empty() {
+        true => 0,
+        false => vmd.remove_reports(&gone)?,
+    };
     Ok(Sync::Fresh {
         files: bundle.files.len(),
+        removed,
     })
 }
 

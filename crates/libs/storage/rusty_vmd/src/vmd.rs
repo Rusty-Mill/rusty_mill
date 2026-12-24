@@ -56,6 +56,12 @@ impl<D: DocStore, R: ReportStore> Vmd<D, R> {
         self.reports.put_report(report)
     }
 
+    /// Removes reports, all or none ([`ReportStore::remove_reports`]); they stop
+    /// being listed and read. Returns how many existed.
+    pub fn remove_reports(&mut self, paths: &[ReportPath]) -> Result<usize, Error> {
+        self.reports.remove_reports(paths)
+    }
+
     /// Writes a document revision (compare-and-set on `base`). A [`DocPath`]
     /// cannot be under `reports/`, so a report cannot be written by construction.
     pub fn write(

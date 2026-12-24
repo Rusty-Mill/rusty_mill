@@ -859,16 +859,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "assert-json-diff"
-version = "2.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47e4f2b81832e72834d7518d8487a0396a28cc408186a2e8854c0f98011faf12"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2716,24 +2706,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "deadpool"
-version = "0.12.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0be2b1d1d6ec8d846f05e137292d0b89133caf95ef33695424c09568bdd39b1b"
-dependencies = [
- "deadpool-runtime",
- "lazy_static",
- "num_cpus",
- "tokio",
-]
-
-[[package]]
-name = "deadpool-runtime"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "092966b41edc516079bdf31ec78a2e0588d1d0c08f78b91d8307215928642b2b"
-
-[[package]]
 name = "defmt"
 version = "0.3.100"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4570,7 +4542,6 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
- "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",
@@ -6172,16 +6143,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "num_cpus"
-version = "1.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
-dependencies = [
- "hermit-abi",
- "libc",
-]
-
-[[package]]
 name = "num_enum"
 version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7732,20 +7693,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "process-wrap"
-version = "10.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f21b97672d2dc848e7b25701ab4535618b92f4861c13cc3f7f7bed52ad3c8da"
-dependencies = [
- "futures",
- "indexmap 2.14.1",
- "nix 0.31.3",
- "tokio",
- "tracing",
- "windows 0.62.2",
-]
-
-[[package]]
 name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8234,7 +8181,10 @@ dependencies = [
 name = "rb_rl_game_bridge"
 version = "0.1.0"
 dependencies = [
+ "rb_capture_ingest",
+ "rb_domain",
  "rb_physics_bullet",
+ "rb_rlbot_bridge",
  "rb_rlbot_client",
  "rb_rlbot_core",
  "rb_rlbot_wire",
@@ -8771,42 +8721,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rmcp"
-version = "3.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d24a7e92f4bcaa36b97fa93c4fa7ca8f3e669eced949345b3462dba333c7f909"
-dependencies = [
- "async-trait",
- "base64 0.23.1",
- "bytes",
- "chrono",
- "futures",
- "http",
- "http-body",
- "http-body-util",
- "indexmap 2.14.1",
- "libc",
- "pastey",
- "pin-project-lite",
- "process-wrap",
- "rand 0.10.2",
- "reqwest",
- "schemars 1.2.2",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "sse-stream",
- "thiserror 2.0.20",
- "tokio",
- "tokio-stream",
- "tokio-util",
- "tower-service",
- "tracing",
- "url",
- "uuid",
-]
-
-[[package]]
 name = "rp-cli"
 version = "0.1.0"
 dependencies = [
@@ -8856,10 +8770,9 @@ dependencies = [
  "rusty_request",
  "rusty_stream",
  "rusty_tokio",
+ "rusty_wiremock",
  "serde",
  "serde_json",
- "tokio",
- "wiremock",
 ]
 
 [[package]]
@@ -8882,6 +8795,7 @@ dependencies = [
  "rusty_sqlite",
  "rusty_stream",
  "rusty_tokio",
+ "rusty_wiremock",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
@@ -8889,7 +8803,6 @@ dependencies = [
  "tokio-postgres",
  "tokio-postgres-rustls",
  "toml 0.8.2",
- "wiremock",
 ]
 
 [[package]]
@@ -8900,21 +8813,21 @@ dependencies = [
  "jsonwebtoken",
  "reqwest",
  "ring",
- "rmcp",
  "rp-core",
  "rp-mcp",
  "rp-router",
  "rusty_axum",
  "rusty_log",
+ "rusty_mcp_client_native",
  "rusty_mcp_server",
  "rusty_oauth",
  "rusty_request",
  "rusty_stream",
  "rusty_tokio",
+ "rusty_wiremock",
  "serde",
  "serde_json",
  "tokio",
- "wiremock",
 ]
 
 [[package]]
@@ -9396,11 +9309,9 @@ dependencies = [
 name = "rusty-mcp-demo"
 version = "0.5.0"
 dependencies = [
- "rmcp",
+ "rusty_mcp_client_native",
  "rusty_mcp_server",
  "rusty_serve",
- "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -9554,8 +9465,8 @@ dependencies = [
  "rusty_serde",
  "rusty_tokio",
  "rusty_uuid",
+ "rusty_wiremock",
  "serde_json",
- "wiremock",
 ]
 
 [[package]]
@@ -9570,8 +9481,8 @@ dependencies = [
  "rusty_time",
  "rusty_tokio",
  "rusty_uuid",
+ "rusty_wiremock",
  "serde_json",
- "wiremock",
 ]
 
 [[package]]
@@ -9604,8 +9515,8 @@ dependencies = [
  "rusty_serde",
  "rusty_tokio",
  "rusty_uuid",
+ "rusty_wiremock",
  "serde_json",
- "wiremock",
 ]
 
 [[package]]
@@ -9619,8 +9530,8 @@ dependencies = [
  "rusty_serde",
  "rusty_tokio",
  "rusty_uuid",
+ "rusty_wiremock",
  "serde_json",
- "wiremock",
 ]
 
 [[package]]
@@ -9642,8 +9553,8 @@ dependencies = [
  "rusty-search-elasticsearch",
  "rusty_request",
  "rusty_tokio",
+ "rusty_wiremock",
  "serde_json",
- "wiremock",
 ]
 
 [[package]]
@@ -9658,8 +9569,8 @@ dependencies = [
  "rusty_time",
  "rusty_tokio",
  "rusty_uuid",
+ "rusty_wiremock",
  "serde_json",
- "wiremock",
 ]
 
 [[package]]
@@ -10101,6 +10012,7 @@ dependencies = [
  "rusty_fuse_vmd",
  "rusty_libc",
  "rusty_vmd",
+ "rusty_vmd_remind_me",
  "rusty_vmd_sqlite",
 ]
 
@@ -10145,6 +10057,7 @@ dependencies = [
  "rusty_fuse_conformance",
  "rusty_fuse_vmd",
  "rusty_vmd",
+ "rusty_vmd_remind_me",
  "rusty_vmd_sqlite",
  "rusty_win32",
 ]
@@ -10336,11 +10249,6 @@ dependencies = [
 name = "rusty_mcp_client_native"
 version = "0.1.0"
 dependencies = [
- "http",
- "http-body",
- "rmcp",
- "rusty_axum",
- "rusty_axum_tokio",
  "rusty_base64",
  "rusty_json",
  "rusty_mcp_proto",
@@ -10348,8 +10256,6 @@ dependencies = [
  "rusty_request",
  "rusty_serve",
  "rusty_tokio",
- "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -10376,9 +10282,7 @@ dependencies = [
 name = "rusty_mcp_proto"
 version = "0.1.0"
 dependencies = [
- "rmcp",
  "rusty_json",
- "serde",
  "serde_json",
 ]
 
@@ -10386,7 +10290,6 @@ dependencies = [
 name = "rusty_mcp_server"
 version = "0.1.0"
 dependencies = [
- "rmcp",
  "rusty_axum",
  "rusty_base64",
  "rusty_crypto_key",
@@ -10400,9 +10303,6 @@ dependencies = [
  "rusty_serve",
  "rusty_time",
  "rusty_tokio",
- "serde",
- "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -11179,6 +11079,14 @@ version = "0.1.0"
 [[package]]
 name = "rusty_wiremock"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rusty_workbench"
+version = "0.1.0"
 
 [[package]]
 name = "rusty_worktree"
@@ -11254,7 +11162,6 @@ version = "1.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "687274d293b6cdc6e73e0fee520bf2049650090d7164f87672d212a3c530cf4a"
 dependencies = [
- "chrono",
  "dyn-clone",
  "ref-cast",
  "schemars_derive 1.2.2",
@@ -12398,19 +12305,6 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
-]
-
-[[package]]
-name = "sse-stream"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c123f296ade4ec4b8b0f6162116e6629f5146922ca5ab40ca9d3c2e73ab4761e"
-dependencies = [
- "bytes",
- "futures-util",
- "http-body",
- "http-body-util",
- "pin-project-lite",
 ]
 
 [[package]]
@@ -16145,29 +16039,6 @@ checksum = "3f3fd376f71958b862e7afb20cfe5a22830e1963462f3a17f49d82a6c1d1f42d"
 dependencies = [
  "bitflags 2.13.1",
  "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "wiremock"
-version = "0.6.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08db1edfb05d9b3c1542e521aea074442088292f00b5f28e435c714a98f85031"
-dependencies = [
- "assert-json-diff",
- "base64 0.22.1",
- "deadpool",
- "futures",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "log",
- "once_cell",
- "regex",
- "serde",
- "serde_json",
- "tokio",
- "url",
 ]
 
 [[package]]

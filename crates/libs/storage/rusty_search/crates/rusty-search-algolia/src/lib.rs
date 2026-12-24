@@ -470,9 +470,9 @@ fn compare_values(a: &rusty_serde::Value, b: &rusty_serde::Value) -> Ordering {
 mod tests {
     use super::*;
     use rusty_search_core::{FieldOptions, Query, Schema, SortOrder};
+    use rusty_wiremock::mock::{header, method, path};
+    use rusty_wiremock::mock::{Mock, MockServer, ResponseTemplate};
     use serde_json::json;
-    use wiremock::matchers::{header, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn articles_schema() -> Schema {
         Schema::builder()

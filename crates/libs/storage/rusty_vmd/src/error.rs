@@ -35,6 +35,10 @@ pub enum Error {
     Source(String),
     /// An exporter bundle cannot be ingested as it is (see [`crate::ingest_export`]).
     Export(String),
+    /// A bundle that cannot be read or fails its checks.
+    Bundle(String),
+    /// The destination has history the bundle lacks, or other history: not a fast-forward.
+    Diverged(String),
     /// A storage adapter hit an I/O error.
     Io(String),
 }
@@ -66,6 +70,8 @@ impl fmt::Display for Error {
             }
             Error::Template(m) => write!(f, "template: {m}"),
             Error::Source(m) => write!(f, "source: {m}"),
+            Error::Bundle(m) => write!(f, "bundle: {m}"),
+            Error::Diverged(p) => write!(f, "{p}: destination has diverged from the bundle"),
             Error::Export(m) => write!(f, "export: {m}"),
             Error::Io(m) => write!(f, "io: {m}"),
         }

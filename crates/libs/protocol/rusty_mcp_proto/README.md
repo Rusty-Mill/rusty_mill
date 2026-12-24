@@ -38,9 +38,10 @@ Encoded objects list their keys in sorted order (`rusty_json`'s `Map`), which JS
 `rusty_json::Value` so a gateway forwards them untouched; unknown members of
 known types are dropped on decode.
 
-`tests/oracle.rs` checks each type against `rmcp` 3.1's serde model
-(dev-dependency only): the fixture, this crate's re-encoding and `rmcp`'s
-re-encoding must agree, and malformed input must be refused by both.
+`tests/fixtures.rs` round-trips each type against recorded wire fixtures
+(first checked against `rmcp` 3.1's serde model, which is no longer a
+dependency): the fixture must re-encode unchanged and the recorded malformed
+inputs must be refused.
 
 The A2 type list in `docs/research/MCP-PROTO-SCOPE.md` is complete. Still to come
 are the pieces around it: a session/dispatch layer, SSE framing and the

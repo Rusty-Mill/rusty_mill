@@ -264,15 +264,9 @@ pub(crate) fn claim_as_str<'a>(claims: &'a Value, claim: &str) -> Option<&'a str
 mod tests {
     use super::*;
     use jsonwebtoken::{encode, EncodingKey, Header};
+    use rusty_wiremock::mock::{method, path};
+    use rusty_wiremock::mock::{Mock, MockServer, ResponseTemplate};
     use serde_json::json;
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    /// `rusty_request` needs a `rusty_tokio` runtime; `main` installs the
-    /// fallback once at startup, so the wiremock tests under `#[tokio::test]` do too.
-    fn install_fallback() {
-        rusty_tokio::runtime::install_fallback().expect("fallback runtime");
-    }
 
     fn jwks_body(kid: &str) -> Value {
         json!({"keys": [{"kty": "RSA", "kid": kid, "n": "AQAB", "e": "AQAB"}]})
@@ -490,9 +484,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn verify_fails_closed_when_the_reachable_jwks_has_no_matching_kid() {
-        install_fallback();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/jwks.json"))
@@ -523,9 +516,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn jwks_key_negative_caches_an_unknown_kid_instead_of_refetching_every_time() {
-        install_fallback();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/jwks.json"))
@@ -563,9 +555,8 @@ mod tests {
         assert!(verifier.verify(&token).await.is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn jwks_key_fetches_and_picks_up_a_rotated_key() {
-        install_fallback();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/jwks.json"))
@@ -588,9 +579,8 @@ mod tests {
         assert!(verifier.jwks_key("new").await.is_some());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn jwks_key_fails_closed_on_a_non_json_body() {
-        install_fallback();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/jwks.json"))

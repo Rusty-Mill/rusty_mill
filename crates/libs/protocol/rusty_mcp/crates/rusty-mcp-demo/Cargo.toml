@@ -28,14 +28,5 @@ rusty_mcp_server = { workspace = true, features = ["http", "request-state"] }
 rusty_serve = { workspace = true }
 
 [dev-dependencies]
-# The acceptance suite drives the server with the `rmcp` client, the oracle
-# the MCP crates are being moved off; never shipped.
-rmcp = { version = "3.9", default-features = false, features = [
-    "client",
-    "transport-streamable-http-client",
-    "transport-streamable-http-client-reqwest",
-    "elicitation",
-] }
-serde_json = "1"
-# `rmcp` runs on tokio, so the suite does too; the server under test needs no runtime (#906).
-tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "time"] }
+# The first-party client drives the acceptance suite; never shipped.
+rusty_mcp_client_native = { workspace = true, features = ["http"] }

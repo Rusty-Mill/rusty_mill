@@ -12,6 +12,8 @@
 use rusty_json::Value;
 
 mod act;
+mod bars;
+mod dismiss;
 mod feed;
 mod inbox;
 mod map;
@@ -21,10 +23,13 @@ mod tab;
 mod ui;
 mod view;
 mod waiting;
+mod waiting_tab;
+mod waiting_ui;
 
 pub use feed::Board;
 pub(crate) use feed::NO_BOARD;
 pub use ui::{LelHost, Waiting};
+pub use waiting_ui::WaitingHost;
 
 /// A decision-inbox row, one open escalation.
 #[derive(Debug, Clone, PartialEq, Eq)]

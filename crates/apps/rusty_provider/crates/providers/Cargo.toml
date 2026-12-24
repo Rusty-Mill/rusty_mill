@@ -21,5 +21,4 @@ rusty_stream.workspace = true
 percent-encoding = "2"
 
 [dev-dependencies]
-tokio.workspace = true
-wiremock.workspace = true
+rusty_wiremock = { workspace = true, features = ["server"] }

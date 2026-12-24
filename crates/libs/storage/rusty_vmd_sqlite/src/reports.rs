@@ -200,6 +200,19 @@ impl ReportStore for SqliteReports {
         def.map(make).transpose()
     }
 
+    fn remove_reports(&mut self, paths: &[ReportPath]) -> Result<usize, Error> {
+        let tx = (self.conn)
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(io)?;
+        let mut removed = 0;
+        for path in paths {
+            let sql = "DELETE FROM report WHERE path = ?1";
+            removed += tx.execute(sql, [path.as_str()]).map_err(io)?;
+        }
+        tx.commit().map_err(io)?;
+        Ok(removed)
+    }
+
     fn reports(&self) -> Result<Vec<ReportPath>, Error> {
         let mut stmt = (self.conn)
             .prepare("SELECT path FROM report ORDER BY path")

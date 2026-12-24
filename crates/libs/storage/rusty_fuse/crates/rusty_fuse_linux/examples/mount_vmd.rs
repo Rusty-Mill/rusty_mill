@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! cargo run -p rusty_fuse_linux --example mount_vmd -- <documents.db> <mount point> \
-//!     [--reports <reports.db>] [--direct] [--write [--recovery <folder>]]
+//!     [--reports <reports.db>] [--direct] [--write [--recovery <folder>]] \
+//!     [--adr <project> --remind-me <rusty-remind-me> [--adr-every <seconds>]]
 //! ```
 //!
 //! The mount point is an existing, empty directory. The databases are opened
@@ -15,24 +16,42 @@
 //! already be a store; a format 1 store is upgraded (after a copy beside it) when it is opened
 //! for writing, which happens **before** the mount is attempted. Saves the store cannot hold
 //! go to the recovery folder, `<documents.db>.recovery` unless another is named. Unmount with
-//! Enter: ending the process another way loses what programs still have open. A save the store refused is an alert on stderr and listed in
-//! `reports/mount-health.md` while mounted. Content that
-//! could be written nowhere is named on screen and makes the exit status a failure.
+//! Enter. Unsaved drafts are also journaled in a folder named like it with `.journal` added, so a killed mount
+//! keeps them: the next `--write` mount saves them first (a conflict copy if the document
+//! changed meanwhile). A save the store refused is an alert on stderr and listed in
+//! `reports/mount-health.md` while mounted. Content that could be written nowhere is named on
+//! screen and makes the exit status a failure.
+//!
+//! With `--adr`, the project's remind-me ADR export (run through the `rusty-remind-me` CLI,
+//! same machine) is synced into `reports/adr/<project>/` when the mount opens and then every
+//! `--adr-every` seconds (default 60); files removed upstream disappear. Reports are written
+//! to `--reports` (opened for writing, created if new) or, without it, kept in memory. A
+//! failing sync is printed once and the last snapshot keeps being served.
 
 #[cfg(target_os = "linux")]
 mod app {
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
     use std::sync::Arc;
+    use std::time::Duration;
 
     use rusty_fuse_linux::{mount_ro, mount_rw, DirectMount, Fusermount3, Mount, MountError};
-    use rusty_fuse_vmd::{Kept, VmdFs};
-    use rusty_vmd::{MemStore, Vmd};
+    use rusty_fuse_vmd::{spawn_adr_sync, Kept, VmdAccess, VmdFs};
+    use rusty_vmd::{MemStore, Subscription, Vmd};
+    use rusty_vmd_remind_me::cli_fetch;
     use rusty_vmd_sqlite::{SqliteReports, SqliteStore};
 
     const USAGE: &str =
         "usage: mount_vmd <documents.db> <mount point> [--reports <reports.db>] [--direct] \
-         [--write [--recovery <folder>]]";
+         [--write [--recovery <folder>]] [--adr <project> --remind-me <binary> [--adr-every <seconds>]]";
+
+    /// Where the ADR reports come from.
+    #[derive(Debug, PartialEq)]
+    struct Adr {
+        project: String,
+        binary: PathBuf,
+        every: Duration,
+    }
 
     /// What the command line asked for.
     #[derive(Debug, PartialEq)]
@@ -43,6 +62,9 @@ mod app {
         direct: bool,
         /// The recovery folder; present only when writing was asked for.
         write: Option<PathBuf>,
+        /// The journal folder, resolved like `write`; set by `run` before serving.
+        journal: Option<PathBuf>,
+        adr: Option<Adr>,
     }
 
     fn parse(args: &[String]) -> Result<Command, String> {
@@ -51,6 +73,7 @@ mod app {
             return Err(usage());
         };
         let (mut reports, mut recovery, mut direct, mut write) = (None, None, false, false);
+        let (mut project, mut binary, mut every) = (None, None, None);
         let mut flags = flags.iter();
         while let Some(flag) = flags.next() {
             match flag.as_str() {
@@ -58,6 +81,21 @@ mod app {
                 "--write" if !write => write = true,
                 "--recovery" if recovery.is_none() => {
                     recovery = Some(PathBuf::from(flags.next().ok_or_else(usage)?));
+                }
+                "--adr" if project.is_none() => {
+                    project = Some(flags.next().ok_or_else(usage)?.clone());
+                }
+                "--remind-me" if binary.is_none() => {
+                    binary = Some(PathBuf::from(flags.next().ok_or_else(usage)?));
+                }
+                "--adr-every" if every.is_none() => {
+                    let secs = flags.next().ok_or_else(usage)?;
+                    every = Some(
+                        secs.parse::<u64>()
+                            .ok()
+                            .filter(|s| *s > 0)
+                            .ok_or_else(usage)?,
+                    );
                 }
                 "--reports" if reports.is_none() => {
                     reports = Some(PathBuf::from(flags.next().ok_or_else(usage)?));
@@ -68,6 +106,15 @@ mod app {
         if recovery.is_some() && !write {
             return Err(usage());
         }
+        let adr = match (project, binary, every) {
+            (Some(project), Some(binary), every) => Some(Adr {
+                project,
+                binary,
+                every: Duration::from_secs(every.unwrap_or(60)),
+            }),
+            (None, None, None) => None,
+            _ => return Err(usage()),
+        };
         let beside = || PathBuf::from(format!("{documents}.recovery"));
         Ok(Command {
             documents: documents.into(),
@@ -75,6 +122,8 @@ mod app {
             reports,
             direct,
             write: write.then(|| recovery.unwrap_or_else(beside)),
+            journal: None,
+            adr,
         })
     }
 
@@ -120,7 +169,10 @@ mod app {
     fn recovery_outside(folder: &Path, point: &Path) -> Result<PathBuf, String> {
         let folder = resolved(folder)?;
         match folder.starts_with(resolved(point)?) {
-            true => Err("the recovery folder must be outside the mount point".to_owned()),
+            true => Err(
+                "the recovery folder and its journal folder must be outside the mount point"
+                    .to_owned(),
+            ),
             false => Ok(folder),
         }
     }
@@ -164,6 +216,24 @@ mod app {
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
     }
 
+    /// Starts the ADR sync when asked for. Its first run is done when this returns, so the
+    /// files are there when the mount opens. Drop the result after unmounting.
+    fn start_adr<R, F>(fs: &Arc<F>, command: &Command) -> Result<Option<Subscription<()>>, String>
+    where
+        R: rusty_vmd::ReportStore + 'static,
+        F: VmdAccess<SqliteStore, R> + Send + std::marker::Sync + 'static,
+    {
+        let Some(adr) = &command.adr else {
+            return Ok(None);
+        };
+        let (binary, scratch) = (adr.binary.clone(), std::env::temp_dir());
+        let fetch = move |project: &str| cli_fetch(&binary, &scratch)(project);
+        let project = adr.project.clone();
+        spawn_adr_sync(fs.clone(), project, adr.every, fetch, now)
+            .map(Some)
+            .map_err(|e| format!("adr sync: {e}"))
+    }
+
     fn serve<R>(vmd: Vmd<SqliteStore, R>, command: &Command) -> Result<(), String>
     where
         R: rusty_vmd::ReportStore + Send + 'static,
@@ -172,6 +242,7 @@ mod app {
         let text = |e: MountError| e.to_string();
         let Some(recovery) = &command.write else {
             let fs = Arc::new(VmdFs::new(vmd));
+            let adr = start_adr(&fs, command)?;
             let mounted: Mount = match command.direct {
                 true => mount_ro(fs.clone(), point, DirectMount),
                 false => mount_ro(fs.clone(), point, Fusermount3),
@@ -183,11 +254,24 @@ mod app {
             );
             let waited = wait_for_enter();
             let unmounted = mounted.unmount().map_err(text);
+            drop(adr);
             report_left_out(fs.unnameable(), fs.failures());
             waited?;
             return unmounted;
         };
-        let fs = Arc::new(VmdFs::writable(vmd, now, recovery));
+        let fs = VmdFs::writable(vmd, now, recovery).with_journal(
+            command
+                .journal
+                .clone()
+                .unwrap_or_else(|| rusty_fuse_vmd::journal_beside(recovery)),
+        );
+        let fs = Arc::new(fs);
+        match fs.recover_drafts() {
+            Ok(0) => {}
+            Ok(n) => println!("saved {n} unsaved draft(s) left by an earlier mount"),
+            Err(e) => return Err(format!("the draft journal could not be read: {e}")),
+        }
+        let adr = start_adr(&fs, command)?;
         let mounted = match command.direct {
             true => mount_rw(fs.clone(), point, DirectMount),
             false => mount_rw(fs.clone(), point, Fusermount3),
@@ -199,6 +283,7 @@ mod app {
         );
         let waited = wait_for_enter();
         let unmounted = mounted.unmount().map_err(text);
+        drop(adr);
         fs.save_leftovers();
         report_left_out(fs.unnameable(), fs.failures());
         let mut lost = Vec::new();
@@ -230,17 +315,28 @@ mod app {
         let mut command = parse(args)?;
         if let Some(recovery) = &command.write {
             let recovery = recovery_outside(recovery, &command.point)?;
+            // The journal is written through the same filesystem calls as the recovery folder.
+            let journal =
+                recovery_outside(&rusty_fuse_vmd::journal_beside(&recovery), &command.point)?;
+            command.journal = Some(journal);
             std::fs::create_dir_all(&recovery)
                 .map_err(|e| format!("{}: {e}", recovery.display()))?;
             command.write = Some(recovery);
         }
         // Also the check before writing: a path that is not already a store is refused,
         // where `SqliteStore::open` would create one.
-        let (mut documents, reports) = open_stores(&command.documents, command.reports.as_deref())?;
+        // With `--adr` the reports are written, so they may be new: opened below instead.
+        let checked = command.reports.as_deref().filter(|_| command.adr.is_none());
+        let (mut documents, reports) = open_stores(&command.documents, checked)?;
         if command.write.is_some() {
             drop(documents);
             documents = SqliteStore::open(&command.documents).map_err(|e| e.to_string())?;
         }
+        // The sync writes reports: open them for writing (a foreign file is still refused).
+        let reports = match (&command.adr, &command.reports) {
+            (Some(_), Some(path)) => Some(SqliteReports::open(path).map_err(|e| e.to_string())?),
+            _ => reports,
+        };
         match reports {
             Some(reports) => serve(Vmd::new(documents, reports), &command),
             None => serve(Vmd::new(documents, MemStore::new()), &command),
@@ -307,6 +403,17 @@ mod app {
         }
 
         #[test]
+        fn a_journal_folder_that_is_the_mount_point_is_noticed() {
+            let dir =
+                std::env::temp_dir().join(format!("mount_vmd_journal-{}", std::process::id()));
+            let mnt = dir.join("x.recovery.journal");
+            std::fs::create_dir_all(&mnt).expect("scratch");
+            let journal = rusty_fuse_vmd::journal_beside(&dir.join("x.recovery"));
+            assert!(recovery_outside(&journal, &mnt).is_err());
+            std::fs::remove_dir_all(&dir).expect("clean up");
+        }
+
+        #[test]
         fn a_recovery_folder_inside_the_mount_is_noticed() {
             let dir = std::env::temp_dir().join(format!("mount_vmd_inside-{}", std::process::id()));
             let mnt = dir.join("mnt");
@@ -327,6 +434,44 @@ mod app {
             let used = recovery_outside(&mnt.join("out"), &mnt).expect("outside the mount");
             assert_eq!(used, std::fs::canonicalize(&outside).expect("canonical"));
             std::fs::remove_dir_all(&dir).expect("clean up");
+        }
+
+        #[test]
+        fn the_adr_sync_needs_a_project_and_a_binary_together() {
+            let adr = |all: &[&str]| parse(&args(all)).map(|c| c.adr);
+            assert_eq!(adr(&["d", "m"]), Ok(None));
+            let both = adr(&[
+                "d",
+                "m",
+                "--adr",
+                "p",
+                "--remind-me",
+                "rm",
+                "--adr-every",
+                "5",
+            ]);
+            let want = Adr {
+                project: "p".into(),
+                binary: "rm".into(),
+                every: Duration::from_secs(5),
+            };
+            assert_eq!(both, Ok(Some(want)));
+            let default = adr(&["d", "m", "--remind-me", "rm", "--adr", "p"]);
+            assert_eq!(
+                default.map(|a| a.map(|a| a.every)),
+                Ok(Some(Duration::from_secs(60)))
+            );
+            for bad in [
+                &["--adr", "p"][..],
+                &["--remind-me", "rm"],
+                &["--adr-every", "5"],
+                &["--adr", "p", "--remind-me", "rm", "--adr-every", "0"],
+                &["--adr", "p", "--remind-me", "rm", "--adr-every", "x"],
+            ] {
+                let mut all = vec!["d", "m"];
+                all.extend(bad);
+                assert_eq!(adr(&all), Err(USAGE.to_owned()), "{bad:?}");
+            }
         }
 
         #[test]

@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rusty_fuse::{
-    Cookie, DirEntry, DirSink, Errno, Filesystem, Handle, Name, NodeId, OpenFlags, Verifier,
-    Writable,
+    Cookie, DirEntry, DirSink, Errno, Filesystem, Handle, Name, NodeId, OpenFlags, SetMode,
+    Verifier, Writable, Xattrs,
 };
 
 use crate::proto::{self, DirBuf, Header, Request};
@@ -20,6 +20,9 @@ const ENODEV: i32 = 19;
 const EINVAL: i32 = 22;
 const ENOSYS: i32 = 38;
 const EPROTO: i32 = 71;
+const ERANGE: i32 = 34;
+const XATTR_CREATE: u32 = 1;
+const XATTR_REPLACE: u32 = 2;
 const O_ACCMODE: u32 = 3;
 const RENAME_NOREPLACE: u32 = 1;
 
@@ -40,6 +43,7 @@ pub fn errno(e: Errno) -> i32 {
         Errno::NameTooLong => 36,
         Errno::NotEmpty => 39,
         Errno::Stale => 116,
+        Errno::NoAttr => 61,
         Errno::NotSupported => 95,
         Errno::Conflict => 16,
         // Perm, and any error added to the port later.
@@ -55,6 +59,8 @@ pub struct Session {
     fs: Arc<dyn Filesystem>,
     /// The same backend, when the mount takes changes.
     writer: Option<Arc<dyn Writable>>,
+    /// The same backend, when it serves extended attributes; otherwise those opcodes are `ENOSYS`.
+    xattrs: Option<Arc<dyn Xattrs>>,
     /// Open directories: handle to the verifier the backend last returned.
     dirs: Mutex<HashMap<u64, Verifier>>,
     /// File handles opened for writing: only these are committed or sized by handle.
@@ -86,10 +92,18 @@ impl Session {
         Self {
             fs,
             writer,
+            xattrs: None,
             dirs: Mutex::new(HashMap::new()),
             writing: Mutex::new(HashSet::new()),
             next_dir: AtomicU64::new(1),
         }
+    }
+
+    /// Also serves extended attributes from `fs`, which must be the same backend.
+    #[must_use]
+    pub fn with_xattrs<X: Xattrs + 'static>(mut self, fs: Arc<X>) -> Self {
+        self.xattrs = Some(fs);
+        self
     }
 
     /// Serves requests from `dev` until the kernel ends the mount.
@@ -259,7 +273,62 @@ impl Session {
                 Ok(target)
             })()),
             Request::StatFs => Step::Reply(Ok(proto::statfs_out())),
+            Request::SetXattr { .. }
+            | Request::GetXattr { .. }
+            | Request::ListXattr { .. }
+            | Request::RemoveXattr { .. } => match &self.xattrs {
+                Some(x) => {
+                    Step::Reply(Self::xattr(&**x, h.nodeid, &request, self.writer.is_some()))
+                }
+                None => Step::Reply(Err(ENOSYS)),
+            },
             Request::Other(_) => Step::Reply(Err(ENOSYS)),
+        }
+    }
+
+    /// One extended-attribute request. A change on a read-only session is `EROFS`.
+    fn xattr(
+        x: &dyn Xattrs,
+        nodeid: u64,
+        request: &Request<'_>,
+        writable: bool,
+    ) -> Result<Vec<u8>, i32> {
+        let id = NodeId::new(nodeid).ok_or(errno(Errno::Stale))?;
+        // A size-0 query asks for the length; a buffer too small is `ERANGE`.
+        let sized = |data: Vec<u8>, size: u32| match size {
+            0 => Ok(proto::xattr_size_out(data.len())),
+            n if data.len() > n as usize => Err(ERANGE),
+            _ => Ok(data),
+        };
+        match *request {
+            Request::GetXattr { size, name } => sized(x.get_xattr(id, name).map_err(errno)?, size),
+            Request::ListXattr { size } => {
+                let names = x.list_xattrs(id).map_err(errno)?;
+                sized(
+                    names
+                        .into_iter()
+                        .flat_map(|n| n.into_iter().chain([0]))
+                        .collect(),
+                    size,
+                )
+            }
+            _ if !writable => Err(errno(Errno::ReadOnly)),
+            Request::SetXattr { flags, name, value } => {
+                // Unknown bits are refused, not masked off into a valid request.
+                let mode = match flags {
+                    XATTR_CREATE => SetMode::Create,
+                    XATTR_REPLACE => SetMode::Replace,
+                    0 => SetMode::Any,
+                    _ => return Err(EINVAL),
+                };
+                x.set_xattr(id, name, value, mode)
+                    .map(|()| Vec::new())
+                    .map_err(errno)
+            }
+            Request::RemoveXattr { name } => {
+                x.remove_xattr(id, name).map(|()| Vec::new()).map_err(errno)
+            }
+            _ => Err(EINVAL),
         }
     }
 
@@ -381,5 +450,137 @@ fn send(dev: &File, unique: u64, result: Result<Vec<u8>, i32>) -> std::io::Resul
         // The request was interrupted before we answered: nothing is waiting for it.
         Err(e) if e.raw_os_error() == Some(ENOENT) => Ok(()),
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusty_fuse_conformance::MemFs;
+
+    const SETXATTR: u32 = 21;
+    const GETXATTR: u32 = 22;
+    const LISTXATTR: u32 = 23;
+    const REMOVEXATTR: u32 = 24;
+    const FALLOCATE: u32 = 43;
+    const RENAME_EXCHANGE: u32 = 2;
+
+    /// A whole request as the kernel writes it: header, then `body`.
+    fn wire(opcode: u32, body: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(&((proto::IN_HEADER + body.len()) as u32).to_le_bytes());
+        v.extend_from_slice(&opcode.to_le_bytes());
+        v.extend_from_slice(&1u64.to_le_bytes()); // unique
+        v.extend_from_slice(&1u64.to_le_bytes()); // nodeid
+        v.resize(proto::IN_HEADER, 0);
+        v.extend_from_slice(body);
+        v
+    }
+
+    /// Decodes `bytes` with the real parser and hands the result to a writable session.
+    fn answer(bytes: &[u8]) -> Result<Vec<u8>, i32> {
+        let session = Session::writable(Arc::new(MemFs::new()));
+        let h = proto::header(bytes).expect("header");
+        let req = proto::parse(h, &bytes[proto::IN_HEADER..]).expect("body");
+        match session.handle(h, req) {
+            Step::Reply(r) => r,
+            _ => panic!("expected a reply"),
+        }
+    }
+
+    /// Without an `Xattrs` backend (`mount_rw`), and always for `fallocate`: `ENOSYS`
+    /// (divergences LX-1, LX-3), which makes the kernel answer the caller `ENOTSUP` and stop asking. Bodies are the kernel's
+    /// layouts; a supported opcode (`GETATTR`) is not `ENOSYS`, so the test can fail.
+    #[test]
+    fn xattr_without_a_backend_and_fallocate_answer_enosys() {
+        let mut setx = Vec::new(); // fuse_setxattr_in: size, flags, then name NUL value
+        setx.extend_from_slice(&1u32.to_le_bytes());
+        setx.extend_from_slice(&0u32.to_le_bytes());
+        setx.extend_from_slice(b"user.k\0v");
+        let mut getx = vec![0u8; 8]; // fuse_getxattr_in: size, padding
+        getx.extend_from_slice(b"user.k\0");
+        let mut list = vec![0u8; 8];
+        list[..4].copy_from_slice(&64u32.to_le_bytes());
+        let falloc = [0u8; 32]; // fuse_fallocate_in: fh, offset, length, mode, padding
+        for (op, body) in [
+            (SETXATTR, setx),
+            (GETXATTR, getx.clone()),
+            (LISTXATTR, list),
+            (REMOVEXATTR, b"user.k\0".to_vec()),
+            (FALLOCATE, falloc.to_vec()),
+        ] {
+            assert_eq!(answer(&wire(op, &body)), Err(ENOSYS), "opcode {op}");
+        }
+        let getattr = wire(3, &[0u8; 16]);
+        assert_ne!(answer(&getattr), Err(ENOSYS));
+    }
+
+    /// A `RENAME2` carrying `RENAME_EXCHANGE` is refused with `EINVAL` when it reaches a
+    /// writable session (divergence LX-2). A read-only mount (`MS_RDONLY`) fails it with
+    /// `EROFS` in the kernel before this point.
+    #[test]
+    fn rename_exchange_is_refused() {
+        let mut body = Vec::new(); // fuse_rename2_in: newdir, flags, padding, then two names
+        body.extend_from_slice(&1u64.to_le_bytes());
+        body.extend_from_slice(&RENAME_EXCHANGE.to_le_bytes());
+        body.extend_from_slice(&0u32.to_le_bytes());
+        body.extend_from_slice(b"a\0b\0");
+        assert_eq!(answer(&wire(45, &body)), Err(EINVAL));
+    }
+
+    fn setx(flags: u32, name: &[u8], value: &[u8]) -> Vec<u8> {
+        let mut b = (value.len() as u32).to_le_bytes().to_vec();
+        b.extend_from_slice(&flags.to_le_bytes());
+        b.extend_from_slice(name);
+        b.push(0);
+        b.extend_from_slice(value);
+        wire(SETXATTR, &b)
+    }
+
+    fn getx(op: u32, size: u32, name: &[u8]) -> Vec<u8> {
+        let mut b = size.to_le_bytes().to_vec();
+        b.extend_from_slice(&[0; 4]);
+        b.extend_from_slice(name);
+        if !name.is_empty() {
+            b.push(0);
+        }
+        wire(op, &b)
+    }
+
+    /// With a backend, the four opcodes reach it through the real parser, with the kernel's
+    /// reply shapes: a size-0 query gets the length, a short buffer `ERANGE`, a miss `ENODATA`.
+    #[test]
+    fn xattr_round_trip_through_the_wire() {
+        let fs = Arc::new(MemFs::new());
+        let session = Session::writable(fs.clone()).with_xattrs(fs);
+        let ask = |bytes: Vec<u8>| {
+            let h = proto::header(&bytes).expect("header");
+            let req = proto::parse(h, &bytes[proto::IN_HEADER..]).expect("body");
+            match session.handle(h, req) {
+                Step::Reply(r) => r,
+                _ => panic!("expected a reply"),
+            }
+        };
+        const ENODATA: i32 = 61;
+        const EEXIST: i32 = 17;
+        assert_eq!(ask(getx(GETXATTR, 16, b"user.k")), Err(ENODATA));
+        assert_eq!(ask(setx(2, b"user.k", b"vv")), Err(ENODATA)); // XATTR_REPLACE, absent
+        assert_eq!(ask(setx(1, b"user.k", b"vv")), Ok(vec![]));
+        assert_eq!(ask(setx(1, b"user.k", b"vv")), Err(EEXIST)); // XATTR_CREATE, present
+        for bad in [3, 4, 5] {
+            // both flags, an unknown bit, an unknown bit with CREATE: refused, nothing stored
+            assert_eq!(ask(setx(bad, b"user.z", b"vv")), Err(EINVAL), "flags {bad}");
+        }
+        assert_eq!(ask(getx(GETXATTR, 16, b"user.z")), Err(ENODATA));
+        assert_eq!(ask(getx(GETXATTR, 16, b"user.k")), Ok(b"vv".to_vec()));
+        assert_eq!(
+            ask(getx(GETXATTR, 0, b"user.k")),
+            Ok(proto::xattr_size_out(2))
+        );
+        assert_eq!(ask(getx(GETXATTR, 1, b"user.k")), Err(ERANGE));
+        assert_eq!(ask(getx(LISTXATTR, 0, b"")), Ok(proto::xattr_size_out(7)));
+        assert_eq!(ask(getx(LISTXATTR, 16, b"")), Ok(b"user.k\0".to_vec()));
+        assert_eq!(ask(wire(REMOVEXATTR, b"user.k\0")), Ok(vec![]));
+        assert_eq!(ask(wire(REMOVEXATTR, b"user.k\0")), Err(ENODATA));
     }
 }
