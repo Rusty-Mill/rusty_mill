@@ -15,7 +15,7 @@ Nano wants one sovereign, cross-platform userspace filesystem: a backend written
 
 ## Constraints
 - Name `rusty_fuse`; family under `crates/libs/storage/rusty_fuse/` [stated: D3]. Code and docs layout follow ADR-0003: libs depend only on foundation and platform.
-- `fusermount3` is acceptable on Linux as a Tier T dependency with a plan to migrate away [stated: D2]; ADR-0002 Tier T needs an owner, a first-party seam and a tracked milestone (owner [open]).
+- `fusermount3` is acceptable on Linux as a Tier T dependency with a plan to migrate away [stated: D2]; ADR-0002 Tier T needs an owner, a first-party seam and a tracked milestone (owner: the Phase 3 card owner, milestone D15 replacement 1 [stated: D1240]).
 - Port crate has no OS calls and no `unsafe`; all `unsafe` lives in each adapter's `sys` module. [default]
 - ProjFS cleanup evicts verified clean, provider-owned cache only; local changes are preserved; never imply secure erasure [default: D16].
 - Do not depend on the `fsk` crate; design reference only [default: D8].
