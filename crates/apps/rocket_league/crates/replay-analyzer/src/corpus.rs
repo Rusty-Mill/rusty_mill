@@ -60,6 +60,69 @@ pub fn should_run(name: &str, dir: &Path) -> bool {
     }
 }
 
+/// Select the replays a fixture-driven gate will compare: the fixture ids (sorted)
+/// whose `<id>.replay` is a real file in `dir`, truncated to `limit` only AFTER
+/// that filter, so missing or LFS-pointer entries never eat the budget.
+///
+/// `Ok` only when at least [`MIN_CORPUS_REPLAYS`] ids were selected; unrelated
+/// `.replay` files in `dir` do not count. `Err(reason)` otherwise.
+pub fn select_fixture_replays<I, S>(
+    dir: &Path,
+    fixture_ids: I,
+    limit: Option<usize>,
+) -> Result<Vec<(String, PathBuf)>, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut ids: Vec<String> = fixture_ids
+        .into_iter()
+        .map(|s| s.as_ref().to_owned())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    let fixture_total = ids.len();
+    let mut found: Vec<(String, PathBuf)> = ids
+        .into_iter()
+        .filter_map(|id| {
+            let path = dir.join(format!("{id}.replay"));
+            is_real_replay(&path).then_some((id, path))
+        })
+        .collect();
+    if let Some(n) = limit {
+        found.truncate(n);
+    }
+    if found.len() >= MIN_CORPUS_REPLAYS {
+        Ok(found)
+    } else {
+        Err(format!(
+            "{} fixture-matching real replays in {} ({fixture_total} fixture ids; need {MIN_CORPUS_REPLAYS}); check out baileyrd/rocket_league_private and `git lfs pull`",
+            found.len(),
+            dir.display()
+        ))
+    }
+}
+
+/// [`select_fixture_replays`] for a test: prints `skip <name>: <reason>` and returns `None` when the gate is closed.
+pub fn select_or_skip<I, S>(
+    name: &str,
+    dir: &Path,
+    fixture_ids: I,
+    limit: Option<usize>,
+) -> Option<Vec<(String, PathBuf)>>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    match select_fixture_replays(dir, fixture_ids, limit) {
+        Ok(v) => Some(v),
+        Err(why) => {
+            eprintln!("skip {name}: {why}");
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,6 +177,100 @@ mod tests {
         let d = dir_with("other", 7, 0);
         std::fs::write(d.join("notes.json"), b"{}").unwrap();
         assert!(gate(&d).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn ids(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("id{i:02}")).collect()
+    }
+
+    fn fixture_dir(
+        tag: &str,
+        real_ids: &[String],
+        pointer_ids: &[String],
+        unrelated: usize,
+    ) -> PathBuf {
+        let d = dir_with(tag, unrelated, 0);
+        for id in real_ids {
+            std::fs::write(d.join(format!("{id}.replay")), b"\x00real").unwrap();
+        }
+        for id in pointer_ids {
+            std::fs::write(
+                d.join(format!("{id}.replay")),
+                b"version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n",
+            )
+            .unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn select_zero_seven_eight_matching() {
+        let all = ids(20);
+        for (n, ok) in [(0, false), (7, false), (8, true), (20, true)] {
+            let d = fixture_dir(&format!("sel{n}"), &all[..n], &[], 0);
+            assert_eq!(
+                select_fixture_replays(&d, &all, Some(16)).is_ok(),
+                ok,
+                "{n}"
+            );
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn unrelated_replays_do_not_meet_the_floor() {
+        // Eight real .replay files, none named by the fixture: the old
+        // directory-wide count passed; the fixture-matching floor must not.
+        let all = ids(20);
+        let d = fixture_dir("unrel", &all[..1], &[], 8);
+        assert!(gate(&d).is_ok(), "directory-wide count is satisfied");
+        let why = select_fixture_replays(&d, &all, Some(16)).unwrap_err();
+        assert!(why.contains("1 fixture-matching"), "{why}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn mismatched_ids_do_not_count() {
+        let all = ids(20);
+        let other: Vec<String> = (0..20).map(|i| format!("other{i:02}")).collect();
+        let d = fixture_dir("mism", &other, &[], 0);
+        assert!(select_fixture_replays(&d, &all, Some(16)).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn lfs_pointers_do_not_count_toward_selection() {
+        let all = ids(20);
+        let d = fixture_dir("selfs", &all[..7], &all[7..20], 0);
+        let why = select_fixture_replays(&d, &all, Some(16)).unwrap_err();
+        assert!(why.contains("7 fixture-matching"), "{why}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn holes_before_the_limit_are_filled_from_later_ids() {
+        // The first 12 sorted ids are missing; real replays are ids 12..20 only.
+        // Truncating before filtering would see zero; selecting first finds 8.
+        let all = ids(20);
+        let d = fixture_dir("holes", &all[12..], &all[..0], 0);
+        let got = select_fixture_replays(&d, &all, Some(16)).unwrap();
+        assert_eq!(got.len(), 8);
+        assert_eq!(got[0].0, "id12");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn limit_applies_after_selection_and_ids_sorted() {
+        let mut all = ids(30);
+        all.reverse();
+        let d = fixture_dir("lim", &all, &[], 0);
+        let got = select_fixture_replays(&d, &all, Some(10)).unwrap();
+        assert_eq!(got.len(), 10);
+        assert_eq!(got[0].0, "id00");
+        assert_eq!(got[9].0, "id09");
+        let unlimited = select_fixture_replays(&d, &all, None).unwrap();
+        assert_eq!(unlimited.len(), 30);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

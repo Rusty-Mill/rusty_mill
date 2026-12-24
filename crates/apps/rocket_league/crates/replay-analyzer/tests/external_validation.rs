@@ -23,7 +23,7 @@ use replay_analyzer::model::PlayerFeatures;
 /// boxcars is slow; the full 180-replay gate lives in the `validate` binary).
 const CORPUS_TEST_LIMIT: usize = 16;
 
-use replay_analyzer::corpus::{is_real_replay, should_run};
+use replay_analyzer::corpus::select_or_skip;
 
 fn feat(pri: i32, player: &str, team: i32, sup: f32, dist: f32, boost: f32) -> PlayerFeatures {
     PlayerFeatures {
@@ -253,28 +253,26 @@ fn bcstats_agrees_with_ballchasing() {
         eprintln!("skip bcstats gate: no ground-truth fixture");
         return;
     }
-    if !should_run("bcstats gate", corpus) {
-        return;
-    }
     let truth: GroundTruth =
         serde_json::from_slice(&std::fs::read(fixture).expect("read fixture")).expect("parse");
-    let mut ids: Vec<&String> = truth.replays.keys().collect();
-    ids.sort();
+    let Some(selected) = select_or_skip(
+        "bcstats gate",
+        corpus,
+        truth.replays.keys(),
+        Some(CORPUS_TEST_LIMIT),
+    ) else {
+        return;
+    };
 
     let (mut sup, mut dist, mut bpm, mut bcpm) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let mut present = 0usize;
-    for id in ids.iter().take(CORPUS_TEST_LIMIT) {
-        let path = corpus.join(format!("{id}.replay"));
-        if !is_real_replay(&path) {
-            continue;
-        }
-        present += 1;
+    let present = selected.len();
+    for (id, path) in &selected {
         let decoded = BoxcarsParser::new()
-            .parse(&std::fs::read(&path).expect("read"))
+            .parse(&std::fs::read(path).expect("read"))
             .expect("decode");
-        let canonical = build_canonical(&decoded, (*id).clone());
+        let canonical = build_canonical(&decoded, id.clone());
         let stats = ballchasing_stats(&canonical);
-        let entry = &truth.replays[*id];
+        let entry = &truth.replays[id];
         let ours: Vec<RosterSlot> = stats
             .iter()
             .map(|s| RosterSlot::new(s.team, &s.player))
@@ -312,11 +310,6 @@ fn bcstats_agrees_with_ballchasing() {
             }
         }
     }
-    if present == 0 {
-        eprintln!("skip bcstats gate: corpus .replay files not present (gitignored)");
-        return;
-    }
-
     let (sa, da, pa, ca) = (
         agreement(&sup, 2.0),
         agreement(&dist, 100.0),
@@ -407,11 +400,12 @@ fn bcstats_full_agrees_with_ballchasing() {
         eprintln!("skip bcstats-full gate: no fixture");
         return;
     }
-    if !should_run("bcstats-full gate", corpus) {
-        return;
-    }
     let truth: FullGt =
         serde_json::from_slice(&std::fs::read(fixture).expect("read")).expect("parse");
+    let Some(selected) = select_or_skip("bcstats-full gate", corpus, truth.replays.keys(), None)
+    else {
+        return;
+    };
 
     // (channel, group, ballchasing key, extractor) — our bcstats value vs theirs.
     type Ex = fn(&BcPlayerStats) -> f32;
@@ -536,17 +530,10 @@ fn bcstats_full_agrees_with_ballchasing() {
     ];
 
     let mut acc: HashMap<&str, Vec<Pair>> = channels.iter().map(|c| (c.0, Vec::new())).collect();
-    let mut present = 0usize;
-    let mut ids: Vec<&String> = truth.replays.keys().collect();
-    ids.sort();
-    for id in ids {
-        let path = corpus.join(format!("{id}.replay"));
-        if !is_real_replay(&path) {
-            continue;
-        }
-        present += 1;
+    let present = selected.len();
+    for (id, path) in &selected {
         let decoded = BoxcarsParser::new()
-            .parse(&std::fs::read(&path).expect("read"))
+            .parse(&std::fs::read(path).expect("read"))
             .expect("decode");
         let stats = ballchasing_stats(&build_canonical(&decoded, id.clone()));
         let gt = &truth.replays[id];
@@ -576,11 +563,6 @@ fn bcstats_full_agrees_with_ballchasing() {
             }
         }
     }
-    if present == 0 {
-        eprintln!("skip bcstats-full gate: corpus .replay files not present");
-        return;
-    }
-
     // The strong core: channels that should be near-exact (the pad model, speed
     // buckets, thirds/halves, distances). The rest still must rank-correlate, but
     // are inherently noisier: the middle boost quartiles have little cross-player
@@ -682,36 +664,29 @@ fn corpus_agrees_with_ballchasing() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../rleval/assets/corpus"
     ));
-    if !should_run("corpus gate", corpus) {
-        return;
-    }
     let raw = std::fs::read(fixture).expect("read fixture");
     let truth: GroundTruth = serde_json::from_slice(&raw).expect("parse fixture");
-
-    let mut ids: Vec<&String> = truth.replays.keys().collect();
-    ids.sort();
+    let Some(selected) = select_or_skip(
+        "corpus gate",
+        corpus,
+        truth.replays.keys(),
+        Some(CORPUS_TEST_LIMIT),
+    ) else {
+        return;
+    };
 
     let mut acc = Samples::default();
-    let (mut matched, mut total, mut present) = (0usize, 0usize, 0usize);
-    for id in ids.iter().take(CORPUS_TEST_LIMIT) {
-        let path = corpus.join(format!("{id}.replay"));
-        if !is_real_replay(&path) {
-            continue;
-        }
-        present += 1;
-        let data = std::fs::read(&path).expect("read replay");
+    let (mut matched, mut total) = (0usize, 0usize);
+    let present = selected.len();
+    for (id, path) in &selected {
+        let data = std::fs::read(path).expect("read replay");
         let decoded = BoxcarsParser::new().parse(&data).expect("decode replay");
-        let canonical = build_canonical(&decoded, (*id).clone());
-        let entry = &truth.replays[*id];
+        let canonical = build_canonical(&decoded, id.clone());
+        let entry = &truth.replays[id];
         let dur = entry.duration_s.unwrap_or(canonical.duration_s);
         let mc = pair_replay(&canonical.features, entry, dur, &mut acc);
         matched += mc.matched;
         total += mc.total;
-    }
-
-    if present == 0 {
-        eprintln!("skip corpus gate: corpus .replay files not present (gitignored)");
-        return;
     }
 
     let report = evaluate(&acc, matched, total);
