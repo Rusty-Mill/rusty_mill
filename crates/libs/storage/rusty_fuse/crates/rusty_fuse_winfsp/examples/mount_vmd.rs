@@ -2,7 +2,7 @@
 //! unless `--write` is given.
 //!
 //! ```text
-//! cargo run -p rusty_fuse_winfsp --example mount_vmd -- <documents.db> <mount point> \
+//! cargo run -p rusty_fuse_winfsp --features winfsp --example mount_vmd -- <documents.db> <mount point> \
 //!     [--reports <reports.db>] [--write [--recovery <folder>]]
 //! ```
 //!
