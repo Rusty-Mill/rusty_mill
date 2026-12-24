@@ -148,10 +148,13 @@ pub fn close(lines: &[Vec<(f32, f32)>]) -> Lines {
         .collect()
 }
 
+/// Distance, closest point and unit normal of a nearest segment.
+type Nearest = (f32, (f32, f32), (f32, f32));
+
 /// The nearest non-degenerate segment to `p`: its distance, the closest
 /// point on it and the unit normal.
-fn nearest(lines: &[Vec<(f32, f32)>], p: (f32, f32)) -> Option<(f32, (f32, f32), (f32, f32))> {
-    let mut best: Option<(f32, (f32, f32), (f32, f32))> = None;
+fn nearest(lines: &[Vec<(f32, f32)>], p: (f32, f32)) -> Option<Nearest> {
+    let mut best: Option<Nearest> = None;
     for w in lines.iter().flat_map(|l| l.windows(2)) {
         let (a, b) = (w[0], w[1]);
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
