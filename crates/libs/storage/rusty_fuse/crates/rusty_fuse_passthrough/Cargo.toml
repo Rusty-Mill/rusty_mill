@@ -3,7 +3,7 @@ name = "rusty_fuse_passthrough"
 description = "rusty_fuse reference backend (read-only unless made writable) that mirrors a plain host directory (NTFS, ext4, APFS) through the Filesystem port."
 version.workspace = true
 edition.workspace = true
-rust-version = "1.85"
+rust-version = "1.88"
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
@@ -17,6 +17,10 @@ workspace = true
 
 [dependencies]
 rusty_fuse = { path = "../rusty_fuse" }
+
+# Linux opens walk the path with `openat(O_NOFOLLOW)` (card #1940).
+[target.'cfg(target_os = "linux")'.dependencies]
+rusty_libc = { workspace = true }
 
 [dev-dependencies]
 rusty_fuse_conformance = { path = "../rusty_fuse_conformance" }
