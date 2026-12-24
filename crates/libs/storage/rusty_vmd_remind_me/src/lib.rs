@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Most stderr [`cli_fetch`] lets the CLI write before it is killed. The file is
+/// checked every 10 ms, so a very fast writer can overshoot by what it writes in that time.
+pub const STDERR_LIMIT: u64 = 1 << 20;
+
 /// How long [`cli_fetch`] lets the CLI run.
 pub const EXPORT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -20,7 +24,8 @@ pub const EXPORT_TIMEOUT: Duration = Duration::from_secs(60);
 /// # Errors
 /// `Error::Io` when the CLI cannot start or its files cannot be read;
 /// `Error::Source` when it exits non-zero (with the start of its stderr), runs
-/// longer than [`EXPORT_TIMEOUT`] (it is killed), or a file is not UTF-8 text.
+/// longer than [`EXPORT_TIMEOUT`] or writes more than [`STDERR_LIMIT`] to stderr
+/// (either way the CLI process is killed, not helpers it started), or a file is not UTF-8 text.
 pub fn cli_fetch(
     bin: impl Into<PathBuf>,
     scratch: impl Into<PathBuf>,
@@ -63,7 +68,10 @@ fn fresh_dir(scratch: &Path) -> Result<PathBuf, Error> {
 fn export(bin: &Path, project: &str, out: &Path, timeout: Duration) -> Result<(), Error> {
     let errors = errors_file(out);
     let file = fs::File::create(&errors).map_err(|e| io("export log", e))?;
-    let result = run(bin, project, out, file, timeout, &errors);
+    let result = run(bin, project, out, &file, timeout, &errors);
+    // A helper that outlived the CLI may still hold the handle: emptying the file
+    // (it is not append-only) keeps what it writes later sparse, not stored.
+    let _ = file.set_len(0);
     let _ = fs::remove_file(&errors);
     result
 }
@@ -78,7 +86,7 @@ fn run(
     bin: &Path,
     project: &str,
     out: &Path,
-    errors: fs::File,
+    errors: &fs::File,
     timeout: Duration,
     errors_path: &Path,
 ) -> Result<(), Error> {
@@ -87,21 +95,28 @@ fn run(
         .arg(out)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(errors)
+        .stderr(errors.try_clone().map_err(|e| io("export log", e))?)
         .spawn()
         .map_err(|e| io("rusty-remind-me", e))?;
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait().map_err(|e| io("rusty-remind-me", e))? {
             Some(status) => break status,
-            None if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Error::Source(format!(
-                    "rusty-remind-me export timed out after {timeout:?}"
-                )));
+            None => {
+                let why = match (Instant::now() >= deadline, errors.metadata()) {
+                    (true, _) => Some(format!("timed out after {timeout:?}")),
+                    (_, Ok(m)) if m.len() > STDERR_LIMIT => {
+                        Some(format!("wrote over {STDERR_LIMIT} bytes to stderr"))
+                    }
+                    _ => None,
+                };
+                if let Some(why) = why {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Error::Source(format!("rusty-remind-me export {why}")));
+                }
+                std::thread::sleep(Duration::from_millis(10));
             }
-            None => std::thread::sleep(Duration::from_millis(10)),
         }
     };
     if status.success() {

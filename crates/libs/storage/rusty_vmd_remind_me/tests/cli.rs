@@ -134,3 +134,22 @@ fn a_chatty_cli_and_a_lingering_helper_neither_fail_nor_hang_the_export() {
         "waited for the helper"
     );
 }
+
+#[test]
+fn a_cli_flooding_stderr_is_killed_and_leaves_nothing_behind() {
+    use std::time::{Duration, Instant};
+    let _one = serial();
+    let tmp = tempfile::tempdir().unwrap();
+    let scratch = tmp.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    let flood = fake(tmp.path(), "exec yes >&2");
+    let start = Instant::now();
+    let fetch = rusty_vmd_remind_me::cli_fetch_within(flood, &scratch, Duration::from_secs(30));
+    let err = sync_adr(&mut vmd(), "p", fetch, 1).unwrap_err();
+    assert!(
+        matches!(&err, Error::Source(m) if m.contains("stderr")),
+        "{err:?}"
+    );
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+}
