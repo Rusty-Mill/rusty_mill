@@ -11,10 +11,12 @@ pub use rusty_render as render;
 
 mod focus;
 mod icons;
+mod rich;
 mod route;
 mod skin;
 
 pub use focus::Focus;
 pub use icons::Icon;
+pub use rich::{Span, Style, wrap};
 pub use route::{Act, Input, Key, Msg, Route};
 pub use skin::Skin;
