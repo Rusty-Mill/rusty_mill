@@ -585,7 +585,7 @@ mod tests {
         assert_eq!(CrawlUrlStatus::default(), CrawlUrlStatus::Pending);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn crawl_job_and_its_urls_round_trip() {
         let engine = migrated_engine().await;
 
@@ -627,7 +627,7 @@ mod tests {
         assert_eq!(fetched_url.status, CrawlUrlStatus::Pending);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn duplicate_job_url_pair_is_rejected() {
         let engine = migrated_engine().await;
         let job = CrawlJob {
@@ -667,7 +667,7 @@ mod tests {
         assert_ne!(a, b);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn create_inserts_a_running_job() {
         let engine = migrated_engine().await;
         CrawlJob::create(
@@ -685,13 +685,13 @@ mod tests {
         assert_eq!(job.start_url, "https://example.com");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn get_returns_none_for_an_unknown_id() {
         let engine = migrated_engine().await;
         assert_eq!(CrawlJob::get(&engine, "no-such-job").await.unwrap(), None);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn update_status_changes_the_stored_status() {
         let engine = migrated_engine().await;
         CrawlJob::create(
@@ -712,7 +712,7 @@ mod tests {
         assert_eq!(job.status, CrawlJobStatus::Completed);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn list_returns_jobs_newest_first() {
         let engine = migrated_engine().await;
         CrawlJob::create(&engine, "older", "https://a.com", serde_json::json!({}), "")
@@ -753,7 +753,7 @@ mod tests {
         assert_eq!(jobs[1].id, "older");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn delete_removes_the_job_and_its_urls() {
         let engine = migrated_engine().await;
         CrawlJob::create_with_urls(
@@ -778,7 +778,7 @@ mod tests {
         assert!(remaining.is_empty());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn create_with_urls_rejects_an_empty_url_list() {
         let engine = migrated_engine().await;
         let result = CrawlJob::create_with_urls(
@@ -793,7 +793,7 @@ mod tests {
         assert!(result.is_err());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn create_with_urls_inserts_the_job_and_its_initial_queue() {
         let engine = migrated_engine().await;
         let urls = vec![
@@ -825,7 +825,7 @@ mod tests {
         assert!(queued.iter().all(|u| u.status == CrawlUrlStatus::Pending));
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn create_with_urls_retries_with_a_suffix_on_id_collision() {
         let engine = migrated_engine().await;
         CrawlJob::create(
@@ -856,7 +856,7 @@ mod tests {
         assert_eq!(renamed.start_url, "https://other.com");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn insert_if_not_exists_dedups_against_an_existing_url() {
         let engine = migrated_engine().await;
         CrawlJob::create(
@@ -879,7 +879,7 @@ mod tests {
         assert_eq!(CrawlURL::count(&engine, "job1").await.unwrap(), 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn bulk_insert_skips_urls_already_present() {
         let engine = migrated_engine().await;
         CrawlJob::create(
@@ -910,7 +910,7 @@ mod tests {
         assert_eq!(CrawlURL::count(&engine, "job1").await.unwrap(), 2);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn bulk_insert_is_a_no_op_for_an_empty_list() {
         let engine = migrated_engine().await;
         CrawlJob::create(
@@ -928,7 +928,7 @@ mod tests {
         assert_eq!(CrawlURL::count(&engine, "job1").await.unwrap(), 0);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn mark_done_and_enqueue_links_updates_the_url_and_queues_children() {
         let engine = migrated_engine().await;
         let job_id = CrawlJob::create_with_urls(
@@ -965,7 +965,7 @@ mod tests {
         assert_eq!(child.depth, 1);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn insert_done_updates_an_existing_row() {
         let engine = migrated_engine().await;
         CrawlJob::create(
@@ -990,7 +990,7 @@ mod tests {
         assert_eq!(all[0].status, CrawlUrlStatus::Done);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn insert_done_inserts_when_no_row_exists() {
         let engine = migrated_engine().await;
         CrawlJob::create(
@@ -1013,7 +1013,7 @@ mod tests {
         assert_eq!(all[0].depth, 2);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn next_pending_returns_the_oldest_pending_url() {
         let engine = migrated_engine().await;
         let job_id = CrawlJob::create_with_urls(
@@ -1037,7 +1037,7 @@ mod tests {
         assert_eq!(next.url, "https://example.com/a");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn next_pending_returns_none_when_queue_is_empty() {
         let engine = migrated_engine().await;
         CrawlJob::create(
@@ -1052,7 +1052,7 @@ mod tests {
         assert_eq!(CrawlURL::next_pending(&engine, "job1").await.unwrap(), None);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn update_status_sets_status_and_error() {
         let engine = migrated_engine().await;
         let job_id = CrawlJob::create_with_urls(
@@ -1079,7 +1079,7 @@ mod tests {
         assert_eq!(all[0].error, "boom");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn mark_failed_sets_status_error_code_and_message() {
         let engine = migrated_engine().await;
         CrawlJob::create(
@@ -1105,7 +1105,7 @@ mod tests {
         assert_eq!(all[0].error, "not found");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn reset_in_progress_moves_only_in_progress_urls_back_to_pending() {
         let engine = migrated_engine().await;
         let job_id = CrawlJob::create_with_urls(
@@ -1138,7 +1138,7 @@ mod tests {
         assert_eq!(untouched.status, CrawlUrlStatus::Done);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn count_by_status_and_count_reflect_the_queue() {
         let engine = migrated_engine().await;
         let job_id = CrawlJob::create_with_urls(
@@ -1174,7 +1174,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn list_failed_returns_only_failed_urls() {
         let engine = migrated_engine().await;
         let job_id = CrawlJob::create_with_urls(
@@ -1200,7 +1200,7 @@ mod tests {
         assert_eq!(failed[0].url, all[0].url);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn list_filters_by_status_when_given() {
         let engine = migrated_engine().await;
         let job_id = CrawlJob::create_with_urls(
@@ -1228,7 +1228,7 @@ mod tests {
         assert_eq!(pending_only[0].id, all[1].id);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn job_stats_aggregates_counts_per_status() {
         let engine = migrated_engine().await;
         let job_id = CrawlJob::create_with_urls(
@@ -1261,7 +1261,7 @@ mod tests {
         assert_eq!(stats.skipped, 0);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn job_stats_is_all_zero_for_a_job_with_no_urls() {
         let engine = migrated_engine().await;
         CrawlJob::create(

@@ -14,8 +14,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use tokio::process::Command;
-use tokio::sync::mpsc::UnboundedSender;
+use rusty_tokio::process::Command;
+use rusty_tokio::sync::mpsc::UnboundedSender;
 
 use crate::ToolError;
 
@@ -293,7 +293,8 @@ mod tests {
         let exec = SandboxedExecutor { launcher: None };
         let err = exec
             .build("echo hi", Path::new("/ws"))
-            .expect_err("must fail closed");
+            .err()
+            .expect("must fail closed");
         assert!(matches!(err, ToolError::Sandbox(_)));
     }
 
@@ -310,7 +311,7 @@ mod tests {
     // the property under test -- so probe first and skip on the same terms.
     // Wherever a sandbox does start (a dev box, a self-hosted Linux runner),
     // every assertion below still runs.
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn sandboxed_bash_blocks_secret_read_and_network() {
         let Some(_) = SandboxLauncher::detect() else {
             eprintln!("skipping: no sandbox launcher on PATH");

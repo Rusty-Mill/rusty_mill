@@ -48,6 +48,7 @@ use crate::builder_sessions::BuilderSessionRecord;
 use crate::fold::{self, fold_legacy};
 use crate::hunts::HuntRecord;
 use crate::lens_records::LensRecordRecord;
+use crate::lens_revisions::LensRevisionsRecord;
 use crate::lens_states::LensStateRecord;
 use crate::lessons::LessonRecord;
 use crate::meters::MeterRecord;
@@ -202,7 +203,7 @@ fn close_map<R: OrchRecord>(path: &Path) -> Result<(), DurabilityError> {
 /// Every table of the store (D381). A table added to
 /// [`crate::Store`] without a row here makes `src` hold an unknown file,
 /// which [`classify`] refuses, so it is never left behind silently.
-const TABLES: [Table; 17] = [
+const TABLES: [Table; 18] = [
     table::<GoalRecord>(crate::GOALS_FILE),
     table::<AssignmentRecord>(crate::ASSIGNMENTS_FILE),
     table::<MeterRecord>(crate::METERS_FILE),
@@ -214,6 +215,7 @@ const TABLES: [Table; 17] = [
     table::<BuilderLaunchRecord>(crate::BUILDER_LAUNCH_FILE),
     table::<BuilderKeyedRecord>(crate::BUILDER_KEYED_FILE),
     table::<BuilderPidsRecord>(crate::BUILDER_PIDS_FILE),
+    table::<LensRevisionsRecord>(crate::LENS_REVISIONS_FILE),
     table::<WatchRecord>(crate::WATCH_FILE),
     table::<LensRecordRecord>(crate::LENS_RECORDS_FILE),
     table::<LessonRecord>(crate::LESSONS_FILE),

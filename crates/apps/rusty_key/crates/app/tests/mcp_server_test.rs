@@ -53,6 +53,9 @@ async fn exchange_with(
     requests: &[Value],
     after_session: impl FnOnce(),
 ) -> Vec<Value> {
+    // The session's file and process tools run on rusty_tokio, this test's
+    // runtime is tokio (until rk-app moves, #1328): same bridge as `main`.
+    rusty_tokio::runtime::install_fallback().unwrap();
     let session = Session::new(&config_at(ws), model).unwrap();
     after_session();
     let server = build_server(Arc::new(session), tokio::runtime::Handle::current()).unwrap();

@@ -4,11 +4,8 @@ use rp_core::RateLimiter;
 use rp_router::{Config, Router as ProviderRouter};
 use rp_server::state::AppState;
 
-#[tokio::main]
+#[rusty_tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // rp-mcp's gateway fetches OAuth tokens with rusty_request, which runs on
-    // rusty_tokio; on this tokio runtime it needs the fallback runtime.
-    rusty_tokio::runtime::install_fallback()?;
     rusty_log::tracing_subscriber::fmt()
         .with_env_filter(
             rusty_log::tracing_subscriber::EnvFilter::from_default_env()
@@ -81,7 +78,7 @@ async fn main() -> anyhow::Result<()> {
 
     let concurrency_limiter = config.server.max_concurrent_requests.map(|max| {
         rusty_log::info!(max, "global concurrency cap enabled");
-        Arc::new(tokio::sync::Semaphore::new(max))
+        Arc::new(rusty_tokio::sync::Semaphore::new(max))
     });
 
     let state = AppState {
@@ -107,31 +104,15 @@ async fn main() -> anyhow::Result<()> {
         };
         rusty_log::info!("serving MCP over stdio (MCP_STDIO set)");
         // The server's handlers block, so serve from a thread of its own.
-        tokio::task::spawn_blocking(move || rusty_mcp_server::serve_stdio(mcp)).await??;
+        rusty_tokio::task::spawn_blocking(move || rusty_mcp_server::serve_stdio(mcp)).await??;
         return Ok(());
     }
 
     let addr = format!("{}:{}", config.server.host, config.server.port);
-    let tokio = tokio::runtime::Handle::current();
-    // The server runs on a rusty_tokio runtime of its own (#875); this
-    // tokio runtime stays up for the handlers' tokio libraries.
-    tokio::task::spawn_blocking(move || serve_on_rusty_tokio(state, tokio, &addr)).await?
-}
-
-/// Serves until the process is stopped, as `axum::serve` did.
-fn serve_on_rusty_tokio(
-    state: AppState,
-    tokio: tokio::runtime::Handle,
-    addr: &str,
-) -> anyhow::Result<()> {
-    let runtime = rusty_tokio::Builder::new_multi_thread()
-        .thread_name("rp-server")
-        .build()?;
-    runtime.block_on(async {
-        let listener = rusty_tokio::io::TcpListener::bind(addr).await?;
-        let server = rp_server::serve(state, tokio, listener)?;
-        rusty_log::info!(addr = %server.local_addr(), "rusty_provider listening");
-        server.shutdown_on(std::future::pending()).await;
-        Ok(())
-    })
+    let listener = rusty_tokio::io::TcpListener::bind(addr).await?;
+    let server = rp_server::serve(state, listener)?;
+    rusty_log::info!(addr = %server.local_addr(), "rusty_provider listening");
+    // Serves until the process is stopped, as `axum::serve` did.
+    server.shutdown_on(std::future::pending()).await;
+    Ok(())
 }

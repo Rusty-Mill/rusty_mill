@@ -27,11 +27,11 @@ async fn manager_with_fs(client: Arc<FakeMcpClient>) -> McpManager {
     m
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_tool_is_namespaced_callable_and_policy_vetted() {
     let dir = std::env::temp_dir().join(format!("rk-app-mcp-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
 
     let client = Arc::new(FakeMcpClient::new(
         vec![("read_file", json!({"type": "object"}))],
@@ -64,11 +64,11 @@ async fn mcp_tool_is_namespaced_callable_and_policy_vetted() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn crashed_server_errors_then_reconnect_recovers() {
     let dir = std::env::temp_dir().join(format!("rk-app-mcp-rc-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
 
     let client = Arc::new(FakeMcpClient::new(
         vec![("read_file", json!({"type": "object"}))],
@@ -109,11 +109,11 @@ async fn crashed_server_errors_then_reconnect_recovers() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[rusty_tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn blocked_mcp_server_is_vetoed() {
     let dir = std::env::temp_dir().join(format!("rk-app-mcp-blk-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    tokio::fs::create_dir_all(&dir).await.unwrap();
+    rusty_tokio::fs::create_dir_all(&dir).await.unwrap();
 
     // Restricted mode allowing only the namespaced MCP tool would still pass the
     // ModePolicy; here we prove the default allow_all path dispatches, and the

@@ -167,7 +167,7 @@ mod tests {
         assert_eq!(DocumentVersion::TABLE_NAME, "document_versions");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn round_trips_and_lists_newest_first() {
         let engine = migrated_engine().await;
         let older = DocumentVersion {
@@ -196,7 +196,7 @@ mod tests {
         assert_eq!(versions[1].id, older.id);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn save_assigns_an_id_and_is_listed() {
         let engine = migrated_engine().await;
         let id = DocumentVersion::save(&engine, "https://example.com", 1, "-a\n+b", "-a\n+b")
@@ -212,7 +212,7 @@ mod tests {
         assert_eq!(versions[0].html_diff, "-a\n+b");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn list_only_returns_versions_for_the_matching_url_and_user() {
         let engine = migrated_engine().await;
         DocumentVersion::save(&engine, "https://example.com", 1, "a", "a")
@@ -232,7 +232,7 @@ mod tests {
         assert_eq!(versions[0].html_diff, "a");
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn count_matches_the_number_of_stored_versions() {
         let engine = migrated_engine().await;
         assert_eq!(
@@ -257,7 +257,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn move_versions_reassigns_owner() {
         let engine = migrated_engine().await;
         DocumentVersion::save(&engine, "https://example.com", 1, "a", "a")
@@ -282,7 +282,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn move_versions_is_a_no_op_for_the_same_user() {
         let engine = migrated_engine().await;
         DocumentVersion::save(&engine, "https://example.com", 1, "a", "a")
@@ -301,7 +301,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn list_until_returns_versions_from_the_given_id_onward_newest_first() {
         let engine = migrated_engine().await;
         let first = DocumentVersion::save(&engine, "https://example.com", 1, "a", "a")

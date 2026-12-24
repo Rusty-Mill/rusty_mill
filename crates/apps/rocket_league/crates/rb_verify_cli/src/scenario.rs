@@ -55,6 +55,10 @@ const FAST_START_SPEED: f32 = 300.0;
 /// A car that moved less than this (uu) between two frames has not moved.
 const STILL_FRAME_UU: f32 = 0.5;
 
+/// A ball that moved less than this (uu) between two frames has not moved: well under the
+/// 0.08 uu a tick of the slowest rolling capture, above a repeated frame's zero.
+const STILL_BALL_UU: f32 = 0.01;
+
 /// Ticks used to choose the lag: the early trajectory, before chaos.
 const LAG_WINDOW_TICKS: usize = 60;
 
@@ -418,6 +422,19 @@ fn leading_still_frames(frames: &[(usize, &PhysicsFrame)]) -> usize {
         .count()
 }
 
+/// The same for the ball, by its recorded position: a state set the recording shows repeated
+/// repeats the ball too (velocity and all), while a ball in motion on the first frame, even a
+/// rolling one at 10 uu/s (0.08 uu a tick), moves from it, so that recording is not lagged
+/// (board #1762).
+fn leading_still_ball_frames(frames: &[(usize, &PhysicsFrame)]) -> usize {
+    frames
+        .windows(2)
+        .take_while(|pair| {
+            pair[0].1.ball.position.distance(&pair[1].1.ball.position) < STILL_BALL_UU
+        })
+        .count()
+}
+
 /// The spawn point each car came back at in `frames`, if it was demolished: the point
 /// nearest to where it reappears after being out of the capture. The game's pick is
 /// random, so a replay is given the recording's (`PhysicsWorld::set_respawn_point`).
@@ -594,10 +611,17 @@ pub fn compare_scenario_recorded(
         .car
         .velocity
         .map_or(0.0, |v| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt());
-    let max_lag = if start_speed > FAST_START_SPEED {
+    let car_lag = if start_speed > FAST_START_SPEED {
         leading_still_frames(&recorded_ticks).min(MAX_LAG_TICKS)
     } else {
         MAX_LAG_TICKS
+    };
+    // A ball in motion on the first frame bounds the lag the same way (a rolling ball and a
+    // parked car: the car's rule alone picked a lag the capture does not have).
+    let max_lag = if scenario.ball.is_some() {
+        car_lag.min(leading_still_ball_frames(&recorded_ticks))
+    } else {
+        car_lag
     };
     for lag in 1..=max_lag {
         let trial = run(lag, 0, limit);
@@ -951,6 +975,26 @@ mod tests {
         for lag in 0..=2 {
             let capture = fake_capture(&sc, 3, lag);
             let comparison = compare_scenario(&sc, &capture).unwrap();
+            assert_eq!(comparison.lag_ticks, lag, "lag {lag}");
+            assert!(comparison.max_ball_error() < 1.0, "lag {lag}");
+        }
+    }
+
+    /// Board #1762: a state set the recording shows repeated keeps its ball velocity on every
+    /// repeated frame, but the ball does not move, so the recorded-input replay still lags
+    /// it; a ball that moves from the first frame is not lagged.
+    #[test]
+    fn a_moving_ball_is_lagged_only_by_repeated_start_frames() {
+        let sc = Scenario::from_json(
+            r#"{ "name": "ball only", "settle_ticks": 0,
+                 "car": { "location": [-3500, -4000, 17], "rotation": [0, 1.5708, 0] },
+                 "ball": { "location": [-2000, 0, 500], "velocity": [3500, 500, 200] },
+                 "steps": [ { "ticks": 90 } ] }"#,
+        )
+        .unwrap();
+        for lag in 0..=2 {
+            let capture = fake_capture(&sc, 3, lag);
+            let comparison = compare_scenario_recorded(&sc, &capture).unwrap();
             assert_eq!(comparison.lag_ticks, lag, "lag {lag}");
             assert!(comparison.max_ball_error() < 1.0, "lag {lag}");
         }

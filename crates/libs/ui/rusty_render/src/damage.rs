@@ -41,6 +41,7 @@ pub fn bounds(item: &Item) -> Rect {
         | Item::Border { rect, .. }
         | Item::Glass { rect, .. }
         | Item::Image { rect, .. } => *rect,
+        Item::Stroke { lines, width, .. } => crate::vector::bounds(lines, *width),
         Item::Text(t) => Rect {
             x: t.x - t.px * 0.2,
             y: t.baseline - t.px * 1.2,

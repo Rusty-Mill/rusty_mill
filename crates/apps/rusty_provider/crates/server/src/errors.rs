@@ -52,7 +52,7 @@ mod tests {
         assert!(resp.headers.get("retry-after").is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn json_error_body_carries_the_message_and_matching_code() {
         let resp = json_error(400, "bad request");
         let body = body_json(resp).await;
@@ -79,7 +79,7 @@ mod tests {
         assert_eq!(resp.status.as_u16(), 500);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn json_error_body_code_reflects_the_fallback_status_not_the_invalid_input() {
         let resp = json_error_with_retry_after(9999, "unmappable", None);
         let body = body_json(resp).await;
@@ -103,7 +103,7 @@ mod tests {
         assert!(resp.headers.get("retry-after").is_none());
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn router_error_response_body_message_matches_the_error_display() {
         let err = RouterError::ProviderNotConfigured("openai".to_string());
         let expected_message = err.to_string();

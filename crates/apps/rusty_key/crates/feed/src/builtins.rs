@@ -119,13 +119,13 @@ fn canonicalize_within(root: &Path, path: &Path) -> Result<PathBuf, ToolError> {
 async fn read_file_impl(root: PathBuf, args: Value) -> Result<String, ToolError> {
     let path = resolve(&root, &args)?;
     let verified = canonicalize_within(&root, &path)?;
-    Ok(tokio::fs::read_to_string(&verified).await?)
+    Ok(rusty_tokio::fs::read_to_string(&verified).await?)
 }
 
 async fn list_directory_impl(root: PathBuf, args: Value) -> Result<String, ToolError> {
     let path = resolve(&root, &args)?;
     let verified = canonicalize_within(&root, &path)?;
-    let mut entries = tokio::fs::read_dir(&verified).await?;
+    let mut entries = rusty_tokio::fs::read_dir(&verified).await?;
     let mut names = Vec::new();
     while let Some(entry) = entries.next_entry().await? {
         names.push(entry.file_name().to_string_lossy().into_owned());
@@ -159,9 +159,9 @@ async fn write_file_impl(root: PathBuf, args: Value) -> Result<String, ToolError
     let verified = canonicalize_within(&root, &path)?;
     let content = arg_str(&args, "content")?;
     if let Some(parent) = verified.parent() {
-        tokio::fs::create_dir_all(parent).await?;
+        rusty_tokio::fs::create_dir_all(parent).await?;
     }
-    tokio::fs::write(&verified, content.as_bytes()).await?;
+    rusty_tokio::fs::write(&verified, content.as_bytes()).await?;
     Ok(format!(
         "wrote {} bytes to {}",
         content.len(),
@@ -174,14 +174,14 @@ async fn edit_file_impl(root: PathBuf, args: Value) -> Result<String, ToolError>
     let verified = canonicalize_within(&root, &path)?;
     let old = arg_str(&args, "old_string")?;
     let new = arg_str(&args, "new_string")?;
-    let content = tokio::fs::read_to_string(&verified).await?;
+    let content = rusty_tokio::fs::read_to_string(&verified).await?;
     match content.matches(&old).count() {
         0 => Err(ToolError::InvalidArgs(format!(
             "edit_file: no match for old_string in {}",
             rel(&root, &path)
         ))),
         1 => {
-            tokio::fs::write(&verified, content.replacen(&old, &new, 1).as_bytes()).await?;
+            rusty_tokio::fs::write(&verified, content.replacen(&old, &new, 1).as_bytes()).await?;
             Ok(format!("edited {}", rel(&root, &path)))
         }
         n => Err(ToolError::InvalidArgs(format!(
@@ -290,9 +290,9 @@ async fn grep_impl(root: PathBuf, args: Value) -> Result<String, ToolError> {
 /// is read. Returns the full captured bytes (so the `ToolOutcome` is unchanged).
 async fn drain_pipe<R>(reader: Option<R>, stream: Arc<BashStream>) -> Vec<u8>
 where
-    R: tokio::io::AsyncRead + Unpin,
+    R: rusty_tokio::io::AsyncRead + Unpin + Send,
 {
-    use tokio::io::AsyncReadExt;
+    use rusty_tokio::io::AsyncReadExt;
     let mut buf = Vec::new();
     if let Some(mut r) = reader {
         let mut chunk = [0u8; 4096];
@@ -307,6 +307,46 @@ where
         }
     }
     buf
+}
+
+/// Waits up to `limit` for the child; `None` means it is still running.
+///
+/// Polls `try_wait` rather than racing `Child::wait` against a timer:
+/// rusty_tokio's `wait` moves the OS handle into a blocking task, so a
+/// dropped (timed-out) `wait` would leave `kill` with nothing to signal.
+async fn wait_within(
+    child: &mut rusty_tokio::process::Child,
+    limit: std::time::Duration,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    let deadline = std::time::Instant::now() + limit;
+    let mut pause = std::time::Duration::from_millis(1);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        rusty_tokio::time::sleep(pause.min(left)).await;
+        pause = (pause * 2).min(std::time::Duration::from_millis(25));
+    }
+}
+
+/// How long a killed child gets to exit before the tool gives up on reaping it.
+const REAP_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Kills the child and reaps it so it leaves no zombie behind, bounded by
+/// [`REAP_LIMIT`]: a failed kill or a child stuck in uninterruptible I/O
+/// must not hold up the timeout error. Polls `try_wait`, so the child stays
+/// owned here and a later drop can still clean up.
+async fn kill_and_reap(child: &mut rusty_tokio::process::Child, limit: std::time::Duration) {
+    // Best effort: the caller reports `ToolError::Timeout` either way. A child
+    // that outlives the limit is dropped by the caller with `kill_on_drop` set,
+    // so rusty_tokio signals it again and detaches a reaper on the current or
+    // fallback runtime; no second reaper lives here.
+    let _ = child.kill();
+    let _ = wait_within(child, limit).await;
 }
 
 async fn bash_impl(
@@ -328,27 +368,26 @@ async fn bash_impl(
     // with piped stdio and drain incrementally so output streams to the sink as
     // it is produced, while still capturing the full text for the outcome.
     let mut cmd = executor.build(&command, &root)?;
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // A child still alive when we give up is killed and reaped by rusty_tokio's
+    // drop path instead of lingering as an orphan or zombie.
+    cmd.stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     let mut child = cmd.spawn()?;
 
     let out_reader = child.stdout.take();
     let err_reader = child.stderr.take();
-    let out_task = tokio::spawn(drain_pipe(out_reader, stream.clone()));
-    let err_task = tokio::spawn(drain_pipe(err_reader, stream.clone()));
+    let out_task = rusty_tokio::spawn(drain_pipe(out_reader, stream.clone()));
+    let err_task = rusty_tokio::spawn(drain_pipe(err_reader, stream.clone()));
 
-    let status = match tokio::time::timeout(
-        std::time::Duration::from_millis(timeout_ms),
-        child.wait(),
-    )
-    .await
-    {
-        Err(_) => {
+    let status = match wait_within(&mut child, std::time::Duration::from_millis(timeout_ms)).await {
+        Ok(Some(status)) => status,
+        Ok(None) => {
             // Kill the process; the detached drains end when its pipes close.
-            let _ = child.kill().await;
+            kill_and_reap(&mut child, REAP_LIMIT).await;
             return Err(ToolError::Timeout);
         }
-        Ok(Err(e)) => return Err(e.into()),
-        Ok(Ok(status)) => status,
+        Err(e) => return Err(e.into()),
     };
 
     // Preserve the historical outcome shape: stdout then stderr, trimmed, with a
@@ -437,7 +476,7 @@ mod tests {
     /// file outside the workspace root passes `within_workspace`'s lexical
     /// check (the symlink's own path is inside the workspace) but must not
     /// let `read_file`/`write_file` actually reach the file it resolves to.
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn symlink_escaping_workspace_is_rejected_for_read_and_write() {
         let root = tmp("symlink");
         let outside = std::env::temp_dir().join(format!(
@@ -474,7 +513,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn write_then_read_round_trips_and_creates_dirs() {
         let root = tmp("write");
         write_file_impl(
@@ -490,7 +529,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn edit_file_requires_a_unique_match() {
         let root = tmp("edit");
         write_file_impl(
@@ -520,7 +559,71 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
+    async fn bash_timeout_kills_the_command() {
+        let root = tmp("bash-timeout");
+        let exec: Arc<dyn ToolExecutor> = Arc::new(LocalExecutor);
+        let err = bash_impl(
+            exec,
+            root.clone(),
+            Arc::new(BashStream::default()),
+            json!({"command": "sleep 1; touch survived", "timeout_ms": 150}),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ToolError::Timeout));
+        // Had the shell lived on, it would touch the marker after its sleep.
+        rusty_tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(
+            !root.join("survived").exists(),
+            "timed-out command kept running"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[rusty_tokio::test]
+    async fn kill_and_reap_leaves_no_zombie() {
+        let mut child = rusty_tokio::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        kill_and_reap(&mut child, REAP_LIMIT).await;
+        assert!(child.try_wait().unwrap().is_some(), "child not reaped");
+        // Reaped means gone from the process table, not just signalled.
+        #[cfg(target_os = "linux")]
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+        let _ = pid;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[rusty_tokio::test]
+    async fn expired_reap_hands_the_child_to_the_drop_reaper() {
+        let mut child = rusty_tokio::process::Command::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let proc_dir = std::path::PathBuf::from(format!("/proc/{}", child.id()));
+        // The expiry path with an unreaped handle, deterministically: the child
+        // is alive, so a zero-limit wait must return `None` (nothing killed it
+        // yet, so `try_wait` cannot race an exit), and the caller then drops it
+        // exactly as `bash_impl` does.
+        assert!(wait_within(&mut child, std::time::Duration::ZERO)
+            .await
+            .unwrap()
+            .is_none());
+        drop(child);
+        for _ in 0..200 {
+            if !proc_dir.exists() {
+                return;
+            }
+            rusty_tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("dropped child was never reaped");
+    }
+
+    #[rusty_tokio::test]
     async fn bash_runs_and_surfaces_nonzero_exit_as_data() {
         let root = tmp("bash");
         let exec: Arc<dyn ToolExecutor> = Arc::new(LocalExecutor);
@@ -542,12 +645,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn bash_streams_chunks_to_the_sink() {
         let root = tmp("bash-stream");
         let exec: Arc<dyn ToolExecutor> = Arc::new(LocalExecutor);
         let stream = Arc::new(BashStream::default());
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (tx, mut rx) = rusty_tokio::sync::mpsc::unbounded_channel::<String>();
         stream.set(Some(tx));
 
         let out = bash_impl(
@@ -570,13 +673,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn bash_propagates_executor_failure_closed() {
         // A `ToolExecutor` that can't establish isolation makes `bash` fail
         // closed — the command body never runs (ADR-0030).
         struct FailClosed;
         impl ToolExecutor for FailClosed {
-            fn build(&self, _cmd: &str, _ws: &Path) -> Result<tokio::process::Command, ToolError> {
+            fn build(
+                &self,
+                _cmd: &str,
+                _ws: &Path,
+            ) -> Result<rusty_tokio::process::Command, ToolError> {
                 Err(ToolError::Sandbox("no launcher".into()))
             }
             fn profile(&self) -> &'static str {
@@ -593,7 +700,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn glob_and_grep_find_content() {
         let root = tmp("glob");
         write_file_impl(

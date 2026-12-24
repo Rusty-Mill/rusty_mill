@@ -352,6 +352,16 @@ impl Simulation {
         Ok(unknown_car)
     }
 
+    /// The inner `Env`'s whole-state hash, hidden state included (`RB-SIM-001-FR-002`).
+    pub fn state_hash(&self) -> u64 {
+        self.env.state_hash()
+    }
+
+    /// The physics observation of the latest step (what `packet` is built from).
+    pub fn physics_frame(&self) -> &PhysicsFrame {
+        &self.frame
+    }
+
     /// The match as it stands, in the shape core sends every tick.
     pub fn packet(&self) -> GamePacket {
         let state = self.env.match_state();

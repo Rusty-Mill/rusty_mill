@@ -79,7 +79,7 @@ mod tests {
     use super::*;
     use rk_constrain::{PermissionMode, PlanDecision};
 
-    #[tokio::test]
+    #[rusty_tokio::test]
     async fn enter_then_exit_round_trips_the_controller() {
         let c = Arc::new(PlanController::new(PermissionMode::Default));
         let enter = EnterPlanModeTool {

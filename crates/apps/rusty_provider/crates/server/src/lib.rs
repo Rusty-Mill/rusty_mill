@@ -12,7 +12,6 @@ use rusty_axum::cors::{Allow, Cors};
 use rusty_axum::middleware::{from_fn, Next};
 use rusty_axum::routing::{any, get, patch, post};
 use rusty_axum::{Request, Response, Router, ServeOptions, Server};
-use rusty_axum_tokio::TokioBridge;
 use rusty_mcp_server::{HttpConfig, HttpHandler, Mount};
 use rusty_tokio::io::TcpListener;
 
@@ -107,10 +106,8 @@ fn mount_mcp(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     }
 }
 
-/// Builds the full app (routes + middleware) over the given state. `tokio`
-/// is the runtime the handlers' tokio libraries (`tokio::sync`)
-/// run on: the router's outermost layer enters it on every poll.
-pub fn build_app(state: AppState, tokio: tokio::runtime::Handle) -> Router {
+/// Builds the full app (routes + middleware) over the given state.
+pub fn build_app(state: AppState) -> Router {
     let cors = build_cors(&state.cors_allowed_origins);
     let router = Router::new()
         .route("/health", get(routes::health))
@@ -155,8 +152,6 @@ pub fn build_app(state: AppState, tokio: tokio::runtime::Handle) -> Router {
         .layer(from_fn(move |request, next| {
             routes::concurrency_limit(limiter_state.clone(), request, next)
         }))
-        // Outermost, so every layer and handler above runs inside tokio.
-        .layer(TokioBridge::new(tokio))
 }
 
 /// Serves `state` on `listener` -- the one path for `main` and the
@@ -166,14 +161,10 @@ pub fn build_app(state: AppState, tokio: tokio::runtime::Handle) -> Router {
 /// # Errors
 ///
 /// When the listener's address cannot be read.
-pub fn serve(
-    state: AppState,
-    tokio: tokio::runtime::Handle,
-    listener: TcpListener,
-) -> io::Result<Server> {
+pub fn serve(state: AppState, listener: TcpListener) -> io::Result<Server> {
     let options = ServeOptions {
         max_body_bytes: state.max_body_bytes as u64,
         ..ServeOptions::default()
     };
-    rusty_axum::serve(listener, None, options, build_app(state, tokio))
+    rusty_axum::serve(listener, None, options, build_app(state))
 }

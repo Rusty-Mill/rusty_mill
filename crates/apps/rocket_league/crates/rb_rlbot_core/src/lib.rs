@@ -18,6 +18,7 @@
 //! them gets nothing (or an [`Event::Ignored`]), never a crash.
 
 mod backend;
+pub mod determinism;
 mod server;
 mod sim;
 pub mod validation;
