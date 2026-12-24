@@ -61,7 +61,8 @@ pub fn should_run(name: &str, dir: &Path) -> bool {
 }
 
 /// Select the replays a fixture-driven gate will compare: the fixture ids (sorted)
-/// whose `<id>.replay` is a real file in `dir`, truncated to `limit` only AFTER
+/// whose `<id>.replay` is a real file directly in `dir` (ids are matched literally
+/// against the directory's file stems, never joined as paths), truncated to `limit` only AFTER
 /// that filter, so missing or LFS-pointer entries never eat the budget.
 ///
 /// `Ok` only when at least [`MIN_CORPUS_REPLAYS`] ids were selected; unrelated
@@ -82,8 +83,20 @@ where
     ids.sort();
     ids.dedup();
     let fixture_total = ids.len();
+    // Intersect the literal ids with the stems of `.replay` files directly in
+    // `dir`; a fixture id is never joined onto `dir` as a path, so ids such as
+    // `../x`, absolute paths or ones with separators cannot match anything.
+    let direct: std::collections::BTreeSet<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "replay"))
+        .filter_map(|p| Some(p.file_stem()?.to_str()?.to_owned()))
+        .collect();
     let mut found: Vec<(String, PathBuf)> = ids
         .into_iter()
+        .filter(|id| direct.contains(id))
         .filter_map(|id| {
             let path = dir.join(format!("{id}.replay"));
             is_real_replay(&path).then_some((id, path))
@@ -272,5 +285,50 @@ mod tests {
         let unlimited = select_fixture_replays(&d, &all, None).unwrap();
         assert_eq!(unlimited.len(), 30);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A corpus dir nested in a scratch parent that also holds real replays, so
+    /// escaping ids would find files outside `dir`.
+    fn nested(tag: &str, inside: &[String]) -> (PathBuf, PathBuf) {
+        let parent =
+            std::env::temp_dir().join(format!("rl-corpus-esc-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        let d = parent.join("corpus");
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(parent.join("x.replay"), b"\x00outside").unwrap();
+        std::fs::write(d.join("sub").join("deep.replay"), b"\x00nested").unwrap();
+        for id in inside {
+            std::fs::write(d.join(format!("{id}.replay")), b"\x00real").unwrap();
+        }
+        (parent, d)
+    }
+
+    #[test]
+    fn traversal_ids_never_escape_dir() {
+        let all = ids(7);
+        let (parent, d) = nested("trav", &all);
+        let abs = parent.join("x").to_string_lossy().into_owned();
+        let mut with_bad = all.clone();
+        with_bad.extend([
+            "../x".to_owned(),
+            abs,
+            "sub/deep".to_owned(),
+            "sub\\deep".to_owned(),
+            "./id00".to_owned(),
+            "..".to_owned(),
+            String::new(),
+        ]);
+        // 7 real + 7 escaping ids: still under the floor of 8.
+        let why = select_fixture_replays(&d, &with_bad, None).unwrap_err();
+        assert!(why.contains("7 fixture-matching"), "{why}");
+        // With an eighth genuine id the result holds only direct files.
+        std::fs::write(d.join("id07.replay"), b"\x00real").unwrap();
+        with_bad.push("id07".to_owned());
+        let got = select_fixture_replays(&d, &with_bad, None).unwrap();
+        assert_eq!(got.len(), 8);
+        for (id, path) in &got {
+            assert_eq!(path.parent().unwrap(), d, "{id}");
+        }
+        let _ = std::fs::remove_dir_all(&parent);
     }
 }
