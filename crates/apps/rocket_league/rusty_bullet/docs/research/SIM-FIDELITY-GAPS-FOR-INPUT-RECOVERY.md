@@ -256,7 +256,7 @@ error; this is not an identifiability verdict):
 
 What these shares do not include: the replay's own quantization, and the limits listed in section 6. This report feeds the port the
 capture's full-precision state; a replay stores a coarser one at about 30 Hz, so every floor above
-is a lower bound for replays (#228 Q4).
+is a lower bound for replays (#228, Q1059).
 
 ## 5. Gaps that would block recovery
 
@@ -275,7 +275,7 @@ board card numbers for them in the repo, so "proposed" means a card to be opened
 | 7 | Dodge direction not separated | not measured here | none | pitch / yaw / roll at the dodge press (proposed G2: a rollout study of the dodge impulse versus stick) |
 | 8 | Hidden drive state is not in a replay | `snap_to_frame` keeps jump and flip timers from the run, a replay has none | #228 section 2 | the windows after a jump press; needs the hypothesis beam described there |
 | 9 | Two-car contact | the game itself is not repeatable once two cars touch (scoreboard) | O018 | any two-car window, bounded by the game's own spread |
-| 10 | Replay state precision | not measured here | #228 Q4 | all floors above are lower bounds for replays; measure first in #214 (proposed G3) |
+| 10 | Replay state precision | not measured here | #228, Q1059 | all floors above are lower bounds for replays; measure first in #214 (proposed G3) |
 
 What this evidence does not flag as a blocker (it does not establish recoverability): dodge and air
 roll on open ground, boost, free flight, ground throttle (apparent resolution about 0.013), ground
