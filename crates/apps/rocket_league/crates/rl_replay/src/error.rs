@@ -26,6 +26,8 @@ pub enum Error {
         stored: u32,
         /// The CRC of the data as read.
         actual: u32,
+        /// Absolute offset of the section's data.
+        offset: usize,
     },
     /// A length or count field is negative or implausibly large.
     BadLength {
@@ -64,9 +66,13 @@ pub enum Error {
         licensee: i32,
         /// Net version, absent in older replays.
         net: Option<i32>,
+        /// Absolute offset of the version triple.
+        offset: usize,
     },
     /// Bytes are left over after the header's property map.
     TrailingHeaderData {
+        /// Absolute offset of the first leftover byte.
+        offset: usize,
         /// Bytes left.
         bytes: usize,
     },
@@ -167,9 +173,10 @@ impl fmt::Display for Error {
                 section,
                 stored,
                 actual,
+                offset,
             } => write!(
                 f,
-                "{section} CRC mismatch: stored {stored:#010x}, computed {actual:#010x}"
+                "{section} CRC mismatch at byte {offset}: stored {stored:#010x}, computed {actual:#010x}"
             ),
             Error::BadLength {
                 what,
@@ -190,16 +197,20 @@ impl fmt::Display for Error {
                 engine,
                 licensee,
                 net,
+                offset,
             } => write!(
                 f,
-                "unsupported replay version {engine}.{licensee}.{}: {}.{}.{} or later is required",
+                "unsupported replay version {engine}.{licensee}.{} at byte {offset}: {}.{}.{} or later is required",
                 net.map_or_else(|| "-".to_string(), |n| n.to_string()),
                 crate::MIN_VERSION.0,
                 crate::MIN_VERSION.1,
                 crate::MIN_VERSION.2
             ),
-            Error::TrailingHeaderData { bytes } => {
-                write!(f, "{bytes} bytes left after the header properties")
+            Error::TrailingHeaderData { offset, bytes } => {
+                write!(
+                    f,
+                    "{bytes} bytes left after the header properties, from byte {offset}"
+                )
             }
             Error::MissingProperty { name } => write!(f, "header property {name} is missing"),
             Error::ObjectIndex { what, index } => {

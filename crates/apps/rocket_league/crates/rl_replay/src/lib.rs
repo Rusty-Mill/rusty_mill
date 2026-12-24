@@ -119,6 +119,7 @@ fn section<'a>(
             section: name,
             stored,
             actual,
+            offset,
         });
     }
     Ok((size, stored, offset, data))
@@ -170,6 +171,36 @@ mod tests {
             parse(&data),
             Err(Error::Crc {
                 section: "content",
+                offset,
+                ..
+            }) if offset == 8 + minimal_header().len() + 8
+        ));
+    }
+
+    #[test]
+    fn version_and_trailing_header_errors_carry_absolute_offsets() {
+        let mut old = minimal_header();
+        old[4..8].copy_from_slice(&17i32.to_le_bytes()); // licensee 17: no net version
+        assert!(matches!(
+            parse(&file(&old, b"")),
+            Err(Error::UnsupportedVersion { offset: 8, .. })
+        ));
+        let mut trailing = minimal_header();
+        trailing.push(0);
+        assert_eq!(
+            parse(&file(&trailing, b"")).unwrap_err(),
+            Error::TrailingHeaderData {
+                offset: 8 + trailing.len() - 1,
+                bytes: 1
+            }
+        );
+        let mut data = file(&minimal_header(), b"body");
+        data[8] ^= 1; // first header byte
+        assert!(matches!(
+            parse(&data),
+            Err(Error::Crc {
+                section: "header",
+                offset: 8,
                 ..
             })
         ));
