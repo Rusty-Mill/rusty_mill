@@ -520,6 +520,8 @@ fn a_dropped_event_receiver_never_fails_a_save() {
     assert!(fs.create(NodeId::ROOT, name("x.md")).is_ok());
 }
 
+// Unix only: a Windows host cannot hold the non-UTF-8 names this creates.
+#[cfg(unix)]
 #[test]
 fn a_full_event_channel_drops_events_and_list_escapes_odd_names() {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
