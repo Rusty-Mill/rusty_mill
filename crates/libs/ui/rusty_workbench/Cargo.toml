@@ -1,0 +1,10 @@
+[package]
+name = "rusty_workbench"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "The workbench above rusty_ui: a command registry and keybindings with user overrides (layout and settings follow). Pure computation: no I/O, no windowing, no dependencies; builds native and wasm."
+
+[package.metadata.rusty_mill]
+layer = "libs"
