@@ -161,14 +161,15 @@ impl Bundle {
         }
         let bundle = Self::seal(docs);
         bundle.check()?;
-        if bundle.stamp != stamp || bundle.seal != seal {
-            return Err(bad("stamp or seal does not match the documents"));
+        match bundle.stamp == stamp && bundle.seal == seal {
+            true => Ok(bundle),
+            false => Err(bad("stamp or seal does not match the documents")),
         }
-        Ok(bundle)
     }
 
-    /// Refuses a bundle no store could take whole: two entries for one path, or
-    /// a body that does not match the last hash of its lineage. `parse` and
+    /// Refuses a bundle no store could take whole: two entries for one path, a
+    /// body that does not match the last hash of its lineage, or a stamp or seal
+    /// that no longer matches the (possibly edited) documents. `parse` and
     /// `import` both run it, so a hand-built bundle gets the same checks.
     pub fn check(&self) -> Result<(), Error> {
         let mut seen = std::collections::BTreeSet::new();
@@ -179,6 +180,10 @@ impl Bundle {
             if hash_hex(&d.body) != d.head() {
                 return Err(bad(format!("{}: body does not match its hash", d.path)));
             }
+        }
+        let heads = self.docs.iter().map(|d| (&d.path, d.head()));
+        if stamp_of(heads) != self.stamp || seal_of(&self.docs) != self.seal {
+            return Err(bad("stamp or seal does not match the documents"));
         }
         Ok(())
     }

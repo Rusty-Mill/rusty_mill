@@ -167,3 +167,17 @@ fn a_path_the_text_cannot_carry_is_refused_at_export() {
     put(&mut s, "a\nb.md", "x");
     assert!(matches!(Bundle::export(&s), Err(Error::BadPath(_))));
 }
+
+#[test]
+fn import_refuses_an_edited_in_memory_lineage() {
+    let src = store();
+    let mut to = MemStore::new();
+    Bundle::export(&src).unwrap().import(&mut to, 1).unwrap();
+    put(&mut to, "a.md", "mine");
+    let mine = to.read(&p("a.md"), None).unwrap().rev.hash;
+    let mut b = Bundle::export(&src).unwrap();
+    put(&mut to, "notes/b.md", "also mine");
+    b.docs[0].lineage[0] = mine; // forge an ancestor that matches the destination head
+    assert!(matches!(b.import(&mut to, 2), Err(Error::Bundle(_))));
+    assert_eq!(to.read(&p("a.md"), None).unwrap().body, "mine");
+}
