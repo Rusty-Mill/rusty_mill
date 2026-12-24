@@ -50,7 +50,7 @@ TOKIO_FAMILY = frozenset(
     "tokio-test reqwest axum eventsource-stream wiremock".split()
 )
 TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
-    "rk-app": {"futures": "optional gateway bridge; #1328", "tokio": "TokioBridge layer; #1328"},
+    "rk-app": {"futures": "optional gateway SSE channel; M2"},
     "rp-providers": {"tokio": "dev: test runtime; #1372", "wiremock": "dev: mock server; #1372"},
     "rp-router": {"tokio": "tokio-postgres connection task and tests; #1305", "wiremock": "dev: mock server; #1372"},
     "rp-server": {"reqwest": "JWKS fetch; #1284", "tokio": "dev: wiremock and the reqwest test client need it; #1372", "wiremock": "dev: mock server; #1372"},

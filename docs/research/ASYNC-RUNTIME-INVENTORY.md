@@ -27,7 +27,7 @@ gone: the PR that removes a dependency deletes its entry.
   (`tokio`, `rmcp`, `h2`, `tonic`, `wiremock`; M6).
 - **`futures` / `async-stream`: G7 is closed.** `rusty_stream` has its own
   `Stream` trait, combinators, macros and SSE decoder. `futures`/`futures-util`
-  remain only in `rk-app` (optional) and `rusty_a2a`'s optional
+  remain only in `rk-app` (optional gateway SSE channel) and `rusty_a2a`'s optional
   `server`/`grpc` features (M2, M5).
 - **`reqwest`: 2 crates left**, `rp-server` (dev, #1284 moved the JWKS
   fetch) and `rusty_a2a` (optional server, #1323). `rk-feed` left it for
@@ -165,10 +165,10 @@ once #1066 made it cancellation-safe (#1064); `rk-mcp` no longer depends on toki
 `rk-compose`, `rk-feed` and `rk-agui` (card #1314) are on `rusty_tokio` with their
 tests. `rk-agui`'s `KeyAgent::new` takes a `rusty_tokio` `Handle`; `rk-feed`'s
 `ToolExecutor::build` returns a `rusty_tokio` `Command` and `BashStream::set` takes a
-`rusty_tokio` sender (so `Session::set_bash_sink` does too). `rk-app`'s own tokio
-use (runtime, `acp`, gateway bridge, and the tests of those) stays for #1328; its
-other tests moved. The tool code reaches `rusty_tokio` from a tokio runtime through
-`install_fallback()` (called in `main` and the desktop shell).
+`rusty_tokio` sender (so `Session::set_bash_sink` does too). `rk-app` (card #1328) is
+on `rusty_tokio` too: runtime, `acp`, `mcp_server` signals, gateway (no `TokioBridge`,
+no `rusty_axum_tokio`) and tests. `main` no longer calls `install_fallback()`; the
+desktop shell still does, as Tauri's runtime is tokio.
 `skillopt-model` and `skillopt-cli` (card #1283) left tokio and `reqwest`: HTTP
 is `rusty_request` (body cap via `max_response_body_len`), subprocesses and timers
 are `rusty_tokio`.
@@ -212,8 +212,7 @@ starts one process-wide `rusty_tokio` runtime. After it runs, I/O, timers,
 worker, say) use the fallback runtime instead of panicking. A tokio application
 that calls it at startup can depend on crates that moved to `rusty_tokio`, so
 the boundary above no longer forces a library to wait for its consumers.
-`Handle::current`/`try_current` are unchanged. `rp-server` and `rk-app` (with
-`mcp-server`) call it at startup, so `rusty_request`'s real-tokio backend,
+`Handle::current`/`try_current` are unchanged. `rp-server` calls it at startup, so `rusty_request`'s real-tokio backend,
 `Body::streaming_tokio` and `rusty-mcp-client`'s `tokio` feature are gone
 (#906). `adk-mcp`'s client is stdio-only and makes no HTTP call.
 
@@ -240,7 +239,6 @@ entry, because `rmcp` is outside the ratchet's family. Dependencies marked
 | `rusty_axum_tokio` | tokio (`rt`, normal+dev) | Bridge crate to a foreign tokio `Handle`; deleted when its last consumers go | #1330 |
 | `rusty_a2a` | futures-core, futures-util, tokio (optional `grpc`); reqwest, tokio, tonic (dev) | `server` feature is clean (#1323); the `grpc` client bridge and the tests still use tokio | #1370, #1372 |
 | `rp-server` | tokio, reqwest, rmcp, wiremock (dev only) | none in production: #1326 dropped the `TokioBridge` layer, `rusty_axum_tokio` and `install_fallback()`; `main` is `#[rusty_tokio::main]`. Dev test client and mock stay on tokio | #1372 |
-| `rk-app` | tokio; futures (opt) | `TokioBridge` layer and optional gateway bridge | #1328 |
 | `a2a-agent-server` | tokio | Example server runtime on axum | #1325 |
 | `adk-a2a` | tokio (dev) | Tests serve `rusty_a2a` over axum | #1325 |
 | `adk-agui` | tokio (normal, dev) | `AdkAgent::new` takes a tokio `Handle` (public API change, needs Nano) | #412 |

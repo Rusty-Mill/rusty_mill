@@ -17,12 +17,8 @@ use rk_config::Config;
 use rk_constrain::PlanDecision;
 use rk_model::OpenAiCompatible;
 
-#[tokio::main]
+#[rusty_tokio::main]
 async fn main() -> Result<()> {
-    // The model client (rusty_request) and the MCP client's OAuth fetch run on
-    // rusty_tokio; on this tokio runtime they need the fallback runtime.
-    rusty_tokio::runtime::install_fallback()
-        .context("starting the rusty_tokio fallback runtime")?;
     let config = Config::from_env().context("resolving configuration")?;
 
     let base_url = std::env::var("RUSTYKEYS_BASE_URL")
@@ -55,8 +51,8 @@ async fn main() -> Result<()> {
     let acp_mode = std::env::args().any(|a| a == "--acp")
         || std::env::var("RUSTYKEYS_MODE").as_deref() == Ok("acp");
     if acp_mode {
-        let reader = tokio::io::BufReader::new(tokio::io::stdin());
-        return rk_app::acp::run(config, model, reader, tokio::io::stdout()).await;
+        let reader = rusty_tokio::io::BufReader::new(rusty_tokio::io::stdin());
+        return rk_app::acp::run(config, model, reader, rusty_tokio::io::stdout()).await;
     }
 
     // MCP server mode: `rusty-keys --mcp` (or RUSTYKEYS_MODE=mcp) exposes

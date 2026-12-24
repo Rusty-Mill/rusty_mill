@@ -24,14 +24,9 @@ anyhow = { workspace = true }
 async-trait.workspace = true
 serde = { workspace = true }
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "io-std"] }
 rusty_mcp_server = { workspace = true, optional = true }
-# The gateway's HTTP/SSE surface (#879 pilot): `rusty_axum` served on a
-# `rusty_tokio` runtime; `rusty_axum_tokio` lets its handlers keep calling
-# the tokio-based session (`tokio::spawn`) until rk-app leaves
-# tokio.
+# The gateway's HTTP/SSE surface: `rusty_axum` served on `rusty_tokio`.
 rusty_axum = { workspace = true, optional = true }
-rusty_axum_tokio = { workspace = true, optional = true }
 rusty_tokio.workspace = true
 futures = { workspace = true, optional = true }
 rusty_stream = { workspace = true, optional = true, features = ["futures-core"] }
@@ -40,12 +35,11 @@ rusty_stream = { workspace = true, optional = true, features = ["futures-core"] 
 # MCP server mode (`rusty-keys --mcp`): expose Session::send() over JSON-RPC
 # (ADR-0029) on `rusty_mcp_server`'s stdio transport. Off by default; enable
 # for IDE integration. `rk-mcp/rmcp` is the client side, for connecting the
-# servers declared in the config; its OAuth fetch runs on rusty_tokio's
-# fallback runtime, which `main` installs.
+# servers declared in the config.
 mcp-server = ["dep:rusty_mcp_server", "rk-mcp/rmcp"]
 # Web gateway (`rusty-keys --gateway`): HTTP/SSE over Session::send()
 # (PRD 06). Off by default; enable for web/desktop clients.
-gateway = ["dep:rusty_axum", "dep:rusty_axum_tokio", "dep:futures", "dep:rusty_stream"]
+gateway = ["dep:rusty_axum", "dep:futures", "dep:rusty_stream"]
 
 [[bin]]
 name = "rusty-keys"
