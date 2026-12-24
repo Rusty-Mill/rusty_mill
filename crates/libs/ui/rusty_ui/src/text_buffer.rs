@@ -57,6 +57,19 @@ impl TextBuffer {
         self.selection().map(|r| &self.text[r])
     }
 
+    /// `at`, moved past the `\n` if it sits between a `\r` and a `\n`: an
+    /// edit can bring a pair together around the caret.
+    fn whole(&self, at: usize) -> usize {
+        let between = self.text[..at].ends_with('\r') && self.text[at..].starts_with('\n');
+        at + usize::from(between)
+    }
+
+    /// Keep the caret and the anchor off the inside of a `\r\n` pair.
+    fn settle(&mut self) {
+        self.caret = self.whole(self.caret);
+        self.anchor = self.anchor.map(|a| self.whole(a));
+    }
+
     /// The offset one step before `at`: a `char`, or a `\r\n` pair.
     fn before(&self, at: usize) -> usize {
         let head = &self.text[..at];
@@ -136,6 +149,7 @@ impl TextBuffer {
         self.text.replace_range(range, with);
         self.caret = edit.after;
         self.anchor = None;
+        self.settle();
         self.redo.clear();
         self.undo.push(edit);
     }
@@ -178,6 +192,7 @@ impl TextBuffer {
         self.text.replace_range(edit.at..end, &edit.removed);
         self.caret = edit.before;
         self.anchor = None;
+        self.settle();
         self.redo.push(edit);
         true
     }
@@ -191,6 +206,7 @@ impl TextBuffer {
         self.text.replace_range(edit.at..end, &edit.inserted);
         self.caret = edit.after;
         self.anchor = None;
+        self.settle();
         self.undo.push(edit);
         true
     }
@@ -241,6 +257,46 @@ mod tests {
         b.left(false);
         b.backspace();
         assert_eq!(b.text(), "ab", "backspace takes the whole pair");
+    }
+
+    /// The caret never rests between a `\r` and a `\n`.
+    fn whole_pair(b: &TextBuffer) -> bool {
+        let t = b.text();
+        let ok = |p: usize| !(t[..p].ends_with('\r') && t[p..].starts_with('\n'));
+        ok(b.caret()) && b.selection().is_none_or(|r| ok(r.start) && ok(r.end))
+    }
+
+    #[test]
+    fn an_edit_that_joins_a_crlf_around_the_caret_never_leaves_it_inside() {
+        let mut b = TextBuffer::new("a\nb");
+        b.left(false);
+        b.left(false);
+        b.insert("\r");
+        assert_eq!(
+            (b.text(), b.caret()),
+            ("a\r\nb", 3),
+            "caret moves past the pair"
+        );
+        assert!(whole_pair(&b));
+        // Deleting what separated a CR and an LF joins them.
+        let mut b = TextBuffer::new("a\rx\nb");
+        b.left(false);
+        b.left(false);
+        b.backspace();
+        assert_eq!(b.text(), "a\r\nb");
+        assert!(whole_pair(&b));
+        // Undo and redo across a join.
+        assert!(b.undo());
+        assert!(whole_pair(&b));
+        assert!(b.redo());
+        assert!(whole_pair(&b));
+        // A selection edge settles the same way.
+        let mut b = TextBuffer::new("a\r\nb");
+        b.select_all();
+        b.insert("\r");
+        b.insert("\n");
+        assert_eq!(b.text(), "\r\n");
+        assert!(whole_pair(&b));
     }
 
     #[test]
