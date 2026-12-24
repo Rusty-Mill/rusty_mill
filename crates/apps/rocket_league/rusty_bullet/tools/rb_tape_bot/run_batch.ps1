@@ -10,6 +10,8 @@
   path, -NoBakkesMod skips that), then runs preflight.ps1, which rebuilds the
   plugin when BakkesMod or its SDK changed (-NoPreflight skips that). Writes replays\batch_<timestamp>\ with the
   captures and results.md.
+  -NoPlugin runs without BakkesMod at all: it neither starts BakkesMod nor runs preflight,
+  and rb_run_tapes builds each capture from the game packets RLBot core sends (--no-bakkesmod).
   Use -ScoreOnly <dir> to re-score an existing batch directory.
 #>
 param(
@@ -18,7 +20,8 @@ param(
     [string]$ScoreOnly = "",
     [string]$BakkesMod = "C:\Program Files\BakkesMod\BakkesMod.exe",
     [switch]$NoBakkesMod,
-    [switch]$NoPreflight
+    [switch]$NoPreflight,
+    [switch]$NoPlugin
 )
 
 $ErrorActionPreference = "Stop"
@@ -68,18 +71,18 @@ function Invoke-TapeRun([string]$exe, [string[]]$arguments, [string]$log) {
 if ($ScoreOnly) {
     $out = (Resolve-Path $ScoreOnly).Path
 } else {
-    if (-not $NoBakkesMod) { Start-BakkesModIfNeeded $BakkesMod }
+    if (-not $NoBakkesMod -and -not $NoPlugin) { Start-BakkesModIfNeeded $BakkesMod }
     # After BakkesMod is up (it updates itself on start) and before the game launches:
     # a plugin DLL built for an older BakkesMod can crash the game.
     # -CloseGame: core kills and relaunches the game for the batch anyway.
-    if (-not $NoPreflight) { & (Join-Path $bot "preflight.ps1") -CloseGame }
+    if (-not $NoPreflight -and -not $NoPlugin) { & (Join-Path $bot "preflight.ps1") -CloseGame }
     Push-Location $bot
     try {
         cargo build --release --color never
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
         $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
         $out = Join-Path $root "replays\batch_$stamp"
-        $exit = Invoke-TapeRun (Join-Path $bot "target\release\rb_run_tapes.exe") (@("--out", $out, "--repeat", $Repeat) + $Scenarios) (Join-Path ([IO.Path]::GetTempPath()) "rb_run_tapes_$stamp.log")
+        $exit = Invoke-TapeRun (Join-Path $bot "target\release\rb_run_tapes.exe") (@("--out", $out, "--repeat", $Repeat) + $(if ($NoPlugin) { @("--no-bakkesmod") } else { @() }) + $Scenarios) (Join-Path ([IO.Path]::GetTempPath()) "rb_run_tapes_$stamp.log")
         if ($exit -ne 0) { throw "rb_run_tapes failed (exit $exit); captures so far are in $out" }
     } finally {
         Pop-Location
