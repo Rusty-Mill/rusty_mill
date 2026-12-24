@@ -10,7 +10,9 @@
 use rusty_term_core::{Theme, contrast_ratio, ensure_contrast};
 
 use crate::motion::Flags;
+use crate::paint::mix;
 use crate::scene::Material;
+use crate::tree::Node;
 
 /// Contrast the accent must keep against the surface it marks (D27 floor).
 const ACCENT_MIN: f32 = 3.0;
@@ -159,6 +161,52 @@ impl Chrome {
             thumb: pack.thumb,
             hover: pack.hover,
             press: pack.press,
+        }
+    }
+}
+
+/// How many strips make the wash, and how much accent its brightest strip
+/// holds (Nano, D1163: a soft accent wash behind the glass bars).
+pub const WASH_STRIPS: usize = 64;
+pub const WASH_PEAK: f32 = 0.8;
+
+impl Chrome {
+    /// A soft accent glow `w` by `h` px for glass to blur: opaque strips from
+    /// the panel colour toward the accent, brightest a quarter of the way
+    /// across, so the hard steps between them are what the blur softens.
+    /// Drawn under a bar, which is the only place it shows.
+    pub fn wash(&self, w: f32, h: f32) -> Node {
+        let strip = w / WASH_STRIPS as f32;
+        let peak = WASH_STRIPS as f32 * 0.25;
+        let mut row = Node::row().height(h);
+        for i in 0..WASH_STRIPS {
+            let near = 1.0 - ((i as f32 + 0.5 - peak).abs() / (WASH_STRIPS as f32 - peak)).min(1.0);
+            let color = mix(self.base, self.accent, WASH_PEAK * near);
+            row = row.child(Node::row().width(strip).fill(color, 0.0));
+        }
+        row
+    }
+
+    /// `bar`, `w` by `h` px, as chrome glass over its wash (and `under`,
+    /// drawn between them) when there is a material, else as it was. An
+    /// opaque material (reduced transparency, increased contrast) hides the
+    /// backdrop, so it gets no wash.
+    pub fn on_glass(
+        &self,
+        bar: Node,
+        glass: Option<Material>,
+        radius: f32,
+        (w, h): (f32, f32),
+        under: Option<Node>,
+    ) -> Node {
+        match glass {
+            Some(m) if m.opacity < 1.0 => Node::stack()
+                .height(h)
+                .child(self.wash(w, h))
+                .children(under)
+                .child(bar.glass(m, radius)),
+            Some(m) => bar.glass(m, radius),
+            None => bar,
         }
     }
 }
