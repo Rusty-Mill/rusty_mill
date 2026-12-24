@@ -58,24 +58,38 @@ fn fresh_dir(scratch: &Path) -> Result<PathBuf, Error> {
     Ok(dir)
 }
 
+/// Runs the export, its stderr going to the file `errors` (not a pipe: nothing to
+/// drain, no reader to join, and a helper that inherits the handle cannot stall us).
 fn export(bin: &Path, project: &str, out: &Path, timeout: Duration) -> Result<(), Error> {
+    let errors = errors_file(out);
+    let file = fs::File::create(&errors).map_err(|e| io("export log", e))?;
+    let result = run(bin, project, out, file, timeout, &errors);
+    let _ = fs::remove_file(&errors);
+    result
+}
+
+fn errors_file(out: &Path) -> PathBuf {
+    let mut name = out.as_os_str().to_owned();
+    name.push(".stderr");
+    PathBuf::from(name)
+}
+
+fn run(
+    bin: &Path,
+    project: &str,
+    out: &Path,
+    errors: fs::File,
+    timeout: Duration,
+    errors_path: &Path,
+) -> Result<(), Error> {
     let mut child = Command::new(bin)
         .args(["export", "--template", "adr", "--project", project, "--out"])
         .arg(out)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(errors)
         .spawn()
         .map_err(|e| io("rusty-remind-me", e))?;
-    // Drained on its own thread so a chatty CLI cannot fill the pipe and stall.
-    let mut pipe = child.stderr.take();
-    let stderr = std::thread::spawn(move || {
-        let mut text = String::new();
-        if let Some(p) = pipe.as_mut() {
-            let _ = p.take(64 * 1024).read_to_string(&mut text);
-        }
-        text
-    });
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait().map_err(|e| io("rusty-remind-me", e))? {
@@ -93,7 +107,10 @@ fn export(bin: &Path, project: &str, out: &Path, timeout: Duration) -> Result<()
     if status.success() {
         return Ok(());
     }
-    let text = stderr.join().unwrap_or_default();
+    let mut text = String::new();
+    if let Ok(file) = fs::File::open(errors_path) {
+        let _ = file.take(4096).read_to_string(&mut text);
+    }
     let head: String = text.trim().chars().take(200).collect();
     Err(Error::Source(format!(
         "rusty-remind-me export failed ({status}): {head}"

@@ -99,3 +99,38 @@ fn a_hung_cli_is_killed_at_the_time_limit() {
     );
     assert!(start.elapsed() < Duration::from_secs(10));
 }
+
+#[test]
+fn a_chatty_cli_and_a_lingering_helper_neither_fail_nor_hang_the_export() {
+    use std::time::{Duration, Instant};
+    let _one = serial();
+    let tmp = tempfile::tempdir().unwrap();
+    // 200 KiB on stderr, then a background helper that keeps stderr open after the CLI exits.
+    let body = format!("{OK}; head -c 204800 /dev/zero >&2; (sleep 5 >&2 &)");
+    let ok = fake(tmp.path(), &body);
+    let start = Instant::now();
+    let fetch = rusty_vmd_remind_me::cli_fetch_within(ok, tmp.path(), Duration::from_secs(20));
+    let out = sync_adr(&mut vmd(), "p", fetch, 1).unwrap();
+    assert_eq!(
+        out,
+        Sync::Fresh {
+            files: 2,
+            removed: 0
+        }
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "waited for the helper"
+    );
+    let failing = fake(tmp.path(), "(sleep 5 >&2 &); echo nope >&2; exit 3");
+    let fetch = rusty_vmd_remind_me::cli_fetch_within(failing, tmp.path(), Duration::from_secs(20));
+    let err = sync_adr(&mut vmd(), "p", fetch, 1).unwrap_err();
+    assert!(
+        matches!(&err, Error::Source(m) if m.contains("nope")),
+        "{err:?}"
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "waited for the helper"
+    );
+}
