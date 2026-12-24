@@ -86,6 +86,8 @@ pub(crate) fn paint(
     out.fill(whole, RADIUS * s, c.frame);
     let (x0, y0) = (MARGIN * s, MARGIN * s);
     let inner_w = w - 2.0 * x0;
+    let glass = bars.is_some();
+    let ink = if glass { c.text } else { c.muted };
     let mut bar = |out: &mut Pixmap, r: Rect, font: &mut UiText| {
         if let Some(draw) = bars.as_mut() {
             draw(out, r, font);
@@ -99,7 +101,7 @@ pub(crate) fn paint(
             h: STAGE_H * s,
         };
         bar(&mut out, strip, font);
-        paint_stages(&mut out, map, (x0, y0, inner_w), (c, s), font);
+        paint_stages(&mut out, map, (x0, y0, inner_w), (c, s), glass, font);
     }
     let top = y0 + (STAGE_H + GAP) * s;
     let panel_h = (h - top - MARGIN * s).max(1.0);
@@ -142,14 +144,14 @@ pub(crate) fn paint(
     };
     if let Some(r) = intent {
         bar(&mut out, head(r), font);
-        paint_intent(&mut out, map, r, (c, s), font);
+        paint_intent(&mut out, map, r, (c, s), ink, font);
     }
     if let Some(r) = claims {
         bar(&mut out, head(r), font);
-        paint_claims(&mut out, map, r, (c, s), font);
+        paint_claims(&mut out, map, r, (c, s), ink, font);
     }
     bar(&mut out, head(inbox), font);
-    let rows = paint_inbox(&mut out, tab, inbox, (c, s), font);
+    let rows = paint_inbox(&mut out, tab, inbox, (c, s), ink, font);
     out.border(whole, RADIUS * s, s, c.line);
     Painted { pixmap: out, rows }
 }
@@ -178,14 +180,17 @@ fn paint_stages(
     map: &Map,
     (x, y, w): (f32, f32, f32),
     (c, s): (&Chrome, f32),
+    on_glass: bool,
     font: &mut UiText,
 ) {
     let cell = w / map.stages.len() as f32;
     for (i, &(stage, state)) in map.stages.iter().enumerate() {
         let left = x + i as f32 * cell;
         let mid = y + STAGE_H * s / 2.0;
+        // On a glass bar only `accent` and `text` hold their contrast.
         let color = match state {
             StageState::Current => c.accent,
+            _ if on_glass => c.text,
             StageState::Done => c.muted,
             StageState::Pending => c.dim,
         };
@@ -226,7 +231,7 @@ fn paint_stages(
             spx,
             left + (ICON + 12.0) * s + used,
             mid + font.centre_drop(spx),
-            c.muted,
+            if on_glass { c.text } else { c.muted },
         );
     }
 }
@@ -235,8 +240,21 @@ fn paint_stages(
 pub(super) fn paint_head(
     out: &mut Pixmap,
     r: Rect,
+    texts: (&str, &str),
+    look: (&Chrome, f32),
+    font: &mut UiText,
+) -> f32 {
+    paint_head_in(out, r, texts, look, look.0.muted, font)
+}
+
+/// [`paint_head`] with the note in `note_ink`: on a glass bar only `text`
+/// holds its contrast over the wash, `muted` does not (`Chrome::glass`).
+fn paint_head_in(
+    out: &mut Pixmap,
+    r: Rect,
     (title, note): (&str, &str),
     (c, s): (&Chrome, f32),
+    note_ink: u32,
     font: &mut UiText,
 ) -> f32 {
     let px = NAME_PX * s;
@@ -260,7 +278,7 @@ pub(super) fn paint_head(
         spx,
         r.x + r.w - MARGIN * s * 0.75 - width,
         mid + font.centre_drop(spx),
-        c.muted,
+        note_ink,
     );
     r.y + HEAD_H * s
 }
@@ -271,9 +289,17 @@ fn paint_intent(
     map: Option<&Map>,
     r: Rect,
     (c, s): (&Chrome, f32),
+    note_ink: u32,
     font: &mut UiText,
 ) {
-    let y = paint_head(out, r, ("Product intent", "Read-only"), (c, s), font);
+    let y = paint_head_in(
+        out,
+        r,
+        ("Product intent", "Read-only"),
+        (c, s),
+        note_ink,
+        font,
+    );
     let x = r.x + MARGIN * s * 0.75;
     let (px, room) = (SMALL_PX * s, r.w - 1.5 * MARGIN * s);
     let Some(brief) = map.and_then(|m| m.intent.brief.as_deref()) else {
@@ -320,6 +346,7 @@ fn paint_claims(
     map: Option<&Map>,
     r: Rect,
     (c, s): (&Chrome, f32),
+    note_ink: u32,
     font: &mut UiText,
 ) {
     let total: usize = map.map_or(0, |m| m.groups.iter().map(|g| g.claims.len()).sum());
@@ -328,7 +355,7 @@ fn paint_claims(
         Some(_) => format!("{total} claims"),
         None => "reading".to_owned(),
     };
-    let mut y = paint_head(out, r, ("Claims", &note), (c, s), font);
+    let mut y = paint_head_in(out, r, ("Claims", &note), (c, s), note_ink, font);
     let Some(map) = map else {
         return;
     };
@@ -464,6 +491,7 @@ fn paint_inbox(
     tab: &Tab,
     r: Rect,
     (c, s): (&Chrome, f32),
+    note_ink: u32,
     font: &mut UiText,
 ) -> Vec<(Rect, usize)> {
     let items = tab.list().items();
@@ -472,7 +500,7 @@ fn paint_inbox(
     } else {
         format!("{} waiting", items.len())
     };
-    let mut y = paint_head(out, r, ("Inbox", &waiting), (c, s), font);
+    let mut y = paint_head_in(out, r, ("Inbox", &waiting), (c, s), note_ink, font);
     let x = r.x + MARGIN * s * 0.75;
     let room = r.w - 1.5 * MARGIN * s;
     let mut rows = Vec::new();
@@ -927,6 +955,46 @@ mod tests {
             );
             let size = |p: &Painted| (p.pixmap.width, p.pixmap.height);
             assert_eq!(size(&plain), size(&glass), "{view:?}");
+        }
+    }
+
+    /// Over the glass only `text` and `accent` hold their contrast
+    /// (`Chrome::glass`): no muted or dim text is left inside a bar, while the
+    /// plain tab still draws it there.
+    #[test]
+    fn text_on_the_glass_bars_is_never_muted_or_dim() {
+        let mut font = UiText::embedded().expect("fonts");
+        let (tab, map, view) = (tab(), a_map(), (1400.0, 900.0));
+        let c = chrome();
+        let plain = paint(&tab, Some(&map), (&c, 1.0), &mut font, view, None);
+        let flags = rusty_board_ui::Flags::default();
+        let mut bars = crate::lel::bars::Bars::new(
+            crate::glass::Raster::new("test", flags)
+                .with_glass(Some(flags))
+                .without_gpu(),
+        )
+        .expect("glass");
+        let mut lay = |out: &mut Pixmap, r: Rect, font: &mut UiText| {
+            bars.lay(out, (&c, 1.0), r, font);
+        };
+        let glass = paint(&tab, Some(&map), (&c, 1.0), &mut font, view, Some(&mut lay));
+        let rects = bar_rects(1400, 1.0);
+        let w = plain.pixmap.width;
+        let count = |p: &Painted, ink: u32| {
+            (0..p.pixmap.pixels().len())
+                .filter(|&i| p.pixmap.pixels()[i] & 0x00FF_FFFF == ink & 0x00FF_FFFF)
+                .filter(|&i| {
+                    let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+                    rects.iter().any(|r| r.contains(x, y))
+                })
+                .count()
+        };
+        for ink in [c.muted, c.dim] {
+            assert!(
+                count(&plain, ink) > 0,
+                "the plain tab draws {ink:06X} in the bars"
+            );
+            assert_eq!(count(&glass, ink), 0, "glass text in {ink:06X}");
         }
     }
 }
