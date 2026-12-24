@@ -4207,6 +4207,7 @@ impl WindowState<'_> {
         let painted = settings_view::paint(
             s,
             (tokens, self.scale_factor as f32),
+            Some(super::glass_flags::flags(&self.config)),
             (&mut self.settings_font, &mut self.ui_font, &mut self.font),
             (w, h),
         );
