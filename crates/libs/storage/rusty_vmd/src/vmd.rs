@@ -1,8 +1,8 @@
 use crate::mem::hash_hex;
 use crate::view::render;
 use crate::{
-    DocPath, DocStore, Document, Error, Move, Query, Report, ReportPath, ReportStore, Rev, RevId,
-    Snapshot, Source, Ts, REPORTS_PREFIX,
+    DocPath, DocStore, Document, Error, Move, Query, ReadLog, Report, ReportPath, ReportStore, Rev,
+    RevId, Snapshot, Source, Ts, REPORTS_PREFIX,
 };
 use std::collections::BTreeMap;
 
@@ -105,6 +105,19 @@ impl<D: DocStore, R: ReportStore> Vmd<D, R> {
             rows.insert(name.clone(), snap.rows);
         }
         render(&report.def, &rows)
+    }
+
+    /// [`Vmd::open`], then counts the read in `log` (path and time only). A
+    /// failed read is not counted. A failing log never loses the body: its
+    /// error comes back beside it for the caller to report.
+    pub fn open_logged(
+        &self,
+        path: &str,
+        log: &mut dyn ReadLog,
+        now: Ts,
+    ) -> Result<(String, Result<(), Error>), Error> {
+        let body = self.open(path)?;
+        Ok((body, log.record_read(path, now)))
     }
 
     /// Etag: the revision hash of a document, or the hash of a rendered report.

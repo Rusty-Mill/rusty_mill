@@ -1,20 +1,19 @@
 //! End-to-end test for the gRPC binding: spins up a real
 //! `AgentServices::serve_grpc` on a local TCP port and drives it with a
-//! real `tonic` client generated from the same `spec/a2a.proto`.
+//! typed `rusty_tonic` client generated from the same `spec/a2a.proto`.
 
 mod common;
-use common::tonic_oracle as pb;
+use common::grpc_client as pb;
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use common::grpc_client::Channel;
+use common::grpc_client::{Request, Status};
 use rusty_a2a::error::Result;
 use rusty_a2a::server::{AgentExecutor, AgentServer, EventSink, RequestContext};
 use rusty_a2a::types::{AgentCard, AgentInterface, Artifact, Message, Part, TaskState};
-use tonic::service::interceptor::InterceptedService;
-use tonic::transport::Channel;
-use tonic::{Request, Status};
 
 struct TestAgent;
 
@@ -58,9 +57,7 @@ async fn spawn_test_server() -> (String, u16) {
     (format!("http://127.0.0.1:{port}"), port)
 }
 
-type VersionedClient = pb::a2a_service_client::A2aServiceClient<
-    InterceptedService<Channel, fn(Request<()>) -> std::result::Result<Request<()>, Status>>,
->;
+type VersionedClient = pb::a2a_service_client::A2aServiceClient;
 
 /// Every request through this client carries `a2a-version: 1.0` gRPC
 /// metadata - matching what `client::GrpcClient` always sends, and what
@@ -156,8 +153,6 @@ async fn message_only_reply_has_no_task() {
 
 #[tokio::test]
 async fn streaming_message_yields_ordered_events() {
-    use futures_util::StreamExt;
-
     let (url, _) = spawn_test_server().await;
     let mut client = connect(url).await;
 
@@ -219,7 +214,7 @@ async fn task_not_found_maps_to_not_found_status() {
         })
         .await
         .unwrap_err();
-    assert_eq!(err.code(), tonic::Code::NotFound);
+    assert_eq!(err.code(), pb::Code::NotFound);
 }
 
 #[tokio::test]
@@ -279,5 +274,5 @@ async fn push_notification_config_crud() {
         })
         .await
         .unwrap_err();
-    assert_eq!(err.code(), tonic::Code::NotFound);
+    assert_eq!(err.code(), pb::Code::NotFound);
 }

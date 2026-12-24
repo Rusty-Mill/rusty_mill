@@ -15,8 +15,8 @@ use async_trait::async_trait;
 use rk_feed::ToolFn;
 use rk_mcp::{Inspection, ReturnInspector};
 use rk_observe::{ToolOutcome, ToolStatus};
+use rusty_tokio::sync::{mpsc, oneshot};
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, oneshot};
 
 /// One server→client request issued by a shim, awaiting the editor's response.
 pub struct ClientCall {

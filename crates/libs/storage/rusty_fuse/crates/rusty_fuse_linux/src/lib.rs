@@ -5,7 +5,9 @@
 //! [`rusty_fuse::Writable`] one; both return a [`Mount`] that detaches when
 //! dropped or on [`Mount::unmount`]. The step that attaches the device to a
 //! directory is a [`Mounter`]: [`Fusermount3`] for an ordinary user,
-//! [`DirectMount`] (root `mount(2)`) where that is not possible.
+//! [`DirectMount`] (root `mount(2)`) where that is not possible, and [`UserNs`]
+//! (no helper binary, no root, but a private mount) where the kernel allows
+//! user namespaces; [`Auto`] tries it and falls back to [`Fusermount3`].
 //!
 //! # Behaviour
 //! - **Opcodes.** Read: `INIT`, `DESTROY`, `LOOKUP`, `FORGET`, `BATCH_FORGET`,
@@ -19,10 +21,12 @@
 //!   through [`rusty_fuse::Writable::finish`]) and on `FSYNC`, and its
 //!   refusal reaches that call: a stale save fails with `EBUSY`. A change a
 //!   backend cannot keep, such as a mode or a time, is accepted and not applied.
-//! - **Freshness.** Nothing is cached: names and attributes are answered with
-//!   the backend's own time-to-live, and files open with direct I/O, so every
-//!   read reaches the backend and a handle sees the content it pinned at open
-//!   even while another handle sees a newer revision.
+//! - **Freshness.** Names and attributes are answered with the backend's own
+//!   time-to-live (zero unless it overrides [`rusty_fuse::Filesystem::attr_ttl`]
+//!   or sets [`rusty_fuse::Entry::ttl`]); a backend that sets one drops stale
+//!   entries on a change through [`Mount::invalidator`]. Files open with
+//!   direct I/O, so every read reaches the backend and a handle sees the
+//!   content it pinned at open even while another handle sees a newer revision.
 //! - **Directories.** `.` and `..` are added here; `..` always reports the
 //!   root's inode, which the kernel does not use.
 //! - **Kernel protocol.** 7.23 and newer kernels, negotiated down to 7.31.
@@ -37,16 +41,18 @@
 mod mounter;
 mod proto;
 mod session;
+mod userns;
 
 pub use mounter::{DirectMount, Fusermount3, MountError, MountOptions, Mounter};
+pub use userns::{Auto, UserNs};
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use rusty_fuse::{Filesystem, Writable};
+use rusty_fuse::{Filesystem, Name, NodeId, Writable};
 use session::Session;
 
 /// Worker threads serving one mount.
@@ -59,7 +65,7 @@ pub struct Mount {
     mounter: Box<dyn Mounter>,
     workers: Vec<JoinHandle<io::Result<()>>>,
     /// Held so the device stays open until the workers end.
-    _device: Arc<File>,
+    device: Arc<File>,
     mounted: bool,
 }
 
@@ -115,12 +121,52 @@ fn start(
         point,
         mounter: Box::new(mounter),
         workers,
-        _device: device,
+        device,
         mounted: true,
     })
 }
 
+/// Tells the kernel that something changed behind its back, so it drops what it
+/// cached for the TTLs a backend gave ([`rusty_fuse::Filesystem::attr_ttl`],
+/// [`rusty_fuse::Entry::ttl`]). Cloneable and thread-safe; a backend's change or
+/// watch event calls it. After the mount is gone a call fails.
+#[derive(Clone)]
+pub struct Invalidator(Arc<File>);
+
+impl Invalidator {
+    /// Drops the cached attributes and data of `id`.
+    ///
+    /// # Errors
+    /// The I/O error from the device.
+    pub fn inode(&self, id: NodeId) -> io::Result<()> {
+        self.send(&proto::notify_inval_inode(id.get()))
+    }
+
+    /// Drops the cached name `name` in directory `parent`, and what it led to.
+    ///
+    /// # Errors
+    /// The I/O error from the device.
+    pub fn entry(&self, parent: NodeId, name: Name<'_>) -> io::Result<()> {
+        self.send(&proto::notify_inval_entry(parent.get(), name.as_bytes()))
+    }
+
+    fn send(&self, message: &[u8]) -> io::Result<()> {
+        match (&*self.0).write(message) {
+            Ok(_) => Ok(()),
+            // The kernel holds nothing under that id or name: already fresh.
+            Err(e) if e.raw_os_error() == Some(2) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
 impl Mount {
+    /// A handle for telling the kernel to drop what it cached.
+    #[must_use]
+    pub fn invalidator(&self) -> Invalidator {
+        Invalidator(self.device.clone())
+    }
+
     /// Detaches the mount and waits for the workers.
     ///
     /// # Errors

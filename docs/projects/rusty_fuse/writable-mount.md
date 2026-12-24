@@ -47,6 +47,12 @@ writing it. Its **base** is the head revision when the first of them opened.
 - Content that could be written nowhere makes `mount_vmd` exit with failure at unmount, naming it;
   a conflict copy or a recovery file is durable and not a failure.
 - Either way the path goes back to showing the store, and a new open starts from it.
+- Card #1960: a close cannot report a refused save, so a writable mount lists a read-only
+  `reports/mount-health.md` once it has refused a save, holds a conflict copy or has a file in the
+  recovery folder (a clean drive shows nothing extra). It names the refused saves since the mount
+  began, the conflict copies in the store and the recovery files. A conflict copy is recognised by
+  its name (origin = the path without the label); a copy of a copy is made beside the original, so
+  copies never chain. `mount_vmd` prints an alert at unmount when any save was refused.
 
 ## Editors' save patterns
 

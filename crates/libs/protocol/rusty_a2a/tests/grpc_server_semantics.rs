@@ -1,5 +1,5 @@
 //! What the gRPC binding does with a request's metadata and arguments, driven by a real `tonic`
-//! client (the oracle in `common/tonic_oracle.rs`): the protocol version, credentials declared in a
+//! client (the oracle in `common/grpc_client.rs`): the protocol version, credentials declared in a
 //! mixed-case header, and `historyLength`. The REST and JSON-RPC bindings have their own tests of
 //! the same rules; these hold the gRPC binding to them.
 #![allow(clippy::unwrap_used)]
@@ -10,7 +10,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use common::tonic_oracle as pb;
+use common::grpc_client as pb;
+use common::grpc_client::Channel;
+use common::grpc_client::{Code, Request};
 use rusty_a2a::error::{A2aError, Result};
 use rusty_a2a::server::{
     AgentExecutor, AgentServer, AuthContext, AuthVerifier, Credentials, EventSink, RequestContext,
@@ -19,8 +21,6 @@ use rusty_a2a::types::{
     AgentCard, AgentInterface, ApiKeySecurityScheme, Message, SecurityRequirement, SecurityScheme,
     StringList, TaskState,
 };
-use tonic::transport::Channel;
-use tonic::{Code, Request};
 
 /// Completes every task with two history entries: the user's message and the agent's reply.
 struct Replies;
@@ -111,7 +111,7 @@ async fn serve(make: impl Fn(u16) -> AgentServer) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-async fn connect(url: String) -> pb::a2a_service_client::A2aServiceClient<Channel> {
+async fn connect(url: String) -> pb::a2a_service_client::A2aServiceClient {
     let channel = Channel::from_shared(url).unwrap().connect().await.unwrap();
     pb::a2a_service_client::A2aServiceClient::new(channel)
 }
@@ -119,7 +119,7 @@ async fn connect(url: String) -> pb::a2a_service_client::A2aServiceClient<Channe
 fn with<T>(message: T, metadata: &[(&'static str, &str)]) -> Request<T> {
     let mut request = Request::new(message);
     for (key, value) in metadata {
-        request.metadata_mut().insert(*key, value.parse().unwrap());
+        request.metadata_mut().insert(key, value.parse().unwrap());
     }
     request
 }

@@ -148,11 +148,14 @@ where
         clock: impl Fn() -> Ts + Send + Sync + 'static,
         recovery: impl Into<PathBuf>,
     ) -> WritableVmdFs<D, R> {
+        let recovery = recovery.into();
+        let mut fs = VmdFs::new(vmd);
+        fs.recovery = Some(recovery.clone());
         WritableVmdFs {
-            fs: VmdFs::new(vmd),
+            fs,
             writes: Mutex::new(Writes::default()),
             clock: Box::new(clock),
-            recovery: recovery.into(),
+            recovery,
             journal: None,
             journal_warned: AtomicBool::new(false),
             stranded: Mutex::new(Vec::new()),

@@ -479,3 +479,33 @@ fn strokes_match_the_cpu() {
     let (worst, over) = compare(&cpu, &gpu);
     assert!(worst <= 2, "off by {worst}, {over} over 1");
 }
+
+/// The whole icon set of `rusty_ui` on one sheet, at two sizes: the GPU
+/// draws the CPU's pixels (card #1891).
+#[test]
+fn the_icon_set_matches_the_cpu() {
+    use rusty_ui::Icon;
+    let Some(mut g) = gpu() else { return };
+    let mut ui = UiText::embedded().expect("fonts");
+    let items = Icon::ALL
+        .iter()
+        .enumerate()
+        .flat_map(|(n, icon)| {
+            let (col, row) = ((n % 7) as f32, (n / 7) as f32);
+            [
+                icon.stroke(6.0 + col * 40.0, 6.0 + row * 60.0, 16.0, 1.5, 0xE6E8EC),
+                icon.stroke(6.0 + col * 40.0, 28.0 + row * 60.0, 28.0, 2.0, 0x4F8CFF),
+            ]
+        })
+        .collect();
+    let scene = Scene { items };
+    let mut cpu = Pixmap::new(290, 190, BG);
+    scene.paint(&mut cpu, &mut ui);
+    let gpu = g
+        .paint(&scene, &mut ui, (290, 190), Some(BG))
+        .expect("paint");
+    let drawn = gpu.pixels().iter().filter(|&&p| p != BG).count();
+    assert!(drawn > 2000, "only {drawn} pixels drawn");
+    let (worst, over) = compare(&cpu, &gpu);
+    assert!(worst <= 2, "off by {worst}, {over} over 1");
+}
