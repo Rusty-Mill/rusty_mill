@@ -545,7 +545,7 @@ pub fn apply_driven_forces(
     jump::apply_jump_hold(car, input.jump, &mut state.jump_hold_time_remaining, dt);
     // RB-PHYSICS-001-FR-123: a car on its roof pops up and rolls over on a
     // jump press, as RocketSim's `_UpdateAutoFlip` after `_UpdateJump`.
-    jump::auto_flip(
+    let auto_flipped = jump::auto_flip(
         car,
         jump_pressed,
         state.world_contact_normal,
@@ -628,7 +628,7 @@ pub fn apply_driven_forces(
         // RB-PHYSICS-001-FR-139: the step after the wheels let go still
         // counts as grounded for the press as well (the `jumpgap` captures:
         // a press 6 ticks after the first is ignored, 7 flips).
-        if jump_pressed && !state.was_on_ground {
+        if jump_pressed && !state.was_on_ground && !auto_flipped {
             jump::airborne_jump_press(
                 car,
                 input,
