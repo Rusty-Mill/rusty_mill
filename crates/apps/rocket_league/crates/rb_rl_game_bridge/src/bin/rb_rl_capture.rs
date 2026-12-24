@@ -146,7 +146,8 @@ impl<L: GameLink> GameLink for OpenOnFirst<L> {
         if clump.is_some() {
             if let Some(cmd) = self.open.take() {
                 println!("sending console command: {cmd}");
-                self.inner.send(rb_rl_game_bridge::GameCommand::Console(cmd))?;
+                self.inner
+                    .send(rb_rl_game_bridge::GameCommand::Console(cmd))?;
             }
         }
         Ok(clump)

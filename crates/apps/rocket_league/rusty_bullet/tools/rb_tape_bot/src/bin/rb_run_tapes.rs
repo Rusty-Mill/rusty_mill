@@ -580,16 +580,14 @@ fn run_one_inner(mode: &Capture, name: &str, path: &Path, capture: &Path) -> Res
         &mut conn,
         start_timeout,
         "waiting for the bot to set the start state",
-        |m| {
-            match m {
-                CoreMessage::FieldInfo(info) => {
-                    if let Err(e) = pads.field(info) {
-                        eprintln!("  pad log: {e}");
-                    }
+        |m| match m {
+            CoreMessage::FieldInfo(info) => {
+                if let Err(e) = pads.field(info) {
+                    eprintln!("  pad log: {e}");
                 }
-                CoreMessage::GamePacket(p) => record_packet(&mut packets, p),
-                _ => {}
             }
+            CoreMessage::GamePacket(p) => record_packet(&mut packets, p),
+            _ => {}
         },
         |p| {
             // The bot sets the state within the first few frames of a match; a
