@@ -656,7 +656,7 @@ const momentCols = (e, who) => e.kind === "bump"
   : e.kind === "shot"
   ? ["Shot · " + fmt(e.speed * 0.036, 0) + " km/h", `<span class="${e.outcome === "goal" ? "pos" : "muted"}">${OUT[e.outcome][0]}</span> · xG ${fmt(e.xg, 2)}`]
   : e.kind === "loss"
-  ? ["Possession lost" + (e.class === "forced" ? " · forced" : " · avoidable") + (e.last_man ? " · last man" : ""), `${e.danger >= 0.5 ? "✗ deep in own half" : e.danger > 0 ? "own half" : "midfield or beyond"} · opponent ${fmt(e.opp_dist / 100, 0)} m away`]
+  ? ["Possession lost" + (e.class === "forced" ? " · forced" : e.class === "avoidable" ? " · avoidable" : "") + (e.last_man ? " · last man" : ""), `${e.danger >= 0.5 ? "✗ deep in own half" : e.danger > 0 ? "own half" : "midfield or beyond"} · opponent ${fmt(e.opp_dist / 100, 0)} m away`]
   : e.kind === "challenge"
   ? ["50/50 vs " + esc(who[e.opp]?.target_player ?? "?"),
      e.miss ? "✗ " + MISS.filter(([b]) => e.miss & b).map(m => m[1]).join(", ") : "✓ clean arrival"]

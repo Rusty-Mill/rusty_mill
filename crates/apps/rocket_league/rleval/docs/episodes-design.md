@@ -101,22 +101,36 @@ at `t`, uu), and the player's own 50/50 `Challenge` episodes.
 2. *50/50:* the player has a `Challenge` episode with `t0 <= t <= t0 + dur`.
 3. *Pressure:* `opp_dist <= PRESSURE_RADIUS_UU` (= **800 uu**, below the 900 uu 50/50 radius).
 
-**Avoidable** (`LossClass::Avoidable`): none of the three, i.e. an unpressured touch
-(no opponent inside 800 uu, no contest, no opponent touch within 0.5 s) that still lost
-possession. Dead-ball and goal-ended possessions are not losses (no next touch), as before.
+**Avoidable** (`LossClass::Avoidable`): none of the three with a *tracked* opponent, i.e. an
+unpressured touch (no opponent inside 800 uu, no contest, no opponent touch within 0.5 s)
+that still lost possession.
+
+**Unknown** (`LossClass::Unknown`, serialized `unknown`): none of the three, but no
+opponent was tracked at the touch (`opp_dist` infinite), so absence of pressure is not
+evidenced. The loss and its `danger` are unchanged; only the label is withheld. Positive
+evidence still wins: a quick opponent touch or a 50/50 forces it even with `opp_dist`
+infinite. The Moments tab shows neither word for it, and a report whose loss has no
+`class` (historical or partial) is read as unknown, never avoidable.
+
+**Contest edges:** the 50/50 test is a closed interval `t0 <= t <= t0 + dur`, with
+`CONTEST_EDGE_EPS_S` (0.1 ms, far below a 30 Hz tick) of slack because `t0 + dur` is
+rebuilt from f32 frame-time differences and can round just below the last contest frame. Dead-ball and goal-ended possessions are not losses (no next touch), as before.
 
 **Last man** (`Loss.last_man`): at the loss touch, no live teammate has a strictly smaller
 attacking-frame y than the player (own goal is toward negative y), i.e. no teammate is
 between the player and their own goal along the field axis. A teammate level in y is not
 between. A player with no live teammate in that frame (1v1, or the teammate is demolished
-or untracked) is last man. The flag is independent of the class.
+or untracked) is last man. The flag is independent of the class. This is a "no known
+teammate nearer own goal" claim, kept as a plain flag (a demolished teammate and 1v1 are
+genuinely last man, and the frame cannot tell them from an untracked one); it is provisional
+like the rest, and unlike the class it has no unknown state.
 
 What is established: synthetic-episode unit tests pin each rule and each boundary
 (`episodes::tests`). What is not: how often these labels fire on real matches and how they
 compare with Spire's. Real-replay counts per class are **unverified** and left to a local
 spot-check.
 
-Shown in the Moments tab: a loss row reads "Possession lost · forced|avoidable [· last man]".
+Shown in the Moments tab: a loss row reads "Possession lost · forced|avoidable [· last man]", with no forced/avoidable word for an unknown class.
 
 ## Tests
 1. **Drift guard (permanent):** for each player on both sample replays, reducer over

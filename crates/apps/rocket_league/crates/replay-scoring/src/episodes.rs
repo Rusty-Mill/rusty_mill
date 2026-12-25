@@ -122,6 +122,10 @@ pub enum LossClass {
     Forced,
     /// None of the above: an unpressured touch that still lost possession.
     Avoidable,
+    /// No positive evidence of a challenge, but no opponent was tracked at the touch
+    /// (`opp_dist` is infinite), so the touch cannot be called unpressured. Never
+    /// treated as avoidable; a report without a class reads the same way.
+    Unknown,
 }
 
 /// Provisional: an opponent touch this soon after the player's touch counts as a
@@ -132,12 +136,20 @@ pub const FORCED_WITHIN_S: f32 = 0.5;
 /// Inferred; below the 900 uu 50/50 radius so a bare contest radius alone is not pressure.
 pub const PRESSURE_RADIUS_UU: f32 = 800.0;
 
+/// Slack on the closed contest interval (s): absorbs f32 roundoff in `t0 + dur`, orders
+/// of magnitude below one frame (33 ms at 30 Hz).
+const CONTEST_EDGE_EPS_S: f32 = 1e-4;
+
 /// Classify a loss. `gap_s` is the time from the player's touch to the opponent's next
 /// touch, `opp_dist` the nearest opponent to the ball at the touch (uu), `in_contest`
-/// whether the player was in a 50/50 at the touch. Every bound is inclusive. Pure.
+/// whether the player was in a 50/50 at the touch. Every bound is inclusive. A
+/// non-finite `opp_dist` (no opponent tracked) cannot show the touch was unpressured:
+/// without other evidence of a challenge the class is `Unknown`. Pure.
 pub fn classify_loss(gap_s: f32, opp_dist: f32, in_contest: bool) -> LossClass {
     if in_contest || gap_s <= FORCED_WITHIN_S || opp_dist <= PRESSURE_RADIUS_UU {
         LossClass::Forced
+    } else if !opp_dist.is_finite() {
+        LossClass::Unknown
     } else {
         LossClass::Avoidable
     }
@@ -256,6 +268,16 @@ impl Episode {
             self,
             Self::Loss {
                 class: LossClass::Avoidable,
+                ..
+            }
+        )
+    }
+    /// A `Loss` classed [`LossClass::Unknown`] (no opponent tracked at the touch).
+    pub fn is_unknown_loss(&self) -> bool {
+        matches!(
+            self,
+            Self::Loss {
+                class: LossClass::Unknown,
                 ..
             }
         )
@@ -393,8 +415,11 @@ pub(crate) fn losses(
             .filter(|o| o.team != team)
             .map(|o| dist(o.p, ball.p))
             .fold(f32::INFINITY, f32::min);
+        // `t0 + dur` is rebuilt from a difference of f32 frame times and can round below
+        // the last frame's time, so the closed interval gets a slack far under a tick.
         let in_contest = contests.iter().any(|e| {
-            matches!(e, Episode::Challenge { t0, dur, .. } if (*t0..=*t0 + *dur).contains(&w[0].2))
+            matches!(e, Episode::Challenge { t0, dur, .. }
+                if (*t0 - CONTEST_EDGE_EPS_S..=*t0 + *dur + CONTEST_EDGE_EPS_S).contains(&w[0].2))
         });
         out.push(Episode::Loss {
             pri,
@@ -1229,5 +1254,63 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A contest sampled at 30 Hz from tick 4 to tick 13 with a loss on its last frame.
+    /// The opponent sits 850 uu from the ball (inside the 900 uu contest radius, outside
+    /// the 800 uu pressure radius), so only the 50/50 can force the loss.
+    fn thirty_hz_contest(loss_tick: usize) -> (Vec<FrameView>, Vec<Event>) {
+        let frames: Vec<FrameView> = (0..20)
+            .map(|i| {
+                let mut f = duel(0, 255, 0.0, 0.5);
+                f.t = i as f32 * (1.0 / 30.0);
+                f.ball = Some(replay_analyzer::model::Kin { p: Z, v: Z });
+                f.cars[0].p = Vec3 { x: -500.0, ..Z };
+                let far = if (4..=13).contains(&i) { 850.0 } else { 5000.0 };
+                f.cars[1].p = Vec3 { x: far, ..Z };
+                f
+            })
+            .collect();
+        let t = frames[loss_tick].t;
+        let evs = vec![touch(t, 1, Some(0)), touch(t + 2.0, 2, Some(1))];
+        (frames, evs)
+    }
+
+    #[test]
+    fn a_loss_on_the_last_sampled_frame_of_a_30hz_contest_is_forced() {
+        let cfg = ScoreConfig::default();
+        let (frames, evs) = thirty_hz_contest(13);
+        let roles = roles::assign(&frames, &[0, 1], &cfg);
+        let contests = challenges(&frames, &roles, 1, 0, &cfg);
+        let [Episode::Challenge { t0, dur, .. }] = contests[..] else {
+            panic!("{contests:?}")
+        };
+        // The roundoff this guards: the rebuilt endpoint falls below the frame time.
+        assert!(
+            t0 + dur < frames[13].t,
+            "premise: {} vs {}",
+            t0 + dur,
+            frames[13].t
+        );
+        let out = losses(&frames, &evs, 1, 0, &contests);
+        assert!(out.len() == 1 && out[0].is_forced_loss(), "{out:?}");
+        // One tick past the contest is still outside it.
+        let (frames, evs) = thirty_hz_contest(14);
+        let out = losses(&frames, &evs, 1, 0, &contests);
+        assert!(out.len() == 1 && out[0].is_avoidable_loss(), "{out:?}");
+    }
+
+    #[test]
+    fn a_loss_with_no_tracked_opponent_is_unknown_not_avoidable() {
+        let mut f = pressured(2000.0, Some(1000.0));
+        f.cars.retain(|c| c.team == 0);
+        let e = lost(f.clone(), 2.0, &[]);
+        assert!(!e.is_avoidable_loss() && !e.is_forced_loss(), "{e:?}");
+        assert!(e.is_unknown_loss() && e.is_last_man_loss(), "{e:?}");
+        assert!(matches!(e, Episode::Loss { opp_dist, .. } if opp_dist.is_infinite()));
+        // Positive evidence still forces it; the danger is unchanged.
+        assert!(lost(f, 0.3, &[]).is_forced_loss());
+        assert_eq!(classify_loss(2.0, f32::INFINITY, false), LossClass::Unknown);
+        assert_eq!(classify_loss(2.0, f32::INFINITY, true), LossClass::Forced);
     }
 }

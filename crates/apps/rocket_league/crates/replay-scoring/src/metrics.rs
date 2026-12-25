@@ -11,7 +11,7 @@ use replay_analyzer::field::{BACK_WALL_Y, SUPERSONIC_SPEED};
 use replay_analyzer::model::{Event, Vec3};
 
 use crate::config::{Metric, ScoreConfig};
-use crate::episodes::{challenges, followed_touches, losses, recoveries};
+use crate::episodes::{challenges, followed_touches, losses, recoveries, Episode};
 use crate::features::{dist, frame_at_time, FrameView, Third};
 use crate::roles::{ManRole, Roles};
 
@@ -60,19 +60,18 @@ pub fn compute(
         Metric::PossessionRetention,
         possession_retention(events, target_pri, target_team),
     );
+    // The target's 50/50s, extracted once and shared by the two metrics that read them.
+    let contests = challenges(frames, roles, target_pri, target_team, cfg);
     out.insert(
         Metric::DangerousTurnover,
-        dangerous_turnover(frames, roles, events, target_pri, target_team, cfg),
+        dangerous_turnover(frames, events, target_pri, target_team, &contests),
     );
     out.insert(Metric::BallChaseIndex, ball_chase(frames, target_team));
     out.insert(
         Metric::GoalsideDisciplineTeam,
         goalside_team(frames, target_pri, target_team),
     );
-    out.insert(
-        Metric::ChallengeTiming,
-        challenge_timing(frames, roles, target_pri, target_team, cfg),
-    );
+    out.insert(Metric::ChallengeTiming, challenge_timing(&contests));
     out.insert(
         Metric::FirstTouchValue,
         first_touch_value(frames, roles, events, target_pri, target_team, cfg),
@@ -284,15 +283,13 @@ fn possession_retention(events: &[Event], pri: i32, team: i32) -> Option<f32> {
 /// `None` with no touches.
 fn dangerous_turnover(
     frames: &[FrameView],
-    roles: &Roles,
     events: &[Event],
     pri: i32,
     team: i32,
-    cfg: &ScoreConfig,
+    contests: &[Episode],
 ) -> Option<f32> {
     let touches = followed_touches(events, pri);
-    let contests = challenges(frames, roles, pri, team, cfg);
-    let danger = losses(frames, events, pri, team, &contests)
+    let danger = losses(frames, events, pri, team, contests)
         .iter()
         .fold(0.0f32, |s, e| s + e.danger());
     (touches > 0).then(|| danger / touches as f32)
@@ -339,14 +336,7 @@ fn goalside_team(frames: &[FrameView], pri: i32, team: i32) -> Option<f32> {
 /// *absolute* rank (a 50/50-win-rate variant measured ≈0 on the corpus — within
 /// a matched game outcomes are roughly even regardless of rank), so calibration
 /// down-weights it, but it still flags poor challenge habits.
-fn challenge_timing(
-    frames: &[FrameView],
-    roles: &Roles,
-    pri: i32,
-    team: i32,
-    cfg: &ScoreConfig,
-) -> Option<f32> {
-    let eps = challenges(frames, roles, pri, team, cfg);
+fn challenge_timing(eps: &[Episode]) -> Option<f32> {
     let ok = eps.iter().filter(|e| e.is_ok()).count();
     ratio(ok, eps.len())
 }
