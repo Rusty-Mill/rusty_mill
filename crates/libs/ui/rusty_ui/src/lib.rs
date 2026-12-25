@@ -9,6 +9,7 @@
 /// The drawing layer this crate builds on, so a UI app needs one dependency.
 pub use rusty_render as render;
 
+mod blocks;
 mod focus;
 mod icons;
 mod kit;
@@ -19,6 +20,7 @@ mod skin;
 mod text_buffer;
 mod tree;
 
+pub use blocks::{Block, blocks};
 pub use focus::Focus;
 pub use icons::Icon;
 pub use kit::{checkbox, tabs};
