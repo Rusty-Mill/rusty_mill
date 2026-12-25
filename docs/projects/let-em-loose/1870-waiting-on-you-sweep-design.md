@@ -40,8 +40,8 @@ Daily, as a cloud routine (`create_trigger`) running as `claude-cloud`. It calls
    missed, a card is never churned). It is hashed before any redaction or title wording, so
    two identical placeholders ("Approve or deny AskUserQuestion") on one session
    differ by occurrence. The card holds the full key and `occurrence` in its body,
-   and tags `session:<id>` and `sweep:<first 24 hex>`; a match needs the full key,
-   never the tag alone. A later run keeps the card while the raw step and
+   and tags `session:<id>` and `sweep:<first 24 hex>`; a match needs the full key
+   and ownership (step 5), never the tag alone. A later run keeps the card while the raw step and
    occurrence are unchanged. A different occurrence id with the same text is a
    repeated question: the old card closes (direct read, step 5) and a new one is
    filed. Done is final; nothing is
@@ -53,15 +53,20 @@ Daily, as a cloud routine (`create_trigger`) running as `claude-cloud`. It calls
    tag; default `needs-nano` when unclear. A placeholder step such as "Approve or
    deny AskUserQuestion" gives the title "<session title> has a question open"; the
    session title passes the same redaction as the step (next section).
-5. **Close only from a fresh, explicit observation.** For every open card in
-   `waiting`, read its session directly (`get_session`, never the list). Close
-   (card to Done with a comment naming the reason; tags strip on Done, #1656)
-   only when that read shows the session archived, out of `BLOCKED` with no
-   `needs_action`, or with a different step. Absence from the list, a failed read
-   or an incomplete enumeration never closes anything.
-6. **Flag** open `needs-nano` cards in any project whose `state` already says
-   Decided or Shipped: once, by one comment carrying marker `sweep-flag:<rev>`
-   (skipped if present) and a line in the run summary. Tags are never changed.
+5. **Close only what the routine owns, and only from a fresh observation.**
+   *Owned* means the board's own `created` event for the card (read with
+   `board_events`) names the routine's dedicated credential as actor. Tags, body,
+   link or key text are user-settable and never confer ownership: a card a person
+   made with the same tags, link and key is not touched by any step. For every
+   owned open card in `waiting`, read its session directly (`get_session`, never
+   the list). Close (card to Done with a comment naming the reason; tags strip on
+   Done, #1656) only when that read shows the session archived, out of `BLOCKED`
+   with no `needs_action`, or with a different step. Absence from the list, a
+   failed read or an incomplete discovery never closes anything.
+6. **Report, never write, across projects.** Open `needs-nano` cards in any
+   project whose `state` already says Decided or Shipped are listed in the run
+   summary only. No comment, no tag change, no marker. Writing there is a
+   separate scope and card.
 
 ## Redaction (Board text)
 
@@ -92,10 +97,11 @@ session.
   claiming this card has no side effect on its column.
 - **Create:** under the lock, re-query by key immediately before creating, create
   once, then re-read. After an uncertain result (timeout, error), re-read by key
-  and never retry blind. As a repair if the lock was ever bypassed: two open
-  cards with one key keep the oldest and close the other as a duplicate.
-- **Close, flag, update:** every write carries the `rev` just read. A stale `rev`
-  re-reads once; if the card is already Done, or already carries the marker,
+  and never retry blind. As a repair if the lock was ever bypassed: two *owned* open
+  cards with one key keep the oldest and close the other as a duplicate; a card
+  the routine does not own is never a duplicate to close.
+- **Close and update:** every write carries the `rev` just read. A stale `rev`
+  re-reads once; if the card is already Done,
   there is nothing to do. A write is based on the observation made just before
   it, so a stale step never closes or reopens a card.
 - **Incomplete discovery:** creates and updates nothing. Closures are unaffected because
@@ -107,32 +113,33 @@ session.
 No live write is approved until both exist:
 
 1. **A complete read-only dry run** (full enumeration, `dry_run`, no writes):
-   cards it would file, update, close and flag, each with its reason and the
+   cards it would file, update and close, and cards it would report, each with its reason and the
    count of pages read. The routine's first run is always this.
 2. **Deterministic fixtures.** Slice 1 commits a pure `sweep_plan.py` (stdlib,
    no I/O): sessions pages plus current board cards in, a plan out. Tests cover
    paging, placeholder and redaction, key collision, changed step, archived,
-   incomplete enumeration, duplicate keys and the flag marker. The routine only
-   applies the plan.
+   incomplete discovery, duplicate owned keys, and a person-made card with the
+   same tags, link and key that must stay untouched. Fixtures use synthetic
+   strings only. The routine only applies the plan.
 
-Partial illustration, **first page only** (2026-12-25, 20 sessions, `has_more`
-true; later pages not read, so this is not the dry run above):
+Partial illustration, **first page only** and with **synthetic** sessions
+(`has_more` true, later pages not read, so this is not the dry run above):
 
-| Session | Would do | Why |
+| Session (synthetic) | Would do | Why |
 |---|---|---|
-| Rusty-Mill PR review and merge | deferred: would file `needs-nano` | BLOCKED, question open; discovery incomplete, so nothing is filed |
-| Mill Board migration dry run | deferred: would file `needs-hands-on` | BLOCKED, "run ~/lel-cutover/unlink-1638.sh" (the home path is redacted, so the title falls back to the session title) |
-| #1743: GitHub App token broker design | would close its card if one exists | ARCHIVED, confirmed by a direct read of that session (closure never depends on this partial list) |
-| Rusty_fuse feature brainstorm | none | COMPLETED; the command sits in `recent_action`, not `needs_action` |
+| `session_EXAMPLE1`, BLOCKED, placeholder `needs_action` | deferred: would file `needs-nano` | discovery incomplete, so nothing is filed |
+| `session_EXAMPLE2`, BLOCKED, `needs_action` is a command to run | deferred: would file `needs-hands-on` | same |
+| `session_EXAMPLE3`, ARCHIVED, an owned card exists | would close that card | a direct read of that session shows it archived; never from this partial list |
+| `session_EXAMPLE4`, COMPLETED, step only in `recent_action` | none | scope uses `needs_action` and `BLOCKED` only |
 
-The last row shows what the card's scope deliberately misses: steps never raised
-as `needs_action`.
+The last row shows what the card's scope deliberately misses.
 
 ## Where it lives
 
 - Slice 1: `sweep_plan.py`, its fixtures and tests, and the routine prompt, all
   under `docs/projects/let-em-loose/`, so they have a home on `main`.
-- Slice 2, after Nano's go: create project `waiting`, create the routine, run the
+- Slice 2, after Nano's go: create project `waiting`, ask an admin for a dedicated
+  routine credential (ownership, step 5), create the routine, run the
   complete dry run, post it for review.
 - Slice 3, after Nano reads that dry run: enable writes. Only the last says
   `Closes card #1870`.
