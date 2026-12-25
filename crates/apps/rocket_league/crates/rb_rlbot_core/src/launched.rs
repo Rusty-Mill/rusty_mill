@@ -120,25 +120,25 @@ impl MatchPlan {
 /// Why [`run_launched`] ended without a clean run.
 #[derive(Debug)]
 pub enum RunError {
-    /// The core's own socket work failed. `teardown` is set when the bots could not be confirmed
-    /// stopped.
+    /// The core's own socket work failed. `teardown` is set when the launcher's best-effort
+    /// teardown of the bots reported a problem.
     Io {
         error: io::Error,
         teardown: Option<LaunchError>,
     },
-    /// A bot could not be started. `teardown` is set when the ones already started could not be
-    /// confirmed stopped.
+    /// A bot could not be started. `teardown` is set when the best-effort teardown of the ones
+    /// already started reported a problem.
     Start {
         error: LaunchError,
         teardown: Option<LaunchError>,
     },
-    /// A bot ended badly while the match was on; core stopped the rest. `teardown` is set when
-    /// the others could not be confirmed stopped.
+    /// A bot ended badly while the match was on; core asked the rest to stop. `teardown` is set
+    /// when the best-effort teardown of the others reported a problem.
     BotDied {
         died: LaunchError,
         teardown: Option<LaunchError>,
     },
-    /// The bots could not all be confirmed stopped after the match ended.
+    /// The best-effort teardown after the match ended reported a problem.
     Teardown(LaunchError),
 }
 
@@ -148,25 +148,31 @@ impl fmt::Display for RunError {
             RunError::Io { error, teardown } => {
                 write!(f, "{error}")?;
                 match teardown {
-                    Some(t) => write!(f, "; the bots were not confirmed stopped: {t}"),
+                    Some(t) => write!(f, "; teardown of the bots reported a problem: {t}"),
                     None => Ok(()),
                 }
             }
             RunError::Start { error, teardown } => {
-                write!(f, "{error}; the bots already started were ")?;
+                write!(f, "{error}; ")?;
                 match teardown {
-                    Some(t) => write!(f, "not confirmed stopped: {t}"),
-                    None => write!(f, "stopped"),
+                    Some(t) => write!(
+                        f,
+                        "teardown of the bots already started reported a problem: {t}"
+                    ),
+                    None => write!(f, "the bots already started were asked to stop"),
                 }
             }
             RunError::BotDied { died, teardown } => {
                 write!(f, "{died} during the match; the match was stopped")?;
                 match teardown {
-                    Some(t) => write!(f, ", but the other bots were not confirmed stopped: {t}"),
-                    None => write!(f, " and the other bots with it"),
+                    Some(t) => write!(
+                        f,
+                        ", but teardown of the other bots reported a problem: {t}"
+                    ),
+                    None => write!(f, " and the other bots were asked to stop"),
                 }
             }
-            RunError::Teardown(e) => write!(f, "after the match: {e}"),
+            RunError::Teardown(e) => write!(f, "teardown after the match reported a problem: {e}"),
         }
     }
 }
@@ -182,15 +188,20 @@ impl Drop for SetOnDrop<'_> {
     }
 }
 
-/// Starts `plan.bots` against `core`'s port, runs the match, and stops the bots however it ends.
+/// Starts `plan.bots` against `core`'s port, runs the match, and asks the bots to stop however it
+/// ends.
 ///
 /// The bots are started once core is listening, so a bot that connects early waits in the
 /// backlog. A bot that ends with a failure while the match runs stops it (sets `stop`) and is
 /// the error; a bot that exits cleanly is not (bots exit when core tells them to disconnect, and
-/// a bot that quits early only leaves core waiting, as a real core would). Afterwards every
-/// remaining process group is stopped (polite, then forced) and confirmed gone, or the error
-/// says which are not. A panic in `on_event` or the backend unwinds out of here, and dropping
-/// the launcher kills what it owns.
+/// a bot that quits early only leaves core waiting, as a real core would). Afterwards the
+/// launcher's teardown signals every process group it still owns (polite, then forced) and
+/// waits a bounded time. That is best effort, not a guarantee: groups are tracked by numeric
+/// process-group id, which can be reused, the Linux `/proc` scan can miss a member, and
+/// Windows is unverified (`rb_rlbot_launch` README, "Limits", D1268). An `Ok` therefore does
+/// not prove every descendant is gone, and an error says what the launcher reported. A panic
+/// in `on_event` or the backend unwinds out of here, and dropping the launcher makes the same
+/// best-effort attempt.
 pub fn run_launched<B: MatchBackend>(
     core: &mut Core<B>,
     plan: &MatchPlan,

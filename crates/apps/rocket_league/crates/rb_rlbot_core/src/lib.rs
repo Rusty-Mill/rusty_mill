@@ -13,8 +13,8 @@
 //!   broadcast, stop. [`Pacing::Lockstep`] waits for every bot to answer each packet, which
 //!   makes a run repeatable whatever the bots' speed; [`Pacing::RealTime`] paces at 120 Hz.
 //!
-//! [`run_launched`] starts the bots a `match.toml` names (through `rb_rlbot_launch`) and stops
-//! them when the match ends or one dies.
+//! [`run_launched`] starts the bots a `match.toml` names (through `rb_rlbot_launch`) and asks
+//! them to stop, best effort (see its docs), when the match ends or one dies.
 //!
 //! Not modelled: ball prediction, match comms, rendering, quick chat, loadouts, starting a
 //! new match over the socket, and every mutator except match length. A client that asks for

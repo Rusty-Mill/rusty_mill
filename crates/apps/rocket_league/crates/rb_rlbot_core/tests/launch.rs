@@ -155,8 +155,25 @@ impl CoreProcess {
     }
 }
 
+/// How long a dropped core gets to run its own teardown after SIGTERM: the bots' grace (3 s) and
+/// the launcher's bounded wait (5 s) fit inside.
+const DROP_GRACE: Duration = Duration::from_secs(12);
+
 impl Drop for CoreProcess {
+    /// The bots lead their own process groups, so killing core alone would orphan them. Core is
+    /// asked to stop first (SIGTERM, which makes it stop its bots), given [`DROP_GRACE`], and
+    /// only then killed. Only this test's own child is ever signalled.
     fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = Command::new("kill")
+                .args(["-TERM", &self.child.id().to_string()])
+                .status();
+            let deadline = Instant::now() + DROP_GRACE;
+            while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -251,14 +268,17 @@ fn a_bot_that_dies_stops_the_match_and_core_says_which() {
         core.output()
     );
     assert_eq!(status.code(), Some(1));
-    // The failure names the bot and its status, and says the rest was stopped and confirmed (a
-    // chaser that could not be confirmed gone would be named here instead).
+    // The failure names the bot and its status, and says the rest was asked to stop (a teardown
+    // problem would be named here instead).
     let output = core.output();
     assert!(
         output.contains("rb_rlbot_core: bot `dying_bot` exited with status 3"),
         "{output}"
     );
-    assert!(output.contains("and the other bots with it"), "{output}");
+    assert!(
+        output.contains("and the other bots were asked to stop"),
+        "{output}"
+    );
 }
 
 /// A scratch match with one bot that records its pid and then only sleeps, removed on drop.
@@ -333,6 +353,43 @@ fn sigint_and_sigterm_to_core_stop_its_bots() {
     }
 }
 
+/// Waits up to `within` for `pid` to be gone.
+#[cfg(target_os = "linux")]
+fn gone_within(pid: u32, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    while alive(pid) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
+/// A test that times out or panics drops its `CoreProcess`: the bots, which lead their own
+/// process groups, must go with core instead of being orphaned by a direct kill of core alone.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_test_that_panics_with_core_running_does_not_leave_its_bots_behind() {
+    let sleeper = Sleeper::new("orphan");
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _core = CoreProcess::start(&sleeper.match_file(), &[]);
+        let bot = sleeper.pid();
+        assert!(alive(bot));
+        panic!("the test failed with core and its bot running");
+    }));
+    assert!(ran.is_err());
+    let bot = sleeper.pid();
+    let stopped = gone_within(bot, Duration::from_secs(15));
+    if !stopped {
+        // Do not leak the sleeper from the failing run itself (`bot` is a pid core's shell wrote).
+        let _ = Command::new("kill")
+            .args(["-KILL", &bot.to_string()])
+            .status();
+    }
+    assert!(stopped, "dropping the core process left its bot running");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_panic_while_the_match_runs_returns_and_stops_the_bots() {
@@ -374,7 +431,9 @@ fn a_bot_that_cannot_start_stops_the_ones_already_started() {
         matches!(error, RunError::Start { teardown: None, .. }),
         "{error:?}"
     );
-    assert!(error.to_string().ends_with("already started were stopped"));
+    assert!(error
+        .to_string()
+        .ends_with("the bots already started were asked to stop"));
 }
 
 #[test]
@@ -395,7 +454,7 @@ fn an_unconfirmed_teardown_is_reported_with_the_error_it_followed() {
     };
     for error in [start, io] {
         let text = error.to_string();
-        assert!(text.contains("not confirmed stopped"), "{text}");
+        assert!(text.contains("teardown of the bots"), "{text}");
         assert!(text.contains("still there"), "{text}");
     }
 }

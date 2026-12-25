@@ -14,9 +14,11 @@
 //!
 //! `--match MATCH.TOML` takes the cars from an RLBot v5 match file instead and starts each bot
 //! itself from its `bot.toml` (`run_command`, run in `root_dir`, with `RLBOT_SERVER_PORT` and
-//! `RLBOT_AGENT_ID` set). The bots are stopped when the match ends, when core is stopped, or when a
-//! bot dies, which is an error naming it. On Linux, "stopped" includes SIGINT and SIGTERM to core;
-//! other signals that kill core (SIGHUP, SIGKILL) leave the bots running, and no other platform
+//! `RLBOT_AGENT_ID` set). When the match ends, when core is stopped, or when a bot dies (an error
+//! naming it), core asks the bots to stop on a best-effort basis: numeric process-group ids that
+//! can be reused, an incomplete `/proc` scan, and no verified Windows path (`rb_rlbot_launch`
+//! README, "Limits", D1268). On Linux, "stopped" includes SIGINT and SIGTERM to core; other
+//! signals that kill core (SIGHUP, SIGKILL) leave the bots running, and no other platform
 //! handles termination. `--port 0` picks a free port (printed). With
 //! `--wait-for-observers N` the match waits for N anonymous clients (a match runner or logger)
 //! as well as the bots, so an observer can see it from the first packet.
