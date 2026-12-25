@@ -14,6 +14,7 @@
 //! backs it with the OS.
 
 pub mod clipboard;
+pub mod commands;
 #[cfg(feature = "softbuffer")]
 pub mod cpu;
 mod event;

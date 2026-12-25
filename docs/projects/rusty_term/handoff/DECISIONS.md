@@ -502,3 +502,4 @@ From D1001 up, rows are index rows for remind-me's global log (AGENTS.md "Decisi
 | D1217 | C45 session store moves to SQLite (`sessions.db`, first-party rusty_sqlite), replacing the paged-segments plan (#1361); no migration, no release shipped; answers Q1049 (cards #1912, #1361) | see log | see log | [stated] | mem_b178374f30ee44db98cbada552ae94ef |
 | D1264 | settings page: glass title row, category rail and footer (pixmap painter, no blur; cards stay opaque; card #1949) | see log | see log | [default] | mem_5dac281871f74565b2cd499d55e9fd1f |
 | D1267 | card #1863 clipboard slice: `Clipboard` trait via `Cx`, optional `clipboard` feature on arboard 3, text only; order of the rest (file drop, title bar, idle check, multi-window, dialogs last) | see log | see log | [default] | mem_fa149688931f43bca7d43701d4bdab2e |
+| D1269 | native host title bar and multi-window design (card #1863) | see log | see log | [default] | mem_97b603a01ccb4aebb7e58887a560a3fe |
