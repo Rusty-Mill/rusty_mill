@@ -6,7 +6,8 @@
 # game the way RLBot does, walks the menus, spectates, pauses once, reloads the map once, then
 # stops everything and writes report.txt (scrubbed: the human's name is replaced by "human",
 # the bots by "bot_a"/"bot_b") next to the recordings in %TEMP%\rl-auto-<stamp>.
-# Menu coordinates are fractions of the game window, calibrated at 2560x1440 (see rl-lib.ps1).
+# Menu coordinates are fractions of the game window, calibrated at 2560x1440 (see rl-lib.ps1) and
+# rescaled for wider windows by Convert-RlFraction (Create Match anchors left, the rest centre).
 # Credentials never leave Start-RlSession's local variable. Offline play only.
 param(
   [int]$PlaySeconds = 90,        # how long the bots play on each map before the next step
@@ -40,6 +41,7 @@ function Count-Bridge { @(Get-Content "$dir\bridge.out.log" -ErrorAction Silentl
 # True when the pixel at the window fraction is near-white (the highlighted NO button of a dialog).
 function Test-BrightAt([double]$Fx, [double]$Fy) {
   $h = Get-RlWindow; $r = New-Object Win+RECT; [void][Win]::GetWindowRect($h, [ref]$r)
+  $Fx = Convert-RlFraction $Fx 'Center' (($r.R - $r.L) / ($r.B - $r.T))
   $x = [int]($r.L + ($r.R - $r.L) * $Fx); $y = [int]($r.T + ($r.B - $r.T) * $Fy)
   $bmp = New-Object System.Drawing.Bitmap 1, 1
   $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($x, $y, 0, 0, $bmp.Size)
@@ -48,7 +50,7 @@ function Test-BrightAt([double]$Fx, [double]$Fy) {
 }
 
 # The Choose Team choice and what the human does for $Seconds afterwards.
-function Pick-Team { if ($HumanPlays) { Note 'Join Blue (human plays)'; Click-Rl 0.1285 0.257 } else { Note 'Spectate'; Click-Rl 0.128 0.403 } }
+function Pick-Team { if ($HumanPlays) { Note 'Join Blue (human plays)'; Click-Rl 0.1285 0.257 Center } else { Note 'Spectate'; Click-Rl 0.128 0.403 } }
 function Play-For([int]$Seconds) {
   if ($HumanPlays) { Note "human drives for ${Seconds}s"; Start-Sleep 12; Drive-Human $Seconds } else { Start-Sleep $Seconds }
 }
@@ -74,7 +76,7 @@ function Start-ExhibitionMatch([bool]$FirstTime) {
   Shot 'before-create'
   # One click only: a second click would land on the Choose Team screen that follows.
   Note 'Create Match'
-  Hover-Rl 0.279 0.716; Click-Rl 0.279 0.716
+  Hover-Rl 0.279 0.716 Left; Click-Rl 0.279 0.716 Left
 }
 
 $bridge = $null
