@@ -147,6 +147,26 @@ impl Raster {
         self
     }
 
+    /// This raster with a GPU that fails every draw (tests of the fallback).
+    #[cfg(all(test, feature = "gpu"))]
+    pub(crate) fn with_failing_gpu(self) -> Self {
+        struct Failing;
+        impl Draw for Failing {
+            fn draw(
+                &mut self,
+                _: &Scene,
+                _: (usize, usize),
+                _: &mut UiText,
+            ) -> Result<Pixmap, String> {
+                Err("device lost".into())
+            }
+        }
+        Self {
+            gpu: Gpu::Ready(Box::new(Failing)),
+            ..self
+        }
+    }
+
     /// The glass chrome flags, `None` for the plain tab.
     pub fn glass(&self) -> Option<Flags> {
         self.glass
@@ -180,6 +200,35 @@ impl Raster {
         let mut out = Pixmap::clear(size.0, size.1);
         scene.paint(&mut out, font);
         out
+    }
+
+    /// A picture of a scene that depends on whether the GPU draws it, such as
+    /// an opted-in panel's opacity floor (D1142): `scene_for(blurred, font)` is
+    /// asked for the GPU's scene first, and again for the CPU's when there is
+    /// no GPU or it fails, so the first fallback frame is already the CPU's.
+    pub fn paint_for(
+        &mut self,
+        font: &mut UiText,
+        mut scene_for: impl FnMut(bool, &mut UiText) -> (Scene, (usize, usize)),
+    ) -> Pixmap {
+        #[cfg(feature = "gpu")]
+        if self.gpu_ready() {
+            let (scene, size) = scene_for(true, font);
+            if let Some(pixmap) = self.on_gpu(&scene, size, font) {
+                return pixmap;
+            }
+        }
+        let (scene, size) = scene_for(false, font);
+        let mut out = Pixmap::clear(size.0, size.1);
+        scene.paint(&mut out, font);
+        out
+    }
+
+    /// Whether a GPU is open (trying it first if it is untried).
+    #[cfg(feature = "gpu")]
+    fn gpu_ready(&mut self) -> bool {
+        self.try_gpu();
+        matches!(self.gpu, Gpu::Ready(_))
     }
 
     /// Open the GPU the first time it is wanted; say why not, once.

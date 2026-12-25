@@ -168,8 +168,13 @@ pub fn view_panel(
     font: &UiText,
     (w, h): (usize, usize),
 ) -> Node {
-    // A panel is glass over the chrome's own backdrop, so it needs the flags.
-    let panel = panel.filter(|_| glass.is_some());
+    // A panel is glass over the chrome's own backdrop, so it needs the flags,
+    // and they win over whatever material it was given: reduced transparency
+    // and increased contrast leave the plain opaque panel.
+    let panel = panel
+        .zip(glass)
+        .map(|(m, f)| m.resolved(f))
+        .filter(|m| m.opacity < 1.0);
     let own = match panel {
         Some(_) => Chrome {
             muted: c.text,
@@ -1115,6 +1120,43 @@ detail @2: (868, 880, 13801596949170823794)
                 .iter()
                 .any(|(_, w, _)| accent(&panel_items(w, None)) > 0)
         );
+    }
+
+    /// The flags win over a material handed to the public entry points: with
+    /// reduced transparency or increased contrast, any panel material (here
+    /// one at 0.5, below every floor) leaves the plain opaque tab.
+    #[test]
+    fn the_flags_beat_any_panel_material_given_to_the_entry_points() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let any = Some(Material {
+            opacity: 0.5,
+            ..chrome.glass(Flags::default())
+        });
+        let what = busy();
+        for off in [
+            Flags {
+                reduce_transparency: true,
+                ..Flags::default()
+            },
+            Flags {
+                high_contrast: true,
+                ..Flags::default()
+            },
+        ] {
+            let mut font = UiText::embedded().expect("fonts");
+            let look = Skin::new(&chrome, 1.0);
+            let view = (900.0, 1000.0);
+            let plain = scene_with(&what, 0, look, Some(off), &mut font, view).0;
+            let given = scene_panel(&what, 0, look, Some(off), any, &mut font, view).0;
+            assert_eq!(given.items, plain.items);
+        }
+        // No glass flags at all is the plain tab too, whatever it is given.
+        let mut font = UiText::embedded().expect("fonts");
+        let look = Skin::new(&chrome, 1.0);
+        let view = (900.0, 1000.0);
+        let plain = scene_with(&what, 0, look, None, &mut font, view).0;
+        let given = scene_panel(&what, 0, look, None, any, &mut font, view).0;
+        assert_eq!(given.items, plain.items);
     }
 
     /// Reduced transparency or contrast: no material, so the tab is as it was.
