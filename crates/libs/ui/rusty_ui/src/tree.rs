@@ -56,13 +56,16 @@ pub fn tree(skin: Skin, first: Id, rows: &[Row], selected: Option<usize>) -> Nod
                     .children(plus)
             }
         };
+        // Side spacers, not `pad`, which would also squeeze the row's height.
+        let side = || Node::row().width(PAD * s);
         let mut row = Node::row()
             .height(ROW_H * s)
             .gap(GAP * s)
-            .pad(PAD * s)
+            .child(side())
             .child(Node::row().width(f32::from(r.depth) * INDENT * s))
             .child(mark)
-            .child(Node::text(r.label, Weight::Regular, LABEL_PX * s, ink));
+            .child(Node::text(r.label, Weight::Regular, LABEL_PX * s, ink))
+            .child(side());
         if on {
             row = row.fill(c.accent, 4.0 * s);
         }
@@ -77,7 +80,7 @@ pub fn tree(skin: Skin, first: Id, rows: &[Row], selected: Option<usize>) -> Nod
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusty_render::{Chrome, Frame, Rect, Theme, UiText, compose};
+    use rusty_render::{Chrome, Frame, Item, Rect, Theme, UiText, compose};
 
     fn laid(root: &Node, font: &UiText) -> Frame {
         compose(
@@ -153,6 +156,37 @@ mod tests {
             laid(&tree(skin, 1, &deep, None), &font).scene,
             "indent"
         );
+    }
+
+    #[test]
+    fn label_and_branch_mark_are_centred_in_the_row_at_both_scales() {
+        let (c, font) = (
+            Chrome::from_theme(&Theme::default()),
+            UiText::embedded().expect("fonts"),
+        );
+        for s in [1.0, 2.0] {
+            let rows = [Row {
+                label: "src",
+                depth: 0,
+                open: Some(false),
+            }];
+            let f = laid(&tree(Skin::new(&c, s), 1, &rows, None), &font);
+            let row = f.hits[0].rect;
+            assert_eq!(row.h, ROW_H * s, "padding does not shrink the row");
+            let mid = row.y + row.h / 2.0;
+            for item in &f.scene.items {
+                match item {
+                    Item::Text(t) => {
+                        let want = mid + font.centre_drop(LABEL_PX * s);
+                        assert!((t.baseline - want).abs() < 0.01, "label at {s}x");
+                    }
+                    Item::Quad { rect, .. } => {
+                        assert!((rect.y + rect.h / 2.0 - mid).abs() < 0.5, "mark at {s}x");
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     #[test]
