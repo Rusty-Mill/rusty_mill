@@ -209,6 +209,33 @@ impl Raster {
         }
     }
 
+    /// This raster with a GPU that draws blank and counts the frames it is
+    /// told the time of (tests of which frames feed the quality step).
+    #[cfg(all(test, feature = "gpu"))]
+    pub(crate) fn with_timing_gpu(
+        self,
+        timed: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    ) -> Self {
+        struct Timing(std::sync::Arc<std::sync::atomic::AtomicU32>);
+        impl Draw for Timing {
+            fn draw(
+                &mut self,
+                _: &Scene,
+                size: (usize, usize),
+                _: &mut UiText,
+            ) -> Result<Pixmap, String> {
+                Ok(Pixmap::clear(size.0, size.1))
+            }
+            fn took(&mut self, _: std::time::Duration) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        Self {
+            gpu: Gpu::Ready(Box::new(Timing(timed))),
+            ..self
+        }
+    }
+
     /// The glass chrome flags, `None` for the plain tab.
     pub fn glass(&self) -> Option<Flags> {
         self.glass

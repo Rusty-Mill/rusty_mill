@@ -10,3 +10,5 @@ changelog: "rusty_render_wgpu: the quality step gives opted-in content panels up
 - **Known limitations:** the step does not go back up by itself, and nothing retries, so a slow machine keeps panels opaque until the window is reopened. Not yet measured on a real GPU.
 
 The Let Em Loose tab stays opaque: `panel_opacity` is ignored there and the doc says so (Q1062).
+
+The default opaque Board panel is not timed either: it paints through the untimed path, as Portfolio does, so only a tab that opted a panel in can step the quality down.
