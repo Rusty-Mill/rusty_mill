@@ -74,8 +74,17 @@ The board then appends the returned `D<number>` to the card's `log_refs` through
 
 ## Failure handling: retry, no double write
 
-1. The approval itself commits first, with a capture entry `{key, content, rationale, state: queued}`
-   on the card (card data, no SQLite schema change, ADR-0007). A remind-me outage never blocks him.
+1. **Write-ahead intent, then eligibility only after confirmed acceptance.** Inbox actions are applied
+   outside the board (`Escalations::act` in `board.rs::inbox_act`, BBP on the orch host), so a local
+   commit after the call leaves a crash window with no capture, and a commit before it could log a
+   refused action. So: before sending, the board persists a capture entry `{key, content, rationale,
+   state: intent}` whose key carries a stable action identity (the escalation id and fenced revision
+   plus the action). It becomes `queued` (eligible for delivery) only once the external outcome is
+   confirmed accepted. After a crash or lost response the entry stays `intent` and reconciliation
+   reads the escalation's outcome from BBP: accepted moves it to `queued`, refused or superseded
+   discards it with a note, unreadable keeps it `intent` and visible. A decision comment on a card is
+   local, so it commits the entry as `queued` in the same write. Entries live in card data (no SQLite
+   schema change, ADR-0007). A remind-me outage never blocks him; delivery is separate from the action.
 2. A background pass (same loop shape as the 60 s log refresh) sends queued entries, oldest first,
    with the key, a 2 s timeout and backoff (1 min, doubling, cap 1 h).
 3. **No double write needs an authoritative unique key at remind-me.** Lookup-before-POST alone does
