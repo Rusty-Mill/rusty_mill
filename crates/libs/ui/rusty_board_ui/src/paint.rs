@@ -168,6 +168,8 @@ pub fn view_panel(
     font: &UiText,
     (w, h): (usize, usize),
 ) -> Node {
+    // A panel is glass over the chrome's own backdrop, so it needs the flags.
+    let panel = panel.filter(|_| glass.is_some());
     let own = match panel {
         Some(_) => Chrome {
             muted: c.text,
@@ -176,6 +178,9 @@ pub fn view_panel(
         None => *c,
     };
     let c = &own;
+    // Panel headings are accent-coloured so they are found first; on a glass
+    // panel they are primary text, as the accent does not hold the floor.
+    let heading = if panel.is_some() { c.text } else { c.accent };
     let glass = glass.map(|f| c.glass(f));
     let (m, inner) = (MARGIN * s, w as f32 - 2.0 * MARGIN * s);
     let mut body =
@@ -188,8 +193,8 @@ pub fn view_panel(
                 .children(detail(lines, Skin::new(c, s), font, inner))
         }
         None => body
-            .children(needs(what, Skin::new(c, s), font, inner))
-            .children(stones(what, Skin::new(c, s), font, inner))
+            .children(needs(what, Skin::new(c, s), heading, font, inner))
+            .children(stones(what, Skin::new(c, s), heading, font, inner))
             .child(columns(what, Skin::new(c, s), glass, font, inner, skip))
             .child(gap_h(8.0 * s))
             .children(cards(what, skip, Skin::new(c, s), font, (w, h))),
@@ -462,20 +467,18 @@ fn columns(
     )
 }
 
-/// A panel heading, in the accent so it is found first; `aside` sits at the
-/// far end.
+/// A panel heading in the `heading` colour (the accent, so it is found first,
+/// unless the panel is glass); `aside` sits at the far end.
 fn panel_head(
     text: &str,
     aside: Option<(&str, u32)>,
-    Skin {
-        chrome: c,
-        scale: s,
-    }: Skin,
+    heading: u32,
+    Skin { scale: s, .. }: Skin,
     font: &UiText,
     inner: f32,
 ) -> Node {
     let (h, px) = (PANEL_ROW_H * s, SMALL_PX * s);
-    let mut row = Node::stack().child(label(text, Weight::Medium, px, c.accent, h));
+    let mut row = Node::stack().child(label(text, Weight::Medium, px, heading, h));
     if let Some((more, tone)) = aside {
         let width = font.width(more, Weight::Regular, px);
         let text = Node::text(more, Weight::Regular, px, tone);
@@ -492,6 +495,7 @@ fn needs(
         chrome: c,
         scale: s,
     }: Skin,
+    heading: u32,
     font: &UiText,
     inner: f32,
 ) -> Vec<Node> {
@@ -503,7 +507,14 @@ fn needs(
     let more = (what.needs_total > what.needs.len())
         .then(|| format!("+{} more", what.needs_total - what.needs.len()));
     let aside = more.as_deref().map(|m| (m, c.muted));
-    let mut out = vec![panel_head(&head, aside, Skin::new(c, s), font, inner)];
+    let mut out = vec![panel_head(
+        &head,
+        aside,
+        heading,
+        Skin::new(c, s),
+        font,
+        inner,
+    )];
     for l in &what.needs {
         let text = font.fit(&l.title, Weight::Regular, px, inner - 12.0 * s);
         let row = Node::row().child(gap_w(12.0 * s)).child(label(
@@ -527,6 +538,7 @@ fn stones(
         chrome: c,
         scale: s,
     }: Skin,
+    heading: u32,
     font: &UiText,
     inner: f32,
 ) -> Vec<Node> {
@@ -534,7 +546,14 @@ fn stones(
         return vec![];
     }
     let (h, px) = (PANEL_ROW_H * s, SMALL_PX * s);
-    let mut out = vec![panel_head("Progress", None, Skin::new(c, s), font, inner)];
+    let mut out = vec![panel_head(
+        "Progress",
+        None,
+        heading,
+        Skin::new(c, s),
+        font,
+        inner,
+    )];
     for m in &what.stones {
         let mut tally = format!("{}/{} done", m.done, m.total);
         if m.blocked > 0 {
@@ -1074,6 +1093,27 @@ detail @2: (868, 880, 13801596949170823794)
             states()
                 .iter()
                 .any(|(_, w, _)| muted(&panel_items(w, None)) > 0)
+        );
+    }
+
+    /// Nor accent-coloured text (the panel headings): the accent does not
+    /// hold the floor over the wash either. Its bars stay accent.
+    #[test]
+    fn no_text_on_an_opted_in_panel_is_accent_coloured() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let accent = |items: &[rusty_render::Item]| {
+            items
+                .iter()
+                .filter(|i| matches!(i, rusty_render::Item::Text(t) if t.color == chrome.accent))
+                .count()
+        };
+        for (_, what, _) in states() {
+            assert_eq!(accent(&panel_items(&what, material(0.8))), 0);
+        }
+        assert!(
+            states()
+                .iter()
+                .any(|(_, w, _)| accent(&panel_items(w, None)) > 0)
         );
     }
 
