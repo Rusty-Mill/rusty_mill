@@ -217,6 +217,7 @@ fn main() {
         title: "gallery".into(),
         size: (480.0, 420.0),
         flags: Default::default(),
+        decorations: true,
     };
     if let Err(e) = run(config, Gallery::default()) {
         eprintln!("gallery: {e}");
