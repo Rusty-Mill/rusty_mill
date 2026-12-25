@@ -93,8 +93,8 @@ session.
   is not atomic and a `rev` cannot protect a card that does not exist yet. The
   routine therefore holds a lock: one card `sweep-lock` in `waiting`, taken with
   `card_claim` at the start of a run and released at the end. A claim fails while
-  another actor holds it (`Card::claim`), and each run registers as its own agent,
-  so an overlapping run stops at once and reports "locked". An interrupted run
+  another actor holds it (`Card::claim`), and each run has its own
+  `waiting-sweep/<run>` actor name (no connector registration), so an overlapping run stops at once and reports "locked". An interrupted run
   leaves the claim. **No automatic stealing:** a run that finds the lock held stops,
   writes nothing, and reports the holder and age; only a person releases it, so an
   old worker can never resume beside a new one. Before each batch of writes a run
@@ -145,7 +145,9 @@ The last row shows what the card's scope deliberately misses.
 
 ## Prerequisites; park if any fails
 
-Nothing is built until all are established: the dedicated `waiting-sweep`
+These are requirements, **not evidence that production supports them**; the
+credential, actor and claim contract must be proven independently before any
+live use. Nothing is built until all are established: the dedicated `waiting-sweep`
 credential exists, nothing else uses it, and no other credential may be
 named with the `waiting-sweep` prefix (the actor name is stored on the event, so
 ownership survives a later revocation, and a connector `claude-cloud#<id>` actor
