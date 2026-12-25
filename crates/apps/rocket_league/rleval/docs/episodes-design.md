@@ -173,3 +173,5 @@ A proves the plumbing end to end; B and C are then pure additions.
 1. **Standalone Moments tab** — one panel, no coupling to the Improve tab.
 2. **Four-PR cut (A–D)** as staged above, one PR at a time, A first.
 3. Future-growth list stands as written; revisit per item when its prerequisite lands.
+
+Source API note: `Episode::Loss` gained required fields `class` and `last_man`. The serialized JSON fields are additive, but Rust code that constructs or exhaustively matches `Episode::Loss` must be updated, so this is a public source API change that needs owner sign-off. In the Moments row an `opp_dist` that is null, missing or non-finite is shown as "opponent not tracked"; only a finite value is shown in metres (a real zero reads "0 m away").
