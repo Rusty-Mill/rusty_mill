@@ -146,7 +146,10 @@ The last row shows what the card's scope deliberately misses.
 ## Prerequisites; park if any fails
 
 Nothing is built until all are established: the dedicated `waiting-sweep`
-credential exists and nothing else uses it; `board_events` exposes the creator
+credential exists, nothing else uses it, and no other credential may be
+named with the `waiting-sweep` prefix (the actor name is stored on the event, so
+ownership survives a later revocation, and a connector `claude-cloud#<id>` actor
+never matches); `board_events` exposes the creator
 actor of a card; the claim on `sweep-lock` has no column side effect; the
 routine's run status is readable to confirm a run has stopped; `list_events`
 yields a stable event id for a step. If one cannot be established, the card is
