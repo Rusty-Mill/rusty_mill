@@ -101,6 +101,20 @@ attempt per player per 1 s. `extract` still returns the scoreboard shots; `attem
 `xg_total()` give the Spire-style version. Thresholds are untuned first guesses: the xG model is
 fitted on scoreboard shots, so it must be refit on attempts before the Spire ratio means anything.
 
+**Bumps** (`replay_scoring::episodes::bumps`, `Episode::Bump`, *inferred*): the replay records no
+bump event, so a bump is a frame where two opposing car centres are 1-200 uu apart, neither car is
+within 350 uu of the ball, no demo falls within 0.5 s, and the car being driven into gains at least
+400 uu/s along the contact axis within one recorded frame; the faster-closing car is the bumper;
+one per pair per 1 s. This is our own definition. Spire's bump definition is not documented in this
+repository and the Spire comparison set is not in it either, so **agreement with Spire is
+unmeasured here and the near-zero figure on card #1362 is not yet explained**. What was measured
+offline (synthetic head-on hit, 15/30/60 fps, 50 sampling phases, 800-2300 uu/s closing speed): the
+detector finds every one, so frame rate alone does not hide bumps (pinned by a test). Open
+candidates, to be separated on the comparison set by listing both sides' events per match and
+aligning at +-0.5 s: definition (Spire may count any car-car contact, including soft ones under
+400 uu/s or near the ball), threshold (`BUMP_DV`, `BUMP_DIST`), or detection on real, interpolated
+replay motion.
+
 **Verification API** (`SkillReport`, the "was this performed?" surface):
 `performed` · `performed_by` / `performed_by_name` · `count_for` · `total` ·
 `performed_in_window` · `performed_by_in_window` · `instances_of`. Sliceable by
