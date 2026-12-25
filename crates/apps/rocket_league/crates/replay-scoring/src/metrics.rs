@@ -62,7 +62,7 @@ pub fn compute(
     );
     out.insert(
         Metric::DangerousTurnover,
-        dangerous_turnover(frames, events, target_pri, target_team),
+        dangerous_turnover(frames, roles, events, target_pri, target_team, cfg),
     );
     out.insert(Metric::BallChaseIndex, ball_chase(frames, target_team));
     out.insert(
@@ -282,9 +282,17 @@ fn possession_retention(events: &[Event], pri: i32, team: i32) -> Option<f32> {
 /// near your own net is far more costly than one in the offensive third, even
 /// though plain `possession_retention` treats them the same. Lower is better;
 /// `None` with no touches.
-fn dangerous_turnover(frames: &[FrameView], events: &[Event], pri: i32, team: i32) -> Option<f32> {
+fn dangerous_turnover(
+    frames: &[FrameView],
+    roles: &Roles,
+    events: &[Event],
+    pri: i32,
+    team: i32,
+    cfg: &ScoreConfig,
+) -> Option<f32> {
     let touches = followed_touches(events, pri);
-    let danger = losses(frames, events, pri, team)
+    let contests = challenges(frames, roles, pri, team, cfg);
+    let danger = losses(frames, events, pri, team, &contests)
         .iter()
         .fold(0.0f32, |s, e| s + e.danger());
     (touches > 0).then(|| danger / touches as f32)

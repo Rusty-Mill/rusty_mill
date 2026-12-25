@@ -19,9 +19,10 @@ field on a kind is additive.
 
 | Later | Extends | Needs first |
 |---|---|---|
-| Forced vs avoidable losses | `Loss` (already carries `danger`, `opp_dist`) | validation against Spire's loss rows |
+| ~~Forced vs avoidable losses~~ | shipped as provisional fields on `Loss` (see "Loss classes and last man"); Spire agreement still unmeasured | validation against Spire's loss rows |
 | Challenge outcomes (won / delayed / lost) | `Challenge` | a per-contest outcome rule; `miss` bits stay |
-| Last-man decisions, necessity | new `Decision` kind | a last-man definition (roles are 1st/2nd man today) |
+| Last-man flag on losses | shipped (see "Loss classes and last man") | — |
+| Last-man decisions, necessity | new `Decision` kind | a validated last-man decision rule |
 | Approach events (controlled / rushed / hesitated) | new `Approach` kind | thresholds validated on the corpus |
 | xG | `Shot` (shipped: strike time, speed, goal-plane `aim`, outcome) | a labelled dataset — the shot log now supplies it |
 | ~~Possession chains~~ | shipped: `Chain`, unit = one team's touches ≤3 s apart (`scoring/src/chains.rs`) | — |
@@ -82,6 +83,40 @@ see PR-D). `Report` is untouched, so **no golden file changes**.
 frames+roles ─► emitters ─► Vec<Episode> ─┬─► metrics (reducers) ─► Report (unchanged)
    (once)                                  └─► Analysis.episodes ─► Moments tab ─► viewer.seek(t)
 ```
+
+## Loss classes and last man (provisional)
+
+Card #1360. Every threshold below is an **inferred, provisional choice**. None is derived
+from Spire and Spire agreement is **unmeasured**. They live as named constants in
+`scoring/src/episodes.rs`, not in `ScoreConfig` (so no config version bump), and
+`Loss` gains two additive fields: `class` and `last_man`. `dangerous_turnover` still
+reduces over `danger` only and is bit-identical.
+
+Inputs, all from the canonical model: the player's loss touch at time `t`, the
+opponent's next touch at `t1` (`gap = t1 − t`), `opp_dist` (nearest opponent to the ball
+at `t`, uu), and the player's own 50/50 `Challenge` episodes.
+
+**Forced** (`LossClass::Forced`) if **any** holds; every bound is inclusive:
+1. *Quick challenge:* `gap <= FORCED_WITHIN_S` (= **0.5 s**, the "X ms" of the card: 500 ms).
+2. *50/50:* the player has a `Challenge` episode with `t0 <= t <= t0 + dur`.
+3. *Pressure:* `opp_dist <= PRESSURE_RADIUS_UU` (= **800 uu**, below the 900 uu 50/50 radius).
+
+**Avoidable** (`LossClass::Avoidable`): none of the three, i.e. an unpressured touch
+(no opponent inside 800 uu, no contest, no opponent touch within 0.5 s) that still lost
+possession. Dead-ball and goal-ended possessions are not losses (no next touch), as before.
+
+**Last man** (`Loss.last_man`): at the loss touch, no live teammate has a strictly smaller
+attacking-frame y than the player (own goal is toward negative y), i.e. no teammate is
+between the player and their own goal along the field axis. A teammate level in y is not
+between. A player with no live teammate in that frame (1v1, or the teammate is demolished
+or untracked) is last man. The flag is independent of the class.
+
+What is established: synthetic-episode unit tests pin each rule and each boundary
+(`episodes::tests`). What is not: how often these labels fire on real matches and how they
+compare with Spire's. Real-replay counts per class are **unverified** and left to a local
+spot-check.
+
+Shown in the Moments tab: a loss row reads "Possession lost · forced|avoidable [· last man]".
 
 ## Tests
 1. **Drift guard (permanent):** for each player on both sample replays, reducer over
