@@ -81,6 +81,12 @@ panel or another surface can be made see-through. Details below are proposed, no
   floor, stored in Wheelhouse's own settings and read by the painter that emits the panel. No new
   scene primitive: a panel with `opacity < 1.0` emits `Glass` (wgpu) or the translucent fill
   (CPU), the same two paths as chrome.
+- **The setting (slice 2, card #1846):** `panel_opacity = "0.9"` (a quoted number, 0 to 1) in the
+  `[wheelhouse]` section for every tab, or in `[board]`, `[portfolio]` or `[lel]` for one tab; the
+  tab's own value wins and absent means opaque. It is the request: `Chrome::panel` clamps it to the
+  tested floor (0.75 on the GPU path, 0.9 on the CPU path), and the two accessibility flags force
+  opaque. A bad value is reported once and the panel stays opaque. Text on an opted-in panel is the
+  primary colour only, as on the chrome bars, because `muted` does not hold 4.5:1 over the worst backdrop.
 - **Where it can be set:** any app-tab panel (board cards, portfolio panels, the Markdown editor
   pane). One global default of "opaque", overridable per panel type, never per frame.
 - **Terminal cells stay opaque by default**, and the grid stays on `rusty_term::gui::gpu`. A
