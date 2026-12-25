@@ -16,4 +16,8 @@ chk "relative ../" "$(cd "$T/link" && bash ../real/x.sh)"
 chk "symlink invocation resolves to the real directory" "$(bash "$T/link/x.sh")"
 chk "symlink, relative" "$(cd "$T/link" && bash x.sh)"
 out=$(bash "$T/empty/x.sh" 2>&1) && bad "missing golden-digest.sh must fail" || { [[ $out == STOP* ]] && ok "missing golden-digest.sh fails with STOP" || bad "failure message ($out)"; }
+# readlink failing must not fall back to the current directory (dirname "" is "."): a decoy beside the cwd must not be used.
+mkdir -p "$T/fb" "$T/decoy"; : >"$T/decoy/golden-digest.sh"; cp "$T/real/x.sh" "$T/fb/x.sh"
+printf '#!/bin/sh\nexit 1\n' >"$T/fb/readlink"; chmod +x "$T/fb/readlink"
+out=$(cd "$T/decoy" && PATH="$T/fb:$PATH" bash "$T/fb/x.sh" 2>&1) && bad "readlink failure must fail (got: $out)" || { [[ $out == STOP* ]] && ok "readlink failure stops, no cwd fallback" || bad "readlink failure message ($out)"; }
 exit $fail
