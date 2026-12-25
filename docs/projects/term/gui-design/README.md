@@ -4,9 +4,10 @@ Design for the GUI that rusty_term and rusty_mux share: one window for sessions,
 split blocks, including blocks driven by agents. Frames, not code. Implementing them in
 `crates/libs/ui/rusty_term` is a later handoff.
 
-Start with [SPEC.md](SPEC.md), then [DECISIONS.md](DECISIONS.md) (D1 to D30) and
-[QA.md](QA.md). Open questions are in [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md); Q3 (does Take over
-confirm first) is waiting for the owner.
+Start with [SPEC.md](SPEC.md), then [DECISIONS.md](DECISIONS.md) and [QA.md](QA.md). Open
+questions are in [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md). Both files are generated from the
+remind-me log (SPEC.md § Recording decisions and questions); answered questions from before
+the switch are in [QUESTIONS-legacy.md](QUESTIONS-legacy.md).
 
 ## Where the design lives
 

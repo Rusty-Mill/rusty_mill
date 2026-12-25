@@ -4,8 +4,8 @@ Design chat: none (harvested pack; decisions live in the sources below). Built w
 Tags: [stated] [default] [open]. No [agreed] in a harvested pack.
 
 This is an index. It points at the docs that hold each decision; the expert opens them at call time.
-Decisions not covered by a row in [DECISIONS.md](DECISIONS.md) are answered from those docs, tagged `[default]`
-unless a row or a Nano quote says otherwise.
+Decisions not covered by [DECISIONS.md](DECISIONS.md) (generated from the remind-me log, § Recording decisions
+and questions) are answered from those docs, tagged `[default]` unless a logged decision or a Nano quote says otherwise.
 
 ## Subsystems
 
@@ -43,3 +43,37 @@ Owner: CODEOWNERS assigns `*` to @baileyrd. Status `active`: merged PRs in the l
 - [ ] Cloud smoke test passes for `rusty-term-expert` (answer, default, escalate with REVERSES).
 - [ ] Every [stated] row quotes Nano with a locator.
 - [ ] Every conflict between sources is in OPEN_QUESTIONS.md with both sources.
+
+## Recording decisions and questions
+- The log is remind-me, project `rusty_term` (AGENTS.md "Decisions and questions"; Mill Board #1712).
+  Decisions and questions are added there with `decision_ref: "next"` or `question_ref: "next"`; the
+  expert does it (`.claude/agents/rusty-term-expert.md`). The GUI design pack shares the project; its
+  refs start with `gui-design` and its expert is `rusty-term-design-expert`.
+- Two files here are generated on the remind-me host (split from the GUI design pack by the export filter,
+  D1154) and never hand-edited: change the log, regenerate,
+  and commit the new file in a PR.
+  - `DECISIONS.md`: `rusty-remind-me export --template decisions --project rusty_term --except ref:gui-design`.
+  - `OPEN_QUESTIONS.md`: `rusty-remind-me export --template questions --project rusty_term --except ref:gui-design`.
+    Open questions first, then answered, then abandoned.
+- Each ends with a seal over its bytes; check it with `sed '$d' FILE | sha256sum` against the hash on
+  the last line (CI: `.github/scripts/check_export_seals.sh`, rows in `docs/projects/packs.tsv`, whose
+  last column holds the filter). A daily host timer reports a file that has fallen behind the log; the
+  expert then asks for a regeneration.
+- Tags: `[stated]` = Nano's own words, with a pointer that counts (CLAUDE.md "Nano's answers: record
+  once, reuse"; D1161); ask before changing one. `[default]` = settled by an agent, Dottius, a review or
+  an unquoted paraphrase; revise it with a new decision that says why. `[open]` = no source found.
+- Source markers in the log: **primary** = Nano's message or card tap itself. **†** = Nano's words
+  quoted by an agent in a repo doc or remind-me memory, with date and place but no link to the message;
+  treated as `[stated]` (rusty_term D64), and if Nano disputes one, a superseding decision records it.
+- The detailed logs stay where they are: mux `docs/projects/mux/DECISIONS.md`, `docs/projects/term/NOTES.md`
+  §1, `docs/projects/term/conhost/design.md` (D1–D6). Their "Owner" column is agent-written; a row
+  there is `[default]` unless a logged decision quotes Nano. A new row there cites the global D-number.
+- Decisions are never edited: a change is a new decision that says `confirms D<n>` or `supersedes D<n>`.
+  A question records its recommendation and, if not blocking, the interim choice in its text; work goes
+  on. It is closed by the deciding decision's `answers`, never by editing a file.
+- Numbers: D1001 and Q1001 up are global; lower numbers are this pack's legacy numbers, cited with the
+  project (`rusty_term D44`). Repeated legacy rows carry a letter in the log (D375b, D511b; D1250).
+  Superseded decisions are hidden by the export; the store keeps them and the old wording
+  (`original_text`, D1250). Answered questions from before the switch are frozen in
+  [QUESTIONS-legacy.md](QUESTIONS-legacy.md).
+- The export has no section headings and no Source column; the log keeps the source of each decision.
