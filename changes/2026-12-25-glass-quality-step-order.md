@@ -8,3 +8,5 @@ changelog: "rusty_render_wgpu: the quality step gives opted-in content panels up
 - **Added:** `glass::Panel` (`Blurred`, `Plain`, `Off`) tells `paint_for`'s scene closure how its panel is drawn: `Off` once the GPU reports it has given panels up. The Board and Portfolio painters use it. Only a tab with an opted-in panel times its GPU frames, so the default (opaque) tabs behave as before.
 - **Why:** card #1846 (D1142, D1232): the quality step drops opted-in panels before chrome.
 - **Known limitations:** the step does not go back up by itself, and nothing retries, so a slow machine keeps panels opaque until the window is reopened. Not yet measured on a real GPU.
+
+The Let Em Loose tab stays opaque: `panel_opacity` is ignored there and the doc says so (Q1062).
