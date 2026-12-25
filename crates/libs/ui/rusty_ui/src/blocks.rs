@@ -1,0 +1,276 @@
+//! Rich text blocks (card #1867, slice 2): paragraphs, headings, rules and
+//! code lines as a [`Node`] column, laid out for a given width. Spans are
+//! wrapped with [`wrap`]. With only two text weights (D1271) bold is Medium,
+//! italic is the muted colour and code is a tinted chip, all inside this
+//! crate; real italic and monospace fonts are a separate card.
+
+use crate::{Skin, Span, Style, wrap};
+use rusty_render::{Node, UiText, Weight};
+
+const BODY_PX: f32 = 13.0;
+const HEADING_PX: [f32; 3] = [22.0, 18.0, 15.0];
+const BLOCK_GAP: f32 = 10.0;
+const LINE_GAP: f32 = 2.0;
+const CHIP_RADIUS: f32 = 3.0;
+const CODE_RADIUS: f32 = 6.0;
+const CODE_PAD: f32 = 8.0;
+
+/// One block of a document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Block {
+    Paragraph(Vec<Span>),
+    /// A heading of `level` 1 to 3; deeper levels draw as 3, 0 as 1.
+    Heading(u8, Vec<Span>),
+    /// A horizontal rule.
+    Rule,
+    /// Code lines, not reflowed: a line wider than the block is cut with "…".
+    Code(Vec<String>),
+}
+
+fn weight(style: Style, base: Weight) -> Weight {
+    if style.bold { Weight::Medium } else { base }
+}
+
+fn heading_px(level: u8) -> f32 {
+    let i = usize::from(level.max(1) - 1).min(HEADING_PX.len() - 1);
+    HEADING_PX[i]
+}
+
+/// The blocks as a column `width` wide (device px); `skin.scale` scales type
+/// and gaps. Wraps spans to `width` by measuring with `font`.
+pub fn blocks(skin: Skin, font: &UiText, width: f32, blocks: &[Block]) -> Node {
+    let s = skin.scale;
+    Node::column()
+        .width(width)
+        .gap(BLOCK_GAP * s)
+        .children(blocks.iter().map(|b| block(skin, font, width, b)))
+}
+
+fn block(skin: Skin, font: &UiText, width: f32, b: &Block) -> Node {
+    let (c, s) = (skin.chrome, skin.scale);
+    match b {
+        Block::Paragraph(spans) => text_lines(skin, font, width, spans, BODY_PX, Weight::Regular),
+        Block::Heading(level, spans) => {
+            text_lines(skin, font, width, spans, heading_px(*level), Weight::Medium)
+        }
+        Block::Rule => Node::row().height(s).fill(c.line, 0.0),
+        Block::Code(lines) => {
+            // Padding gives way first, then the text: nothing leaves `width`.
+            let pad = (CODE_PAD * s).min(width / 2.0);
+            let room = width - 2.0 * pad;
+            let cut = |l: &String| {
+                let cut = font.fit(l, Weight::Regular, BODY_PX * s, room);
+                let fits = font.width(&cut, Weight::Regular, BODY_PX * s) <= room;
+                if fits { cut } else { String::new() }
+            };
+            Node::column()
+                .width(width)
+                .pad(pad)
+                .gap(LINE_GAP * s)
+                .fill(c.sunk, CODE_RADIUS * s)
+                .children(
+                    lines
+                        .iter()
+                        .map(|l| Node::text(cut(l), Weight::Regular, BODY_PX * s, c.text)),
+                )
+        }
+    }
+}
+
+/// Wrapped lines of styled spans: a column of rows of text runs.
+fn text_lines(
+    skin: Skin,
+    font: &UiText,
+    width: f32,
+    spans: &[Span],
+    px: f32,
+    base: Weight,
+) -> Node {
+    let (c, s) = (skin.chrome, skin.scale);
+    let measure = |t: &str, st: Style| font.width(t, weight(st, base), px * s);
+    let run = |sp: &Span| {
+        let ink = if sp.style.italic { c.muted } else { c.text };
+        let node = Node::text(sp.text.as_str(), weight(sp.style, base), px * s, ink);
+        if sp.style.code {
+            node.fill(c.sunk, CHIP_RADIUS * s)
+        } else {
+            node
+        }
+    };
+    Node::column().gap(LINE_GAP * s).children(
+        wrap(spans, width, measure)
+            .iter()
+            .map(|line| Node::row().children(line.iter().map(run))),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusty_render::{Chrome, Frame, Item, Rect, Theme, compose};
+
+    fn setup() -> (Chrome, UiText) {
+        (
+            Chrome::from_theme(&Theme::default()),
+            UiText::embedded().expect("fonts"),
+        )
+    }
+
+    fn laid(root: &Node, font: &UiText) -> Frame {
+        compose(
+            root,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 600.0,
+                h: 800.0,
+            },
+            font,
+        )
+    }
+
+    fn runs(f: &Frame) -> Vec<(String, Weight, f32, f32)> {
+        f.scene
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text(t) => Some((t.text.clone(), t.weight, t.px, t.baseline)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn para(t: &str) -> Block {
+        Block::Paragraph(vec![Span::new(t, Style::default())])
+    }
+
+    #[test]
+    fn a_narrower_block_wraps_to_more_lines_and_none_exceeds_the_width() {
+        let (c, font) = setup();
+        let skin = Skin::new(&c, 1.0);
+        let text = "the quick brown fox jumps over the lazy dog again and again";
+        let wide = laid(&blocks(skin, &font, 500.0, &[para(text)]), &font);
+        let narrow = laid(&blocks(skin, &font, 120.0, &[para(text)]), &font);
+        assert!(runs(&narrow).len() > runs(&wide).len());
+        for (t, w, px, _) in runs(&narrow) {
+            assert!(font.width(&t, w, px) <= 120.5, "{t:?} is too wide");
+        }
+    }
+
+    #[test]
+    fn headings_are_medium_and_larger_by_level_and_clamped() {
+        let (c, font) = setup();
+        let skin = Skin::new(&c, 1.0);
+        let h = |l| {
+            let b = [Block::Heading(
+                l,
+                vec![Span::new("Title", Style::default())],
+            )];
+            runs(&laid(&blocks(skin, &font, 400.0, &b), &font))[0].clone()
+        };
+        let (h1, h2, h3) = (h(1), h(2), h(3));
+        assert!(h1.2 > h2.2 && h2.2 > h3.2);
+        assert_eq!(h1.1, Weight::Medium);
+        assert_eq!(h(0).2, h1.2, "level 0 draws as 1");
+        assert_eq!(h(9).2, h3.2, "deep levels draw as 3");
+    }
+
+    #[test]
+    fn bold_is_medium_italic_is_muted_and_code_is_a_chip() {
+        let (c, font) = setup();
+        let skin = Skin::new(&c, 1.0);
+        let st = |bold, italic, code| Style { bold, italic, code };
+        let spans = vec![
+            Span::new("plain ", st(false, false, false)),
+            Span::new("bold ", st(true, false, false)),
+            Span::new("ital ", st(false, true, false)),
+            Span::new("code", st(false, false, true)),
+        ];
+        let f = laid(
+            &blocks(skin, &font, 500.0, &[Block::Paragraph(spans)]),
+            &font,
+        );
+        let by = |t: &str| {
+            f.scene
+                .items
+                .iter()
+                .find_map(|i| match i {
+                    Item::Text(r) if r.text.trim() == t => Some(r.clone()),
+                    _ => None,
+                })
+                .expect("run")
+        };
+        assert_eq!(by("bold").weight, Weight::Medium);
+        assert_eq!(by("plain").weight, Weight::Regular);
+        assert_eq!(by("ital").color, c.muted);
+        assert_eq!(by("plain").color, c.text);
+        let chips = f
+            .scene
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Quad { color, .. } if *color == c.sunk))
+            .count();
+        assert_eq!(chips, 1, "only the code span has a chip");
+    }
+
+    #[test]
+    fn a_rule_is_one_line_and_code_lines_are_cut_not_wrapped() {
+        let (c, font) = setup();
+        let skin = Skin::new(&c, 1.0);
+        let long = "let x = a_very_long_identifier_that_cannot_possibly_fit_in_the_block_width();";
+        let b = [Block::Rule, Block::Code(vec!["short".into(), long.into()])];
+        let f = laid(&blocks(skin, &font, 160.0, &b), &font);
+        let r = runs(&f);
+        assert_eq!(r.len(), 2, "one run per code line, no reflow");
+        assert!(r[1].0.ends_with('…'));
+        assert!(font.width(&r[1].0, r[1].1, r[1].2) <= 160.0 - 16.0 + 0.5);
+        let lines = f
+            .scene
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Quad { color, .. } if *color == c.line))
+            .count();
+        assert_eq!(lines, 1);
+    }
+
+    #[test]
+    fn code_never_leaves_a_narrow_or_scaled_block() {
+        let (c, font) = setup();
+        let code = [Block::Code(vec!["let x = 1;".into(), String::new()])];
+        for scale in [1.0, 2.0] {
+            let skin = Skin::new(&c, scale);
+            for width in [0.0, 6.0, 16.0, 20.0, 40.0, 80.0] {
+                let f = laid(&blocks(skin, &font, width, &code), &font);
+                for (t, w, px, _) in runs(&f) {
+                    assert!(
+                        font.width(&t, w, px) <= width + 0.5,
+                        "{t:?} at {width}, {scale}x"
+                    );
+                }
+                for item in &f.scene.items {
+                    if let Item::Quad { rect, .. } = item {
+                        assert!(rect.x + rect.w <= width + 0.5, "box at {width}, {scale}x");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blocks_stack_in_order_and_scale_with_the_skin() {
+        let (c, font) = setup();
+        let b = [para("one"), para("two")];
+        let one = runs(&laid(&blocks(Skin::new(&c, 1.0), &font, 300.0, &b), &font));
+        let two = runs(&laid(&blocks(Skin::new(&c, 2.0), &font, 600.0, &b), &font));
+        assert!(one[0].3 < one[1].3, "second block below the first");
+        assert!(two[1].3 > one[1].3 * 1.5, "scale grows the layout");
+        assert_eq!(two[0].2, 2.0 * one[0].2);
+    }
+
+    #[test]
+    fn an_empty_document_is_an_empty_column() {
+        let (c, font) = setup();
+        let f = laid(&blocks(Skin::new(&c, 1.0), &font, 300.0, &[]), &font);
+        assert!(runs(&f).is_empty());
+    }
+}
