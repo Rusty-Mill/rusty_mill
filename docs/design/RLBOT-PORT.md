@@ -140,8 +140,8 @@ Build order, each its own PR:
 3. `rb_rlbot_core`: `Env` to `GamePacket`; **first vertical slice** below. **Built**, with lockstep and
    real-time pacing and a binary; the slice's done-criteria are tested (see below).
 4. `rb_rlbot_launch` and `rb_rlbot_match`: start bots from a `bot.toml` and a `match.toml`. **`rb_rlbot_match`
-   built** (the typed `match.toml` / `bot.toml` model with its own small TOML reader); `rb_rlbot_launch` **not
-   started**, so bots are started by hand.
+   built** (the typed `match.toml` / `bot.toml` model with its own small TOML reader); `rb_rlbot_launch` **built** (`Launcher`: shell `run_command` in `root_dir` with the RLBot environment, exit reporting by bot name, polite stop then kill; the chaser test has not yet switched to it), so bots are no longer only
+   started by hand.
 5. Boost pads, scores and match phases in the packets; `DesiredGameState`. **Built**: `Simulation::packet`
    emits boost-pad states and timers, scores and match phases (`sim.rs`), with unit tests, and desired state
    is applied and bounds-checked. Match info (gravity, game speed) is reported truthfully in
