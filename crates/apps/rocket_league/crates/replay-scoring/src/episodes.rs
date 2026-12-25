@@ -975,4 +975,58 @@ mod tests {
         fs.extend(again);
         assert_eq!(bumps(&fs, &[]).len(), 1);
     }
+
+    /// A head-on hit (centres 118 uu apart at contact, victim knocked to 0.65 of the
+    /// bumper's speed) sampled at 15, 30 and 60 fps with 50 sampling phases each: the
+    /// detector must find it every time. Synthetic, so it shows the thresholds do not
+    /// depend on the frame rate under an instant velocity change, not that real replays agree.
+    #[test]
+    fn a_synthetic_head_on_bump_is_found_at_every_frame_rate_and_phase() {
+        let kin = |p: f32, v: f32| (V(p, 0.0, 17.0), V(v, 0.0, 0.0));
+        for fps in [15.0_f32, 30.0, 60.0] {
+            for va in [800.0_f32, 1400.0, 2000.0, 2300.0] {
+                for k in 0..50 {
+                    let dt = 1.0 / fps;
+                    let phase = dt * k as f32 / 50.0;
+                    let tc = (1000.0 - 118.0) / va;
+                    let (vb, va2) = (0.65 * va, 0.5 * va);
+                    let fs: Vec<FrameView> = (0..200)
+                        .map(|i| {
+                            let t = phase + i as f32 * dt;
+                            let (a, b) = if t < tc {
+                                (kin(va * t, va), kin(1000.0, 0.0))
+                            } else {
+                                let s = t - tc;
+                                (kin(va * tc + va2 * s, va2), kin(1000.0 + vb * s, vb))
+                            };
+                            let mut f = frame(0, Some((false, 0.0)));
+                            f.t = t;
+                            let a = CarView {
+                                pri: 1,
+                                team: 0,
+                                p: a.0,
+                                v: a.1,
+                                valid_pos: true,
+                                ..f.cars[0]
+                            };
+                            let b = CarView {
+                                pri: 2,
+                                team: 1,
+                                p: b.0,
+                                v: b.1,
+                                ..a
+                            };
+                            f.cars = vec![a, b];
+                            f.ball = Some(replay_analyzer::model::Kin {
+                                p: V(0.0, 5000.0, 93.0),
+                                v: Z,
+                            });
+                            f
+                        })
+                        .collect();
+                    assert_eq!(bumps(&fs, &[]).len(), 1, "fps {fps} va {va} phase {k}");
+                }
+            }
+        }
+    }
 }
