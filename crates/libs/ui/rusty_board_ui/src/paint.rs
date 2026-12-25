@@ -4,7 +4,9 @@
 //! colours are the chrome's, none is new. Status is words, never colour alone.
 
 use super::tab::{Line, Over, Popover, Sheet, Shown, Status};
-use rusty_render::{Flags, Id, Material, Node, Pixmap, Rect, Scene, UiText, Weight, compose};
+use rusty_render::{
+    Chrome, Flags, Id, Material, Node, Pixmap, Rect, Scene, UiText, Weight, compose,
+};
 use rusty_ui::Skin;
 
 /// The strip above the view and the view's inset from it and the sides.
@@ -141,14 +143,49 @@ pub fn view(what: &Shown, skip: usize, look: Skin, font: &UiText, size: (usize, 
 pub fn view_with(
     what: &Shown,
     skip: usize,
+    look: Skin,
+    glass: Option<Flags>,
+    font: &UiText,
+    size: (usize, usize),
+) -> Node {
+    view_panel(what, skip, look, glass, None, font, size)
+}
+
+/// [`view_with`] with the tab's own panel as glass too, when `panel` is a
+/// material (an opted-in see-through content panel, D1142; see
+/// `Chrome::panel`, which says `None` for the plain opaque panel). The panel
+/// blurs an accent wash, and all its text is the primary colour, the one that
+/// holds the contrast floor over the worst backdrop: `muted` does not.
+pub fn view_panel(
+    what: &Shown,
+    skip: usize,
     Skin {
         chrome: c,
         scale: s,
     }: Skin,
     glass: Option<Flags>,
+    panel: Option<Material>,
     font: &UiText,
     (w, h): (usize, usize),
 ) -> Node {
+    // A panel is glass over the chrome's own backdrop, so it needs the flags,
+    // and they win over whatever material it was given: reduced transparency
+    // and increased contrast leave the plain opaque panel.
+    let panel = panel
+        .zip(glass)
+        .map(|(m, f)| m.resolved(f))
+        .filter(|m| m.opacity < 1.0);
+    let own = match panel {
+        Some(_) => Chrome {
+            muted: c.text,
+            ..*c
+        },
+        None => *c,
+    };
+    let c = &own;
+    // Panel headings are accent-coloured so they are found first; on a glass
+    // panel they are primary text, as the accent does not hold the floor.
+    let heading = if panel.is_some() { c.text } else { c.accent };
     let glass = glass.map(|f| c.glass(f));
     let (m, inner) = (MARGIN * s, w as f32 - 2.0 * MARGIN * s);
     let mut body =
@@ -161,24 +198,21 @@ pub fn view_with(
                 .children(detail(lines, Skin::new(c, s), font, inner))
         }
         None => body
-            .children(needs(what, Skin::new(c, s), font, inner))
-            .children(stones(what, Skin::new(c, s), font, inner))
+            .children(needs(what, Skin::new(c, s), heading, font, inner))
+            .children(stones(what, Skin::new(c, s), heading, font, inner))
             .child(columns(what, Skin::new(c, s), glass, font, inner, skip))
             .child(gap_h(8.0 * s))
             .children(cards(what, skip, Skin::new(c, s), font, (w, h))),
     };
     let look = Skin::new(c, s);
-    Node::stack()
-        .fill(c.base, RADIUS * s)
-        .border(s, c.line)
-        .child(body)
-        .children(floating(
-            &what.over,
-            look,
-            glass,
-            font,
-            (w as f32, h as f32),
-        ))
+    let over = floating(&what.over, look, glass, font, (w as f32, h as f32));
+    let root = Node::stack().border(s, c.line).child(body).children(over);
+    match panel {
+        Some(m) => Node::stack()
+            .child(c.wash(w as f32, h as f32))
+            .child(root.glass(m, RADIUS * s)),
+        None => root.fill(c.base, RADIUS * s),
+    }
 }
 
 const TOAST_H: f32 = 32.0;
@@ -438,20 +472,18 @@ fn columns(
     )
 }
 
-/// A panel heading, in the accent so it is found first; `aside` sits at the
-/// far end.
+/// A panel heading in the `heading` colour (the accent, so it is found first,
+/// unless the panel is glass); `aside` sits at the far end.
 fn panel_head(
     text: &str,
     aside: Option<(&str, u32)>,
-    Skin {
-        chrome: c,
-        scale: s,
-    }: Skin,
+    heading: u32,
+    Skin { scale: s, .. }: Skin,
     font: &UiText,
     inner: f32,
 ) -> Node {
     let (h, px) = (PANEL_ROW_H * s, SMALL_PX * s);
-    let mut row = Node::stack().child(label(text, Weight::Medium, px, c.accent, h));
+    let mut row = Node::stack().child(label(text, Weight::Medium, px, heading, h));
     if let Some((more, tone)) = aside {
         let width = font.width(more, Weight::Regular, px);
         let text = Node::text(more, Weight::Regular, px, tone);
@@ -468,6 +500,7 @@ fn needs(
         chrome: c,
         scale: s,
     }: Skin,
+    heading: u32,
     font: &UiText,
     inner: f32,
 ) -> Vec<Node> {
@@ -479,7 +512,14 @@ fn needs(
     let more = (what.needs_total > what.needs.len())
         .then(|| format!("+{} more", what.needs_total - what.needs.len()));
     let aside = more.as_deref().map(|m| (m, c.muted));
-    let mut out = vec![panel_head(&head, aside, Skin::new(c, s), font, inner)];
+    let mut out = vec![panel_head(
+        &head,
+        aside,
+        heading,
+        Skin::new(c, s),
+        font,
+        inner,
+    )];
     for l in &what.needs {
         let text = font.fit(&l.title, Weight::Regular, px, inner - 12.0 * s);
         let row = Node::row().child(gap_w(12.0 * s)).child(label(
@@ -503,6 +543,7 @@ fn stones(
         chrome: c,
         scale: s,
     }: Skin,
+    heading: u32,
     font: &UiText,
     inner: f32,
 ) -> Vec<Node> {
@@ -510,7 +551,14 @@ fn stones(
         return vec![];
     }
     let (h, px) = (PANEL_ROW_H * s, SMALL_PX * s);
-    let mut out = vec![panel_head("Progress", None, Skin::new(c, s), font, inner)];
+    let mut out = vec![panel_head(
+        "Progress",
+        None,
+        heading,
+        Skin::new(c, s),
+        font,
+        inner,
+    )];
     for m in &what.stones {
         let mut tally = format!("{}/{} done", m.done, m.total);
         if m.blocked > 0 {
@@ -651,6 +699,19 @@ pub fn scene_with(
     font: &mut UiText,
     view_px: (f32, f32),
 ) -> (Scene, (usize, usize)) {
+    scene_panel(what, skip, look, glass, None, font, view_px)
+}
+
+/// [`scene_with`] with the opted-in glass panel (see [`view_panel`]).
+pub fn scene_panel(
+    what: &Shown,
+    skip: usize,
+    look: Skin,
+    glass: Option<Flags>,
+    panel: Option<Material>,
+    font: &mut UiText,
+    view_px: (f32, f32),
+) -> (Scene, (usize, usize)) {
     let (w, h) = size(view_px, look.scale);
     let whole = Rect {
         x: 0.0,
@@ -658,7 +719,7 @@ pub fn scene_with(
         w: w as f32,
         h: h as f32,
     };
-    let tree = view_with(what, skip, look, glass, font, (w, h));
+    let tree = view_panel(what, skip, look, glass, panel, font, (w, h));
     (compose(&tree, whole, font).scene, (w, h))
 }
 
@@ -706,7 +767,6 @@ mod tests {
     }
 
     use super::*;
-    use rusty_render::Chrome;
     use rusty_render::chrome::{WASH_PEAK, WASH_STRIPS};
     use rusty_render::paint::mix;
 
@@ -961,6 +1021,158 @@ detail @2: (868, 880, 13801596949170823794)
             };
             assert!(material.opacity < 1.0);
         }
+    }
+
+    fn panel_items(what: &Shown, panel: Option<Material>) -> Vec<rusty_render::Item> {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let mut font = UiText::embedded().expect("fonts");
+        scene_panel(
+            what,
+            0,
+            Skin::new(&chrome, 1.0),
+            Some(Flags::default()),
+            panel,
+            &mut font,
+            (900.0, 1000.0),
+        )
+        .0
+        .items
+    }
+
+    fn material(opacity: f32) -> Option<Material> {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        chrome.panel(Flags::default(), opacity, true)
+    }
+
+    /// An opted-in panel is one more glass surface at the asked opacity, over
+    /// a wash, and the opaque base fill is gone; no panel is the plain tab.
+    #[test]
+    fn an_opted_in_panel_is_glass_over_a_wash_and_no_panel_is_the_plain_tab() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let what = busy();
+        let glass = |items: &[rusty_render::Item]| {
+            items
+                .iter()
+                .filter_map(|i| match i {
+                    rusty_render::Item::Glass { material, .. } => Some(material.opacity),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let plain = panel_items(&what, None);
+        let see_through = panel_items(&what, material(0.8));
+        assert_eq!(glass(&see_through).len(), glass(&plain).len() + 1);
+        assert!(glass(&see_through).contains(&0.8));
+        let base = |items: &[rusty_render::Item]| {
+            items
+                .iter()
+                .filter(|i| matches!(i, rusty_render::Item::Quad { color, .. } if *color == chrome.base))
+                .count()
+        };
+        assert!(base(&see_through) < base(&plain));
+        let washed = |items: &[rusty_render::Item]| {
+            let colors = wash_colors(&chrome);
+            items
+                .iter()
+                .filter(|i| matches!(i, rusty_render::Item::Quad { color, .. } if colors.contains(color)))
+                .count()
+        };
+        assert!(washed(&see_through) > washed(&plain));
+    }
+
+    /// Text on the panel is the primary colour only: `muted` fails the floor
+    /// over the worst backdrop, so none is drawn (and the plain tab does use it).
+    #[test]
+    fn text_on_an_opted_in_panel_is_never_muted() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let muted = |items: &[rusty_render::Item]| {
+            items
+                .iter()
+                .filter(|i| matches!(i, rusty_render::Item::Text(t) if t.color == chrome.muted))
+                .count()
+        };
+        for (_, what, _) in states() {
+            assert_eq!(muted(&panel_items(&what, material(0.8))), 0);
+        }
+        assert!(
+            states()
+                .iter()
+                .any(|(_, w, _)| muted(&panel_items(w, None)) > 0)
+        );
+    }
+
+    /// Nor accent-coloured text (the panel headings): the accent does not
+    /// hold the floor over the wash either. Its bars stay accent.
+    #[test]
+    fn no_text_on_an_opted_in_panel_is_accent_coloured() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let accent = |items: &[rusty_render::Item]| {
+            items
+                .iter()
+                .filter(|i| matches!(i, rusty_render::Item::Text(t) if t.color == chrome.accent))
+                .count()
+        };
+        for (_, what, _) in states() {
+            assert_eq!(accent(&panel_items(&what, material(0.8))), 0);
+        }
+        assert!(
+            states()
+                .iter()
+                .any(|(_, w, _)| accent(&panel_items(w, None)) > 0)
+        );
+    }
+
+    /// The flags win over a material handed to the public entry points: with
+    /// reduced transparency or increased contrast, any panel material (here
+    /// one at 0.5, below every floor) leaves the plain opaque tab.
+    #[test]
+    fn the_flags_beat_any_panel_material_given_to_the_entry_points() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let any = Some(Material {
+            opacity: 0.5,
+            ..chrome.glass(Flags::default())
+        });
+        let what = busy();
+        for off in [
+            Flags {
+                reduce_transparency: true,
+                ..Flags::default()
+            },
+            Flags {
+                high_contrast: true,
+                ..Flags::default()
+            },
+        ] {
+            let mut font = UiText::embedded().expect("fonts");
+            let look = Skin::new(&chrome, 1.0);
+            let view = (900.0, 1000.0);
+            let plain = scene_with(&what, 0, look, Some(off), &mut font, view).0;
+            let given = scene_panel(&what, 0, look, Some(off), any, &mut font, view).0;
+            assert_eq!(given.items, plain.items);
+        }
+        // No glass flags at all is the plain tab too, whatever it is given.
+        let mut font = UiText::embedded().expect("fonts");
+        let look = Skin::new(&chrome, 1.0);
+        let view = (900.0, 1000.0);
+        let plain = scene_with(&what, 0, look, None, &mut font, view).0;
+        let given = scene_panel(&what, 0, look, None, any, &mut font, view).0;
+        assert_eq!(given.items, plain.items);
+    }
+
+    /// Reduced transparency or contrast: no material, so the tab is as it was.
+    #[test]
+    fn a_forced_opaque_panel_is_the_plain_tab() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let off = Flags {
+            reduce_transparency: true,
+            ..Flags::default()
+        };
+        assert_eq!(chrome.panel(off, 0.8, true), None);
+        let what = busy();
+        assert_eq!(
+            panel_items(&what, None),
+            panel_items(&what, chrome.panel(off, 0.8, true))
+        );
     }
 
     /// The colours the wash can take, panel colour excluded.

@@ -27,6 +27,36 @@ pub(crate) fn glass_flags(base: Flags, get: impl Fn(&str) -> Option<String>) -> 
     })
 }
 
+/// The `[wheelhouse]` section and the key an opted-in content panel's opacity
+/// is set under, there for every tab or in a tab's own section (`[board]`,
+/// `[portfolio]`, `[lel]`) for that tab (D1142). Absent means opaque.
+const PANEL_SECTION: &str = "wheelhouse";
+const PANEL_KEY: &str = "panel_opacity";
+
+/// The opacity `tab`'s content panel is asked to have, from `get(section,
+/// key)` over the config's hosted sections: the tab's own `panel_opacity`,
+/// else the `[wheelhouse]` one, else 1.0 (opaque, the default of D1132). The
+/// value is a quoted number from 0.0 to 1.0. It is the request: the painter
+/// clamps it to the tested floor (`Chrome::panel`), so a value below the floor
+/// reads as the floor. A bad value is an error naming its section, for the
+/// caller to say once and then keep the panel opaque.
+pub fn panel_opacity<'a>(
+    get: impl Fn(&str, &str) -> Option<&'a str>,
+    tab: &str,
+) -> Result<f32, String> {
+    let Some((section, text)) = [tab, PANEL_SECTION]
+        .into_iter()
+        .find_map(|s| get(s, PANEL_KEY).map(|v| (s, v)))
+    else {
+        return Ok(1.0);
+    };
+    text.trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|v| (0.0..=1.0).contains(v))
+        .ok_or_else(|| format!("[{section}] {PANEL_KEY}: `{text}` is not a number from 0 to 1"))
+}
+
 /// A GPU painter of a scene. Its draw is bounded (the real one gives up
 /// after a time limit), so a stalled driver costs one frame, not the window.
 #[cfg(feature = "gpu")]
@@ -117,6 +147,26 @@ impl Raster {
         self
     }
 
+    /// This raster with a GPU that fails every draw (tests of the fallback).
+    #[cfg(all(test, feature = "gpu"))]
+    pub(crate) fn with_failing_gpu(self) -> Self {
+        struct Failing;
+        impl Draw for Failing {
+            fn draw(
+                &mut self,
+                _: &Scene,
+                _: (usize, usize),
+                _: &mut UiText,
+            ) -> Result<Pixmap, String> {
+                Err("device lost".into())
+            }
+        }
+        Self {
+            gpu: Gpu::Ready(Box::new(Failing)),
+            ..self
+        }
+    }
+
     /// The glass chrome flags, `None` for the plain tab.
     pub fn glass(&self) -> Option<Flags> {
         self.glass
@@ -150,6 +200,35 @@ impl Raster {
         let mut out = Pixmap::clear(size.0, size.1);
         scene.paint(&mut out, font);
         out
+    }
+
+    /// A picture of a scene that depends on whether the GPU draws it, such as
+    /// an opted-in panel's opacity floor (D1142): `scene_for(blurred, font)` is
+    /// asked for the GPU's scene first, and again for the CPU's when there is
+    /// no GPU or it fails, so the first fallback frame is already the CPU's.
+    pub fn paint_for(
+        &mut self,
+        font: &mut UiText,
+        mut scene_for: impl FnMut(bool, &mut UiText) -> (Scene, (usize, usize)),
+    ) -> Pixmap {
+        #[cfg(feature = "gpu")]
+        if self.gpu_ready() {
+            let (scene, size) = scene_for(true, font);
+            if let Some(pixmap) = self.on_gpu(&scene, size, font) {
+                return pixmap;
+            }
+        }
+        let (scene, size) = scene_for(false, font);
+        let mut out = Pixmap::clear(size.0, size.1);
+        scene.paint(&mut out, font);
+        out
+    }
+
+    /// Whether a GPU is open (trying it first if it is untried).
+    #[cfg(feature = "gpu")]
+    fn gpu_ready(&mut self) -> bool {
+        self.try_gpu();
+        matches!(self.gpu, Gpu::Ready(_))
     }
 
     /// Open the GPU the first time it is wanted; say why not, once.
@@ -238,6 +317,54 @@ mod tests {
         assert_eq!(glass_flags(os, env(&[])), Some(os));
         let both = glass_flags(os, env(&[(REDUCE_TRANSPARENCY, "1")]));
         assert!(both.is_some_and(|f| f.high_contrast && f.reduce_transparency));
+    }
+
+    fn sections<'a>(
+        pairs: &'a [(&'a str, &'a str)],
+    ) -> impl Fn(&str, &str) -> Option<&'a str> + 'a {
+        move |s, k| {
+            pairs
+                .iter()
+                .find(|(at, _)| *at == format!("{s}.{k}"))
+                .map(|(_, v)| *v)
+        }
+    }
+
+    /// Opaque unless asked; a tab's own value beats the shared one.
+    #[test]
+    fn the_panel_opacity_is_the_tabs_else_the_shared_else_opaque() {
+        let none = sections(&[]);
+        assert_eq!(panel_opacity(none, "board"), Ok(1.0));
+        let shared = [("wheelhouse.panel_opacity", "0.8")];
+        assert_eq!(panel_opacity(sections(&shared), "board"), Ok(0.8));
+        let both = [
+            ("wheelhouse.panel_opacity", "0.8"),
+            ("board.panel_opacity", " 0.9 "),
+        ];
+        assert_eq!(panel_opacity(sections(&both), "board"), Ok(0.9));
+        assert_eq!(panel_opacity(sections(&both), "portfolio"), Ok(0.8));
+    }
+
+    /// A value that is not 0 to 1 is an error that names where it is, never
+    /// a silent opaque (and never a NaN or infinity into the painter).
+    #[test]
+    fn a_bad_panel_opacity_is_an_error_naming_its_section() {
+        for bad in ["", "glass", "1.5", "-0.1", "NaN", "inf"] {
+            let pairs = [("board.panel_opacity", bad)];
+            let got = panel_opacity(sections(&pairs), "board");
+            assert!(
+                got.as_ref()
+                    .is_err_and(|e| e.starts_with("[board] panel_opacity")),
+                "{bad:?}: {got:?}"
+            );
+        }
+        let pairs = [("wheelhouse.panel_opacity", "x")];
+        let got = panel_opacity(sections(&pairs), "lel");
+        assert!(got.is_err_and(|e| e.starts_with("[wheelhouse] panel_opacity")));
+        for ok in ["0", "0.0", "1", "1.0"] {
+            let pairs = [("lel.panel_opacity", ok)];
+            assert!(panel_opacity(sections(&pairs), "lel").is_ok(), "{ok}");
+        }
     }
 
     /// The CPU raster is the scene's own CPU painting.

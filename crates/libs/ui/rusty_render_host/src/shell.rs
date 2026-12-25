@@ -4,6 +4,7 @@
 //! messages and presents the composed frame (a CPU or wgpu presenter, a later
 //! slice), so nothing here draws and no GPU is needed to build it.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
+use crate::clipboard::{Clipboard, Memory};
+use crate::commands::{Command, Commands};
 use crate::{Frames, Host, HostEvent, HostKey, Next};
 
 /// Device px one wheel notch scrolls.
@@ -34,6 +37,27 @@ pub struct Cx<'a> {
     /// Time since the window opened.
     pub now: Duration,
     pub frames: &'a mut Frames,
+    /// Copy and paste text: the OS clipboard with the `clipboard` feature (when
+    /// it opens), otherwise one held in memory.
+    pub clipboard: &'a mut dyn Clipboard,
+    /// Ask the window to move, minimize, maximize or close: what a custom
+    /// title bar (`Config::decorations` off) needs. Run after this call.
+    pub window: &'a mut Commands,
+}
+
+/// What the shell lends the app besides the host's own state.
+pub(crate) struct Io {
+    clipboard: Box<dyn Clipboard>,
+    commands: Commands,
+}
+
+impl Default for Io {
+    fn default() -> Self {
+        Self {
+            clipboard: Box::new(Memory::default()),
+            commands: Commands::default(),
+        }
+    }
 }
 
 /// What the shell asks of an application. Wheelhouse and the gallery are the
@@ -45,6 +69,9 @@ pub trait App {
     fn update(&mut self, msg: Msg, cx: &mut Cx);
     /// Draw `frame` (already resolved against the host's flags) into `window`.
     fn present(&mut self, window: &Arc<Window>, frame: &Frame, font: &mut UiText);
+    /// A file was dropped on the window (one call per file). The shell draws
+    /// again afterwards. Ignored by default.
+    fn file_dropped(&mut self, _path: PathBuf, _cx: &mut Cx) {}
 }
 
 /// How to open the window.
@@ -55,6 +82,9 @@ pub struct Config {
     pub size: (f64, f64),
     /// Accessibility flags winit cannot read from the OS.
     pub flags: Flags,
+    /// Whether the OS draws the title bar and frame. Off: the app draws its
+    /// own bar and drives the window with `Cx::window`.
+    pub decorations: bool,
 }
 
 /// Why the shell stopped.
@@ -94,6 +124,11 @@ pub fn run(config: Config, app: impl App) -> Result<(), Error> {
         cursor: (0.0, 0.0),
         mods: ModifiersState::empty(),
         failed: None,
+        io: Io {
+            clipboard: open_clipboard(),
+            commands: Commands::default(),
+        },
+        closing: false,
     };
     event_loop.run_app(&mut shell).map_err(Error::Loop)?;
     shell.failed.map_or(Ok(()), |e| Err(Error::Window(e)))
@@ -112,6 +147,9 @@ struct Shell<A: App> {
     mods: ModifiersState,
     /// Why the window could not be made, reported when the loop ends.
     failed: Option<winit::error::OsError>,
+    io: Io,
+    /// The app asked to close the window; the loop ends at the next event.
+    closing: bool,
 }
 
 impl<A: App> Shell<A> {
@@ -124,81 +162,38 @@ impl<A: App> Shell<A> {
             return;
         };
         let now = self.now();
-        let mut cx = cx(&mut self.host, now);
+        let mut cx = cx(&mut self.host, &mut self.io, now);
         self.app.update(msg, &mut cx);
         self.host.frames.request();
+        self.run_commands();
     }
 
-    fn redraw(&mut self) {
-        let Some(window) = &self.window else { return };
-        let now = self.start.elapsed();
-        self.frame = render(&mut self.host, &mut self.app, &self.font, now);
-        self.app.present(window, &self.frame, &mut self.font);
-        self.host.frames.drawn(now);
-    }
-}
-
-/// The context the app sees now.
-fn cx(host: &mut Host, now: Duration) -> Cx<'_> {
-    host.frames.fire(now);
-    Cx {
-        size: host.size,
-        scale: host.scale,
-        flags: host.flags,
-        focus: host.focus.owner(),
-        now,
-        frames: &mut host.frames,
-    }
-}
-
-/// Build the app's tree and compose it for the host's window, with the flags
-/// applied: the part of a redraw that needs no window.
-fn render(host: &mut Host, app: &mut impl App, font: &UiText, now: Duration) -> Frame {
-    let (w, h) = host.size;
-    let tree = app.view(&mut cx(host, now));
-    compose(
-        &tree,
-        Rect {
-            x: 0.0,
-            y: 0.0,
-            w,
-            h,
-        },
-        font,
-    )
-    .with_flags(host.flags)
-}
-
-impl<A: App> ApplicationHandler for Shell<A> {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-        let attrs = Window::default_attributes()
-            .with_title(self.config.title.clone())
-            .with_inner_size(winit::dpi::LogicalSize::new(
-                self.config.size.0,
-                self.config.size.1,
-            ));
-        let window = match event_loop.create_window(attrs) {
-            Ok(window) => window,
-            Err(e) => {
-                self.failed = Some(e);
-                event_loop.exit();
-                return;
+    /// Run what the app queued for its window. Close is deferred to the loop.
+    fn run_commands(&mut self) {
+        for command in self.io.commands.take() {
+            let Some(window) = &self.window else { continue };
+            match command {
+                Command::Drag => {
+                    if let Err(e) = window.drag_window() {
+                        eprintln!("host: drag_window: {e}");
+                    }
+                }
+                Command::Minimize => window.set_minimized(true),
+                Command::ToggleMaximize => window.set_maximized(!window.is_maximized()),
+                Command::Close => self.closing = true,
             }
-        };
-        let size = window.inner_size();
-        self.host = Host::new(
-            (size.width as f32, size.height as f32),
-            window.scale_factor() as f32,
-            self.config.flags,
-        );
-        window.request_redraw();
-        self.window = Some(Arc::new(window));
+        }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn drop_file(&mut self, path: PathBuf) {
+        let now = self.now();
+        let mut cx = cx(&mut self.host, &mut self.io, now);
+        self.app.file_dropped(path, &mut cx);
+        self.host.frames.request();
+        self.run_commands();
+    }
+
+    fn handle_window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => self.redraw(),
@@ -211,6 +206,7 @@ impl<A: App> ApplicationHandler for Shell<A> {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.send(HostEvent::Scale(scale_factor as f32));
             }
+            WindowEvent::DroppedFile(path) => self.drop_file(path),
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::CursorMoved {
                 position: PhysicalPosition { x, y },
@@ -241,6 +237,97 @@ impl<A: App> ApplicationHandler for Shell<A> {
                 )));
             }
             _ => {}
+        }
+    }
+
+    fn redraw(&mut self) {
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        let now = self.start.elapsed();
+        self.frame = render(&mut self.host, &mut self.app, &mut self.io, &self.font, now);
+        self.app.present(&window, &self.frame, &mut self.font);
+        self.host.frames.drawn(now);
+        self.run_commands();
+    }
+}
+
+/// The context the app sees now.
+fn cx<'a>(host: &'a mut Host, io: &'a mut Io, now: Duration) -> Cx<'a> {
+    host.frames.fire(now);
+    Cx {
+        size: host.size,
+        scale: host.scale,
+        flags: host.flags,
+        focus: host.focus.owner(),
+        now,
+        frames: &mut host.frames,
+        clipboard: &mut *io.clipboard,
+        window: &mut io.commands,
+    }
+}
+
+/// The OS clipboard when the feature is on and it opens; else one in memory.
+fn open_clipboard() -> Box<dyn Clipboard> {
+    #[cfg(feature = "clipboard")]
+    if let Ok(system) = crate::clipboard::System::new() {
+        return Box::new(system);
+    }
+    Box::new(Memory::default())
+}
+
+/// Build the app's tree and compose it for the host's window, with the flags
+/// applied: the part of a redraw that needs no window.
+fn render(host: &mut Host, app: &mut impl App, io: &mut Io, font: &UiText, now: Duration) -> Frame {
+    let (w, h) = host.size;
+    let tree = app.view(&mut cx(host, io, now));
+    compose(
+        &tree,
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            w,
+            h,
+        },
+        font,
+    )
+    .with_flags(host.flags)
+}
+
+impl<A: App> ApplicationHandler for Shell<A> {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attrs = Window::default_attributes()
+            .with_title(self.config.title.clone())
+            .with_decorations(self.config.decorations)
+            .with_inner_size(winit::dpi::LogicalSize::new(
+                self.config.size.0,
+                self.config.size.1,
+            ));
+        let window = match event_loop.create_window(attrs) {
+            Ok(window) => window,
+            Err(e) => {
+                self.failed = Some(e);
+                event_loop.exit();
+                return;
+            }
+        };
+        let size = window.inner_size();
+        self.host = Host::new(
+            (size.width as f32, size.height as f32),
+            window.scale_factor() as f32,
+            self.config.flags,
+        );
+        window.request_redraw();
+        self.window = Some(Arc::new(window));
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        self.handle_window_event(event_loop, event);
+        if self.closing {
+            event_loop.exit();
         }
     }
 
@@ -375,12 +462,12 @@ mod tests {
         let t0 = Duration::from_millis(100);
 
         let mut app = timed(Some(Duration::from_millis(250)), false);
-        render(&mut host, &mut app, &font, t0);
+        render(&mut host, &mut app, &mut Io::default(), &font, t0);
         host.frames.drawn(t0);
         assert_eq!(host.frames.next(t0), Next::At(Duration::from_millis(350)));
 
         let mut app = timed(None, true);
-        render(&mut host, &mut app, &font, t0);
+        render(&mut host, &mut app, &mut Io::default(), &font, t0);
         host.frames.drawn(t0);
         assert_eq!(
             host.frames.next(t0),
@@ -397,11 +484,11 @@ mod tests {
         let mut app = timed(Some(period), false);
 
         let t0 = Duration::from_millis(100);
-        render(&mut host, &mut app, &font, t0);
+        render(&mut host, &mut app, &mut Io::default(), &font, t0);
         host.frames.drawn(t0);
         let t1 = t0 + period;
         assert_eq!(host.frames.next(t1), Next::Now, "the timer is due");
-        render(&mut host, &mut app, &font, t1);
+        render(&mut host, &mut app, &mut Io::default(), &font, t1);
         host.frames.drawn(t1);
         assert_eq!(host.frames.next(t1), Next::At(t1 + period));
     }
@@ -416,9 +503,10 @@ mod tests {
         host.frames.drawn(t0);
 
         let t1 = Duration::from_millis(110);
-        let c = cx(&mut host, t1);
+        let mut io = Io::default();
+        let c = cx(&mut host, &mut io, t1);
         c.frames.wake_at(Duration::from_millis(500));
-        render(&mut host, &mut app, &font, t1);
+        render(&mut host, &mut app, &mut Io::default(), &font, t1);
         host.frames.drawn(t1);
         assert_eq!(host.frames.next(t1), Next::At(Duration::from_millis(500)));
     }
@@ -428,10 +516,86 @@ mod tests {
         let font = UiText::embedded().expect("fonts");
         let mut host = Host::new((50.0, 50.0), 1.0, Flags::default());
         let mut app = timed(None, false);
-        let frame = render(&mut host, &mut app, &font, Duration::ZERO);
+        let frame = render(
+            &mut host,
+            &mut app,
+            &mut Io::default(),
+            &font,
+            Duration::ZERO,
+        );
         assert_eq!(app.seen_focus, None);
         host.handle(HostEvent::Key(HostKey::Tab), &frame);
-        render(&mut host, &mut app, &font, Duration::ZERO);
+        render(
+            &mut host,
+            &mut app,
+            &mut Io::default(),
+            &font,
+            Duration::ZERO,
+        );
         assert_eq!(app.seen_focus, Some(1));
+    }
+
+    #[test]
+    fn the_app_copies_and_pastes_through_cx() {
+        let mut host = Host::new((50.0, 50.0), 1.0, Flags::default());
+        let mut io = Io::default();
+        let c = cx(&mut host, &mut io, Duration::ZERO);
+        c.clipboard.set_text("hello").unwrap();
+        assert_eq!(c.clipboard.get_text(), Ok(Some("hello".into())));
+        assert_eq!(io.clipboard.get_text(), Ok(Some("hello".into())));
+    }
+
+    /// An app that records the files dropped on it.
+    #[derive(Default)]
+    struct Drops(Vec<PathBuf>);
+
+    impl App for Drops {
+        fn view(&mut self, _: &mut Cx) -> Node {
+            Node::column()
+        }
+        fn update(&mut self, _: Msg, _: &mut Cx) {}
+        fn present(&mut self, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
+        fn file_dropped(&mut self, path: PathBuf, _: &mut Cx) {
+            self.0.push(path);
+        }
+    }
+
+    #[test]
+    fn dropped_files_reach_the_app_in_order_and_schedule_a_frame() {
+        let mut shell = Shell {
+            config: Config {
+                title: String::new(),
+                size: (50.0, 50.0),
+                flags: Flags::default(),
+                decorations: true,
+            },
+            app: Drops::default(),
+            font: UiText::embedded().expect("fonts"),
+            start: Instant::now(),
+            window: None,
+            host: Host::new((50.0, 50.0), 1.0, Flags::default()),
+            frame: Frame::default(),
+            cursor: (0.0, 0.0),
+            mods: ModifiersState::empty(),
+            failed: None,
+            io: Io::default(),
+            closing: false,
+        };
+        shell.host.frames.drawn(Duration::ZERO);
+        assert_ne!(shell.host.frames.next(Duration::ZERO), Next::Now);
+        shell.drop_file(PathBuf::from("a.md"));
+        shell.drop_file(PathBuf::from("b.md"));
+        assert_eq!(shell.app.0, [PathBuf::from("a.md"), PathBuf::from("b.md")]);
+        assert_eq!(shell.host.frames.next(Duration::ZERO), Next::Now);
+    }
+
+    #[test]
+    fn commands_queued_by_update_wait_for_the_shell_and_close_is_deferred() {
+        let mut host = Host::new((50.0, 50.0), 1.0, Flags::default());
+        let mut io = Io::default();
+        let c = cx(&mut host, &mut io, Duration::ZERO);
+        c.window.drag();
+        c.window.close();
+        assert_eq!(io.commands.take(), [Command::Drag, Command::Close]);
     }
 }

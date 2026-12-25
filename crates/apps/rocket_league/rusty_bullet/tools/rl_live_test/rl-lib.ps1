@@ -106,9 +106,10 @@ function Save-RlShot([string]$Path) {
 }
 
 # Click at window-relative fractions (0..1) of the game window.
-function Click-Rl([double]$Fx, [double]$Fy) {
+function Click-Rl([double]$Fx, [double]$Fy, [string]$Anchor = 'Center') {
   Focus-Rl
   $h = Get-RlWindow; $r = New-Object Win+RECT; [void][Win]::GetWindowRect($h, [ref]$r)
+  $Fx = Convert-RlFraction $Fx $Anchor (($r.R - $r.L) / ($r.B - $r.T))
   $x = [int]($r.L + ($r.R - $r.L) * $Fx); $y = [int]($r.T + ($r.B - $r.T) * $Fy)
   [void][Win]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 250
   [Win]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80
@@ -117,9 +118,10 @@ function Click-Rl([double]$Fx, [double]$Fy) {
 
 # Move the cursor onto a spot and let the menu register the hover (some buttons ignore a click
 # that arrives with no preceding hover).
-function Hover-Rl([double]$Fx, [double]$Fy) {
+function Hover-Rl([double]$Fx, [double]$Fy, [string]$Anchor = 'Center') {
   Focus-Rl
   $h = Get-RlWindow; $r = New-Object Win+RECT; [void][Win]::GetWindowRect($h, [ref]$r)
+  $Fx = Convert-RlFraction $Fx $Anchor (($r.R - $r.L) / ($r.B - $r.T))
   $x = [int]($r.L + ($r.R - $r.L) * $Fx); $y = [int]($r.T + ($r.B - $r.T) * $Fy)
   [void][Win]::SetCursorPos($x - 6, $y - 4); Start-Sleep -Milliseconds 150
   [void][Win]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 700

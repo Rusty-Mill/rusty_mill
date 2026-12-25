@@ -104,6 +104,7 @@ fn main() {
         title: "Mill Board".into(),
         size: (900.0, 600.0),
         flags: Default::default(),
+        decorations: true,
     };
     if let Err(e) = run(config, app) {
         eprintln!("host: {e}");
