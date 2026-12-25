@@ -1,0 +1,4 @@
+[settings]
+name = "dying_bot"
+agent_id = "test/dying_bot"
+run_command = "exit 3"

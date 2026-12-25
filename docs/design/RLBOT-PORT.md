@@ -140,8 +140,12 @@ Build order, each its own PR:
 3. `rb_rlbot_core`: `Env` to `GamePacket`; **first vertical slice** below. **Built**, with lockstep and
    real-time pacing and a binary; the slice's done-criteria are tested (see below).
 4. `rb_rlbot_launch` and `rb_rlbot_match`: start bots from a `bot.toml` and a `match.toml`. **`rb_rlbot_match`
-   built** (the typed `match.toml` / `bot.toml` model with its own small TOML reader); `rb_rlbot_launch` **built** (`Launcher`: shell `run_command` in `root_dir` with the RLBot environment, exit reporting by bot name, polite stop then kill; the chaser test has not yet switched to it), so bots are no longer only
-   started by hand.
+   built** (the typed `match.toml` / `bot.toml` model with its own small TOML reader); `rb_rlbot_launch` **built** (`Launcher`: shell `run_command` in `root_dir` with the RLBot environment, exit reporting by bot name, polite stop then kill), and **wired into core** (card #1356): `rb_rlbot_core --match MATCH.TOML` reads the match and
+   bot files, starts each bot itself, and stops them when the match ends, core is interrupted or a bot dies (an error
+   naming the bot). Cars other than RLBot bots and `[[scripts]]` are refused by name for now. Teardown follows the launcher's
+   contract: on Linux the whole process group is stopped and confirmed gone; on Windows the shell's tree
+   through `taskkill`, descendants of an exited shell not tracked. Tested at process level on Linux (`rb_rlbot_core/tests/launch.rs`);
+   the Windows runner is the check for the `cmd /S /C` path. So bots are no longer started by hand.
 5. Boost pads, scores and match phases in the packets; `DesiredGameState`. **Built**: `Simulation::packet`
    emits boost-pad states and timers, scores and match phases (`sim.rs`), with unit tests, and desired state
    is applied and bounds-checked. Match info (gravity, game speed) is reported truthfully in
@@ -162,8 +166,10 @@ Status of the slice (2026-10-23): both done-criteria are tested at process level
 `two_chaser_processes_reach_the_ball_in_a_fixed_time_and_the_same_way_every_time`
 (`rb_rlbot_bridge/tests/chaser_bot.rs`) spawns two built `rb_chaser_bot` executables, blue and orange, with
 `RLBOT_SERVER_PORT` and `RLBOT_AGENT_ID` set as core sets them, against a lockstep `rb_rlbot_core`; the ball is
-hit by frame 3250 (about frame 2390 today) and a second run gives the same packets up to the hit. Still not as
-the slice was written: the test starts the bots, not core (core has no launcher; step 4). Repeatability is
+hit by frame 3250 (about frame 2390 today) and a second run gives the same packets up to the hit. That test starts the bots by hand; as the slice was written
+(2026-12-25, card #1356) `rb_rlbot_core/tests/launch.rs` runs `rb_rlbot_core --match tests/fixtures/chasers.toml --lockstep`, core starts the
+two `rb_chaser_bot` processes itself, and the same two criteria hold (ball hit by frame 3250, identical packets up to the hit over two runs).
+The by-hand test is kept: it also covers the bot binary against a stand-in core (handshake, exit codes). Repeatability is
 also covered at component level by `the_same_bot_gives_the_same_match_every_time` (`tests/core.rs`).
 
 ## 7. Risks

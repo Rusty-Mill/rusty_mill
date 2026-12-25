@@ -13,16 +13,21 @@
 //!   broadcast, stop. [`Pacing::Lockstep`] waits for every bot to answer each packet, which
 //!   makes a run repeatable whatever the bots' speed; [`Pacing::RealTime`] paces at 120 Hz.
 //!
+//! [`run_launched`] starts the bots a `match.toml` names (through `rb_rlbot_launch`) and stops
+//! them when the match ends or one dies.
+//!
 //! Not modelled: ball prediction, match comms, rendering, quick chat, loadouts, starting a
 //! new match over the socket, and every mutator except match length. A client that asks for
 //! them gets nothing (or an [`Event::Ignored`]), never a crash.
 
 mod backend;
 pub mod determinism;
+mod launched;
 mod server;
 mod sim;
 pub mod validation;
 
 pub use backend::{MatchBackend, Poll};
+pub use launched::{run_launched, MatchPlan, PlanError, RunError};
 pub use server::{Core, Event, Pacing, RunEnd};
 pub use sim::{bot_match, controllable_team_info, expected_agents, SetupError, Simulation};

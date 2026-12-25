@@ -8219,6 +8219,8 @@ dependencies = [
  "rb_physics_bullet",
  "rb_rlbot_bridge",
  "rb_rlbot_client",
+ "rb_rlbot_launch",
+ "rb_rlbot_match",
  "rb_rlbot_wire",
  "rb_scenario",
 ]
