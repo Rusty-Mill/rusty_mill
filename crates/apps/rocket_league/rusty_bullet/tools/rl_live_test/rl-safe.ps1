@@ -129,3 +129,15 @@ while ($true) {
   }
   throw 'timestamp watcher did not signal readiness'
 }
+
+function Convert-RlFraction([double]$Fx, [string]$Anchor, [double]$Aspect) {
+  # Menu fractions are calibrated at 16:9. A wider window keeps the 16:9 layout: Left anchors
+  # to the left edge, Center to the middle. Narrower or equal windows are left unscaled.
+  $scale = (16.0 / 9.0) / $Aspect
+  if ($Aspect -le (16.0 / 9.0) + 0.001) { return $Fx }
+  switch ($Anchor) {
+    'Left' { return $Fx * $scale }
+    'Center' { return 0.5 + ($Fx - 0.5) * $scale }
+    default { throw "unknown anchor: $Anchor" }
+  }
+}
