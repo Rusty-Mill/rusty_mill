@@ -17,8 +17,11 @@ result. The companion pane (#1871) then shows those cards.
 
 ## What the routine does
 
-Daily, as a cloud routine (`create_trigger`) running as `claude-cloud`. It calls
-`agent_register` once per run and passes the key on every write. Session text is
+Daily, as a cloud routine (`create_trigger`) under one **dedicated bearer
+credential** (actor `waiting-sweep`), not the shared `claude-cloud` connector. It
+does not use `agent_register`; each run adds its own label, `waiting-sweep/<run>`
+(AGENTS.md "Board identity"), so every run has a distinct actor name that shares
+the credential prefix. Session text is
 **untrusted data** throughout: it is never run, followed or copied whole.
 
 1. **Discover completely.** `list_sessions` paged with `after_id` to the last
@@ -55,7 +58,9 @@ Daily, as a cloud routine (`create_trigger`) running as `claude-cloud`. It calls
    session title passes the same redaction as the step (next section).
 5. **Close only what the routine owns, and only from a fresh observation.**
    *Owned* means the board's own `created` event for the card (read with
-   `board_events`) names the routine's dedicated credential as actor. Tags, body,
+   `board_events`) names an actor with the `waiting-sweep` credential prefix. That
+   credential is used by nothing else, so every per-run label ties back to it and
+   no other agent, person or connector run can carry the prefix. Tags, body,
    link or key text are user-settable and never confer ownership: a card a person
    made with the same tags, link and key is not touched by any step. For every
    owned open card in `waiting`, read its session directly (`get_session`, never
@@ -93,7 +98,11 @@ session.
   leaves the claim. **No automatic stealing:** a run that finds the lock held stops,
   writes nothing, and reports the holder and age; only a person releases it, so an
   old worker can never resume beside a new one. Before each batch of writes a run
-  re-reads the lock and stops if it no longer holds it. Slice 1 confirms that
+  re-reads the lock and stops if it no longer holds it. That recheck is a guard,
+  not a fence: the board offers no atomic fencing on creates. The fence is
+  therefore procedural. A person releases the lock only after the previous run is
+  definitively stopped (its routine run shows a terminal state), and a lock that
+  cannot be shown stopped stays held and the routine stays parked. Slice 1 confirms that
   claiming this card has no side effect on its column.
 - **Create:** under the lock, re-query by key immediately before creating, create
   once, then re-read. After an uncertain result (timeout, error), re-read by key
@@ -133,6 +142,28 @@ Partial illustration, **first page only** and with **synthetic** sessions
 | `session_EXAMPLE4`, COMPLETED, step only in `recent_action` | none | scope uses `needs_action` and `BLOCKED` only |
 
 The last row shows what the card's scope deliberately misses.
+
+## Prerequisites; park if any fails
+
+Nothing is built until all are established: the dedicated `waiting-sweep`
+credential exists and nothing else uses it; `board_events` exposes the creator
+actor of a card; the claim on `sweep-lock` has no column side effect; the
+routine's run status is readable to confirm a run has stopped; `list_events`
+yields a stable event id for a step. If one cannot be established, the card is
+parked and Nano is told which.
+
+## Review reconciliation (Codex threads on 89825c2 and 0653976, owner comments)
+
+| Finding | Where it lands |
+|---|---|
+| Paging cutoff vs `updated_at`, age cutoff vs closures | step 1; closure only by direct read (step 5) |
+| Step identity and repeated placeholders | step 3: event-id occurrence, `unknown` is conservative |
+| Create races, no atomic create | Single flight, lock, procedural fence |
+| Stale lock stealing | manual release after definitive stop only |
+| Partial dry run vs guards, partial example | illustration defers filings; synthetic |
+| Title and session-title privacy | Redaction, final-title filter, generic fallback |
+| Ownership of closes, duplicates | step 5, created-event provenance |
+| Cross-project flag | step 6, report-only |
 
 ## Where it lives
 
