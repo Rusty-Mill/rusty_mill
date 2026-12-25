@@ -104,6 +104,7 @@ foreach ($rep in 1..$Repeat) {
             $bridge = Start-Process $bridgeExe -PassThru -WindowStyle Hidden `
                 -ArgumentList @("--capture", $capture, "--stop-after", $Seconds, "--open", "`"$openCommand`"", "--match-length", "unlimited", "${agentId}:0") `
                 -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+            $null = $bridge.Handle   # keeps ExitCode readable after exit
             if (-not (Wait-ForText $log "serving bots" 30)) { throw "bridge did not start" }
             $game = Start-BridgedGame
             $env:RLBOT_SERVER_PORT = "23234"; $env:RLBOT_AGENT_ID = $agentId
@@ -111,6 +112,7 @@ foreach ($rep in 1..$Repeat) {
             $tape = Start-Process $botExe -PassThru -WindowStyle Hidden -WorkingDirectory $bot `
                 -RedirectStandardOutput "$log.bot" -RedirectStandardError "$log.bot.err"
             if (-not $bridge.WaitForExit(($Seconds + 420) * 1000)) { throw "bridge did not finish in time" }
+            if ($bridge.ExitCode -ne 0) { throw "bridge failed (exit $($bridge.ExitCode)); see $log.err" }
             if (-not (Test-Path $capture) -or (Get-Item $capture).Length -eq 0) { throw "no capture was written; see $log" }
             Write-Host "  $((Get-Content $capture | Measure-Object -Line).Lines) frames"
         } finally {

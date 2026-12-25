@@ -16,7 +16,7 @@ use std::{
     error::Error,
     fmt::Write as _,
     fs::{self, File},
-    io::Write as _,
+    io::{ErrorKind, Write as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread::sleep,
@@ -24,7 +24,7 @@ use std::{
 };
 
 use rb_capture_ingest::write_frames;
-use rb_rl_game_bridge::{Clump, Recorder};
+use rb_rl_game_bridge::{CaptureFile, Clump, Recorder};
 use rb_rlbot_client::{Connection, CoreMessage};
 use rb_rlbot_wire::{
     ConnectionSettings, CustomBot, DebugRendering, EnvironmentVariable, ExistingMatchBehavior,
@@ -453,22 +453,32 @@ fn pads_line(packet: &GamePacket, changed: &[usize]) -> String {
 ///
 /// Frames come from [`Recorder`] (the #1990 recorder): one per physics tick, quaternion
 /// rotations, timestamps from 0 and strictly increasing. Core does not tell us any car's input,
-/// so every car is written with unrecovered input (`pitch`/`yaw`/`roll` unset).
-struct PacketCapture {
-    out: File,
+/// so every car is written with unrecovered input (`pitch`/`yaw`/`roll` unset). The frames go to
+/// `<capture>.partial` until the run completes and [`CaptureFile::commit`] renames it.
+struct PacketCapture<W = File> {
+    out: CaptureFile<W>,
     recorder: Recorder,
     frames: u64,
 }
 
 impl PacketCapture {
+    /// Replaces whatever an earlier run left under either name.
     fn create(path: &Path) -> Result<Self> {
+        for old in [path.to_path_buf(), path.with_extension("jsonl.partial")] {
+            match fs::remove_file(old) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
         Ok(Self {
-            out: File::create(path)?,
+            out: CaptureFile::create(path)?,
             recorder: Recorder::new(),
             frames: 0,
         })
     }
+}
 
+impl<W: std::io::Write> PacketCapture<W> {
     /// Writes the frame for `packet`, if it began a new tick with a ball in play.
     fn packet(&mut self, packet: &GamePacket) -> Result<()> {
         let clump = Clump {
@@ -643,12 +653,16 @@ fn run_one_inner(mode: &Capture, name: &str, path: &Path, capture: &Path) -> Res
     conn.send(StopCommand {
         shutdown_server: false,
     })?;
+    // Every wait above succeeded: only now does the capture take its final name.
+    if let Some(capture) = packets {
+        capture.out.commit()?;
+    }
     Ok(())
 }
 
 /// Feeds one core packet to the packet capture, if this run has one. A write error is reported
-/// and the capture is dropped, so the run fails at its end with "no frame" rather than hiding it.
-fn record_packet(packets: &mut Option<PacketCapture>, packet: &GamePacket) {
+/// and the capture is dropped (left partial), so the run fails at its end with "no frame".
+fn record_packet<W: std::io::Write>(packets: &mut Option<PacketCapture<W>>, packet: &GamePacket) {
     let Some(capture) = packets.as_mut() else {
         return;
     };
@@ -827,11 +841,47 @@ mod tests {
         capture.packet(&packet_with_ball(1, 5.0)).expect("repeat");
         capture.packet(&packet_with_pads(2, &[])).expect("no ball");
         capture.packet(&packet_with_ball(2, 5.01)).expect("second");
+        assert_eq!(capture.frames, 2);
+        assert!(!path.exists(), "not under its final name before commit");
+        capture.out.commit().expect("commit");
         let lines = read_lines(&path);
         let _ = fs::remove_file(&path);
-        assert_eq!(capture.frames, 2);
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].contains(r#""timestamp_secs":0.0"#), "{}", lines[0]);
+    }
+
+    /// Reports a full disk on every write.
+    struct Full;
+
+    impl std::io::Write for Full {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(ErrorKind::StorageFull.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_truncated_or_failed_packet_capture_never_takes_the_final_name() {
+        let path = std::env::temp_dir().join(format!("rb_cut_{}.jsonl", std::process::id()));
+        let partial = path.with_extension("jsonl.partial");
+        // Truncated: frames arrived, but the run failed before committing.
+        let mut capture = PacketCapture::create(&path).expect("create");
+        capture.packet(&packet_with_ball(1, 5.0)).expect("frame");
+        drop(capture);
+        assert!(!path.exists() && partial.exists());
+
+        fs::remove_file(&partial).expect("remove");
+        let mut packets = Some(PacketCapture {
+            out: CaptureFile::create_with(&path, |_| Full).expect("create"),
+            recorder: Recorder::new(),
+            frames: 0,
+        });
+        record_packet(&mut packets, &packet_with_ball(1, 5.0));
+        assert!(packets.is_none() && !path.exists());
+        fs::remove_file(&partial).expect("remove");
     }
 
     #[test]

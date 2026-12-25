@@ -4,7 +4,7 @@
 //! ```text
 //! rb_rl_bridge [--game-port N] [--port N] [--launch RocketLeague.exe] [--no-spawn]
 //!              [--record-in FILE] [--record-out FILE]
-//!              [--open CONSOLE_COMMAND] [--capture FILE [--stop-after SECS]] AGENT_ID:TEAM...
+//!              [--open CONSOLE_COMMAND] [--capture FILE --stop-after SECS] AGENT_ID:TEAM...
 //! ```
 //!
 //! Listens for the game on `--game-port` (default 23233) and serves bots on `--port` (default
@@ -21,23 +21,27 @@
 //! loads a match with no menu input (`Open Stadium_P?game=TAGame.GameInfo_Soccar_TA?Playtest?
 //! GameTags=PlayerCount8,Freeplay,UnlimitedTime` is core's Freeplay). `--capture FILE` writes the
 //! session in the capture format, one frame per physics tick, with each bot's own input recorded
-//! as it sent it (no BakkesMod, no RLBot core); `--stop-after SECS` ends the run that long after
-//! the first frame. Offline only.
+//! as it sent it (no BakkesMod, no RLBot core); `--stop-after SECS` (required with `--capture`)
+//! ends the run that long after the first frame. Frames go to `FILE.partial`, which is renamed to
+//! `FILE` only if the run lasted that long with frames still arriving; otherwise the exit code is
+//! non-zero. Offline only.
 
+use std::cell::RefCell;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use rb_capture_ingest::write_frames;
 use rb_rl_game_bridge::{
-    needs_epic_login, rlbot_args, GameLaunch, GameListener, LinkBackend, EPIC_LAUNCH_WARNING,
-    IDEAL_GAME_PORT, RLBOT_SOCKETS_PORT,
+    needs_epic_login, rlbot_args, CaptureFile, GameLaunch, GameListener, LinkBackend,
+    EPIC_LAUNCH_WARNING, IDEAL_GAME_PORT, RLBOT_SOCKETS_PORT,
 };
-use rb_rlbot_core::{bot_match, Core, Event, Pacing};
+use rb_rlbot_core::{bot_match, Core, Event, Pacing, RunEnd};
 use rb_rlbot_wire::MatchLengthMutator;
 
 /// A stream that copies what passes through it to files, to see what the game and the bridge
@@ -161,6 +165,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     if parsed.stop_after.is_some() && parsed.capture.is_none() {
         return Err("--stop-after needs --capture".into());
     }
+    if parsed.capture.is_some() && parsed.stop_after.is_none() {
+        return Err("--capture needs --stop-after: only a bounded run can complete".into());
+    }
     Ok(parsed)
 }
 
@@ -204,15 +211,39 @@ fn say(line: &str) {
 /// Ends `Core::run` (set by the `--stop-after` timer).
 static STOP: AtomicBool = AtomicBool::new(false);
 
-/// A sink that appends each frame to `path` (which must not exist) and, on the first frame,
-/// starts the `--stop-after` timer.
+/// The longest gap before the stop that still counts as frames arriving.
+const STALL: Duration = Duration::from_secs(2);
+
+/// The capture being written, shared by the sink and the end of the run.
+struct Capturing {
+    file: CaptureFile,
+    last_frame: Instant,
+}
+
+/// Renames the capture to its final name if `--stop-after` ended the run (`Interrupted`: only
+/// that timer sets the stop flag) while the game was still sending frames.
+fn complete(file: CaptureFile, end: RunEnd, quiet: Duration) -> Result<(), String> {
+    if end != RunEnd::Interrupted {
+        return Err(format!("capture incomplete: the run ended early ({end:?})"));
+    }
+    if quiet > STALL {
+        return Err(format!(
+            "capture incomplete: no frame for the last {:.1}s",
+            quiet.as_secs_f64()
+        ));
+    }
+    file.commit()
+        .map_err(|e| format!("capture not committed: {e}"))
+}
+
+/// A sink that appends each frame to the capture and, on the first frame, starts the
+/// `--stop-after` timer.
 fn capture_sink(
-    path: &str,
+    capture: Rc<RefCell<Capturing>>,
     stop_after: Option<Duration>,
-) -> io::Result<impl FnMut(rb_domain::PhysicsFrame) -> io::Result<()>> {
-    let mut out = File::create_new(path)?;
+) -> impl FnMut(rb_domain::PhysicsFrame) -> io::Result<()> {
     let mut frames = 0u64;
-    Ok(move |frame: rb_domain::PhysicsFrame| {
+    move |frame: rb_domain::PhysicsFrame| {
         if frames == 0 {
             say("capture: first frame");
             if let Some(after) = stop_after {
@@ -223,12 +254,14 @@ fn capture_sink(
             }
         }
         frames += 1;
-        write_frames(&[frame], &mut out).map_err(|e| io::Error::other(e.to_string()))?;
+        let mut capture = capture.borrow_mut();
+        capture.last_frame = Instant::now();
+        write_frames(&[frame], &mut capture.file).map_err(|e| io::Error::other(e.to_string()))?;
         if frames % 1_000 == 0 {
             say(&format!("capture: {frames} frames"));
         }
         Ok(())
-    })
+    }
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -275,8 +308,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(command) = args.open.clone() {
         backend = backend.with_open_command(command);
     }
-    if let Some(path) = &args.capture {
-        backend = backend.with_capture(capture_sink(path, args.stop_after)?);
+    let capture = match &args.capture {
+        Some(path) => Some(Rc::new(RefCell::new(Capturing {
+            file: CaptureFile::create(path)?,
+            last_frame: Instant::now(),
+        }))),
+        None => None,
+    };
+    if let Some(capture) = &capture {
+        backend = backend.with_capture(capture_sink(Rc::clone(capture), args.stop_after));
     }
     // Pacing is ignored for a game: it decides when a packet exists.
     let mut core = Core::from_listener(bots, backend, Pacing::RealTime)?;
@@ -286,6 +326,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         event => say(&format!("{event:?}")),
     })?;
     say(&format!("rb_rl_bridge finished: {end:?}"));
+    // Drops the sink, and with it the other handle on the capture.
+    drop(core);
+    if let Some(capture) = capture.and_then(Rc::into_inner) {
+        let capture = capture.into_inner();
+        complete(capture.file, end, capture.last_frame.elapsed())?;
+    }
     Ok(())
 }
 
@@ -310,6 +356,29 @@ mod tests {
         assert_eq!(stamped(Duration::from_millis(45_678), "x"), "[  45.678s] x");
         // Past a thousand seconds the stamp grows rather than truncating.
         assert_eq!(stamped(Duration::from_secs(12_345), "x"), "[12345.000s] x");
+    }
+
+    #[test]
+    fn capture_needs_a_bound() {
+        let line = ["--capture", "x.jsonl", "bot:0"].map(str::to_string);
+        assert!(parse(line.into_iter()).is_err());
+    }
+
+    #[test]
+    fn a_truncated_or_stalled_run_never_takes_the_final_name() {
+        let path = std::env::temp_dir().join(format!("rb-bridge-cap-{}", std::process::id()));
+        let partial = format!("{}.partial", path.display());
+        for (end, quiet, ok) in [
+            (RunEnd::GameClosed, Duration::ZERO, false),
+            (RunEnd::Interrupted, STALL * 2, false),
+            (RunEnd::Interrupted, Duration::ZERO, true),
+        ] {
+            let _ = std::fs::remove_file(&partial);
+            let file = CaptureFile::create(&path).unwrap();
+            assert_eq!(complete(file, end, quiet).is_ok(), ok, "{end:?} {quiet:?}");
+            assert_eq!(path.exists(), ok, "{end:?} {quiet:?}");
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
