@@ -171,10 +171,7 @@ pub fn view_panel(
     // A panel is glass over the chrome's own backdrop, so it needs the flags,
     // and they win over whatever material it was given: reduced transparency
     // and increased contrast leave the plain opaque panel.
-    let panel = panel
-        .zip(glass)
-        .map(|(m, f)| m.resolved(f))
-        .filter(|m| m.opacity < 1.0);
+    let panel = Chrome::admit(panel, glass);
     let own = match panel {
         Some(_) => Chrome {
             muted: c.text,
