@@ -19,6 +19,11 @@ HOLDOUT=/srv/lel/dedup-manager-holdout   # same absolute root as the real open: 
 HPROFILES=/srv/lel/dedup-manager-holdout.profiles.json
 BIN=/opt/lel/current/bin
 R="sudo -H -u orch-runner"
+# HERE-BEGIN (before cd /: the script's real directory, symlinks resolved; the test extracts these lines)
+SELF=$(readlink -f -- "$0") && [[ $SELF == /* && -f $SELF ]] || { echo "STOP: cannot resolve this script's real path from $0" >&2; exit 1; }
+HERE=${SELF%/*}
+[ -f "$HERE/golden-digest.sh" ] || { echo "STOP: golden-digest.sh not found next to $SELF" >&2; exit 1; }
+# HERE-END
 cd /   # orch-runner cannot enter baileyrd's directories
 
 die() { echo "STOP: $*" >&2; exit 1; }
@@ -46,7 +51,7 @@ done
 [ "$($R find $HOLDOUT -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ')" = "golden image.py match.py resume.py safety.py " ] \
   || die "$HOLDOUT holds something besides the four files and golden/"
 echo "golden (file count, tree sha256):"
-$R bash -s -- $HOLDOUT/golden <"$(dirname "$(readlink -f "$0")")/golden-digest.sh" || die "golden digest failed"
+$R bash -s -- $HOLDOUT/golden <"$HERE/golden-digest.sh" || die "golden digest failed"
 
 # ---- 1. Stage the open inputs (scratch; container_file_t is the policy default)
 echo "=== 1. stage $ROOT"
