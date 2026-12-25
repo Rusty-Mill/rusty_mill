@@ -10707,6 +10707,7 @@ dependencies = [
 name = "rusty_render_host"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "rusty_board_ui",
  "rusty_render",
  "rusty_render_wgpu",

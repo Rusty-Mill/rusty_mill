@@ -9,8 +9,11 @@
 //! events into [`HostEvent`]s, drives [`Frames`] with the event loop's control
 //! flow, and hands each frame to the app to present. With `softbuffer`,
 //! [`cpu::CpuPresenter`] is the CPU presenter an app calls from `present`; with
-//! `gpu`, [`gpu::GpuPresenter`] draws it with wgpu instead.
+//! `gpu`, [`gpu::GpuPresenter`] draws it with wgpu instead. [`clipboard`] is
+//! the text clipboard the app reaches through `Cx`; the `clipboard` feature
+//! backs it with the OS.
 
+pub mod clipboard;
 #[cfg(feature = "softbuffer")]
 pub mod cpu;
 mod event;
