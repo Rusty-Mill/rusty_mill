@@ -60,7 +60,11 @@ under his own identity is the fallback path, not the required one.
 - `tags`: `mill-board`, `card:<number>`.
 - `metadata.decision_ref: "next"` (remind-me assigns the number; the board never picks one).
 - `metadata.tag: "stated"`.
-- `metadata.source`: `mill-board:card/<number>#<event id>` plus his identity.
+- `metadata.source`: the **canonical original-source provenance**, the same for every capture of one
+  answer: where he said it (his message id, tap record id, or the board comment id) and his identity.
+  It is never the capture event.
+- `metadata.capture`: the capture-event provenance, kept separate: `mill-board:card/<number>#<event id>`
+  and which path reported it (external pointer or board confirmation). Not part of the payload hash.
 - `metadata.rationale`: the card's `why`, capped at 1 KiB.
 - `metadata.answers`: bound to the **exact question the action settles**, never "any open question on
   the card". The action names its question: the inbox escalation id for inbox actions, or the `Q`
@@ -72,7 +76,14 @@ under his own identity is the fallback path, not the required one.
   same value whichever path captures it (agent pointer verified externally, or his confirmation on the
   board), so one answer maps to one decision however many sources report it.
 - `metadata.idempotency_key`: `mill-board:original:<original_id>`, sent as remind-me's unique key, and
-  `metadata.payload_hash`: a hash of the canonical payload (content, project, source, answers).
+  `metadata.payload_hash`: a hash of the canonical payload (content, project, original `source`,
+  `answers`), excluding `capture`, so cross-source captures of one answer are identical replays.
+  **Cross-source replay prerequisites:** a board confirmation names the original answer **explicitly**
+  (`original_id` it was shown from); it is never matched to an earlier capture by guessing from
+  content. The original source and exact target answer (the `answers` question) must match the
+  existing row before replay; if they cannot be established, the capture stays pending, not a 409
+  and not a new row. Original-source verification also checks for a later correction, hold or
+  superseding answer on the same scope (D1161) and refuses to capture a superseded one.
 
 The board then appends the returned `D<number>` to the card's `log_refs` through the existing
 `card_update` path, so it shows in `card_get` with its live status. It does not copy the text back.
