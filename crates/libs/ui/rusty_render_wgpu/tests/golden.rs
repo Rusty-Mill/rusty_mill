@@ -231,6 +231,18 @@ fn no_adapter_is_an_error_to_fall_back_on() {
     assert!(matches!(r, Err(Error::NoAdapter)), "{:?}", r.err());
 }
 
+/// A renderer opened here names its adapter and backend (so a log can say
+/// which GPU drew), e.g. "AMD Radeon RX 7800 XT (Vulkan)".
+#[test]
+fn an_opened_renderer_names_its_adapter() {
+    let Some(g) = gpu() else { return };
+    let name = g.adapter_name();
+    assert!(
+        name.ends_with(')') && name.contains(" ("),
+        "adapter name: {name:?}"
+    );
+}
+
 /// Vertical 4-px stripes with a glass panel over them.
 fn striped(opacity: f32, blur: f32) -> Scene {
     use rusty_render::Material;

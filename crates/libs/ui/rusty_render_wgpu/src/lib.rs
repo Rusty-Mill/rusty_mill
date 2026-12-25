@@ -80,8 +80,20 @@ impl Gpu {
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
             .map_err(|e| Error::Device(e.to_string()))?;
         let mut gpu = Self::new(device, queue, wgpu::TextureFormat::Rgba8Unorm)?;
-        gpu.software = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+        gpu.adopt(&adapter.get_info());
         Ok(gpu)
+    }
+
+    /// Take what is known of the adapter this renderer's device came from.
+    pub(crate) fn adopt(&mut self, info: &wgpu::AdapterInfo) {
+        self.software = info.device_type == wgpu::DeviceType::Cpu;
+        self.adapter = format!("{} ({})", info.name, info.backend);
+    }
+
+    /// The adapter's name and backend, such as "AMD Radeon RX 7800 XT
+    /// (Vulkan)"; empty when the device was handed in rather than opened here.
+    pub fn adapter_name(&self) -> &str {
+        &self.adapter
     }
 
     /// Whether the adapter is a software rasteriser (lavapipe, WARP), so the

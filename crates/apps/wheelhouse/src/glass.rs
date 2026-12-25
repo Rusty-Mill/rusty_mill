@@ -319,7 +319,10 @@ impl Raster {
     fn try_gpu(&mut self) {
         if matches!(self.gpu, Gpu::Untried) {
             self.gpu = match rusty_render_wgpu::Gpu::headless(rusty_render_wgpu::Backends::all()) {
-                Ok(g) => Gpu::Ready(Box::new(g)),
+                Ok(g) => {
+                    eprintln!("wheelhouse: {} on the GPU: {}", self.tab, g.adapter_name());
+                    Gpu::Ready(Box::new(g))
+                }
                 Err(e) => {
                     eprintln!("wheelhouse: {} on the CPU: {e}", self.tab);
                     Gpu::Off

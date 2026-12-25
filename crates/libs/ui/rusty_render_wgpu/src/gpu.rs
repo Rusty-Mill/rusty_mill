@@ -71,6 +71,8 @@ pub struct Stats {
 pub struct Gpu {
     /// The adapter is a software rasteriser (lavapipe, WARP): the CPU draws.
     pub(crate) software: bool,
+    /// The adapter's name and backend, e.g. "AMD Radeon RX 7800 XT (Vulkan)".
+    pub(crate) adapter: String,
     stats: Stats,
     allocs: u32,
     pub(crate) device: wgpu::Device,
@@ -447,6 +449,7 @@ impl Gpu {
         let instances = instance_buffer(&device, 64 * STRIDE);
         Ok(Self {
             software: false,
+            adapter: String::new(),
             device,
             queue,
             format,
