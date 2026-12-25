@@ -157,6 +157,7 @@ impl CoreProcess {
 
 /// How long a dropped core gets to run its own teardown after SIGTERM: the bots' grace (3 s) and
 /// the launcher's bounded wait (5 s) fit inside.
+#[cfg(target_os = "linux")]
 const DROP_GRACE: Duration = Duration::from_secs(12);
 
 impl Drop for CoreProcess {
