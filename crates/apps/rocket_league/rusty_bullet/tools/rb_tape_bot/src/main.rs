@@ -119,6 +119,11 @@ impl Agent for TapeBot {
             );
             self.state_frame = Some(frame);
             packet_queue.push(start_state(&self.scenario));
+            // Nothing is pressed on the packet that sets the state.
+            packet_queue.push(PlayerInput {
+                player_index: self.index,
+                controller_state: controller(Input::default()),
+            });
             return;
         };
         // The state lands some ticks after it is sent (a game behind a bridge took about twenty),
@@ -169,4 +174,63 @@ fn main() {
     })
     .expect("run_bots crashed");
     println!("tape bot `{agent_id}` exited");
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn bot(json: &str) -> TapeBot {
+        let scenario = Scenario::from_json(json).unwrap();
+        TapeBot {
+            index: 0,
+            scenario,
+            last_frame: None,
+            start_frame: None,
+            state_frame: None,
+            sent_tick: None,
+        }
+    }
+
+    const TAPE: &str = r#"{"name":"t","settle_ticks":0,"car":{"location":[0,0,17]},
+        "steps":[{"ticks":2},{"ticks":1,"jump":true,"pitch":-1.0},{"ticks":3}]}"#;
+
+    #[test]
+    fn a_press_on_a_skipped_tick_is_sent_on_the_next_packet() {
+        let mut b = bot(TAPE);
+        assert!(!b.input_for(0).jump);
+        b.sent_tick = Some(1);
+        // Tick 2 (the jump) never arrived; the packet for tick 3 carries it.
+        let late = b.input_for(3);
+        assert!(late.jump && late.pitch == -1.0);
+        // On time, the press is just the tick's own input.
+        b.sent_tick = Some(1);
+        assert!(b.input_for(2).jump);
+        // Nothing skipped, nothing added.
+        b.sent_tick = Some(2);
+        assert!(!b.input_for(3).jump);
+    }
+
+    #[test]
+    fn a_car_with_no_packet_entry_counts_as_placed() {
+        let b = bot(TAPE);
+        let packet = GamePacket {
+            players: Vec::new(),
+            boost_pads: Vec::new(),
+            balls: Vec::new(),
+            match_info: rb_rlbot_wire::MatchInfo {
+                seconds_elapsed: 0.0,
+                game_time_remaining: 0.0,
+                is_overtime: false,
+                is_unlimited_time: false,
+                match_phase: MatchPhase::Active,
+                world_gravity_z: -650.0,
+                game_speed: 1.0,
+                frame_num: 0,
+            },
+            teams: Vec::new(),
+        };
+        assert!(placed(&b.scenario, 0, &packet));
+    }
 }
