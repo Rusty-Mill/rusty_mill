@@ -5,6 +5,7 @@ Format: Added / Changed / Deprecated / Removed / Fixed / Security, newest first.
 
 ## [Unreleased]
 ### Added
+- FR-008 lint (RB-SIM-001, card #1913): `rb_env/tests/banned_nondeterminism.rs` fails CI, with file and line, when `rb_domain`, `rb_physics_bullet` or `rb_env` use a wall clock, threads, unseeded randomness, hash-map iteration, `mul_add`, `static mut` or environment variables. One sorted warm-start cache iteration is annotated `fr008-allow`.
 - RLBot lockstep input in the determinism gate (RB-SIM-001 input 5, card #1914): `rb_rlbot_core::determinism` runs a two-bot `Simulation` with scripted controls and one `DesiredGameState` injection, and `rb-hash-streams` prints its per-frame `Env` and `GamePacket` hashes as tape `rlbot-lockstep`; the CI steps compare it across processes and debug vs release unchanged.
 - The determinism gate (RB-SIM-001, card #1345): `rb_domain::frame_hash` (FNV-1a, frozen vector), `Env::state_hash` over the whole state (hidden state included), the `rb_env::determinism` harness and the `rb-hash-streams` binary; steps in the replay-viewer CI job compares two release processes and a debug build per tick. Finding: the world quantises analog inputs to a byte, so a one-ulp input change is invisible; the negative control uses one quantisation step.
 ### Changed
