@@ -29,34 +29,45 @@ Open question 1 asks whether to widen or narrow this list.
 
 ## Who the writer is, and `stated`
 
-`tag: stated` only when the actor is Nano himself: a signed-in credential of his own, never a
-connector, a named role or an agent. This is the test `card_approve` already applies to the owner's
-confirmation (`signed_in && admin`), and it is D1161's "approval made under his own human board
-identity". The board is the writer; the row's `source` names the board event, so the claim is
-checkable.
+`tag: stated` only when the actor is Nano himself under his own human board identity (D1161). The
+test is the credential **kind**, not a role: the transport-bound owner identity that
+`owner_authority.rs` already authenticates. `role: admin` plus "signed in" is **not** enough: a
+connector-admin, a named admin role or an agent's admin token must never produce `stated`, so the
+capture does not reuse `card_approve`'s `signed_in && admin` shortcut. Required tests: connector with
+admin, named actor with admin, agent with admin, and a non-owner signed-in admin each yield no
+`stated` row (they queue a pending pointer or are refused); only the owner identity yields one.
+The board is the writer; the row's `source` names the board event, so the claim is checkable.
 
-**Agent-made approval** (an agent calls `card_approve` or files an inbox action with `verbatim` and
-`source` from a conversation): D1161 makes that a pointer, never proof. So it writes **no decision
-row**. It files a pending capture on the card (same pattern as the proxy's pending merge approval).
-When Nano confirms on the board under his own identity, the confirmation writes the `stated` row. If
-he never does, the card shows "decision not logged" and nothing is invented. The agent's `verbatim`
-and `source` are kept in the pending entry as the pointer to follow.
+**Agent-made approval** (an agent files an approval with `verbatim` and `source` from a conversation):
+D1161 makes that a pointer, never proof, so it writes **no decision row on its own**. It files a
+pending capture holding the pointer. Nano need not repeat the answer on the board: the pointer is
+**verified against the original** (his message by id in the Claude app or claude.ai, a decision-card
+tap record, or a relay the server marks as his) through the existing canonical authority, and the
+words are taken from that original, never from the agent's `verbatim`. Verified: the `stated` row is
+written with the original's pointer in `source`. Not verifiable or not matching: the entry stays
+pending and the card shows "decision not logged"; nothing is invented. A confirmation on the board
+under his own identity is the fallback path, not the required one.
 
 ## The row
 
 `POST` to remind-me's memory route, one row per capture:
 
 - `memory_type: decision`, `category: fact`.
-- `content`: his words, verbatim, capped at 2 KiB; nothing paraphrased.
+- `content`: his words, verbatim and with their provenance. Over 2 KiB the capture is **rejected**
+  with a visible reason, or, if he chooses, stored with an explicit `truncated: true` and the original's
+  pointer; it is never cut silently or labelled `verbatim` when cut.
 - `project`: the remind-me project mapped from the card's board project (open question 2).
 - `tags`: `mill-board`, `card:<number>`.
 - `metadata.decision_ref: "next"` (remind-me assigns the number; the board never picks one).
 - `metadata.tag: "stated"`.
 - `metadata.source`: `mill-board:card/<number>#<event id>` plus his identity.
 - `metadata.rationale`: the card's `why`, capped at 1 KiB.
-- `metadata.answers`: the question refs among the card's `log_refs` that this action answers
-  (the card's `Q` refs only if the action is on a card whose open question it resolves).
-- `metadata.idempotency_key`: `mill-board:<card number>:<event id>`.
+- `metadata.answers`: bound to the **exact question the action settles**, never "any open question on
+  the card". The action names its question: the inbox escalation id for inbox actions, or the `Q`
+  ref the decision comment `resolves`. The board maps that to one `Q` ref in the card's `log_refs`.
+  Zero or several candidates: `answers` is left empty and the capture notes it; the board does not
+  guess.
+- `metadata.idempotency_key`: `mill-board:<card number>:<event id>`, sent as remind-me's unique key.
 
 The board then appends the returned `D<number>` to the card's `log_refs` through the existing
 `card_update` path, so it shows in `card_get` with its live status. It does not copy the text back.
@@ -67,10 +78,17 @@ The board then appends the returned `D<number>` to the card's `log_refs` through
    on the card (card data, no SQLite schema change, ADR-0007). A remind-me outage never blocks him.
 2. A background pass (same loop shape as the 60 s log refresh) sends queued entries, oldest first,
    with the key, a 2 s timeout and backoff (1 min, doubling, cap 1 h).
-3. **No double write:** before each retry the board looks the key up in remind-me
-   (`GET /api/memories?tags=...`, matched on `metadata.idempotency_key`). Found: adopt that number,
-   do not post. Absent: post. This holds even if the first POST succeeded and the answer was lost.
-   If remind-me dedupes on the key itself, the lookup is redundant but harmless (open question 3).
+3. **No double write needs an authoritative unique key at remind-me.** Lookup-before-POST alone does
+   not give idempotence: two workers can both see "absent", and a just-written row may not yet be
+   visible. So this design **requires** remind-me to enforce `metadata.idempotency_key` as unique and
+   return the existing row (and its number) on a repeat. That is a prerequisite: slice 2 does not start
+   until remind-me has it. Exactly-once is claimed only from that contract, never from read-before-write.
+   If remind-me cannot offer it, the fallback is a durable single-writer reservation: one board
+   process holds a persisted lease and a per-key `sending` mark written before each POST; after a crash
+   or lost answer the entry is `unknown`, and reconciliation (lookup by key, and by `source`) either
+   adopts the row or, if it cannot tell, stays `unknown` and shows on the card for a person. It never
+   re-posts an `unknown` entry blindly. Tests: two concurrent workers, lost response, POST succeeded
+   but lookup lags, restart mid-send.
 4. A `4xx` other than 429 (unregistered project, bad shape) is not retried: the entry becomes
    `refused` with remind-me's reason, shown on the card, and a `blocker` comment is added once.
 5. A queued entry older than 7 days shows on `board_stale`. Entries are kept until logged or refused.
@@ -99,9 +117,10 @@ The board then appends the returned `D<number>` to the card's `log_refs` through
 1. **Which actions write a row?** Recommend the list above (words-bearing choices only).
 2. **Project mapping.** remind-me refuses unregistered projects. Recommend a small map in board
    settings (board project to remind-me project), refusing capture for a project with no entry.
-3. **Idempotency.** Does remind-me dedupe on `metadata.idempotency_key`? Unknown; the design works
-   either way through lookup-before-retry. Recommend asking the remind-me owner to add it later.
-4. **Agent approvals.** Recommend pending until he confirms (above) over writing a `default` row.
+3. **Idempotency.** Will remind-me enforce a unique `metadata.idempotency_key`? Recommend yes, as a
+   prerequisite; otherwise the single-writer reservation fallback above.
+4. **Agent approvals.** Recommend pending until verified against the original answer (above) over
+   writing a `default` row.
 
 ## Out of scope
 
