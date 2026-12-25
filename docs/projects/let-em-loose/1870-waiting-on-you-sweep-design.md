@@ -71,7 +71,9 @@ paths, and any token-shaped run (32 or more of `[A-Za-z0-9_-]`, `Bearer ...`,
 `key=...`, `sk-...`, `ghp_...`). The session title is redacted the same way. If any
 pattern matched the step, the title is "<session title> waits on you (see
 session)"; if one matched the session title too, it is "Session <first 8 of id>
-waits on you". The redacted step is not stored. Cards
+waits on you". The redacted step is not stored. The filter runs on every title component and
+again on the final rendered title; a title that still matches is replaced by the
+fixed "Session <first 8 of id> waits on you", with the session link in the body. Cards
 hold the key, a one-line step and a session link; the full step is read in the
 session.
 
@@ -118,8 +120,8 @@ true; later pages not read, so this is not the dry run above):
 
 | Session | Would do | Why |
 |---|---|---|
-| Rusty-Mill PR review and merge | file, `needs-nano` | BLOCKED, question open |
-| Mill Board migration dry run | file, `needs-hands-on` | BLOCKED, "run ~/lel-cutover/unlink-1638.sh" (the home path is redacted, so the title falls back to the session title) |
+| Rusty-Mill PR review and merge | deferred: would file `needs-nano` | BLOCKED, question open; discovery incomplete, so nothing is filed |
+| Mill Board migration dry run | deferred: would file `needs-hands-on` | BLOCKED, "run ~/lel-cutover/unlink-1638.sh" (the home path is redacted, so the title falls back to the session title) |
 | #1743: GitHub App token broker design | would close its card if one exists | ARCHIVED, confirmed by a direct read of that session (closure never depends on this partial list) |
 | Rusty_fuse feature brainstorm | none | COMPLETED; the command sits in `recent_action`, not `needs_action` |
 
