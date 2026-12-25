@@ -748,7 +748,6 @@ ts-net = { path = "crates/libs/net/ts-net" }
 rusty_http = { path = "crates/libs/net/rusty_http" }
 rusty_serve = { path = "crates/libs/net/rusty_serve" }
 rusty_axum = { path = "crates/libs/net/rusty_axum" }
-rusty_axum_tokio = { path = "crates/libs/net/rusty_axum_tokio" }
 rusty_crypto_key = { path = "crates/foundation/rusty_crypto_key" }
 rusty_ansi = { path = "crates/libs/ui/rusty_ansi" }
 http-body-util = "0.1"
@@ -810,7 +809,6 @@ rp-router = { path = "crates/apps/rusty_provider/crates/router" }
 rusty_hyper = { path = "crates/libs/net/rusty_hyper" }
 rusty_mcp_middleware = { path = "crates/libs/protocol/rusty_mcp_middleware", default-features = false }
 rusty-mcp-client = { path = "crates/libs/protocol/rusty_mcp/crates/rusty-mcp-client" }
-rmcp = { version = "3.9", default-features = false }
 prometheus = { version = "0.13", default-features = false }
 wiremock = "0.6"
 tokio-postgres = "0.7"
