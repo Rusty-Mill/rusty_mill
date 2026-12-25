@@ -19,7 +19,9 @@ HOLDOUT=/srv/lel/dedup-manager-holdout   # same absolute root as the real open: 
 HPROFILES=/srv/lel/dedup-manager-holdout.profiles.json
 BIN=/opt/lel/current/bin
 R="sudo -H -u orch-runner"
-HERE=$(cd "$(dirname "$0")" && pwd)   # before cd /: the script is found by this path
+# HERE-BEGIN (before cd /: the script's real directory, symlinks resolved; the test extracts these lines)
+HERE=$(dirname "$(readlink -f -- "$0")") && [ -f "$HERE/golden-digest.sh" ] || { echo "STOP: golden-digest.sh not found next to $0" >&2; exit 1; }
+# HERE-END
 cd /   # orch-runner cannot enter baileyrd's directories
 
 die() { echo "STOP: $*" >&2; exit 1; }
