@@ -98,6 +98,12 @@ impl MatchPlan {
                         bot.agent_id
                     )));
                 }
+                Some(known) if *known != bot => {
+                    return Err(PlanError::Unsupported(format!(
+                        "car {index}: agent id `{}` is shared by two different bot configurations",
+                        bot.agent_id
+                    )));
+                }
                 Some(_) => {}
                 None => bots.push(bot.clone()),
             }
@@ -114,10 +120,18 @@ impl MatchPlan {
 /// Why [`run_launched`] ended without a clean run.
 #[derive(Debug)]
 pub enum RunError {
-    /// The core's own socket work failed.
-    Io(io::Error),
-    /// A bot could not be started; the ones already started were stopped.
-    Start(LaunchError),
+    /// The core's own socket work failed. `teardown` is set when the bots could not be confirmed
+    /// stopped.
+    Io {
+        error: io::Error,
+        teardown: Option<LaunchError>,
+    },
+    /// A bot could not be started. `teardown` is set when the ones already started could not be
+    /// confirmed stopped.
+    Start {
+        error: LaunchError,
+        teardown: Option<LaunchError>,
+    },
     /// A bot ended badly while the match was on; core stopped the rest. `teardown` is set when
     /// the others could not be confirmed stopped.
     BotDied {
@@ -131,8 +145,20 @@ pub enum RunError {
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RunError::Io(e) => write!(f, "{e}"),
-            RunError::Start(e) => write!(f, "{e}; the bots already started were stopped"),
+            RunError::Io { error, teardown } => {
+                write!(f, "{error}")?;
+                match teardown {
+                    Some(t) => write!(f, "; the bots were not confirmed stopped: {t}"),
+                    None => Ok(()),
+                }
+            }
+            RunError::Start { error, teardown } => {
+                write!(f, "{error}; the bots already started were ")?;
+                match teardown {
+                    Some(t) => write!(f, "not confirmed stopped: {t}"),
+                    None => write!(f, "stopped"),
+                }
+            }
             RunError::BotDied { died, teardown } => {
                 write!(f, "{died} during the match; the match was stopped")?;
                 match teardown {
@@ -147,6 +173,15 @@ impl fmt::Display for RunError {
 
 impl std::error::Error for RunError {}
 
+/// Sets the flag when dropped, so the watcher also ends when the core unwinds.
+struct SetOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for SetOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Starts `plan.bots` against `core`'s port, runs the match, and stops the bots however it ends.
 ///
 /// The bots are started once core is listening, so a bot that connects early waits in the
@@ -154,14 +189,21 @@ impl std::error::Error for RunError {}
 /// the error; a bot that exits cleanly is not (bots exit when core tells them to disconnect, and
 /// a bot that quits early only leaves core waiting, as a real core would). Afterwards every
 /// remaining process group is stopped (polite, then forced) and confirmed gone, or the error
-/// says which are not.
+/// says which are not. A panic in `on_event` or the backend unwinds out of here, and dropping
+/// the launcher kills what it owns.
 pub fn run_launched<B: MatchBackend>(
     core: &mut Core<B>,
     plan: &MatchPlan,
     stop: &AtomicBool,
     mut on_event: impl FnMut(Event),
 ) -> Result<RunEnd, RunError> {
-    let port = core.local_addr().map_err(RunError::Io)?.port();
+    let port = core
+        .local_addr()
+        .map_err(|error| RunError::Io {
+            error,
+            teardown: None,
+        })?
+        .port();
     let mut launcher = Launcher::new(port);
     let mut unlaunched = BTreeSet::new();
     if plan.auto_start {
@@ -171,11 +213,9 @@ pub fn run_launched<B: MatchBackend>(
                 Ok(false) => {
                     unlaunched.insert(bot.agent_id.clone());
                 }
-                Err(e) => {
-                    // Teardown trouble is secondary to the start failure and reported on stderr
-                    // by the launcher's own drop if it persists.
-                    let _ = launcher.shutdown(GRACE);
-                    return Err(RunError::Start(e));
+                Err(error) => {
+                    let teardown = launcher.shutdown(GRACE).err();
+                    return Err(RunError::Start { error, teardown });
                 }
             }
         }
@@ -205,8 +245,10 @@ pub fn run_launched<B: MatchBackend>(
                 thread::sleep(WATCH);
             }
         });
-        let ran = core.run(stop, &mut on_event);
-        finished.store(true, Ordering::Relaxed);
+        let ran = {
+            let _finished = SetOnDrop(&finished);
+            core.run(stop, &mut on_event)
+        };
         // The watcher only polls; a panic in it would be a bug in the launcher, not a result.
         let _ = watcher.join();
         ran
@@ -218,7 +260,10 @@ pub fn run_launched<B: MatchBackend>(
             died,
             teardown: torn.err(),
         }),
-        (Err(e), None, _) => Err(RunError::Io(e)),
+        (Err(error), None, torn) => Err(RunError::Io {
+            error,
+            teardown: torn.err(),
+        }),
         (Ok(_), None, Err(e)) => Err(RunError::Teardown(e)),
         (Ok(end), None, Ok(_)) => Ok(end),
     }

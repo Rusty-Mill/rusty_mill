@@ -6,9 +6,10 @@ changelog: rb_rlbot_core --match starts the bots a match file names, stops them 
 
 - **Added:** `rb_rlbot_core --match MATCH.TOML` reads the match and bot files (`rb_rlbot_match`), starts each bot's
   `run_command` with `RLBOT_SERVER_PORT` and `RLBOT_AGENT_ID` (`rb_rlbot_launch`), and stops them when the match ends, core is
-  stopped, or a bot ends with a failure, which is an error naming the bot. `--wait-for-observers N` holds the match until N
+  stopped (on Linux, SIGINT or SIGTERM), or a bot ends with a failure, which is an error naming the bot. `--wait-for-observers N` holds the match until N
   anonymous clients (a runner or logger) have joined, so an observer sees it from the first packet. The first-slice test now
   runs two `rb_chaser_bot` processes started by core itself: ball hit by frame 3250, identical packets over two runs.
 - **Known limitations:** cars other than RLBot bots and `[[scripts]]` are refused; a bot that exits with status 0 mid-match is
   not an error (core keeps waiting, as RLBot core does); Windows teardown tracks the shell's tree only while the shell lives,
-  and the launcher's Windows path is not verified here beyond CI.
+  SIGHUP and SIGKILL to core, and any termination off Linux, leave the bots running; the launcher's
+  Windows path is only linted (clippy) in CI, not run.

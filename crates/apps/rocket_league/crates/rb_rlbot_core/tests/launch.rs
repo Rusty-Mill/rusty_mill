@@ -15,7 +15,15 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rb_rlbot_client::Connection;
+use rb_rlbot_core::RunError;
+#[cfg(target_os = "linux")]
+use rb_rlbot_core::{bot_match, run_launched, Core, MatchPlan, Pacing, Simulation};
+use rb_rlbot_launch::LaunchError;
+#[cfg(target_os = "linux")]
+use rb_rlbot_wire::MatchLengthMutator;
 use rb_rlbot_wire::{ConnectionSettings, CoreMessage, GamePacket, StopCommand};
+#[cfg(target_os = "linux")]
+use std::sync::atomic::AtomicBool;
 
 const CORE: &str = env!("CARGO_BIN_EXE_rb_rlbot_core");
 const WAIT: Duration = Duration::from_secs(60);
@@ -76,6 +84,7 @@ impl CoreProcess {
         ));
         let mut child = Command::new(CORE)
             .args(["--match"])
+            // An absolute `match_file` replaces the fixture folder.
             .arg(fixture(match_file))
             .args(["--port", "0"])
             .args(extra)
@@ -123,6 +132,11 @@ impl CoreProcess {
         let deadline = Instant::now() + WAIT;
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
+                // A process core left behind would hold the pipes open: bound this wait too.
+                while !self.readers.iter().all(JoinHandle::is_finished) {
+                    assert!(Instant::now() < deadline, "core's output stayed open");
+                    thread::sleep(Duration::from_millis(10));
+                }
                 for reader in self.readers.drain(..) {
                     reader.join().unwrap();
                 }
@@ -245,4 +259,143 @@ fn a_bot_that_dies_stops_the_match_and_core_says_which() {
         "{output}"
     );
     assert!(output.contains("and the other bots with it"), "{output}");
+}
+
+/// A scratch match with one bot that records its pid and then only sleeps, removed on drop.
+#[cfg(target_os = "linux")]
+struct Sleeper(PathBuf);
+
+#[cfg(target_os = "linux")]
+impl Sleeper {
+    fn new(tag: &str) -> Sleeper {
+        let dir = std::env::temp_dir().join(format!("rb_sleeper_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bot = "[settings]\nname = \"sleeper\"\nagent_id = \"test/sleeper\"\n\
+                   run_command = \"echo $$ > pid.tmp && mv pid.tmp pid; exec sleep 120\"\n";
+        std::fs::write(dir.join("sleeper.bot.toml"), bot).unwrap();
+        let cars = "[[cars]]\nteam = \"blue\"\ntype = \"rlbot\"\n\
+                    config_file = \"sleeper.bot.toml\"\n";
+        std::fs::write(dir.join("match.toml"), cars).unwrap();
+        Sleeper(dir)
+    }
+
+    fn match_file(&self) -> String {
+        self.0.join("match.toml").to_str().unwrap().to_string()
+    }
+
+    /// The bot's pid, once it has written it.
+    fn pid(&self) -> u32 {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if let Ok(pid) = std::fs::read_to_string(self.0.join("pid")) {
+                return pid.trim().parse().unwrap();
+            }
+            assert!(Instant::now() < deadline, "the bot never started");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Sleeper {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Running or sleeping, as opposed to gone or a zombie.
+#[cfg(target_os = "linux")]
+fn alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(')')
+            .is_some_and(|(_, rest)| !rest.trim_start().starts_with(['Z', 'X']))
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sigint_and_sigterm_to_core_stop_its_bots() {
+    for signal in ["INT", "TERM"] {
+        let sleeper = Sleeper::new(signal);
+        let mut core = CoreProcess::start(&sleeper.match_file(), &[]);
+        let bot = sleeper.pid();
+        assert!(alive(bot));
+        let sent = Command::new("kill")
+            .args([format!("-{signal}"), core.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let status = core.wait();
+        let output = core.output();
+        assert!(status.success(), "SIG{signal}: {status}: {output}");
+        assert!(output.contains("finished: Interrupted"), "{output}");
+        assert!(!alive(bot), "SIG{signal} left the bot running");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_panic_while_the_match_runs_returns_and_stops_the_bots() {
+    let sleeper = Sleeper::new("panic");
+    let plan = MatchPlan::load(Path::new(&sleeper.match_file())).unwrap();
+    let (tx, rx) = mpsc::channel();
+    // On its own thread: the failure this guards against is a hang.
+    thread::spawn(move || {
+        let sim = Simulation::new(bot_match(&plan.players, MatchLengthMutator::Unlimited)).unwrap();
+        let mut core = Core::bind(("127.0.0.1", 0), sim, Pacing::RealTime).unwrap();
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let stop = AtomicBool::new(false);
+            run_launched(&mut core, &plan, &stop, |_| {
+                sleeper.pid();
+                panic!("event callback failed");
+            })
+            .map(|_| ())
+        }));
+        let _ = tx.send((ran.is_err(), sleeper.pid()));
+    });
+    let (panicked, bot) = rx.recv_timeout(WAIT).expect("run_launched hung");
+    assert!(panicked);
+    assert!(!alive(bot), "the bot is still running");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bot_that_cannot_start_stops_the_ones_already_started() {
+    let sleeper = Sleeper::new("start");
+    let mut plan = MatchPlan::load(Path::new(&sleeper.match_file())).unwrap();
+    let mut broken = plan.bots[0].clone();
+    broken.name = "broken".into();
+    broken.root_dir = sleeper.0.join("missing");
+    plan.bots.push(broken);
+    let sim = Simulation::new(bot_match(&plan.players, MatchLengthMutator::Unlimited)).unwrap();
+    let mut core = Core::bind(("127.0.0.1", 0), sim, Pacing::RealTime).unwrap();
+    let error = run_launched(&mut core, &plan, &AtomicBool::new(false), |_| {}).unwrap_err();
+    assert!(
+        matches!(error, RunError::Start { teardown: None, .. }),
+        "{error:?}"
+    );
+    assert!(error.to_string().ends_with("already started were stopped"));
+}
+
+#[test]
+fn an_unconfirmed_teardown_is_reported_with_the_error_it_followed() {
+    let unconfirmed = || {
+        Some(LaunchError::Teardown {
+            names: vec!["other".into()],
+            detail: "still there".into(),
+        })
+    };
+    let start = RunError::Start {
+        error: LaunchError::Timeout { names: vec![] },
+        teardown: unconfirmed(),
+    };
+    let io = RunError::Io {
+        error: std::io::Error::other("socket failed"),
+        teardown: unconfirmed(),
+    };
+    for error in [start, io] {
+        let text = error.to_string();
+        assert!(text.contains("not confirmed stopped"), "{text}");
+        assert!(text.contains("still there"), "{text}");
+    }
 }

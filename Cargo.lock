@@ -8214,6 +8214,8 @@ dependencies = [
 name = "rb_rlbot_core"
 version = "0.1.0"
 dependencies = [
+ "platform",
+ "platform-linux",
  "rb_domain",
  "rb_env",
  "rb_physics_bullet",

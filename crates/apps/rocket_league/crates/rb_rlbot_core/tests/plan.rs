@@ -42,6 +42,21 @@ fn one_agent_id_on_two_cars_without_a_hivemind_is_refused() {
 }
 
 #[test]
+fn a_hivemind_id_shared_by_different_bot_files_is_refused() {
+    let e = plan(TWO, |f| {
+        bot(
+            "t/hive",
+            &format!("hivemind = true\nloadout_file = \"{f}\"\n"),
+        )
+    })
+    .unwrap_err();
+    assert!(
+        e.to_string().contains("different bot configurations"),
+        "{e}"
+    );
+}
+
+#[test]
 fn cars_the_simulated_core_cannot_play_and_scripts_are_refused_by_name() {
     let human = "[[cars]]\nteam = 0\ntype = \"human\"\n";
     let e = plan(human, |_| bot("t/a", "")).unwrap_err();

@@ -141,11 +141,12 @@ Build order, each its own PR:
    real-time pacing and a binary; the slice's done-criteria are tested (see below).
 4. `rb_rlbot_launch` and `rb_rlbot_match`: start bots from a `bot.toml` and a `match.toml`. **`rb_rlbot_match`
    built** (the typed `match.toml` / `bot.toml` model with its own small TOML reader); `rb_rlbot_launch` **built** (`Launcher`: shell `run_command` in `root_dir` with the RLBot environment, exit reporting by bot name, polite stop then kill), and **wired into core** (card #1356): `rb_rlbot_core --match MATCH.TOML` reads the match and
-   bot files, starts each bot itself, and stops them when the match ends, core is interrupted or a bot dies (an error
+   bot files, starts each bot itself, and stops them when the match ends, core gets SIGINT or SIGTERM (Linux only;
+   SIGHUP, SIGKILL and other platforms are not handled) or a bot dies (an error
    naming the bot). Cars other than RLBot bots and `[[scripts]]` are refused by name for now. Teardown follows the launcher's
    contract: on Linux the whole process group is stopped and confirmed gone; on Windows the shell's tree
    through `taskkill`, descendants of an exited shell not tracked. Tested at process level on Linux (`rb_rlbot_core/tests/launch.rs`);
-   the Windows runner is the check for the `cmd /S /C` path. So bots are no longer started by hand.
+   CI runs only clippy on Windows for these crates, so the `cmd /S /C` and `taskkill` paths are untested. So bots are no longer started by hand.
 5. Boost pads, scores and match phases in the packets; `DesiredGameState`. **Built**: `Simulation::packet`
    emits boost-pad states and timers, scores and match phases (`sim.rs`), with unit tests, and desired state
    is applied and bounds-checked. Match info (gravity, game speed) is reported truthfully in

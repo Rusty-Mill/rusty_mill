@@ -29,6 +29,11 @@ rb_rlbot_wire = { path = "../rb_rlbot_wire" }
 # `rotator_to_quat` / `quat_to_rotator`: the one RLBot-rotator convention.
 rb_scenario = { path = "../rb_scenario" }
 
+# SIGINT/SIGTERM as a polled flag without `unsafe` here; both are in-tree.
+[target.'cfg(target_os = "linux")'.dependencies]
+platform = { workspace = true }
+platform-linux = { workspace = true }
+
 [dev-dependencies]
 rb_rlbot_client = { path = "../rb_rlbot_client" }
 

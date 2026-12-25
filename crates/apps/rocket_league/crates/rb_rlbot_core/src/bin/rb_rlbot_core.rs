@@ -15,13 +15,18 @@
 //! `--match MATCH.TOML` takes the cars from an RLBot v5 match file instead and starts each bot
 //! itself from its `bot.toml` (`run_command`, run in `root_dir`, with `RLBOT_SERVER_PORT` and
 //! `RLBOT_AGENT_ID` set). The bots are stopped when the match ends, when core is stopped, or when a
-//! bot dies, which is an error naming it. `--port 0` picks a free port (printed). With
+//! bot dies, which is an error naming it. On Linux, "stopped" includes SIGINT and SIGTERM to core;
+//! other signals that kill core (SIGHUP, SIGKILL) leave the bots running, and no other platform
+//! handles termination. `--port 0` picks a free port (printed). With
 //! `--wait-for-observers N` the match waits for N anonymous clients (a match runner or logger)
 //! as well as the bots, so an observer can see it from the first packet.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rb_rlbot_core::{bot_match, run_launched, Core, Event, MatchPlan, Pacing, Simulation};
@@ -108,6 +113,30 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
     Ok(parsed)
 }
 
+/// Makes SIGINT and SIGTERM set `stop` instead of killing the process: bots are in their own
+/// process groups, so nothing else would stop them.
+#[cfg(target_os = "linux")]
+fn stop_on_termination(stop: &Arc<AtomicBool>) -> Result<(), platform::error::PlatformError> {
+    use platform::events::{SignalEvent, SignalSource};
+
+    let signals = platform_linux::LinuxSignalSource;
+    signals.install(&[SignalEvent::Interrupt, SignalEvent::Terminate])?;
+    let stop = Arc::clone(stop);
+    std::thread::spawn(move || loop {
+        if signals.take().is_some() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    });
+    Ok(())
+}
+
+/// Termination is not handled off Linux.
+#[cfg(not(target_os = "linux"))]
+fn stop_on_termination(_stop: &Arc<AtomicBool>) -> std::io::Result<()> {
+    Ok(())
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = parse(std::env::args().skip(1)).map_err(|e| format!("{e}\n{USAGE}"))?;
     let plan = args
@@ -119,9 +148,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let sim = Simulation::new(bot_match(players, args.length))?;
     let mut core =
         Core::bind(("127.0.0.1", args.port), sim, args.pacing)?.wait_for_observers(args.observers);
-    // Ctrl-C ends the process directly: the core holds no state worth saving. A bot that dies
-    // sets the flag, so a launched match ends and its other bots are stopped.
-    let stop = AtomicBool::new(false);
+    // With no bots of its own, Ctrl-C ends the process directly: the core holds no state worth
+    // saving. A launched match must instead end through the flag, so its bots are stopped; a bot
+    // that dies sets it too.
+    let stop = Arc::new(AtomicBool::new(false));
+    if plan.is_some() {
+        stop_on_termination(&stop)?;
+    }
     let show = |event| match event {
         Event::Listening(addr) => println!("rb_rlbot_core listening on {addr}"),
         event => println!("{event:?}"),
