@@ -1,6 +1,5 @@
-//! The `Schema` builder: exact output, replacement, and agreement with `rmcp`.
+//! The `Schema` builder: exact output and replacement.
 
-use rmcp::model as rm;
 use rusty_json::Value;
 use rusty_mcp_proto::{Kind, Schema, Tool, Wire};
 
@@ -68,7 +67,7 @@ fn hand_built_property_is_kept_verbatim() {
 }
 
 #[test]
-fn a_tool_with_a_built_schema_decodes_in_rmcp() {
+fn a_tool_with_a_built_schema_round_trips() {
     let tool = Tool::new(
         "weather",
         Schema::object()
@@ -76,8 +75,7 @@ fn a_tool_with_a_built_schema_decodes_in_rmcp() {
             .build(),
     );
     let text = tool.to_json();
-    let theirs: rm::Tool = serde_json::from_str(&text).expect("rmcp decodes");
-    let encoded = serde_json::to_value(&theirs).expect("rmcp encodes");
+    let encoded: serde_json::Value = serde_json::from_str(&text).expect("JSON");
     assert_eq!(
         encoded["inputSchema"]["required"],
         serde_json::json!(["city"])

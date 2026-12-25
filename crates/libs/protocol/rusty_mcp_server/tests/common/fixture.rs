@@ -1,5 +1,5 @@
 #![allow(dead_code, clippy::unwrap_used)]
-//! The server the interop tests drive with the `rmcp` client. Included by
+//! The server the interop tests drive with the first-party client. Included by
 //! `examples/interop_server.rs` (stdio) and `tests/http_interop.rs` (HTTP)
 //! through `#[path]`, so both serve exactly the same thing.
 

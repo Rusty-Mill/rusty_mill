@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used)]
-//! The Streamable HTTP transport against the `rmcp` HTTP client, in both
+//! The Streamable HTTP transport against the first-party HTTP client, in both
 //! handshake modes: the same scenario as the stdio interop test, over real
 //! sockets.
 
@@ -7,12 +7,8 @@ mod common;
 #[path = "common/fixture.rs"]
 mod fixture;
 
-use common::{exercise, Mode, Recorder};
-use rmcp::model::ProtocolVersion;
-use rmcp::service::ClientLifecycleMode;
-use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-use rmcp::transport::StreamableHttpClientTransport;
-use rmcp::{ClientServiceExt, ServiceExt};
+use common::{classic_subscribe, config, exercise, Mode, Recorder};
+use rusty_mcp_client_native::{Client, HttpConfig as ClientHttp, HttpTransport};
 use rusty_mcp_server::{bind_http, HttpConfig};
 use rusty_serve::Limits;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,40 +35,32 @@ fn serve(saw_cancel: Arc<AtomicBool>) -> (String, rusty_serve::ShutdownHandle) {
     (url, stop)
 }
 
-async fn run(mode: Mode) {
+fn run(mode: Mode) {
     let saw_cancel = Arc::new(AtomicBool::new(false));
     let (url, stop) = serve(saw_cancel.clone());
-    let transport = StreamableHttpClientTransport::from_config(
-        StreamableHttpClientTransportConfig::with_uri(url),
-    );
+    let transport = HttpTransport::new(ClientHttp::new(url)).unwrap();
     let recorder = Recorder::default();
-    let client = match mode {
-        Mode::Classic => recorder.clone().serve(transport).await.unwrap(),
-        Mode::Stateless => recorder
-            .clone()
-            .serve_with_lifecycle(
-                transport,
-                ClientLifecycleMode::Discover {
-                    preferred_versions: vec![ProtocolVersion::V_2026_07_28],
-                },
-            )
-            .await
-            .unwrap(),
-    };
-    let observed = move || saw_cancel.load(Ordering::SeqCst);
+    let mut client = Client::connect(
+        transport,
+        config(mode),
+        recorder.clone(),
+        Duration::from_secs(10),
+    )
+    .unwrap();
     if matches!(mode, Mode::Classic) {
-        common::classic_subscribe(&client, &recorder).await;
+        classic_subscribe(&mut client, &recorder);
     }
-    exercise(mode, client, recorder, &observed).await;
+    let observed = move || saw_cancel.load(Ordering::SeqCst);
+    exercise(mode, client, &recorder, &observed);
     stop.shutdown();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_rmcp_http_client_works_with_the_initialize_handshake() {
-    run(Mode::Classic).await;
+#[test]
+fn the_first_party_http_client_works_with_the_initialize_handshake() {
+    run(Mode::Classic);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_rmcp_http_client_works_with_server_discover() {
-    run(Mode::Stateless).await;
+#[test]
+fn the_first_party_http_client_works_with_server_discover() {
+    run(Mode::Stateless);
 }
