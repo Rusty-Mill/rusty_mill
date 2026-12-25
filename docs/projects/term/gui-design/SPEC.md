@@ -78,7 +78,9 @@ Frames to build:
 - Tags as above. `[default]` decisions may be revised by a new decision that says why; `[stated]` and
   `[agreed]` ones need the user's words and a pointer that counts (CLAUDE.md "Nano's answers: record
   once, reuse"). Decisions are never edited: a change is a new decision that says `confirms D<n>` or
-  `supersedes D<n>`. A question is closed by the deciding decision's `answers`.
+  `supersedes D<n>`. A question is closed by the deciding decision's `answers`; a prefixed legacy
+  question (`gui-design Q6`) cannot be closed that way yet (Q1055), so it is also resolved `abandoned`
+  with a pointer to the deciding row (rusty-remind-me pack-switch plan §4.2).
 - Numbers: legacy numbers carry the prefix (`gui-design D93`, `gui-design Q6`; a repeated row carries a
   letter, `gui-design D93b`); D1001 and Q1001 up are global. A global ref has no prefix, so global GUI
   design decisions and questions (D1087, D1088, D1260, Q1006 at the switch) are listed in the rusty_term

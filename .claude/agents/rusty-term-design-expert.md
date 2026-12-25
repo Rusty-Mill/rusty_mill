@@ -33,7 +33,9 @@ holds every decision and question; pack files only point at it.
   for each card it governs, metadata `source` (where it was said) and `rationale`. A
   decision: `memory_type: decision`, metadata `decision_ref: "next"`, `tag` (`stated` or
   `default`), `rejected` when there were options, `answers` for each question it settles
-  (`Q<n>`, or a legacy item as written: `gui-design Q2`, the ref the log holds). A question: `memory_type:
+  (`Q<n>`). A prefixed legacy item (`gui-design Q2`) cannot be closed by `answers` yet (Q1055):
+  until that is fixed, also resolve it `abandoned` with a pointer to the deciding row (pack-switch
+  plan §4.2), then check it shows answered after regeneration. A question: `memory_type:
   question`, metadata `question_ref: "next"`, `blocking` (`y` or `n`).
 - **Every decision, `[default]` included, and every question is logged.** Search first
   (`memory_type`, the project, legacy and global numbers): an open question or a matching
