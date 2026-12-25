@@ -119,6 +119,14 @@ pub struct Chrome {
 /// modes only for `text`, never `muted` or `accent`: see the tests.
 const GLASS_OPACITY: f32 = 0.85;
 
+/// The least opacity a content panel may be given on the blurred (GPU) path:
+/// `text` holds [`TEXT_MIN`] against the worst backdrop down to 0.74 in dark
+/// and 0.54 in light, so 0.75 is the tested floor (D1142).
+pub const PANEL_FLOOR: f32 = 0.75;
+/// The same on the CPU path, which has no blur, so text sits on a sharper
+/// backdrop and the floor is higher.
+pub const PANEL_FLOOR_CPU: f32 = 0.9;
+
 impl Chrome {
     /// The glass material for chrome bars (tab chrome, sheets, popovers,
     /// toasts) under `flags`: the `raised` surface as tint, the `line` as rim,
@@ -133,6 +141,27 @@ impl Chrome {
             refraction: 6.0,
         }
         .resolved(flags)
+    }
+
+    /// The material for an opted-in content panel (D1142): chrome glass at
+    /// `opacity`, clamped up to the tested floor (`blurred` is the GPU path,
+    /// else the CPU one). `None` where the panel stays a plain opaque surface:
+    /// opacity of 1.0 or more, or flags that force opaque.
+    pub fn panel(&self, flags: Flags, opacity: f32, blurred: bool) -> Option<Material> {
+        let floor = if blurred {
+            PANEL_FLOOR
+        } else {
+            PANEL_FLOOR_CPU
+        };
+        let opacity = if opacity.is_nan() {
+            1.0
+        } else {
+            opacity.max(floor)
+        };
+        (opacity < 1.0 && !flags.opaque()).then(|| Material {
+            opacity,
+            ..self.glass(flags)
+        })
     }
 
     /// Resolve the chrome colours for `theme`: the light pack for a light
@@ -337,6 +366,56 @@ mod tests {
     /// 3:1 floor applies; `muted` stays on opaque surfaces. This pins today's
     /// numbers only: if the assertion ever flips, re-evaluate which text glass
     /// may carry; the flip is a signal to look again, not approval by itself.
+    #[test]
+    fn text_on_a_panel_holds_the_floor_at_every_opacity_the_setting_allows() {
+        for bg in [0x000000, 0xFFFFFF] {
+            let c = Chrome::from_theme(&Theme {
+                bg,
+                ..Theme::default()
+            });
+            for blurred in [true, false] {
+                for step in 0..=100 {
+                    let asked = step as f32 / 100.0;
+                    let Some(m) = c.panel(Flags::default(), asked, blurred) else {
+                        continue;
+                    };
+                    for behind in [0x000000, 0xFFFFFF] {
+                        let got = contrast_ratio(c.text, mix(behind, m.tint, m.opacity));
+                        assert!(got >= TEXT_MIN, "bg {bg:06X} asked {asked}: {got}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_panel_is_clamped_to_the_floor_and_opaque_by_default_or_on_request() {
+        let c = Chrome::from_theme(&Theme::default());
+        let on = Flags::default();
+        assert_eq!(c.panel(on, 0.1, true).map(|m| m.opacity), Some(PANEL_FLOOR));
+        assert_eq!(
+            c.panel(on, 0.1, false).map(|m| m.opacity),
+            Some(PANEL_FLOOR_CPU)
+        );
+        assert_eq!(c.panel(on, 0.8, true).map(|m| m.opacity), Some(0.8));
+        assert_eq!(c.panel(on, f32::NAN, true), None);
+        for asked in [1.0, 2.0] {
+            assert_eq!(c.panel(on, asked, true), None);
+        }
+        for f in [
+            Flags {
+                reduce_transparency: true,
+                ..on
+            },
+            Flags {
+                high_contrast: true,
+                ..on
+            },
+        ] {
+            assert_eq!(c.panel(f, 0.8, true), None);
+        }
+    }
+
     #[test]
     fn accent_holds_its_floor_on_glass_and_muted_does_not() {
         let worst = |c: &Chrome, fg: u32| {
