@@ -51,10 +51,16 @@ impl Raster {
         view: (f32, f32),
     ) -> Pixmap {
         let (glass, asked) = (self.glass(), self.panel);
+        // An opaque panel (the default) is not timed: only a tab that opted a
+        // panel in may feed the quality step.
+        if asked >= 1.0 {
+            let (scene, size) = scene_panel(what, skip, look, glass, None, font, view);
+            return self.scenes.paint(&scene, size, font);
+        }
         // The panel's floor depends on who draws it, so each backend gets its
         // own scene, and a GPU that fails is redrawn at the CPU's floor.
-        self.scenes.paint_for(font, |blurred, font| {
-            let panel = glass.and_then(|f| look.chrome.panel(f, asked, blurred));
+        self.scenes.paint_for(font, |how, font| {
+            let panel = how.material(look.chrome, glass, asked);
             scene_panel(what, skip, look, glass, panel, font, view)
         })
     }
@@ -219,6 +225,35 @@ mod tests {
         assert_eq!(paint(on, 1.0), paint(on, 1.0));
         assert_ne!(paint(on, 0.9), paint(on, 1.0));
         assert_eq!(paint(None, 0.9), paint(None, 1.0));
+    }
+
+    /// Only a Board with an opted-in panel feeds its GPU frames to the quality
+    /// step; the default opaque panel is never timed.
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn only_an_opted_in_panel_is_timed() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+        };
+        let mut font = UiText::embedded().expect("fonts");
+        let what = Tab::default().shown();
+        let chrome = chrome();
+        let look = Skin::new(&chrome, 1.0);
+        let timed = Arc::new(AtomicU32::new(0));
+        let on = Some(Flags::default());
+        let raster = |asked: f32| {
+            plain(
+                Scenes::new("board", Flags::default())
+                    .with_glass(on)
+                    .with_timing_gpu(timed.clone()),
+            )
+            .with_panel(asked)
+        };
+        raster(1.0).paint(&what, 0, look, &mut font, (400.0, 300.0));
+        assert_eq!(timed.load(Ordering::SeqCst), 0, "opaque panel is not timed");
+        raster(0.85).paint(&what, 0, look, &mut font, (400.0, 300.0));
+        assert_eq!(timed.load(Ordering::SeqCst), 1, "an opted-in panel is");
     }
 
     /// A GPU that fails on its first draw falls back to the CPU in that very

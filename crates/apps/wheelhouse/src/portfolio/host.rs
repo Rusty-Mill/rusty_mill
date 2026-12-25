@@ -299,8 +299,8 @@ impl ExternalTab for PortfolioHost {
             self.raster.paint(&laid.scene, (w, h), &mut self.text)
         } else {
             let (rows, skip, asked) = (&look.5, look.4, self.panel);
-            self.raster.paint_for(&mut self.text, |blurred, font| {
-                let panel = glass.and_then(|f| chrome.panel(f, asked, blurred));
+            self.raster.paint_for(&mut self.text, |how, font| {
+                let panel = how.material(&chrome, glass, asked);
                 (
                     frame(rows, skip, skin, glass, panel, font, view).scene,
                     (w, h),
