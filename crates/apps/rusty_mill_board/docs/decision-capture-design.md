@@ -67,7 +67,12 @@ under his own identity is the fallback path, not the required one.
   ref the decision comment `resolves`. The board maps that to one `Q` ref in the card's `log_refs`.
   Zero or several candidates: `answers` is left empty and the capture notes it; the board does not
   guess.
-- `metadata.idempotency_key`: `mill-board:<card number>:<event id>`, sent as remind-me's unique key.
+- `metadata.original_id`: the **canonical identity of the original answer**: his Claude message id, a
+  decision-card tap record id, or the board comment id for an answer given on the board. It is the
+  same value whichever path captures it (agent pointer verified externally, or his confirmation on the
+  board), so one answer maps to one decision however many sources report it.
+- `metadata.idempotency_key`: `mill-board:original:<original_id>`, sent as remind-me's unique key, and
+  `metadata.payload_hash`: a hash of the canonical payload (content, project, source, answers).
 
 The board then appends the returned `D<number>` to the card's `log_refs` through the existing
 `card_update` path, so it shows in `card_get` with its live status. It does not copy the text back.
@@ -79,7 +84,14 @@ The board then appends the returned `D<number>` to the card's `log_refs` through
    commit after the call leaves a crash window with no capture, and a commit before it could log a
    refused action. So: before sending, the board persists a capture entry `{key, content, rationale,
    state: intent}` whose key carries a stable action identity (the escalation id and fenced revision
-   plus the action). It becomes `queued` (eligible for delivery) only once the external outcome is
+   plus the action). That identity is **sent to BBP** with the action as an exact action and payload
+   receipt, and reconciliation matches on it, never on "the escalation is now resolved": if two
+   actions race on one revision, an accepted escalation does not show which intent won, so only the
+   intent whose receipt BBP returns is promoted; the loser is discarded. Today `Board::inbox_act` sends
+   ordinary actions with `decision: None` and `Escalations::applied` correlates only single-command
+   actions carrying a decision id. So a prerequisite slice extends this to carry the identity on every
+   action and defines recovery for multi-command actions (all commands matched, or the intent stays
+   `intent`). Until it lands, inbox capture is not enabled; the decision comment path is unaffected. It becomes `queued` (eligible for delivery) only once the external outcome is
    confirmed accepted. After a crash or lost response the entry stays `intent` and reconciliation
    reads the escalation's outcome from BBP: accepted moves it to `queued`, refused or superseded
    discards it with a note, unreadable keeps it `intent` and visible. A decision comment on a card is
@@ -91,7 +103,14 @@ The board then appends the returned `D<number>` to the card's `log_refs` through
    not give idempotence: two workers can both see "absent", and a just-written row may not yet be
    visible. So this design **requires** remind-me to enforce `metadata.idempotency_key` as unique and
    return the existing row (and its number) on a repeat. That is a prerequisite: slice 2 does not start
-   until remind-me has it. Exactly-once is claimed only from that contract, never from read-before-write.
+   until remind-me has it. The key binds to an immutable canonical payload: a repeat with the **same**
+   payload replays the original row and number; a repeat with a **different** payload (content,
+   project, provenance or `answers`) is rejected visibly (`409`), never answered with the existing
+   number, so the caller cannot log a capture against a D-number whose contents differ. Because the key
+   is the original answer's identity, two agents pointing at the same message, or an external capture
+   followed by his board confirmation, attach to the **one** existing decision instead of allocating
+   another. Tests: identical retries, overlapping sends, conflicting payloads on one key, two source
+   paths for one original answer concurrently. Exactly-once is claimed only from that contract, never from read-before-write.
    If remind-me cannot offer it, the fallback is a durable single-writer reservation: one board
    process holds a persisted lease and a per-key `sending` mark written before each POST; after a crash
    or lost answer the entry is `unknown`, and reconciliation (lookup by key, and by `source`) either
@@ -108,7 +127,11 @@ The board then appends the returned `D<number>` to the card's `log_refs` through
 - A second token, `--remind-me-write-token-env`, separate from the read token. It is read from the
   environment, never logged, never sent over plain http to a non-loopback host. Without it the board
   refuses to queue captures and says so (the approval still works).
-- Prefer a write-only token scoped to creating decision rows, if remind-me can issue one.
+- The token must be **receiver-enforced** to create decision rows only, and only in the configured
+  projects. This is a prerequisite for enabling delivery, not a preference: a separate environment
+  variable does not limit authority. If remind-me cannot issue such a token, capture stays visibly
+  unavailable ("capture disabled: no constrained credential") and no broader token is accepted as a
+  fallback. A test starts the board with an unrestricted token and expects delivery refused.
 - `RemindMeLog` stays read-only. A small `DecisionSink` port (`fn write(&Capture) -> Result<LogRef>`)
   has the REST adapter and an in-memory fake, so the domain stays free of I/O. No abstraction before
   two call sites: the inbox and the decision comment are the two.
