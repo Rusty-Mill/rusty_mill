@@ -32,23 +32,27 @@ Daily, as a cloud routine (`create_trigger`) running as `claude-cloud`. It calls
    is set. `REVIEW_READY` with no summary, remind-me questions and any UI stay
    out.
 3. **Identity is an occurrence, not a text.** `key = sha256(session_id, raw
-   needs_action, occurrence)` where `occurrence` is the session's `updated_at` when
-   that step was first seen. It is hashed before any redaction or title wording, so
+   needs_action, occurrence)` where `occurrence` is the id of the session event that raised the
+   step (the turn-ending event carrying `needs_action`, read with `list_events`).
+   `updated_at` is never an occurrence: it moves on unrelated activity.
+   If that event id cannot be read, `occurrence` is `unknown` and the step counts
+   as the same while its raw text is unchanged (conservative: a repeat may be
+   missed, a card is never churned). It is hashed before any redaction or title wording, so
    two identical placeholders ("Approve or deny AskUserQuestion") on one session
    differ by occurrence. The card holds the full key and `occurrence` in its body,
    and tags `session:<id>` and `sweep:<first 24 hex>`; a match needs the full key,
    never the tag alone. A later run keeps the card while the raw step and
-   `updated_at` are unchanged. If the session is still blocked but `updated_at` moved,
-   it is a new occurrence: the old card closes (direct read, step 5) and a new one
-   is filed. Cost: one close and one file per observed change, even when the text
-   is the same, which is the repeated-question case. Done is final; nothing is
+   occurrence are unchanged. A different occurrence id with the same text is a
+   repeated question: the old card closes (direct read, step 5) and a new one is
+   filed. Done is final; nothing is
    reopened.
 4. **Upsert** one card per key in project `waiting`. Title: the step in plain
    words. Body: the key and the session link, nothing from the transcript. Tag
    `needs-nano` for a choice (an option, an approval, a question) or
    `needs-hands-on` for a command, merge or sign-in, reusing #1656. Exactly one
    tag; default `needs-nano` when unclear. A placeholder step such as "Approve or
-   deny AskUserQuestion" gives the title "<session title> has a question open".
+   deny AskUserQuestion" gives the title "<session title> has a question open"; the
+   session title passes the same redaction as the step (next section).
 5. **Close only from a fresh, explicit observation.** For every open card in
    `waiting`, read its session directly (`get_session`, never the list). Close
    (card to Done with a comment naming the reason; tags strip on Done, #1656)
@@ -64,8 +68,10 @@ Daily, as a cloud routine (`create_trigger`) running as `claude-cloud`. It calls
 The step becomes one line of at most 120 characters. Before it reaches a title,
 comment or summary, drop URLs with query strings, email addresses, absolute home
 paths, and any token-shaped run (32 or more of `[A-Za-z0-9_-]`, `Bearer ...`,
-`key=...`, `sk-...`, `ghp_...`). If any of those matched, the title is
-"<session title> waits on you (see session)" and the step is not stored. Cards
+`key=...`, `sk-...`, `ghp_...`). The session title is redacted the same way. If any
+pattern matched the step, the title is "<session title> waits on you (see
+session)"; if one matched the session title too, it is "Session <first 8 of id>
+waits on you". The redacted step is not stored. Cards
 hold the key, a one-line step and a session link; the full step is read in the
 session.
 
@@ -77,9 +83,11 @@ session.
   `card_claim` at the start of a run and released at the end. A claim fails while
   another actor holds it (`Card::claim`), and each run registers as its own agent,
   so an overlapping run stops at once and reports "locked". An interrupted run
-  leaves the claim; the lock comment carries the start time, and a later run may
-  `card_release` a claim older than 2 hours and says so in its summary. Slice 1
-  confirms that claiming this card has no side effect on its column.
+  leaves the claim. **No automatic stealing:** a run that finds the lock held stops,
+  writes nothing, and reports the holder and age; only a person releases it, so an
+  old worker can never resume beside a new one. Before each batch of writes a run
+  re-reads the lock and stops if it no longer holds it. Slice 1 confirms that
+  claiming this card has no side effect on its column.
 - **Create:** under the lock, re-query by key immediately before creating, create
   once, then re-read. After an uncertain result (timeout, error), re-read by key
   and never retry blind. As a repair if the lock was ever bypassed: two open
@@ -88,7 +96,7 @@ session.
   re-reads once; if the card is already Done, or already carries the marker,
   there is nothing to do. A write is based on the observation made just before
   it, so a stale step never closes or reopens a card.
-- **Incomplete discovery:** files nothing new. Closures are unaffected because
+- **Incomplete discovery:** creates and updates nothing. Closures are unaffected because
   they come from step 5's direct reads, not from the list, so a finished session
   is still closed. The run says "incomplete" with the reason.
 
