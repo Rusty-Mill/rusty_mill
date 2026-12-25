@@ -109,7 +109,7 @@ one per pair per 1 s. This is our own definition. Spire's bump definition is not
 repository and the Spire comparison set is not in it either, so **agreement with Spire is
 unmeasured here and the near-zero figure on card #1362 is not yet explained**. What was measured
 offline (synthetic head-on hit, 15/30/60 fps, 50 sampling phases, 800-2300 uu/s closing speed): the
-detector finds every one, so frame rate alone does not hide bumps (pinned by a test). Open
+detector finds every one, so this ideal fixture does not show frame rate hiding bumps (pinned by a test). It says nothing about velocity changes spread over several frames, which the fixed `BUMP_DV` comparison could miss at some rates. Open
 candidates, to be separated on the comparison set by listing both sides' events per match and
 aligning at +-0.5 s: definition (Spire may count any car-car contact, including soft ones under
 400 uu/s or near the ball), threshold (`BUMP_DV`, `BUMP_DIST`), or detection on real, interpolated

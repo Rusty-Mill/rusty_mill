@@ -1,6 +1,6 @@
 ---
 category: Changed
-changelog: rleval documents its inferred bump definition and pins that the bump detector is frame-rate independent on synthetic hits; the near-zero agreement with Spire stays unexplained pending the comparison set.
+changelog: rleval documents its inferred bump definition and pins that instantaneous synthetic hits are found at 15, 30 and 60 fps (not a general frame-rate claim); the near-zero agreement with Spire stays unexplained pending the comparison set.
 ---
 ## 2026-12-25 - Bump detector documented, frame-rate test added
 
