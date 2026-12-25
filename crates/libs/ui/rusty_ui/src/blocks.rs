@@ -54,15 +54,26 @@ fn block(skin: Skin, font: &UiText, width: f32, b: &Block) -> Node {
             text_lines(skin, font, width, spans, heading_px(*level), Weight::Medium)
         }
         Block::Rule => Node::row().height(s).fill(c.line, 0.0),
-        Block::Code(lines) => Node::column()
-            .pad(CODE_PAD * s)
-            .gap(LINE_GAP * s)
-            .fill(c.sunk, CODE_RADIUS * s)
-            .children(lines.iter().map(|l| {
-                let room = width - 2.0 * CODE_PAD * s;
+        Block::Code(lines) => {
+            // Padding gives way first, then the text: nothing leaves `width`.
+            let pad = (CODE_PAD * s).min(width / 2.0);
+            let room = width - 2.0 * pad;
+            let cut = |l: &String| {
                 let cut = font.fit(l, Weight::Regular, BODY_PX * s, room);
-                Node::text(cut, Weight::Regular, BODY_PX * s, c.text)
-            })),
+                let fits = font.width(&cut, Weight::Regular, BODY_PX * s) <= room;
+                if fits { cut } else { String::new() }
+            };
+            Node::column()
+                .width(width)
+                .pad(pad)
+                .gap(LINE_GAP * s)
+                .fill(c.sunk, CODE_RADIUS * s)
+                .children(
+                    lines
+                        .iter()
+                        .map(|l| Node::text(cut(l), Weight::Regular, BODY_PX * s, c.text)),
+                )
+        }
     }
 }
 
@@ -220,6 +231,29 @@ mod tests {
             .filter(|i| matches!(i, Item::Quad { color, .. } if *color == c.line))
             .count();
         assert_eq!(lines, 1);
+    }
+
+    #[test]
+    fn code_never_leaves_a_narrow_or_scaled_block() {
+        let (c, font) = setup();
+        let code = [Block::Code(vec!["let x = 1;".into(), String::new()])];
+        for scale in [1.0, 2.0] {
+            let skin = Skin::new(&c, scale);
+            for width in [0.0, 6.0, 16.0, 20.0, 40.0, 80.0] {
+                let f = laid(&blocks(skin, &font, width, &code), &font);
+                for (t, w, px, _) in runs(&f) {
+                    assert!(
+                        font.width(&t, w, px) <= width + 0.5,
+                        "{t:?} at {width}, {scale}x"
+                    );
+                }
+                for item in &f.scene.items {
+                    if let Item::Quad { rect, .. } = item {
+                        assert!(rect.x + rect.w <= width + 0.5, "box at {width}, {scale}x");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
