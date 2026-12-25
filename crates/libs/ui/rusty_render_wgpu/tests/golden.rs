@@ -231,6 +231,14 @@ fn no_adapter_is_an_error_to_fall_back_on() {
     assert!(matches!(r, Err(Error::NoAdapter)), "{:?}", r.err());
 }
 
+/// A headless adapter names itself, so a log line can say which GPU drew.
+#[test]
+fn an_adapter_names_itself() {
+    let Some(g) = gpu() else { return };
+    let name = g.adapter_name();
+    assert!(name.contains('(') && !name.starts_with("unknown"), "{name}");
+}
+
 /// Vertical 4-px stripes with a glass panel over them.
 fn striped(opacity: f32, blur: f32) -> Scene {
     use rusty_render::Material;

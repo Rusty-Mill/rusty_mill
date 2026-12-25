@@ -42,6 +42,11 @@ impl GpuPresenter {
         self.gpu.is_software()
     }
 
+    /// The adapter's name and backend, for a log line.
+    pub fn adapter_name(&self) -> &str {
+        self.gpu.adapter_name()
+    }
+
     /// Draw `frame` over the clear colour and show it. [`Presented::Skipped`]
     /// (covered, or just reconfigured) means draw again on the next redraw.
     pub fn present(
