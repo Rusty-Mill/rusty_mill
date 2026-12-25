@@ -17,6 +17,7 @@ mod rich;
 mod route;
 mod skin;
 mod text_buffer;
+mod tree;
 
 pub use focus::Focus;
 pub use icons::Icon;
@@ -26,3 +27,4 @@ pub use rich::{Span, Style, wrap};
 pub use route::{Act, Input, Key, Msg, Route};
 pub use skin::Skin;
 pub use text_buffer::TextBuffer;
+pub use tree::{Row, tree};
