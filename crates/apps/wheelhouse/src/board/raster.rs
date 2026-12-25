@@ -50,11 +50,13 @@ impl Raster {
         font: &mut UiText,
         view: (f32, f32),
     ) -> Pixmap {
-        let glass = self.glass();
-        let blurred = self.scenes.backend() == "GPU";
-        let panel = glass.and_then(|f| look.chrome.panel(f, self.panel, blurred));
-        let (scene, size) = scene_panel(what, skip, look, glass, panel, font, view);
-        self.scenes.paint(&scene, size, font)
+        let (glass, asked) = (self.glass(), self.panel);
+        // The panel's floor depends on who draws it, so each backend gets its
+        // own scene, and a GPU that fails is redrawn at the CPU's floor.
+        self.scenes.paint_for(font, |blurred, font| {
+            let panel = glass.and_then(|f| look.chrome.panel(f, asked, blurred));
+            scene_panel(what, skip, look, glass, panel, font, view)
+        })
     }
 }
 
@@ -217,5 +219,64 @@ mod tests {
         assert_eq!(paint(on, 1.0), paint(on, 1.0));
         assert_ne!(paint(on, 0.9), paint(on, 1.0));
         assert_eq!(paint(None, 0.9), paint(None, 1.0));
+    }
+
+    /// A GPU that fails on its first draw falls back to the CPU in that very
+    /// frame, and the panel is then at the CPU's floor, not the GPU's: the
+    /// first fallback frame and every later one equal a CPU-only raster's.
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn a_failed_gpu_frame_is_redrawn_at_the_cpu_floor() {
+        let mut font = UiText::embedded().expect("fonts");
+        let what = Tab::default().shown();
+        let chrome = chrome();
+        let look = Skin::new(&chrome, 1.0);
+        let view = (400.0, 300.0);
+        for asked in [0.75, 0.8, 0.9] {
+            let on = Some(Flags::default());
+            let mut lost = plain(
+                Scenes::new("board", Flags::default())
+                    .with_glass(on)
+                    .with_failing_gpu(),
+            )
+            .with_panel(asked);
+            // The oracle: the scene with the CPU's panel material, painted on
+            // the CPU, built here and not through the raster.
+            let panel = chrome.panel(Flags::default(), asked, false);
+            let (scene, (w, h)) = scene_panel(&what, 0, look, on, panel, &mut font, view);
+            let mut want = Pixmap::clear(w, h);
+            scene.paint(&mut want, &mut font);
+            assert_eq!(
+                lost.paint(&what, 0, look, &mut font, view),
+                want,
+                "first, {asked}"
+            );
+            assert_eq!(
+                lost.paint(&what, 0, look, &mut font, view),
+                want,
+                "later, {asked}"
+            );
+        }
+        // Reduced transparency stays opaque through the fallback.
+        let off = Flags {
+            reduce_transparency: true,
+            ..Flags::default()
+        };
+        let mut lost = plain(
+            Scenes::new("board", Flags::default())
+                .with_glass(Some(off))
+                .with_failing_gpu(),
+        )
+        .with_panel(0.75);
+        let mut shut = plain(
+            Scenes::new("board", Flags::default())
+                .with_glass(Some(off))
+                .without_gpu(),
+        )
+        .with_panel(1.0);
+        assert_eq!(
+            lost.paint(&what, 0, look, &mut font, view),
+            shut.paint(&what, 0, look, &mut font, view)
+        );
     }
 }
