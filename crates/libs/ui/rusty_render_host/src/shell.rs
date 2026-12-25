@@ -241,11 +241,14 @@ impl<A: App> Shell<A> {
     }
 
     fn redraw(&mut self) {
-        let Some(window) = &self.window else { return };
+        let Some(window) = self.window.clone() else {
+            return;
+        };
         let now = self.start.elapsed();
         self.frame = render(&mut self.host, &mut self.app, &mut self.io, &self.font, now);
-        self.app.present(window, &self.frame, &mut self.font);
+        self.app.present(&window, &self.frame, &mut self.font);
         self.host.frames.drawn(now);
+        self.run_commands();
     }
 }
 
