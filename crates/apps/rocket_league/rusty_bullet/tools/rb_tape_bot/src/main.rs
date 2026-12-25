@@ -7,7 +7,7 @@
 
 use rb_rlbot_client::{run_bots, Agent, Connection, Environment, Outbox};
 use rb_rlbot_wire::{ConnectionSettings, GamePacket, MatchPhase, PlayerInput};
-use rb_scenario::Scenario;
+use rb_scenario::{Input, Scenario};
 use rb_tape_bot::{controller, start_state};
 
 struct TapeBot {
@@ -21,6 +21,8 @@ struct TapeBot {
     start_frame: Option<u32>,
     /// Physics frame of the packet where the start state was sent.
     state_frame: Option<u32>,
+    /// The tape tick whose input was sent last.
+    sent_tick: Option<u64>,
 }
 
 /// How far (uu) the car may be from the scenario's start location and still count as placed.
@@ -59,7 +61,29 @@ impl TapeBot {
             last_frame: None,
             start_frame: None,
             state_frame: None,
+            sent_tick: None,
         }
+    }
+}
+
+impl TapeBot {
+    /// The input to send for `tick`. The game sometimes reports two physics ticks in one packet,
+    /// so a tick can pass with no packet; a one-tick press (a jump that starts a flip) that falls
+    /// on such a tick would be lost, and the flip with it. Such a press is sent on the next packet
+    /// instead, one or two ticks late, which is far closer than never.
+    fn input_for(&self, tick: u64) -> Input {
+        let input = self.scenario.input_at(tick);
+        let Some(sent) = self.sent_tick else {
+            return input;
+        };
+        if input.jump {
+            return input;
+        }
+        (sent + 1..tick)
+            .rev()
+            .map(|skipped| self.scenario.input_at(skipped))
+            .find(|skipped| skipped.jump)
+            .unwrap_or(input)
     }
 }
 
@@ -117,7 +141,9 @@ impl Agent for TapeBot {
         };
         // The packet that shows the placed car sends tape tick 0, indexed by physics frame so a
         // dropped packet does not shift the tape.
-        let input = self.scenario.input_at(u64::from(frame - start));
+        let tick = u64::from(frame - start);
+        let input = self.input_for(tick);
+        self.sent_tick = Some(tick);
         packet_queue.push(PlayerInput {
             player_index: self.index,
             controller_state: controller(input),
