@@ -4,6 +4,7 @@
 //! messages and presents the composed frame (a CPU or wgpu presenter, a later
 //! slice), so nothing here draws and no GPU is needed to build it.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,9 @@ pub trait App {
     fn update(&mut self, msg: Msg, cx: &mut Cx);
     /// Draw `frame` (already resolved against the host's flags) into `window`.
     fn present(&mut self, window: &Arc<Window>, frame: &Frame, font: &mut UiText);
+    /// A file was dropped on the window (one call per file). The shell draws
+    /// again afterwards. Ignored by default.
+    fn file_dropped(&mut self, _path: PathBuf, _cx: &mut Cx) {}
 }
 
 /// How to open the window.
@@ -132,6 +136,13 @@ impl<A: App> Shell<A> {
         let now = self.now();
         let mut cx = cx(&mut self.host, &mut *self.clipboard, now);
         self.app.update(msg, &mut cx);
+        self.host.frames.request();
+    }
+
+    fn drop_file(&mut self, path: PathBuf) {
+        let now = self.now();
+        let mut cx = cx(&mut self.host, &mut *self.clipboard, now);
+        self.app.file_dropped(path, &mut cx);
         self.host.frames.request();
     }
 
@@ -239,6 +250,7 @@ impl<A: App> ApplicationHandler for Shell<A> {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.send(HostEvent::Scale(scale_factor as f32));
             }
+            WindowEvent::DroppedFile(path) => self.drop_file(path),
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::CursorMoved {
                 position: PhysicalPosition { x, y },
@@ -484,5 +496,47 @@ mod tests {
         c.clipboard.set_text("hello").unwrap();
         assert_eq!(c.clipboard.get_text(), Ok(Some("hello".into())));
         assert_eq!(clip.get_text(), Ok(Some("hello".into())));
+    }
+
+    /// An app that records the files dropped on it.
+    #[derive(Default)]
+    struct Drops(Vec<PathBuf>);
+
+    impl App for Drops {
+        fn view(&mut self, _: &mut Cx) -> Node {
+            Node::column()
+        }
+        fn update(&mut self, _: Msg, _: &mut Cx) {}
+        fn present(&mut self, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
+        fn file_dropped(&mut self, path: PathBuf, _: &mut Cx) {
+            self.0.push(path);
+        }
+    }
+
+    #[test]
+    fn dropped_files_reach_the_app_in_order_and_schedule_a_frame() {
+        let mut shell = Shell {
+            config: Config {
+                title: String::new(),
+                size: (50.0, 50.0),
+                flags: Flags::default(),
+            },
+            app: Drops::default(),
+            font: UiText::embedded().expect("fonts"),
+            start: Instant::now(),
+            window: None,
+            host: Host::new((50.0, 50.0), 1.0, Flags::default()),
+            frame: Frame::default(),
+            cursor: (0.0, 0.0),
+            mods: ModifiersState::empty(),
+            failed: None,
+            clipboard: Box::new(Memory::default()),
+        };
+        shell.host.frames.drawn(Duration::ZERO);
+        assert_ne!(shell.host.frames.next(Duration::ZERO), Next::Now);
+        shell.drop_file(PathBuf::from("a.md"));
+        shell.drop_file(PathBuf::from("b.md"));
+        assert_eq!(shell.app.0, [PathBuf::from("a.md"), PathBuf::from("b.md")]);
+        assert_eq!(shell.host.frames.next(Duration::ZERO), Next::Now);
     }
 }
