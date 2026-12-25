@@ -48,13 +48,15 @@ so scrub them before sharing.
   and the log path to `%USERPROFILE%\OneDrive\Documents\My Games\Rocket League\TAGame\Logs`.
   These are machine-specific; inspect `rl-lib.ps1` before running elsewhere.
 - Preflight refuses existing game/bot/bridge processes. Cleanup uses only retained native handles,
-  never matching process names. Epic URL activation hands off to the launcher service and the
-  process we start exits at once, so bootstrap ownership is proved by exclusion: no `RocketLeague.exe`
-  exists immediately before launch, exactly one exists afterwards, it has the expected image, it was
-  created after the launch began, and its command line equals the new `Launch.log` Init line. Its
-  native handle is pinned and its identity rechecked before adoption. If any check fails nothing is
-  stopped and the operator closes the game manually. A game started by someone else inside the
-  launch window is the one residual race. Errors never include the command line.
+  never matching process names. Bootstrap adoption requires a direct child of this run's retained,
+  still-live launch process, the expected image, creation after that launch, and a matching Init
+  command line. Its native handle is pinned and its identity rechecked before adoption.
+  Epic URL activation normally delegates through `EpicGamesLauncher.exe`; that parent, a recent
+  creation time and a matching shared `Launch.log` line cannot prove this invocation launched the
+  game. Delegated launches therefore abort without adopting or stopping the game. The operator
+  must close the bootstrap game manually before retrying; ordinary delegated Epic startup remains
+  unavailable until launch-specific correlation is implemented. There is no automatic cleanup
+  or ownership override for the unowned game. Errors never include the command line.
 - The watcher uses separate .NET argument entries (including paths with spaces), a readiness file,
   and an exit check before cleanup. A failed watcher marks the timeline incomplete.
 - Every analyzer has a passed/failed/skipped status; native nonzero exit codes or missing inputs

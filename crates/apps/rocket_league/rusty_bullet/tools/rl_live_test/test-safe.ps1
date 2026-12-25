@@ -37,7 +37,6 @@ foreach ($prefix in @('name ', 'life 12 ')) {
     Assert ((Scrub ($prefix + '"' + $name)) -ceq ($prefix + '"human"')) 'terminal unpaired backslash leaked'
   }
 }
-Assert ((Scrub 'name "Rusty_bullet/chaser_bot"') -ceq 'name "human"') 'case collision'
 
 # Menu fractions: identity at 16:9; at 3440x1440 Create Match (left) ~0.208, Join Blue (centre) ~0.223.
 $ultra = 3440.0 / 1440.0
@@ -47,6 +46,7 @@ Assert ([Math]::Abs((Convert-RlFraction 0.1285 'Center' $ultra) - 0.223) -lt 0.0
 Assert ((Convert-RlFraction 0.5 'Center' $ultra) -eq 0.5) 'centre stays centred'
 Assert ((Convert-RlFraction 0.3 'Center' (4.0 / 3.0)) -eq 0.3) 'narrow window unscaled'
 Throws { Convert-RlFraction 0.3 'Right' $ultra }
+Assert ((Scrub 'name "Rusty_bullet/chaser_bot"') -ceq 'name "human"') 'case collision'
 
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('rl safe tests ' + [guid]::NewGuid())
 New-Item -ItemType Directory $dir | Out-Null
@@ -70,32 +70,34 @@ try {
   $null = Add-RlOwnedProcess $owned $exited
   Stop-RlOwnedProcesses $owned
   Assert ($first.Kills -eq 1 -and $second.Kills -eq 1 -and $exited.Kills -eq 0 -and $unrelated.Kills -eq 0) 'owned-only cleanup'
-  # Epic's silent launch URL hands off to the launcher service and the process we start exits
-  # at once, so ownership is proved by exclusion: no RocketLeague.exe existed immediately before
-  # our launch, exactly one exists afterwards, and it was created after the launch began with the
-  # command line of the new Init line. Each mismatch is refused before adoption.
+  # A verified direct child can be adopted; delegated Epic games cannot.
+  # Identity checks still reject each mismatch before adoption.
   $launchedAt = [datetime]'2026-10-25T12:00:00'
   $gamePath = 'C:\game\RocketLeague.exe'
   $command = '"C:\game\RocketLeague.exe" -AUTH_LOGIN=unused -AUTH_PASSWORD=synthetic -epicapp=Sugar'
   function Reset-Bootstrap {
     $script:init = "[0005.12] Init: Command line: $command"
-    $script:cimGame = [pscustomobject]@{ ProcessId = 88; ParentProcessId = 77; ExecutablePath = $gamePath; CreationDate = $launchedAt.AddSeconds(5); CommandLine = $command }
+    $script:cimGame = [pscustomobject]@{ ProcessId = 88; ParentProcessId = 55; ExecutablePath = $gamePath; CreationDate = $launchedAt.AddSeconds(5); CommandLine = $command }
+    $script:cimEpic = [pscustomobject]@{ ProcessId = 77; Name = 'EpicGamesLauncher.exe'; CreationDate = $launchedAt.AddHours(-1) }
     $script:cimGames = @($script:cimGame)
+    $script:launcher = FakeProcess 55
+    $script:launcher | Add-Member NoteProperty StartTime $launchedAt
     $script:game = FakeProcess 88
     $script:game | Add-Member NoteProperty Path $gamePath
     $script:game | Add-Member NoteProperty StartTime $launchedAt.AddSeconds(5).AddTicks(7)
   }
   function Get-CimInstance($ClassName, $Filter) {
     if ($Filter -eq "Name='RocketLeague.exe'") { return $script:cimGames }
-    @($script:cimGame) | Where-Object { $Filter -eq "ProcessId=$($_.ProcessId)" }
+    @($script:cimEpic, $script:cimGame) | Where-Object { $Filter -eq "ProcessId=$($_.ProcessId)" }
   }
   function Get-Process([int]$Id) { if ($Id -eq $script:game.Id) { return $script:game }; throw 'no such process' }
   Reset-Bootstrap
-  # The launch process having exited, and the game's parent being the Epic service, are normal.
-  Assert ((Get-RlOwnedBootstrap $launchedAt $gamePath $init) -eq $game) 'sole new game after an exited launcher rejected'
+  Assert ((Get-RlOwnedBootstrap $launcher $gamePath $init) -eq $game) 'direct child rejected'
   $mismatches = @(
     { $script:cimGames = @() },
     { $script:cimGames = @($cimGame, $cimGame) },
+    { $cimGame.ParentProcessId = 66 },
+    { $launcher.HasExited = $true },
     { $cimGame.ExecutablePath = 'C:\other\RocketLeague.exe' },
     { $cimGame.CreationDate = $launchedAt.AddSeconds(-1); $game.StartTime = $cimGame.CreationDate },
     { $cimGame.CommandLine = "$command -extra" },
@@ -108,50 +110,46 @@ try {
   foreach ($mutate in $mismatches) {
     Reset-Bootstrap
     & $mutate
-    Throws { Get-RlOwnedBootstrap $launchedAt $gamePath $init }
+    Throws { Get-RlOwnedBootstrap $launcher $gamePath $init }
     Assert ($game.Kills -eq 0 -and $unrelated.Kills -eq 0) "refused bootstrap was killed: $mutate"
   }
-  $refusal = try { Reset-Bootstrap; $cimGame.CommandLine = 'x'; Get-RlOwnedBootstrap $launchedAt $gamePath $init } catch { "$_" }
+  $refusal = try { Reset-Bootstrap; $cimGame.CommandLine = 'x'; Get-RlOwnedBootstrap $launcher $gamePath $init } catch { "$_" }
   Assert ($refusal -notmatch 'AUTH|synthetic') 'refusal leaked the command line'
 
-  # A game that exists immediately before launch cannot be ours.
-  Reset-Bootstrap
-  Throws { Assert-RlNoGame }
-  $script:cimGames = @()
-  Assert-RlNoGame
-
   # Execute only the production session function AST, with every external operation mocked.
+  # An independent Epic launch appears during polling and satisfies all #1046 checks:
+  # Epic parent older than game, expected image, recent creation, matching shared Init line.
   . ([scriptblock]::Create($session.Extent.Text))
-  $script:Bin = $dir; $script:GameDir = $dir; $script:EpicUrl = 'synthetic-url'
-  function Get-InitLine { if ($script:polls -gt 0) { return $script:init }; return $null }
-  function Start-Sleep { $script:polls++ }
-  # Case 0: a game already runs when the session starts. Nothing may be launched or stopped.
-  # Case 1: two games appear after launch (an unrelated one beside ours). Nothing is adopted.
-  foreach ($case in 0, 1) {
+  foreach ($launchExited in @($false, $true)) {
     Reset-Bootstrap
-    $cimGame.ExecutablePath = Join-Path $dir 'RocketLeague.exe'
-    $game.Path = $cimGame.ExecutablePath
-    $script:cimGames = if ($case -eq 0) { @($cimGame) } else { @() }
+    $cimGame.ParentProcessId = $cimEpic.ProcessId
+    $launcher.HasExited = $launchExited
     $script:bridge = FakeProcess 44
-    $script:launcher = FakeProcess 55 $true
     $script:polls = 0
     $script:launches = 0
+    function Get-InitLine { if ($script:polls -gt 0) { return $script:init }; return $null }
+    function Start-Sleep { $script:polls++ }
     function Start-Process {
       $script:launches++
       switch ($script:launches) {
         1 { return $script:bridge }
-        2 { $script:cimGames = @($script:cimGame, $script:cimGame); return $script:launcher }
+        2 { return $script:launcher }
         default { throw 'unexpected game relaunch' }
       }
     }
+    $script:Bin = $dir; $script:GameDir = $dir; $script:EpicUrl = 'synthetic-url'
+    $cimGame.ExecutablePath = Join-Path $dir 'RocketLeague.exe'
+    $game.Path = $cimGame.ExecutablePath
     $sessionOwned = New-RlOwnership
     $refusal = try { Start-RlSession $dir 'test' @() $sessionOwned } catch { "$_" }
-    Assert (-not $sessionOwned.Contains($game)) 'unproven game was adopted'
-    Assert ($refusal -like '*manually*') 'missing explicit operator cleanup instruction'
+    Assert ($sessionOwned.Count -eq 2 -and -not $sessionOwned.Contains($game)) 'independent Epic game was adopted'
+    Assert ($game.Kills -eq 0) 'independent Epic game was killed before cleanup'
+    Assert ($refusal -like '*close the bootstrap game manually*') 'missing explicit operator cleanup instruction'
     Assert ($refusal -notmatch 'AUTH|synthetic') 'session refusal leaked the command line'
-    if ($case -eq 0) { Assert ($launches -eq 0) 'launched while a game already ran' }
+    Assert ($polls -eq 1 -and $launches -eq 2) 'independent launch must appear during wait, without relaunch'
     Stop-RlOwnedProcesses $sessionOwned
-    Assert ($game.Kills -eq 0 -and $unrelated.Kills -eq 0) 'unproven game was killed'
+    Assert ($game.Kills -eq 0 -and $unrelated.Kills -eq 0) 'independent Epic game was killed'
+    Assert ($bridge.Kills -eq 1) 'owned bridge was not cleaned up after refusal'
   }
 
   $info = New-RlWatcherStartInfo (Join-Path $dir 'watch script.ps1') $dir

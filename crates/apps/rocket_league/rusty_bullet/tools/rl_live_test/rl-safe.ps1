@@ -28,47 +28,29 @@ function Assert-RlPreflight([string]$Bin, [string]$GameDir) {
     throw 'matching processes already running; close them manually before starting a live test'
   }
 }
-function Assert-RlNoGame {
-  # Ownership by exclusion: call immediately before launching. If no RocketLeague.exe exists
-  # now, any single one that appears after the launch began, with the new Init line's command
-  # line, came from this launch.
-  if (@(Get-CimInstance Win32_Process -Filter "Name='RocketLeague.exe'").Count) {
-    throw 'a Rocket League process already exists; close it manually before starting a live test'
-  }
-}
-function Get-RlOwnedBootstrap([datetime]$LaunchedAt, [string]$GamePath, [string]$InitLine) {
-  # Epic's silent-launch URL hands off to the launcher service and the process we start exits
-  # at once, so a parent/child link is unavailable. Proof is by exclusion: Assert-RlNoGame held
-  # just before launch, exactly one game exists now, it was created after the launch began, it
-  # is the expected image, and its command line equals the new Init line.
+function Get-RlOwnedBootstrap($Launcher, [string]$GamePath, [string]$InitLine) {
+  # Only a direct child of our retained, still-live launch process proves ownership.
+  # Epic delegation, recent creation and a matching shared log do not correlate a game
+  # to this invocation. Refuse delegated launches; the operator must clean up manually.
   # Never include the command line in errors: it holds the Epic login.
   $refuse = 'Epic launch ownership unavailable; no game process will be stopped; close the bootstrap game manually before retrying'
+  if ($Launcher.HasExited) { throw "$refuse (launch process exited)" }
   $command = ($InitLine -replace '^.*Init: Command line:\s*', '').Trim()
   $games = @(Get-CimInstance Win32_Process -Filter "Name='RocketLeague.exe'")
   if ($games.Count -ne 1) { throw "$refuse ($($games.Count) game processes)" }
   $cim = $games[0]
+  if ($cim.ParentProcessId -ne $Launcher.Id) { throw "$refuse (not a direct child of this launch process)" }
   if ($cim.ExecutablePath -ne $GamePath) { throw "$refuse (unexpected image path)" }
-  if ($cim.CreationDate -lt $LaunchedAt) { throw "$refuse (started before this launch)" }
+  if ($cim.CreationDate -lt $Launcher.StartTime) { throw "$refuse (started before this launch)" }
   if (-not $command -or "$($cim.CommandLine)".Trim() -cne $command) { throw "$refuse (command line differs from the new Init line)" }
   # Pin the native handle, then confirm it is the process CIM described. CIM times carry
   # microseconds and StartTime 100 ns ticks, so equal means within a millisecond.
   $game = Get-Process -Id $cim.ProcessId -ErrorAction Stop
   $null = $game.Handle
-  if ($game.HasExited -or $game.Path -ne $GamePath -or [Math]::Abs(($game.StartTime - $cim.CreationDate).TotalMilliseconds) -ge 1) {
+  if ($Launcher.HasExited -or $game.HasExited -or $game.Path -ne $GamePath -or [Math]::Abs(($game.StartTime - $cim.CreationDate).TotalMilliseconds) -ge 1) {
     throw 'Epic launch identity changed; no game process will be stopped'
   }
   return $game
-}
-function Convert-RlFraction([double]$Fx, [string]$Anchor, [double]$Aspect) {
-  # Menu fractions are calibrated at 16:9. A wider window keeps the 16:9 layout: Left anchors
-  # to the left edge, Center to the middle. Narrower or equal windows are left unscaled.
-  $scale = (16.0 / 9.0) / $Aspect
-  if ($Aspect -le (16.0 / 9.0) + 0.001) { return $Fx }
-  switch ($Anchor) {
-    'Left' { return $Fx * $scale }
-    'Center' { return 0.5 + ($Fx - 0.5) * $scale }
-    default { throw "unknown anchor: $Anchor" }
-  }
 }
 function Scrub([string]$s) {
   # Rust Debug strings use backslash escapes (including escaped quotes and Unicode).
@@ -146,4 +128,16 @@ while ($true) {
     Start-Sleep -Milliseconds 100
   }
   throw 'timestamp watcher did not signal readiness'
+}
+
+function Convert-RlFraction([double]$Fx, [string]$Anchor, [double]$Aspect) {
+  # Menu fractions are calibrated at 16:9. A wider window keeps the 16:9 layout: Left anchors
+  # to the left edge, Center to the middle. Narrower or equal windows are left unscaled.
+  $scale = (16.0 / 9.0) / $Aspect
+  if ($Aspect -le (16.0 / 9.0) + 0.001) { return $Fx }
+  switch ($Anchor) {
+    'Left' { return $Fx * $scale }
+    'Center' { return 0.5 + ($Fx - 0.5) * $scale }
+    default { throw "unknown anchor: $Anchor" }
+  }
 }

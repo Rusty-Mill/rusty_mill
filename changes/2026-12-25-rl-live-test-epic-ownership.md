@@ -1,9 +1,9 @@
 ---
 category: Fixed
-changelog: rl_live_test proves Epic bootstrap ownership by exclusion and rescales menu clicks for ultrawide windows.
+changelog: rl_live_test rescales menu clicks for ultrawide windows; Epic delegated launches stay fail-closed.
 ---
-## 2026-12-25 - rl_live_test: Epic launch ownership and ultrawide menu coordinates
+## 2026-12-25 - rl_live_test: ultrawide menu coordinates
 
-- **Fixed:** `run-live-test.ps1` no longer refuses every Epic launch because the silent-launch process exits at once. The bootstrap game is now adopted when none existed just before launch and exactly one new game with the Init line's command line exists afterwards; otherwise nothing is stopped.
 - **Fixed:** menu click fractions are rescaled for windows wider than 16:9 (Create Match about 0.208 and Join Blue about 0.223 at 3440x1440).
-- **Known limitations:** verified only by the offline pwsh tests; not run against a live game on Beast. Buttons other than Create Match and Join Blue are assumed centre-anchored.
+- **Unchanged:** delegated Epic launches still abort without adopting or stopping the game. Launch-specific correlation is not built, so the Epic ownership refusal of card #1996 stays open.
+- **Known limitations:** verified only by the offline pwsh tests, not on a live game. Buttons other than Create Match and Join Blue are assumed centre-anchored.
