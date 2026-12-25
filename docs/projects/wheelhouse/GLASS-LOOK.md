@@ -101,7 +101,10 @@ panel or another surface can be made see-through. Details below are proposed, no
   floor of the active backend is clamped to it (the setting shows the clamped value), so the
   contrast guarantee holds for every selectable value. There is no warning state.
 - **Cost:** every transparent panel is one more backdrop capture and blur. The quality step drops
-  opted-in content panels to opaque before it touches chrome.
+  opted-in content panels to opaque before it touches chrome: `Quality` is `Glass`, then
+  `ChromeOnly` (panels opaque, chrome still blurred), then `Fallback`; three slow frames in a row
+  step down one level, and it does not step back up by itself. Only a tab with an opted-in panel
+  times its GPU frames, so the default tabs behave as before.
 - **Fallback:** the CPU path draws a translucent fill over a solid tint with no blur, so text on
   it is the weakest case; for content panels the floor is higher there.
 

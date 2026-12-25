@@ -53,8 +53,8 @@ impl Raster {
         let (glass, asked) = (self.glass(), self.panel);
         // The panel's floor depends on who draws it, so each backend gets its
         // own scene, and a GPU that fails is redrawn at the CPU's floor.
-        self.scenes.paint_for(font, |blurred, font| {
-            let panel = glass.and_then(|f| look.chrome.panel(f, asked, blurred));
+        self.scenes.paint_for(font, |how, font| {
+            let panel = how.material(look.chrome, glass, asked);
             scene_panel(what, skip, look, glass, panel, font, view)
         })
     }
