@@ -239,14 +239,22 @@ fn run(socket: PathBuf, args: &Args) -> Result<(), String> {
     // What the config and the OS ask of glass chrome (reduced transparency,
     // increased contrast), read once for the glass tabs (board, portfolio, let em loose).
     let glass = rusty_term::gui::glass_flags::flags(&config);
+    // How see-through the board's content panel is asked to be (D1142): opaque
+    // unless `panel_opacity` is set, and a bad value is said once and ignored.
+    let board_panel = wheelhouse::glass::panel_opacity(|s, k| config.hosted(s, k), "board")
+        .unwrap_or_else(|e| {
+            eprintln!("wheelhouse: {e}");
+            1.0
+        });
     // Hosted tabs, in strip order: each window builds its own.
     let tabs = move || -> Vec<Box<dyn rusty_term::gui::ExternalTab>> {
         let lel = wheelhouse::lel::LelHost::new(board.clone(), waiting.clone(), glass)
             .map(|h| Box::new(h) as Box<dyn rusty_term::gui::ExternalTab>);
         let waiting_on_you = wheelhouse::lel::WaitingHost::new(board.clone())
             .map(|h| Box::new(h) as Box<dyn rusty_term::gui::ExternalTab>);
-        let mill_board = wheelhouse::board::BoardHost::new(board.clone(), glass)
-            .map(|h| Box::new(h) as Box<dyn rusty_term::gui::ExternalTab>);
+        let mill_board = wheelhouse::board::BoardHost::new(board.clone(), glass).map(|h| {
+            Box::new(h.with_panel_opacity(board_panel)) as Box<dyn rusty_term::gui::ExternalTab>
+        });
         let portfolio = wheelhouse::portfolio::PortfolioHost::new(portfolio.clone(), glass)
             .map(|h| Box::new(h) as Box<dyn rusty_term::gui::ExternalTab>);
         lel.into_iter()
