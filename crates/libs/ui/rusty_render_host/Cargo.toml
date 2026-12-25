@@ -17,6 +17,10 @@ winit = ["dep:winit"]
 # The CPU presenter: a `Frame` rasterized and shown through softbuffer.
 softbuffer = ["winit", "dep:softbuffer"]
 
+# The OS text clipboard (arboard, the version rusty_term already uses); without
+# it the shell's clipboard lives in memory (D1267).
+clipboard = ["dep:arboard"]
+
 # The GPU presenter: a `Frame` drawn by `rusty_render_wgpu` onto a window surface.
 gpu = ["winit", "dep:rusty_render_wgpu"]
 
@@ -28,6 +32,8 @@ rusty_render_wgpu = { workspace = true, optional = true }
 winit = { version = "0.30", optional = true }
 # The CPU presenter's surface; the version rusty_term already uses.
 softbuffer = { version = "0.4", optional = true }
+# The OS clipboard adapter.
+arboard = { version = "3", optional = true, default-features = false }
 
 [dev-dependencies]
 # The `board` example: the Mill Board view as the second app on the host.

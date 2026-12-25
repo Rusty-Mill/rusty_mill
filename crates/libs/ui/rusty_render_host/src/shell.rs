@@ -16,6 +16,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
+use crate::clipboard::{Clipboard, Memory};
 use crate::{Frames, Host, HostEvent, HostKey, Next};
 
 /// Device px one wheel notch scrolls.
@@ -34,6 +35,9 @@ pub struct Cx<'a> {
     /// Time since the window opened.
     pub now: Duration,
     pub frames: &'a mut Frames,
+    /// Copy and paste text: the OS clipboard with the `clipboard` feature (when
+    /// it opens), otherwise one held in memory.
+    pub clipboard: &'a mut dyn Clipboard,
 }
 
 /// What the shell asks of an application. Wheelhouse and the gallery are the
@@ -94,6 +98,7 @@ pub fn run(config: Config, app: impl App) -> Result<(), Error> {
         cursor: (0.0, 0.0),
         mods: ModifiersState::empty(),
         failed: None,
+        clipboard: open_clipboard(),
     };
     event_loop.run_app(&mut shell).map_err(Error::Loop)?;
     shell.failed.map_or(Ok(()), |e| Err(Error::Window(e)))
@@ -112,6 +117,7 @@ struct Shell<A: App> {
     mods: ModifiersState,
     /// Why the window could not be made, reported when the loop ends.
     failed: Option<winit::error::OsError>,
+    clipboard: Box<dyn Clipboard>,
 }
 
 impl<A: App> Shell<A> {
@@ -124,7 +130,7 @@ impl<A: App> Shell<A> {
             return;
         };
         let now = self.now();
-        let mut cx = cx(&mut self.host, now);
+        let mut cx = cx(&mut self.host, &mut *self.clipboard, now);
         self.app.update(msg, &mut cx);
         self.host.frames.request();
     }
@@ -132,14 +138,20 @@ impl<A: App> Shell<A> {
     fn redraw(&mut self) {
         let Some(window) = &self.window else { return };
         let now = self.start.elapsed();
-        self.frame = render(&mut self.host, &mut self.app, &self.font, now);
+        self.frame = render(
+            &mut self.host,
+            &mut self.app,
+            &mut *self.clipboard,
+            &self.font,
+            now,
+        );
         self.app.present(window, &self.frame, &mut self.font);
         self.host.frames.drawn(now);
     }
 }
 
 /// The context the app sees now.
-fn cx(host: &mut Host, now: Duration) -> Cx<'_> {
+fn cx<'a>(host: &'a mut Host, clipboard: &'a mut dyn Clipboard, now: Duration) -> Cx<'a> {
     host.frames.fire(now);
     Cx {
         size: host.size,
@@ -148,14 +160,30 @@ fn cx(host: &mut Host, now: Duration) -> Cx<'_> {
         focus: host.focus.owner(),
         now,
         frames: &mut host.frames,
+        clipboard,
     }
+}
+
+/// The OS clipboard when the feature is on and it opens; else one in memory.
+fn open_clipboard() -> Box<dyn Clipboard> {
+    #[cfg(feature = "clipboard")]
+    if let Ok(system) = crate::clipboard::System::new() {
+        return Box::new(system);
+    }
+    Box::new(Memory::default())
 }
 
 /// Build the app's tree and compose it for the host's window, with the flags
 /// applied: the part of a redraw that needs no window.
-fn render(host: &mut Host, app: &mut impl App, font: &UiText, now: Duration) -> Frame {
+fn render(
+    host: &mut Host,
+    app: &mut impl App,
+    clipboard: &mut dyn Clipboard,
+    font: &UiText,
+    now: Duration,
+) -> Frame {
     let (w, h) = host.size;
-    let tree = app.view(&mut cx(host, now));
+    let tree = app.view(&mut cx(host, clipboard, now));
     compose(
         &tree,
         Rect {
@@ -375,12 +403,12 @@ mod tests {
         let t0 = Duration::from_millis(100);
 
         let mut app = timed(Some(Duration::from_millis(250)), false);
-        render(&mut host, &mut app, &font, t0);
+        render(&mut host, &mut app, &mut Memory::default(), &font, t0);
         host.frames.drawn(t0);
         assert_eq!(host.frames.next(t0), Next::At(Duration::from_millis(350)));
 
         let mut app = timed(None, true);
-        render(&mut host, &mut app, &font, t0);
+        render(&mut host, &mut app, &mut Memory::default(), &font, t0);
         host.frames.drawn(t0);
         assert_eq!(
             host.frames.next(t0),
@@ -397,11 +425,11 @@ mod tests {
         let mut app = timed(Some(period), false);
 
         let t0 = Duration::from_millis(100);
-        render(&mut host, &mut app, &font, t0);
+        render(&mut host, &mut app, &mut Memory::default(), &font, t0);
         host.frames.drawn(t0);
         let t1 = t0 + period;
         assert_eq!(host.frames.next(t1), Next::Now, "the timer is due");
-        render(&mut host, &mut app, &font, t1);
+        render(&mut host, &mut app, &mut Memory::default(), &font, t1);
         host.frames.drawn(t1);
         assert_eq!(host.frames.next(t1), Next::At(t1 + period));
     }
@@ -416,9 +444,10 @@ mod tests {
         host.frames.drawn(t0);
 
         let t1 = Duration::from_millis(110);
-        let c = cx(&mut host, t1);
+        let mut clip = Memory::default();
+        let c = cx(&mut host, &mut clip, t1);
         c.frames.wake_at(Duration::from_millis(500));
-        render(&mut host, &mut app, &font, t1);
+        render(&mut host, &mut app, &mut Memory::default(), &font, t1);
         host.frames.drawn(t1);
         assert_eq!(host.frames.next(t1), Next::At(Duration::from_millis(500)));
     }
@@ -428,10 +457,32 @@ mod tests {
         let font = UiText::embedded().expect("fonts");
         let mut host = Host::new((50.0, 50.0), 1.0, Flags::default());
         let mut app = timed(None, false);
-        let frame = render(&mut host, &mut app, &font, Duration::ZERO);
+        let frame = render(
+            &mut host,
+            &mut app,
+            &mut Memory::default(),
+            &font,
+            Duration::ZERO,
+        );
         assert_eq!(app.seen_focus, None);
         host.handle(HostEvent::Key(HostKey::Tab), &frame);
-        render(&mut host, &mut app, &font, Duration::ZERO);
+        render(
+            &mut host,
+            &mut app,
+            &mut Memory::default(),
+            &font,
+            Duration::ZERO,
+        );
         assert_eq!(app.seen_focus, Some(1));
+    }
+
+    #[test]
+    fn the_app_copies_and_pastes_through_cx() {
+        let mut host = Host::new((50.0, 50.0), 1.0, Flags::default());
+        let mut clip = Memory::default();
+        let c = cx(&mut host, &mut clip, Duration::ZERO);
+        c.clipboard.set_text("hello").unwrap();
+        assert_eq!(c.clipboard.get_text(), Ok(Some("hello".into())));
+        assert_eq!(clip.get_text(), Ok(Some("hello".into())));
     }
 }
