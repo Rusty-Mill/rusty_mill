@@ -1,0 +1,17 @@
+# Two chasers, one per team, started by core itself from their bot files.
+[rlbot]
+launcher = "nolaunch"
+auto_start_agents = true
+
+[match]
+game_mode = "Soccer"
+
+[[cars]]
+team = "Blue"
+type = "RLBot"
+config_file = "blue_chaser.bot.toml"
+
+[[cars]]
+team = "Orange"
+type = "RLBot"
+config_file = "orange_chaser.bot.toml"

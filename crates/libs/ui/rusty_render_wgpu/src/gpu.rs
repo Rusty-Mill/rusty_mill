@@ -494,11 +494,13 @@ impl Gpu {
     }
 
     /// Tell the renderer how long a frame took. After a run of slow frames
-    /// glass steps down to [`Quality::Fallback`]; it stays there until
+    /// glass steps down one level (panels first, then chrome: see
+    /// [`Quality`]), and the next step needs a new run; it stays down until
     /// [`Gpu::set_quality`].
     pub fn frame_took(&mut self, took: Duration) {
         if self.governor.frame(took) {
-            self.quality = Quality::Fallback;
+            self.quality = self.quality.lower();
+            self.governor.reset();
         }
     }
 
@@ -526,7 +528,7 @@ impl Gpu {
     /// The scene as instances, with its new glyphs uploaded. The atlas is
     /// emptied and the scene tried once more when it fills.
     fn prepare(&mut self, scene: &Scene, text: &mut UiText) -> Result<Batch, Error> {
-        let glass = self.quality == Quality::Glass;
+        let glass = self.quality.blurs();
         let extent = self.device.limits().max_texture_dimension_2d;
         let batch = match batch::build_with(scene, text, &mut self.atlas, glass, extent) {
             Some(b) => b,

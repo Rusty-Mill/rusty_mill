@@ -37,6 +37,15 @@ foreach ($prefix in @('name ', 'life 12 ')) {
     Assert ((Scrub ($prefix + '"' + $name)) -ceq ($prefix + '"human"')) 'terminal unpaired backslash leaked'
   }
 }
+
+# Menu fractions: identity at 16:9; at 3440x1440 Create Match (left) ~0.208, Join Blue (centre) ~0.223.
+$ultra = 3440.0 / 1440.0
+Assert ((Convert-RlFraction 0.279 'Left' (16.0 / 9.0)) -eq 0.279) 'identity at 16:9'
+Assert ([Math]::Abs((Convert-RlFraction 0.279 'Left' $ultra) - 0.208) -lt 0.002) 'Create Match at 3440x1440'
+Assert ([Math]::Abs((Convert-RlFraction 0.1285 'Center' $ultra) - 0.223) -lt 0.002) 'Join Blue at 3440x1440'
+Assert ((Convert-RlFraction 0.5 'Center' $ultra) -eq 0.5) 'centre stays centred'
+Assert ((Convert-RlFraction 0.3 'Center' (4.0 / 3.0)) -eq 0.3) 'narrow window unscaled'
+Throws { Convert-RlFraction 0.3 'Right' $ultra }
 Assert ((Scrub 'name "Rusty_bullet/chaser_bot"') -ceq 'name "human"') 'case collision'
 
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('rl safe tests ' + [guid]::NewGuid())

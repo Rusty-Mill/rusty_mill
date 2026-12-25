@@ -8214,11 +8214,15 @@ dependencies = [
 name = "rb_rlbot_core"
 version = "0.1.0"
 dependencies = [
+ "platform",
+ "platform-linux",
  "rb_domain",
  "rb_env",
  "rb_physics_bullet",
  "rb_rlbot_bridge",
  "rb_rlbot_client",
+ "rb_rlbot_launch",
+ "rb_rlbot_match",
  "rb_rlbot_wire",
  "rb_scenario",
 ]

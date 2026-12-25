@@ -164,6 +164,17 @@ impl Chrome {
         })
     }
 
+    /// `panel` as `glass` allows it, for a painter given a panel material by
+    /// its caller: none without glass flags, the flags applied to it, and none
+    /// if that leaves it opaque. The one place a panel's accessibility
+    /// flags are enforced (D1142).
+    pub fn admit(panel: Option<Material>, glass: Option<Flags>) -> Option<Material> {
+        panel
+            .zip(glass)
+            .map(|(m, f)| m.resolved(f))
+            .filter(|m| m.opacity < 1.0)
+    }
+
     /// Resolve the chrome colours for `theme`: the light pack for a light
     /// background, the dark pack otherwise.
     pub fn from_theme(theme: &Theme) -> Self {
@@ -386,6 +397,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_panel_is_admitted_only_translucent_and_only_with_glass_flags() {
+        let c = Chrome::from_theme(&Theme::default());
+        let on = Flags::default();
+        let m = c.panel(on, 0.8, true);
+        assert_eq!(Chrome::admit(m, Some(on)), m);
+        assert_eq!(Chrome::admit(m, None), None);
+        assert_eq!(Chrome::admit(None, Some(on)), None);
+        let any = Some(Material {
+            opacity: 0.5,
+            ..c.glass(on)
+        });
+        for f in [
+            Flags {
+                reduce_transparency: true,
+                ..on
+            },
+            Flags {
+                high_contrast: true,
+                ..on
+            },
+        ] {
+            assert_eq!(Chrome::admit(any, Some(f)), None);
+        }
+        assert_eq!(Chrome::admit(any, Some(on)), any);
     }
 
     #[test]

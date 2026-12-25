@@ -38,6 +38,9 @@ pub struct PortfolioHost {
     scale: f32,
     /// Draws the scene: on the GPU where there is one, glass chrome shaped by the flags.
     raster: Raster,
+    /// The opacity an opted-in content panel is asked to have (D1142); 1.0
+    /// is the opaque default.
+    panel: f32,
     /// The last painting, with the layout a click is routed through.
     painted: Option<(Look, Pixmap, Frame)>,
 }
@@ -71,8 +74,18 @@ impl PortfolioHost {
             follow: true,
             scale: 1.0,
             raster: Raster::new("portfolio", flags),
+            panel: 1.0,
             painted: None,
         })
+    }
+
+    /// This tab asking `opacity` of its content panel (`panel_opacity` in the
+    /// config, D1142): 1.0 is the opaque default; below it the panel is glass,
+    /// clamped to the tested floor, unless reduced transparency or increased
+    /// contrast is on.
+    pub fn with_panel_opacity(mut self, opacity: f32) -> Self {
+        self.panel = opacity;
+        self
     }
 
     /// Whether a read may start: configured and none already out.
@@ -277,8 +290,23 @@ impl ExternalTab for PortfolioHost {
         }
         self.scale = scale;
         let skin = Skin::new(&chrome, scale);
-        let laid = frame(&look.5, look.4, skin, self.raster.glass(), &self.text, view);
-        let pixmap = self.raster.paint(&laid.scene, (w, h), &mut self.text);
+        let glass = self.raster.glass();
+        let laid = frame(&look.5, look.4, skin, glass, None, &self.text, view);
+        // The panel changes colours, not the layout, so `laid` has the hits of
+        // what is painted. Opaque (the default) paints that scene as it is;
+        // see-through asks each backend for its own (the floors differ).
+        let pixmap = if self.panel >= 1.0 {
+            self.raster.paint(&laid.scene, (w, h), &mut self.text)
+        } else {
+            let (rows, skip, asked) = (&look.5, look.4, self.panel);
+            self.raster.paint_for(&mut self.text, |how, font| {
+                let panel = how.material(&chrome, glass, asked);
+                (
+                    frame(rows, skip, skin, glass, panel, font, view).scene,
+                    (w, h),
+                )
+            })
+        };
         self.painted = Some((look, pixmap, laid));
     }
 
@@ -493,5 +521,46 @@ mod tests {
         assert_eq!(tab.skip, 1, "no turn, no move");
         tab.scroll(1.0);
         assert_eq!(tab.skip, 2, "a small turn is still a row");
+    }
+
+    /// A GPU that fails on its first draw falls back to the CPU in that very
+    /// frame, with the panel at the CPU's floor (0.9) and not the GPU's
+    /// (0.75), and later frames match: the picture equals one built here on
+    /// the CPU, for each opacity asked.
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn a_failed_gpu_frame_is_redrawn_at_the_cpu_floor() {
+        let chrome = Chrome::from_theme(&rusty_term::core::Theme::default());
+        let on = Some(Flags::default());
+        for asked in [0.75, 0.8, 0.9] {
+            let mut tab = with_findings(3).with_panel_opacity(asked);
+            tab.raster = Raster::new("portfolio", Flags::default())
+                .with_glass(on)
+                .with_failing_gpu();
+            tab.open = true;
+            let want = {
+                let rows = tab.rows();
+                let panel = chrome.panel(Flags::default(), asked, false);
+                let skin = Skin::new(&chrome, 1.0);
+                let laid = frame(&rows, 0, skin, on, panel, &tab.text, (900.0, 700.0));
+                let (w, h) = size((900.0, 700.0), 1.0);
+                let mut out = Pixmap::clear(w, h);
+                laid.scene.paint(&mut out, &mut tab.text);
+                out
+            };
+            tab.repaint(chrome, 1.0, (900.0, 700.0));
+            assert_eq!(
+                tab.painted.as_ref().map(|p| &p.1),
+                Some(&want),
+                "first, {asked}"
+            );
+            tab.painted = None;
+            tab.repaint(chrome, 1.0, (900.0, 700.0));
+            assert_eq!(
+                tab.painted.as_ref().map(|p| &p.1),
+                Some(&want),
+                "later, {asked}"
+            );
+        }
     }
 }

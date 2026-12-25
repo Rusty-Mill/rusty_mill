@@ -2126,6 +2126,7 @@ color15 = "ffffff"
     /// The palettes are published ones, so low pairs are recorded, not edited:
     /// `minimum_contrast` is what lifts them, and the second half proves it
     /// does on every surface a glyph can sit on.
+    #[cfg(feature = "gui")]
     #[test]
     fn preset_contrast_audit() {
         use crate::core::{contrast_ratio, ensure_contrast};
