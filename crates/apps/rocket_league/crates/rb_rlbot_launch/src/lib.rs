@@ -4,8 +4,9 @@
 //! The contract, as RLBot v5 specifies it: run `run_command` (`run_command_linux` on Linux, when set)
 //! in a shell, with the working directory `root_dir`, and the environment of this process plus the
 //! bot's `[settings.environment]` plus `RLBOT_SERVER_PORT` and `RLBOT_AGENT_ID` (these two win). The
-//! shell is `sh -c` on Unix and `cmd /C` on Windows. The command string is handed to that shell
-//! verbatim and nothing else is interpolated: no `{port}` substitution, no quoting added. An empty
+//! shell is `sh -c` on Unix and `cmd /S /C "<command>"` on Windows. The command string is handed to that shell
+//! verbatim and nothing else is interpolated: no `{port}` substitution, no quoting added beyond
+//! the one pair `/S` strips. An empty
 //! or absent command means "the user starts it themselves": nothing is launched.
 //!
 //! On Unix each child leads its own process group so the shell's own children are stopped too.
@@ -325,7 +326,9 @@ fn shell(command: &str) -> Command {
 fn shell(command: &str) -> Command {
     use std::os::windows::process::CommandExt;
     let mut cmd = Command::new("cmd");
-    cmd.arg("/C").raw_arg(command);
+    // `/S` makes cmd strip exactly the outer quote pair we add. Without it, a command that starts
+    // with a quoted path and has more quotes (`"C:\a b\bot.exe" run "x"`) is mangled.
+    cmd.args(["/S", "/C"]).raw_arg(format!("\"{command}\""));
     cmd
 }
 
