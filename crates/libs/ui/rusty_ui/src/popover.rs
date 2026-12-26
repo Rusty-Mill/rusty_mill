@@ -32,8 +32,18 @@ impl Side {
     }
 }
 
-fn finite(r: Rect) -> bool {
-    [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite())
+/// Largest magnitude `place` accepts for any coordinate, size or gap. Far past
+/// any screen, and small enough that sums of a few of them stay finite.
+pub const MAX_COORD: f32 = 1.0e9;
+
+fn sane(v: f32) -> bool {
+    v.abs() <= MAX_COORD
+}
+
+/// A usable rect: every field within `MAX_COORD` (so also finite) and no
+/// negative extent.
+fn usable(r: Rect) -> bool {
+    [r.x, r.y, r.w, r.h].into_iter().all(sane) && r.w >= 0.0 && r.h >= 0.0
 }
 
 /// Where a `size` box goes beside `anchor`, a `gap` away, inside `bounds`
@@ -41,20 +51,26 @@ fn finite(r: Rect) -> bool {
 /// opposite side when that fits, else whichever has more room; along the
 /// other axis it starts at the anchor's start and slides back inside
 /// `bounds`. A box larger than `bounds` is cut to it, so the result is
-/// always inside `bounds`. Non-finite input gives an empty rect at
-/// `bounds`' corner (itself 0 when not finite).
+/// always inside `bounds`.
+///
+/// Contract: `anchor` and `bounds` need non-negative extents and every value
+/// (positions, extents, `size`, `gap`) must be finite and within
+/// [`MAX_COORD`] in magnitude. Anything else (NaN, infinity, a negative
+/// extent, or a finite value too large to add safely) is unusable and gives
+/// an empty rect at `bounds`' corner (each coordinate 0 when it is itself
+/// unusable). A bad `gap` alone is treated as 0.
 pub fn place(anchor: Rect, size: (f32, f32), bounds: Rect, side: Side, gap: f32) -> Rect {
-    let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let clean = |v: f32| if sane(v) { v } else { 0.0 };
     let corner = |b: Rect| Rect {
         x: clean(b.x),
         y: clean(b.y),
         w: 0.0,
         h: 0.0,
     };
-    if !finite(anchor) || !finite(bounds) || !size.0.is_finite() || !size.1.is_finite() {
+    if !usable(anchor) || !usable(bounds) || !sane(size.0) || !sane(size.1) {
         return corner(bounds);
     }
-    let gap = if gap.is_finite() { gap.max(0.0) } else { 0.0 };
+    let gap = if sane(gap) { gap.max(0.0) } else { 0.0 };
     let (w, h) = (
         size.0.clamp(0.0, bounds.w.max(0.0)),
         size.1.clamp(0.0, bounds.h.max(0.0)),
@@ -250,6 +266,35 @@ mod tests {
         let nan = r(f32::NAN, 0.0, 1.0, 1.0);
         let got = place(a, (10.0, 10.0), nan, Side::Below, 4.0);
         assert_eq!((got.w, got.h), (0.0, 0.0));
+    }
+
+    #[test]
+    fn extreme_or_negative_geometry_is_unusable_not_overflowing() {
+        let a = r(10.0, 10.0, 20.0, 20.0);
+        let big = f32::MAX;
+        let cases = [
+            (r(big, 0.0, big, 1.0), B, (10.0, 10.0)),
+            (a, r(big, big, big, big), (10.0, 10.0)),
+            (a, r(0.0, 0.0, -50.0, 100.0), (10.0, 10.0)),
+            (r(0.0, 0.0, 5.0, -1.0), B, (10.0, 10.0)),
+            (a, B, (big, 10.0)),
+            (a, B, (10.0, 2.0 * MAX_COORD)),
+        ];
+        for (i, (anchor, bounds, size)) in cases.into_iter().enumerate() {
+            let got = place(anchor, size, bounds, Side::Below, 4.0);
+            assert!(
+                [got.x, got.y, got.w, got.h].iter().all(|v| v.is_finite()),
+                "case {i}"
+            );
+            assert_eq!((got.w, got.h), (0.0, 0.0), "case {i}");
+        }
+        // A huge gap is no gap; the box stays finite and inside.
+        let got = place(a, (10.0, 10.0), B, Side::Below, big);
+        assert_eq!(got.y, 30.0);
+        // The documented limit itself is still usable.
+        let edge = r(-MAX_COORD / 2.0, -MAX_COORD / 2.0, MAX_COORD, MAX_COORD);
+        let got = place(a, (10.0, 10.0), edge, Side::Below, 4.0);
+        assert_eq!((got.w, got.h), (10.0, 10.0));
     }
 
     #[test]

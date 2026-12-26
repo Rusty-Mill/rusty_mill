@@ -12,3 +12,4 @@ numbers giving an empty rect. `tooltip` and `tooltip_size` build the one-line
 tooltip (cut to a maximum width, never a target). For the select menu under
 its trigger and the tooltip of a toolbar button. The overlay layer with focus
 trap remains.
+`place` now states its input contract: finite values within `MAX_COORD` (1e9) and no negative extents, else an empty rect at the bounds' corner, so extreme finite values cannot overflow into non-finite placements.

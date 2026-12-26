@@ -29,7 +29,7 @@ pub use form::{FormItem, form_row, form_section};
 pub use icons::Icon;
 pub use kit::{checkbox, tabs};
 pub use overlay::{Entry, button, dialog, menu};
-pub use popover::{Side, place, tooltip, tooltip_size};
+pub use popover::{MAX_COORD, Side, place, tooltip, tooltip_size};
 pub use rich::{Span, Style, wrap};
 pub use route::{Act, Input, Key, Msg, Route};
 pub use skin::Skin;
