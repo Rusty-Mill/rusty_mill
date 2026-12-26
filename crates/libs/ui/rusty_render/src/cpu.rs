@@ -44,6 +44,7 @@ impl Scene {
                     width,
                     color,
                 } => pixmap.stroke(lines, *width, *color),
+                Item::Fill { lines, color } => pixmap.fill_path(lines, *color),
                 Item::Image {
                     rect,
                     width,
@@ -367,5 +368,23 @@ mod tests {
         );
         assert_eq!(at(&p, 40, 37), 0x4F8CFF, "drawn after");
         assert_eq!(p.fingerprint(), (80, 40, 14925245843903122773));
+    }
+
+    #[test]
+    fn a_fill_item_paints_what_fill_path_paints() {
+        let lines = vec![vec![(2.0, 2.0), (18.0, 2.0), (2.0, 18.0)]];
+        let mut direct = Pixmap::new(20, 20, BG);
+        direct.fill_path(&lines, 0x4F8CFF);
+        let scene = Scene {
+            items: vec![Item::Fill {
+                lines: Arc::new(lines),
+                color: 0x4F8CFF,
+            }],
+        };
+        let mut drawn = Pixmap::new(20, 20, BG);
+        scene.paint(&mut drawn, &mut UiText::embedded().expect("fonts"));
+        assert_eq!(drawn.pixels(), direct.pixels());
+        assert_eq!(at(&drawn, 4, 4), 0x4F8CFF);
+        assert_eq!(at(&drawn, 16, 16), BG);
     }
 }

@@ -232,17 +232,7 @@ pub(crate) fn build_with(
                 // One 1-px quad per covered pixel, at the coverage the CPU
                 // painter uses: the same pixels with no new shader.
                 let b = rusty_render::vector::bounds(lines, *width);
-                let (mut x0, mut y0) = (b.x.floor().max(0.0) as i64, b.y.floor().max(0.0) as i64);
-                let (mut x1, mut y1) = (
-                    ((b.x + b.w).ceil() as i64).min(extent as i64),
-                    ((b.y + b.h).ceil() as i64).min(extent as i64),
-                );
-                if let Some([cx, cy, cw, ch]) = out.clip {
-                    x0 = x0.max(cx as i64);
-                    y0 = y0.max(cy as i64);
-                    x1 = x1.min(cx as i64 + cw as i64);
-                    y1 = y1.min(cy as i64 + ch as i64);
-                }
+                let (x0, y0, x1, y1) = walk_box(&b, extent, out.clip);
                 for y in y0..y1 {
                     for x in x0..x1 {
                         let a = rusty_render::vector::coverage(
@@ -251,6 +241,47 @@ pub(crate) fn build_with(
                             (x as f32 + 0.5, y as f32 + 0.5),
                         );
                         if a > 0.0 {
+                            out.push(
+                                Kind::Quad,
+                                [x as f32, y as f32, 1.0, 1.0],
+                                [0.0; 4],
+                                rgba(*color, a),
+                            );
+                        }
+                    }
+                }
+            }
+            Item::Fill { lines, color } => {
+                // The CPU painter's coverage per pixel; a row's fully covered
+                // pixels merge into one quad, so a big fill costs its edges.
+                let b = rusty_render::vector::bounds(lines, 0.0);
+                let (x0, y0, x1, y1) = walk_box(&b, extent, out.clip);
+                let closed = rusty_render::vector::close(lines);
+                for y in y0..y1 {
+                    let mut run: Option<i64> = None;
+                    for x in x0..=x1 {
+                        let a = if x < x1 {
+                            rusty_render::vector::fill_coverage(
+                                &closed,
+                                (x as f32 + 0.5, y as f32 + 0.5),
+                            )
+                        } else {
+                            0.0
+                        };
+                        match (run, a >= 1.0) {
+                            (None, true) => run = Some(x),
+                            (Some(start), false) => {
+                                out.push(
+                                    Kind::Quad,
+                                    [start as f32, y as f32, (x - start) as f32, 1.0],
+                                    [0.0; 4],
+                                    rgba(*color, 1.0),
+                                );
+                                run = None;
+                            }
+                            _ => {}
+                        }
+                        if a > 0.0 && a < 1.0 {
                             out.push(
                                 Kind::Quad,
                                 [x as f32, y as f32, 1.0, 1.0],
@@ -286,6 +317,23 @@ pub(crate) fn build_with(
         }
     }
     Some(out)
+}
+
+/// The pixels `b` can touch, inside the target (`extent` px a side) and the
+/// active clip, as `(x0, y0, x1, y1)`: a walk costs what is shown.
+fn walk_box(b: &rusty_render::Rect, extent: u32, clip: Option<[u32; 4]>) -> (i64, i64, i64, i64) {
+    let (mut x0, mut y0) = (b.x.floor().max(0.0) as i64, b.y.floor().max(0.0) as i64);
+    let (mut x1, mut y1) = (
+        ((b.x + b.w).ceil() as i64).min(i64::from(extent)),
+        ((b.y + b.h).ceil() as i64).min(i64::from(extent)),
+    );
+    if let Some([cx, cy, cw, ch]) = clip {
+        x0 = x0.max(i64::from(cx));
+        y0 = y0.max(i64::from(cy));
+        x1 = x1.min(i64::from(cx) + i64::from(cw));
+        y1 = y1.min(i64::from(cy) + i64::from(ch));
+    }
+    (x0, y0, x1, y1)
 }
 
 #[cfg(test)]
@@ -333,6 +381,59 @@ mod tests {
         assert!(b.bytes.len() / STRIDE > 6);
         assert_eq!(b.runs.len(), 1);
         assert_eq!(b.runs[0].kind, Kind::Quad);
+    }
+
+    fn square_fill(side: f32) -> Item {
+        Item::Fill {
+            lines: Arc::new(vec![vec![
+                (1.0, 1.0),
+                (1.0 + side, 1.0),
+                (1.0 + side, 1.0 + side),
+                (1.0, 1.0 + side),
+            ]]),
+            color: 0x00FF00,
+        }
+    }
+
+    /// A fill's covered rows merge into runs: a 60x40 box costs about a quad
+    /// per row, not one per pixel.
+    #[test]
+    fn a_fill_merges_full_pixels_into_row_runs() {
+        let mut ui = UiText::embedded().expect("fonts");
+        let scene = Scene {
+            items: vec![Item::Fill {
+                lines: Arc::new(vec![vec![
+                    (2.0, 2.0),
+                    (62.0, 2.0),
+                    (62.0, 42.0),
+                    (2.0, 42.0),
+                ]]),
+                color: 0x00FF00,
+            }],
+        };
+        let b = build(&scene, &mut ui, &mut Atlas::new(64)).expect("fits");
+        let n = b.bytes.len() / STRIDE;
+        assert!((40..=120).contains(&n), "{n} instances for 40 rows");
+    }
+
+    /// A fill far bigger than its clip costs what the clip shows.
+    #[test]
+    fn a_huge_fill_under_a_small_clip_stays_inside_the_clip() {
+        let mut ui = UiText::embedded().expect("fonts");
+        let scene = Scene {
+            items: vec![
+                Item::Clip(Some(Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 10.0,
+                    h: 10.0,
+                })),
+                square_fill(100_000.0),
+            ],
+        };
+        let b = build(&scene, &mut ui, &mut Atlas::new(64)).expect("fits");
+        let n = b.bytes.len() / STRIDE;
+        assert!(n > 0 && n <= 100, "{n} instances");
     }
 
     fn quad(x: f32) -> Item {
