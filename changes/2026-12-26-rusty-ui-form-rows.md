@@ -10,3 +10,5 @@ control and label centred on a 36 or 52 px line) and `form_section` (a title,
 then rows with a hairline between each pair). For the settings page and the
 plugin configuration dialog. Popover, overlay layer with focus trap, tooltip,
 splitter and select follow.
+
+Both builders take the font and an exact width, and `form_row` a control slot width: label, hint and title are cut with "…" to the room left, so nothing leaves the row.
