@@ -1,8 +1,8 @@
 //! Rich text blocks (card #1867, slice 2): paragraphs, headings, rules and
 //! code lines as a [`Node`] column, laid out for a given width. Spans are
-//! wrapped with [`wrap`]. With only two text weights (D1271) bold is Medium,
-//! italic is the muted colour and code is a tinted chip, all inside this
-//! crate; real italic and monospace fonts are a separate card.
+//! wrapped with [`wrap`]. Bold is Medium (there is no bold face), italic is
+//! the italic face, and code is the monospace face on a tinted chip (D1271,
+//! D1277). Bold italic draws as bold.
 
 use crate::{Skin, Span, Style, wrap};
 use rusty_render::{Node, UiText, Weight};
@@ -28,7 +28,12 @@ pub enum Block {
 }
 
 fn weight(style: Style, base: Weight) -> Weight {
-    if style.bold { Weight::Medium } else { base }
+    match style {
+        Style { code: true, .. } => Weight::Mono,
+        Style { bold: true, .. } => Weight::Medium,
+        Style { italic: true, .. } => Weight::Italic,
+        _ => base,
+    }
 }
 
 fn heading_px(level: u8) -> f32 {
@@ -89,8 +94,7 @@ fn text_lines(
     let (c, s) = (skin.chrome, skin.scale);
     let measure = |t: &str, st: Style| font.width(t, weight(st, base), px * s);
     let run = |sp: &Span| {
-        let ink = if sp.style.italic { c.muted } else { c.text };
-        let node = Node::text(sp.text.as_str(), weight(sp.style, base), px * s, ink);
+        let node = Node::text(sp.text.as_str(), weight(sp.style, base), px * s, c.text);
         if sp.style.code {
             node.fill(c.sunk, CHIP_RADIUS * s)
         } else {
@@ -176,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn bold_is_medium_italic_is_muted_and_code_is_a_chip() {
+    fn bold_is_medium_italic_and_code_have_their_own_faces_and_code_is_a_chip() {
         let (c, font) = setup();
         let skin = Skin::new(&c, 1.0);
         let st = |bold, italic, code| Style { bold, italic, code };
@@ -202,8 +206,13 @@ mod tests {
         };
         assert_eq!(by("bold").weight, Weight::Medium);
         assert_eq!(by("plain").weight, Weight::Regular);
-        assert_eq!(by("ital").color, c.muted);
-        assert_eq!(by("plain").color, c.text);
+        assert_eq!(by("ital").weight, Weight::Italic);
+        assert_eq!(by("code").weight, Weight::Mono);
+        assert_eq!(
+            by("ital").color,
+            c.text,
+            "the face carries the look, not a colour"
+        );
         let chips = f
             .scene
             .items

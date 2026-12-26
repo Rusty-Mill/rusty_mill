@@ -15,14 +15,23 @@ use crate::glyph::{Glyph, rasterize_id};
 
 const REGULAR: &[u8] = include_bytes!("../assets/fonts/InstrumentSans-Regular.ttf");
 const MEDIUM: &[u8] = include_bytes!("../assets/fonts/InstrumentSans-Medium.ttf");
+const ITALIC: &[u8] = include_bytes!("../assets/fonts/InstrumentSans-Italic.ttf");
+const MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
 
-/// The interface font's two weights (gui-design D46).
+/// The face a run of text is drawn in: the interface font's two weights
+/// (gui-design D46), its italic, and the monospace face for code (D6, D1277).
+/// Named `Weight` because it began as the weight selector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Weight {
-    /// 400.
+    /// Instrument Sans 400.
     Regular,
-    /// 500.
+    /// Instrument Sans 500; also what "bold" means.
     Medium,
+    /// Instrument Sans Italic 400.
+    Italic,
+    /// JetBrains Mono 400, Latin, punctuation, arrows and box drawing; a
+    /// character it lacks shows as its missing-glyph box.
+    Mono,
 }
 
 /// A glyph placed on a line: `x` is its pen position from the line's start.
@@ -35,6 +44,8 @@ pub struct Placed {
 pub struct UiText {
     regular: Font,
     medium: Font,
+    italic: Font,
+    mono: Font,
     /// Keyed by weight, glyph id and size in 1/64 px.
     cache: HashMap<(Weight, u16, u32), Rc<Glyph>>,
 }
@@ -42,16 +53,25 @@ pub struct UiText {
 impl UiText {
     /// The embedded faces; `None` only if the build embedded a broken file.
     pub fn embedded() -> Option<Self> {
-        Self::from_bytes(REGULAR, MEDIUM)
+        Self::from_faces(REGULAR, MEDIUM, ITALIC, MONO)
     }
 
     /// The faces from their TrueType bytes: a host that fetches the font
     /// files (the browser page) and never calls [`UiText::embedded`] does not
-    /// carry the embedded copies. `None` if either does not parse.
+    /// carry the embedded copies. `None` if either does not parse. Italic
+    /// and mono draw in the regular face: a host that fetches two files
+    /// keeps working, and uses [`UiText::from_faces`] to get all four.
     pub fn from_bytes(regular: &[u8], medium: &[u8]) -> Option<Self> {
+        Self::from_faces(regular, medium, regular, regular)
+    }
+
+    /// All four faces from their TrueType bytes. `None` if one does not parse.
+    pub fn from_faces(regular: &[u8], medium: &[u8], italic: &[u8], mono: &[u8]) -> Option<Self> {
         Some(Self {
             regular: Font::parse(regular).ok()?,
             medium: Font::parse(medium).ok()?,
+            italic: Font::parse(italic).ok()?,
+            mono: Font::parse(mono).ok()?,
             cache: HashMap::new(),
         })
     }
@@ -60,6 +80,8 @@ impl UiText {
         match weight {
             Weight::Regular => &self.regular,
             Weight::Medium => &self.medium,
+            Weight::Italic => &self.italic,
+            Weight::Mono => &self.mono,
         }
     }
 
@@ -152,9 +174,12 @@ impl UiText {
         let mut pen = 0.0f32;
         let mut out = Vec::with_capacity(run.len());
         for (id, advance) in run {
+            // Borrow the face and the cache as disjoint fields.
             let face = match weight {
                 Weight::Regular => &self.regular,
                 Weight::Medium => &self.medium,
+                Weight::Italic => &self.italic,
+                Weight::Mono => &self.mono,
             };
             let glyph = self
                 .cache
@@ -187,6 +212,41 @@ mod tests {
             t.width("m", Weight::Regular, 13.0),
         );
         assert!(m > 2.0 * i, "m {m} is much wider than i {i}");
+    }
+
+    #[test]
+    fn mono_is_fixed_pitch_and_wider_than_proportional_i() {
+        let t = text();
+        let mono = |c: &str| t.width(c, Weight::Mono, 13.0);
+        assert_eq!(mono("i"), mono("m"), "every mono glyph has one advance");
+        assert!(mono("i") > t.width("i", Weight::Regular, 13.0));
+    }
+
+    #[test]
+    fn each_face_rasterizes_distinct_glyphs() {
+        let mut t = text();
+        let mut ink = |w| {
+            let g = t.layout("a", w, 16.0);
+            g[0].glyph.coverage.clone()
+        };
+        let (r, i, m) = (ink(Weight::Regular), ink(Weight::Italic), ink(Weight::Mono));
+        assert!(r != i && r != m && i != m);
+    }
+
+    #[test]
+    fn two_file_hosts_get_regular_for_italic_and_mono() {
+        let (regular, medium) = (
+            include_bytes!("../assets/fonts/InstrumentSans-Regular.ttf"),
+            include_bytes!("../assets/fonts/InstrumentSans-Medium.ttf"),
+        );
+        let t = UiText::from_bytes(regular, medium).expect("parse");
+        for w in [Weight::Italic, Weight::Mono] {
+            assert_eq!(
+                t.width("Hello", w, 13.0),
+                t.width("Hello", Weight::Regular, 13.0)
+            );
+        }
+        assert!(UiText::from_faces(regular, medium, b"no", regular).is_none());
     }
 
     #[test]
