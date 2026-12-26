@@ -1,6 +1,6 @@
 # Let Em Loose: spec
 
-Status: concept/design record; the author reported #592–#597 approval on 2026-11-02. This is not an implementation-start authorization. See [authority, provenance and merged contracts](DECISIONS.md#authority-provenance-and-current-contracts); separately approved implementation work keeps its own gates. BBP rules: the claims addendum (PR #1386). Concept: [README.md](README.md). Decisions: [DECISIONS.md](DECISIONS.md). Pre-answered questions: [QUESTIONS.md](QUESTIONS.md).
+Status: concept/design record; the author reported #592–#597 approval on 2026-11-02. This is not an implementation-start authorization. See [authority, provenance and merged contracts](handoff/DECISIONS.md#authority-provenance-and-current-contracts); separately approved implementation work keeps its own gates. BBP rules: the claims addendum (PR #1386). Concept: [README.md](README.md). Decisions: [DECISIONS.md](DECISIONS.md). Pre-answered questions: [QUESTIONS.md](QUESTIONS.md).
 
 ## What it is for
 

@@ -1,0 +1,10 @@
+---
+category: Changed
+changelog: The Let Em Loose pack's DECISIONS.md and handoff/OPEN_QUESTIONS.md are now generated from remind-me, sealed, and checked in CI; the lel_decisions.py stamp is retired (#1712).
+---
+## 2026-12-26 - Let Em Loose decisions and questions are generated from remind-me
+
+- **Changed:** `docs/projects/let-em-loose/DECISIONS.md` and `handoff/OPEN_QUESTIONS.md` are exports of the remind-me log (project `let-em-loose`, no filter). This is the sixth and last pack switched under Mill Board #1712, on Nano's approval of the fold report (D1273; switch shape D1274). Their header names the command; do not hand-edit. The hand-written log is frozen, every section unedited, as `DECISIONS-legacy.md`, and the answered questions, run evidence and dated notes as `handoff/QUESTIONS-legacy.md`; both mask pointer ids as the export does (D1203). The Authority section and tag legend moved to `handoff/DECISIONS.md`, and the recording rules to `handoff/SPEC.md` § Recording decisions and questions. `QUESTIONS.md` stays a hand-written v0 reference; its "Still open" table points at Q4. `let-em-loose-expert` now logs to remind-me and asks for a regeneration.
+- **Changed:** `docs/projects/packs.tsv` gains the pack's two rows.
+- **Removed:** `.github/scripts/lel_decisions.py`, its test and the two "Decision ids" CI steps. Its `check` needs a heading for every row, so it fails on a generated file; the seal check replaces it, and the log issues every number, so numbers can't collide. The two `D~lel:1635:…` references in rusty_orch comments that were never stamped now cite `let-em-loose D403` and `D404`. `test_integration_qualification.py` re-pins the hash of the stripped `ci.yml`. The 2026-11-30 fragment that added the stamp stays as history.
+- **Known limitations:** the export has no section headings and no Source, Tag or Rejected column; the store keeps them, and `DECISIONS-legacy.md` keeps the full legacy text. Superseded legacy rows (D61, D100, D170) appear only in the legacy file. A short memory prefix quoted in D357 (`mem_` plus 8 characters) is below the export's 16-character rule and is not masked.
