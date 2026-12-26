@@ -492,6 +492,45 @@ mod tests {
     }
 
     #[test]
+    fn malformed_images_lay_out_without_panicking_or_leaving_the_block() {
+        let (c, font) = setup();
+        let odd = Block::Image {
+            width: 7,
+            pixels: vec![1; 20].into(), // two whole rows and a ragged tail
+        };
+        let empty = Block::Image {
+            width: 5,
+            pixels: Vec::new().into(),
+        };
+        let zero = Block::Image {
+            width: 0,
+            pixels: vec![1; 9].into(),
+        };
+        for scale in [1.0, 2.0] {
+            let skin = Skin::new(&c, scale);
+            for img in [&odd, &empty, &zero] {
+                for width in [0.0, 5.0, 100.0] {
+                    let f = laid(
+                        &blocks(skin, &font, width, std::slice::from_ref(img)),
+                        &font,
+                    );
+                    let mut clip = None;
+                    for i in &f.scene.items {
+                        match i {
+                            Item::Clip(c) => clip = *c,
+                            Item::Image { .. } => {
+                                let c = clip.expect("image is clipped");
+                                assert!(c.x + c.w <= width + 0.5, "{img:?} at {width}, {scale}x");
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn an_empty_document_is_an_empty_column() {
         let (c, font) = setup();
         let f = laid(&blocks(Skin::new(&c, 1.0), &font, 300.0, &[]), &font);
