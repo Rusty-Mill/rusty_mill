@@ -18,6 +18,11 @@
 use std::ops::Range;
 
 /// The visual lines of one text at one width.
+///
+/// A layout holds byte ranges, not the text. Every method that takes `text`
+/// needs the same, unchanged string given to [`TextLayout::new`]: build a new
+/// layout after any edit. With other text the answer is meaningless or the
+/// call panics.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextLayout {
     lines: Vec<Range<usize>>,
@@ -61,6 +66,11 @@ impl TextLayout {
     }
 
     /// How far across its line the caret at `at` is drawn.
+    ///
+    /// # Panics
+    ///
+    /// If `at` falls inside a `char` on its line, or `text` is not the laid-out
+    /// text and a line range does not fit it.
     pub fn x_of(&self, text: &str, at: usize, measure: impl Fn(&str) -> f32) -> f32 {
         let line = &self.lines[self.line_of(at)];
         measure(&text[line.start..at.clamp(line.start, line.end)])
@@ -69,6 +79,10 @@ impl TextLayout {
     /// The offset on `line` nearest `x` across; a line past the last is the
     /// last. On a line that soft-wraps the offset stops before its last
     /// character, since the line's end is drawn at the start of the next.
+    ///
+    /// # Panics
+    ///
+    /// If `text` is not the laid-out text and a line range does not fit it.
     pub fn offset_at(
         &self,
         text: &str,
@@ -105,6 +119,10 @@ impl TextLayout {
     /// `x` across (the caller keeps the column it started from while the user
     /// keeps moving vertically). Up on the first line goes to the start of the
     /// text and Down on the last to its end.
+    ///
+    /// # Panics
+    ///
+    /// As [`TextLayout::offset_at`], if `text` is not the laid-out text.
     pub fn vertical(
         &self,
         text: &str,
