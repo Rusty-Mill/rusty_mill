@@ -88,13 +88,14 @@ function Get-RlOwnedBootstrap($Launcher, [string]$GamePath, [string]$InitLine, [
   $game = Get-Process -Id $cim.ProcessId -ErrorAction Stop
   $null = $game.Handle
   if (-not $direct) {
-    $summary = "pid $($cim.ProcessId), started $($cim.CreationDate.ToString('o')), image $(if ($pathKnown) { 'matches' } else { 'unreadable' }), parent $parentState"
+    $summary = "pid $($cim.ProcessId), started $($cim.CreationDate.ToString('o')), image $(if ($pathKnown) { 'matches' } else { 'unreadable by CIM' }), parent $parentState"
     if (-not (& $Confirm $cim.ProcessId $summary)) { throw "$refuse (operator declined the candidate)" }
   }
   # Revalidate after confirmation. CIM times carry microseconds and StartTime 100 ns ticks,
   # so equal means within a millisecond.
-  $pathUnchecked = (-not $direct) -and (-not $pathKnown)
-  if ($game.HasExited -or ($direct -and $Launcher.HasExited) -or (-not $pathUnchecked -and $game.Path -ne $GamePath) -or [Math]::Abs(($game.StartTime - $cim.CreationDate).TotalMilliseconds) -ge 1) {
+  # The pinned handle must prove the image itself, even when CIM could not read it.
+  $pinnedPath = try { $game.Path } catch { $null }
+  if ($game.HasExited -or ($direct -and $Launcher.HasExited) -or -not $pinnedPath -or $pinnedPath -ne $GamePath -or [Math]::Abs(($game.StartTime - $cim.CreationDate).TotalMilliseconds) -ge 1) {
     throw 'Epic launch identity changed; no game process will be stopped'
   }
   return $game

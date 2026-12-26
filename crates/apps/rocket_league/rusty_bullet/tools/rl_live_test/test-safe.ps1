@@ -134,7 +134,13 @@ try {
   # A live Epic launcher parent is accepted too; an unreadable image shows as such.
   Reset-Delegated; $cimGame.ParentProcessId = 77; $cimGame.ExecutablePath = $null
   Assert ((Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $yes) -eq $game) 'epic parent candidate rejected'
-  Assert ($asked[1][1] -match 'parent epic' -and $asked[1][1] -match 'image unreadable') 'unreadable image summary'
+  Assert ($asked[1][1] -match 'parent epic' -and $asked[1][1] -match 'image unreadable by CIM') 'unreadable image summary'
+  # An image CIM cannot read must be proven by the pinned handle: readable and equal, else refuse.
+  foreach ($pinned in @('C:\other\RocketLeague.exe', $null, '')) {
+    Reset-Delegated; $cimGame.ExecutablePath = $null; $game.Path = $pinned
+    Throws { Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $yes }
+  }
+  Assert ($game.Kills -eq 0) 'unproven delegated image was killed'
   # Win32_Process may prefix the quoted image that Launch.log omits.
   Reset-Delegated
   $script:init = "[0005.12] Init: Command line: -AUTH_LOGIN=unused -AUTH_PASSWORD=synthetic -epicapp=Sugar"
