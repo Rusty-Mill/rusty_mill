@@ -110,7 +110,12 @@ fn table(
     let row = |cells: &[Vec<Span>], base: Weight| {
         Node::row().gap(gap).children((0..n).map(|i| {
             let cell = cells.get(i).map_or(&[][..], Vec::as_slice);
-            text_lines(skin, font, col, cell, BODY_PX, base).width(col)
+            // Clipped to the column: a glyph wider than a tiny column is cut,
+            // never painted over its neighbour.
+            Node::row()
+                .width(col)
+                .scroll(0.0)
+                .child(text_lines(skin, font, col, cell, BODY_PX, base))
         }))
     };
     Node::column()
@@ -321,7 +326,7 @@ mod tests {
 
     fn cells(t: &[&str]) -> Vec<Vec<Span>> {
         t.iter()
-            .map(|c| vec![Span::new(*c, Style::default())])
+            .map(|c| vec![Span::new(c, Style::default())])
             .collect()
     }
 
@@ -365,12 +370,40 @@ mod tests {
             assert_eq!(rules.len(), 1, "one rule, under the header");
             assert!(head.baseline < rules[0] && rules[0] < ada.baseline);
         }
-        // Even where words must break (past one glyph per column), nothing leaves.
-        for width in [40.0, 120.0] {
-            let f = laid(&blocks(Skin::new(&c, 1.0), &font, width, &b), &font);
-            for t in ink(&f) {
-                let end = t.x + font.width(&t.text, t.weight, t.px);
-                assert!(end <= width + 0.5, "{:?} leaves {width}", t.text);
+        // Every run is painted under its own column's clip, whatever the
+        // width: clips stay inside the block and never overlap each other.
+        for (scale, width) in [
+            (1.0, 0.0),
+            (1.0, 2.0),
+            (1.0, 40.0),
+            (2.0, 40.0),
+            (1.0, 120.0),
+        ] {
+            let f = laid(&blocks(Skin::new(&c, scale), &font, width, &b), &font);
+            let mut clip = None;
+            let mut seen: Vec<(f32, f32)> = Vec::new();
+            for i in &f.scene.items {
+                match i {
+                    Item::Clip(c) => clip = *c,
+                    Item::Text(_) => {
+                        let r = clip.expect("cell text is clipped");
+                        assert!(
+                            r.x >= -0.5 && r.x + r.w <= width + 0.5,
+                            "clip in block at {width}"
+                        );
+                        if !seen.iter().any(|s| (s.0 - r.x).abs() < 0.01) {
+                            seen.push((r.x, r.x + r.w));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            seen.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for w in seen.windows(2) {
+                assert!(
+                    w[0].1 <= w[1].0 + 0.5,
+                    "columns overlap at {width}, {scale}x"
+                );
             }
         }
     }
