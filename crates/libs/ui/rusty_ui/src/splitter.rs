@@ -56,7 +56,8 @@ pub struct Split {
 
 /// Two panes `a` and `b` in a `total` by `cross` box (device px, as for
 /// [`blocks`](crate::blocks)) with the handle between them one target, `id`,
-/// `HANDLE` logical px thick, its line in the accent while `active` and in
+/// `HANDLE` logical px thick, each pane clipped to its share (its painting
+/// and its hits), its line in the accent while `active` and in
 /// the edge colour otherwise. A `total` under the handle's thickness, or
 /// not finite, gives an empty untargeted box.
 ///
@@ -99,10 +100,16 @@ pub fn split(skin: Skin, id: Id, geometry: Split, a: Node, b: Node) -> Node {
         Axis::Down => Node::row().fill(ink, 0.0).inset(0.0, l, 0.0, l),
     };
     let handle = sized(Node::stack(), h).child(rule).id(id).focusable();
+    // A scroll box clips its painting and its hits to its rect (a stack does
+    // not), so a pane wider than its share cannot reach over the handle or
+    // the other pane. The stack inside keeps the pane filling its share.
+    let pane = |len: f32, content: Node| {
+        sized(Node::column().scroll(0.0), len).child(sized(Node::stack(), len).child(content))
+    };
     outer
-        .child(sized(Node::stack(), pos).child(a))
+        .child(pane(pos, a))
         .child(handle)
-        .child(sized(Node::stack(), total - pos - h).child(b))
+        .child(pane(total - pos - h, b))
 }
 
 #[cfg(test)]
@@ -288,33 +295,52 @@ mod tests {
     fn a_position_past_the_box_is_held_inside_it_and_panes_fill_the_other_way() {
         let (c, font) = setup();
         let skin = Skin::new(&c, 1.0);
+        // A pane with no room is clipped away whole, so it has no hit at all.
+        let find = |f: &Frame, id| f.hits.iter().find(|h| h.id == id).map(|h| h.rect);
         for pos in [500.0, -40.0, f32::NAN] {
-            let f = laid(
-                &split(
-                    skin,
-                    5,
-                    Split {
-                        axis: Axis::Across,
-                        total: 200.0,
-                        cross: 300.0,
-                        pos,
-                        active: false,
-                    },
-                    pane(1),
-                    pane(2),
-                ),
-                &font,
-            );
-            let (a, h, b) = (rect(&f, 1), rect(&f, 5), rect(&f, 2));
-            assert!(a.w >= -0.01 && b.w >= -0.01, "{pos}: {a:?} {b:?}");
-            assert!(
-                b.x + b.w <= 200.01 && h.x + h.w <= 200.01,
-                "{pos}: {h:?} {b:?}"
-            );
-            assert!(
-                (a.h - 300.0).abs() < 0.01 && (b.h - 300.0).abs() < 0.01,
-                "full height"
-            );
+            let g = Split {
+                axis: Axis::Across,
+                total: 200.0,
+                cross: 300.0,
+                pos,
+                active: false,
+            };
+            let f = laid(&split(skin, 5, g, pane(1), pane(2)), &font);
+            let h = rect(&f, 5);
+            assert!(h.x >= -0.01 && h.x + h.w <= 200.01, "{pos}: {h:?}");
+            for r in [find(&f, 1), find(&f, 2)].into_iter().flatten() {
+                assert!(r.x >= -0.01 && r.x + r.w <= 200.01, "{pos}: {r:?}");
+                assert!((r.h - 300.0).abs() < 0.01, "full height: {r:?}");
+            }
         }
+    }
+
+    #[test]
+    fn a_pane_wider_than_its_share_is_clipped_and_cannot_reach_over_the_handle() {
+        let (c, font) = setup();
+        let skin = Skin::new(&c, 1.0);
+        let wide = |id| Node::row().width(900.0).height(40.0).id(id).focusable();
+        let g = Split {
+            axis: Axis::Across,
+            total: 200.0,
+            cross: 300.0,
+            pos: 100.0,
+            active: false,
+        };
+        let f = laid(&split(skin, 5, g, wide(1), wide(2)), &font);
+        let (a, h, b) = (rect(&f, 1), rect(&f, 5), rect(&f, 2));
+        assert!(
+            a.x + a.w <= h.x + 0.01,
+            "first pane stops at the handle: {a:?} {h:?}"
+        );
+        assert!(
+            b.x >= h.x + h.w - 0.01 && b.x + b.w <= 200.01,
+            "second pane stays in its share: {b:?}"
+        );
+        assert_eq!(
+            f.hit_test(103.0, 20.0),
+            Some(5),
+            "the handle is not covered"
+        );
     }
 }
