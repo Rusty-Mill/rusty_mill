@@ -16,7 +16,8 @@ const CARET_W: f32 = 8.0;
 const CARET_STEPS: u32 = 4;
 
 /// The closed select: one hit and focus target, `id`, exactly `width` px wide
-/// (device px, as for [`blocks`](crate::blocks)) and 28 logical px high,
+/// (device px, as for [`blocks`](crate::blocks); a zero, negative or
+/// non-finite width is an empty, untargeted placeholder) and 28 logical px high,
 /// showing `current` on the left, cut with "…" to what the pads and the caret
 /// leave (nothing when that is nothing), and a down caret on the right. Open,
 /// its edge is the accent.
@@ -33,6 +34,10 @@ pub fn select(skin: Skin, font: &UiText, id: Id, width: f32, current: &str, open
     } else {
         0.0
     };
+    // No width, no target: an invisible control must not be tabbable.
+    if width == 0.0 {
+        return Node::row().width(0.0).height(H * s);
+    }
     let room = width - (2.0 * PAD + GAP + CARET_W) * s;
     let edge = if open { c.accent } else { c.line };
     let face = Node::row()
@@ -95,6 +100,7 @@ pub fn select_menu(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Focus, Input, Key, Route};
     use rusty_render::{Chrome, Frame, Item, Rect, Theme, compose};
 
     fn setup() -> (Chrome, UiText) {
@@ -220,6 +226,32 @@ mod tests {
                 0.0
             };
             assert!(f.hits.iter().all(|h| h.rect.w <= w + 0.01), "{width}");
+        }
+    }
+
+    #[test]
+    fn an_empty_width_is_no_target_so_tab_and_activate_skip_it() {
+        let (c, font) = setup();
+        let skin = Skin::new(&c, 1.0);
+        for width in [0.0, -5.0, f32::NAN, f32::NEG_INFINITY, f32::INFINITY] {
+            let sibling = Node::row().width(40.0).height(28.0).id(9).focusable();
+            let root = Node::column().child(
+                Node::row()
+                    .child(select(skin, &font, 5, width, "Dark", false))
+                    .child(sibling),
+            );
+            let f = laid(&root, &font);
+            assert_eq!(f.focus, vec![9], "{width}");
+            assert!(f.hits.iter().all(|h| h.id != 5), "{width}");
+            let mut focus = Focus::default();
+            assert_eq!(f.route(&mut focus, Input::Key(Key::Next)), None);
+            assert_eq!(focus.owner(), Some(9), "tab lands on the visible sibling");
+            let mut none = Focus::default();
+            assert_eq!(
+                f.route(&mut none, Input::Key(Key::Activate)),
+                None,
+                "{width}"
+            );
         }
     }
 
