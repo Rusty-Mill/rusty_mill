@@ -122,19 +122,19 @@ pub(crate) fn build(scene: &Scene, text: &mut UiText, atlas: &mut Atlas) -> Opti
 
 /// The target size the tests build for.
 #[cfg(test)]
-const TEST_EXTENT: u32 = 16384;
+const TEST_EXTENT: (u32, u32) = (16384, 16384);
 
 /// As [`build`]; with `glass`, [`Item::Glass`] becomes a [`Kind::Glass`]
 /// instance for the backdrop pass, otherwise the CPU painter's translucent
-/// fallback (two quads). `extent` is the largest target side in pixels: a
-/// stroke is only walked inside it and the active clip, so its cost follows
-/// what can be seen, not how far its points reach.
+/// fallback (two quads). `extent` is the target's width and height in
+/// pixels: a stroke or fill is only walked inside it and the active clip, so
+/// its cost follows what can be seen, not how far its points reach.
 pub(crate) fn build_with(
     scene: &Scene,
     text: &mut UiText,
     atlas: &mut Atlas,
     glass: bool,
-    extent: u32,
+    extent: (u32, u32),
 ) -> Option<Batch> {
     let mut out = Batch::default();
     for item in &scene.items {
@@ -319,13 +319,17 @@ pub(crate) fn build_with(
     Some(out)
 }
 
-/// The pixels `b` can touch, inside the target (`extent` px a side) and the
+/// The pixels `b` can touch, inside the target (`extent` px wide and tall) and the
 /// active clip, as `(x0, y0, x1, y1)`: a walk costs what is shown.
-fn walk_box(b: &rusty_render::Rect, extent: u32, clip: Option<[u32; 4]>) -> (i64, i64, i64, i64) {
+fn walk_box(
+    b: &rusty_render::Rect,
+    extent: (u32, u32),
+    clip: Option<[u32; 4]>,
+) -> (i64, i64, i64, i64) {
     let (mut x0, mut y0) = (b.x.floor().max(0.0) as i64, b.y.floor().max(0.0) as i64);
     let (mut x1, mut y1) = (
-        ((b.x + b.w).ceil() as i64).min(i64::from(extent)),
-        ((b.y + b.h).ceil() as i64).min(i64::from(extent)),
+        ((b.x + b.w).ceil() as i64).min(i64::from(extent.0)),
+        ((b.y + b.h).ceil() as i64).min(i64::from(extent.1)),
     );
     if let Some([cx, cy, cw, ch]) = clip {
         x0 = x0.max(i64::from(cx));
@@ -414,6 +418,31 @@ mod tests {
         let b = build(&scene, &mut ui, &mut Atlas::new(64)).expect("fits");
         let n = b.bytes.len() / STRIDE;
         assert!((40..=120).contains(&n), "{n} instances for 40 rows");
+    }
+
+    /// Without a clip, the walk stops at the actual target, not the device
+    /// limit: a 100,000 px square into a 100x64 target costs its 64 rows.
+    #[test]
+    fn a_huge_fill_without_a_clip_is_walked_only_inside_the_target() {
+        let mut ui = UiText::embedded().expect("fonts");
+        let scene = Scene {
+            items: vec![square_fill(100_000.0)],
+        };
+        let b = build_with(&scene, &mut ui, &mut Atlas::new(64), false, (100, 64)).expect("fits");
+        let n = b.bytes.len() / STRIDE;
+        assert!((1..=200).contains(&n), "{n} instances");
+        let stroke = Scene {
+            items: vec![Item::Stroke {
+                lines: Arc::new(vec![vec![(0.0, 0.0), (100_000.0, 100_000.0)]]),
+                width: 2.0,
+                color: 0x00FF00,
+            }],
+        };
+        let b = build_with(&stroke, &mut ui, &mut Atlas::new(64), false, (100, 64)).expect("fits");
+        assert!(
+            b.bytes.len() / STRIDE <= 400,
+            "stroke walk bounded by the target"
+        );
     }
 
     /// A fill far bigger than its clip costs what the clip shows.
