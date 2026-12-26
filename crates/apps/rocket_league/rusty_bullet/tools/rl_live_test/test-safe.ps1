@@ -126,10 +126,14 @@ try {
   Reset-Delegated
   $script:init = "[0005.12] Init: Command line: -AUTH_LOGIN=unused -AUTH_PASSWORD=synthetic -epicapp=Sugar"
   Assert ((Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $true) -eq $game) 'image prefix not tolerated'
+  # Epic's helper parent has already exited: no process answers for that pid.
+  Reset-Delegated; $cimGame.ParentProcessId = 66
+  Assert ((Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $true) -eq $game) 'orphaned delegated launch rejected'
+  Reset-Delegated; $cimGame.ParentProcessId = 66
+  Throws { Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $false }
   $delegatedMismatches = @(
     { $script:cimGames = @() },
     { $script:cimGames = @($cimGame, $cimGame) },
-    { $cimGame.ParentProcessId = 66 },
     { $cimEpic.Name = 'explorer.exe' },
     { $cimEpic.ExecutablePath = 'C:\other\EpicGamesLauncher.exe.bak' },
     { $cimEpic.CreationDate = $launchedAt.AddSeconds(6) },

@@ -40,8 +40,11 @@ function Get-RlCommandLineShape([string]$Expected, [string]$Actual) {
   "init length $($Expected.Length), process length $($Actual.Length), first difference at $at"
 }
 function Test-RlEpicParent($Cim) {
-  # The delegated game must be a child of the Epic launcher that was already running.
+  # Epic starts the game through a short-lived helper, so the parent is usually already gone.
+  # An exited parent (no such pid) is accepted; a live parent must be the Epic launcher that
+  # started before the game, which also rejects a pid reused by an unrelated process.
   $parent = @(Get-CimInstance Win32_Process -Filter "ProcessId=$($Cim.ParentProcessId)")
+  if ($parent.Count -eq 0) { return $true }
   if ($parent.Count -ne 1) { return $false }
   $p = $parent[0]
   return ($p.Name -ieq 'EpicGamesLauncher.exe') -and ("$($p.ExecutablePath)" -like '*\EpicGamesLauncher.exe') -and ($p.CreationDate -le $Cim.CreationDate)
@@ -49,7 +52,7 @@ function Test-RlEpicParent($Cim) {
 function Get-RlOwnedBootstrap($Launcher, [string]$GamePath, [string]$InitLine, [datetime]$LaunchStart = [datetime]::MaxValue, [bool]$AllowEpicHandoff = $false) {
   # A direct child of our retained, live launch process proves ownership. Epic delegates the
   # launch to its own long-running process, so nothing then links the game to this invocation
-  # except correlation: Epic parent, expected image, created after (and shortly after) we asked,
+  # except correlation: Epic (or exited helper) parent, expected image, created after (and shortly after) we asked,
   # exactly one game, and a command line equal to the new Init line. Another launch of the same
   # account inside that window passes every check, so adopting a delegated game also needs the
   # operator's explicit authorisation ($AllowEpicHandoff). Otherwise refuse and stop nothing.
