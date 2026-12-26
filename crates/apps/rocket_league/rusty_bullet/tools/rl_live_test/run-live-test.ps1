@@ -15,7 +15,7 @@ param(
   [switch]$HumanPlays,           # human joins Blue and drives (throttle + boost) instead of spectating
   [switch]$NoClickAfterRollover, # at the roll-over, wait for BroadcastResumed with NO click first
   [int]$MatchEndTimeoutSeconds = 600,
-  [switch]$AuthorizeEpicHandoff  # adopt+stop the game Epic starts for us (correlated, but not provable; no other launch may run meanwhile)
+  [switch]$AuthorizeEpicHandoff  # Epic's delegated game can't be proven ours: show the one correlated candidate and ask you to type its PID before stopping it
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'rl-lib.ps1')
