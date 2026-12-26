@@ -28,26 +28,56 @@ function Assert-RlPreflight([string]$Bin, [string]$GameDir) {
     throw 'matching processes already running; close them manually before starting a live test'
   }
 }
-function Get-RlOwnedBootstrap($Launcher, [string]$GamePath, [string]$InitLine) {
-  # Only a direct child of our retained, still-live launch process proves ownership.
-  # Epic delegation, recent creation and a matching shared log do not correlate a game
-  # to this invocation. Refuse delegated launches; the operator must clean up manually.
+function Remove-RlExeToken([string]$CommandLine) {
+  # Launch.log logs the arguments; Win32_Process may prefix the (quoted) image. Drop one leading
+  # *.exe token from both sides so only the arguments are compared, ordinally and exactly.
+  ($CommandLine.Trim() -replace '^(?:"[^"]*\.exe"|\S*\.exe)\s*', '')
+}
+function Get-RlCommandLineShape([string]$Expected, [string]$Actual) {
+  # Lengths and first differing index only: the command line holds the Epic login.
+  $n = [Math]::Min($Expected.Length, $Actual.Length); $at = $n
+  for ($i = 0; $i -lt $n; $i++) { if ($Expected[$i] -cne $Actual[$i]) { $at = $i; break } }
+  "init length $($Expected.Length), process length $($Actual.Length), first difference at $at"
+}
+function Test-RlEpicParent($Cim) {
+  # The delegated game must be a child of the Epic launcher that was already running.
+  $parent = @(Get-CimInstance Win32_Process -Filter "ProcessId=$($Cim.ParentProcessId)")
+  if ($parent.Count -ne 1) { return $false }
+  $p = $parent[0]
+  return ($p.Name -ieq 'EpicGamesLauncher.exe') -and ("$($p.ExecutablePath)" -like '*\EpicGamesLauncher.exe') -and ($p.CreationDate -le $Cim.CreationDate)
+}
+function Get-RlOwnedBootstrap($Launcher, [string]$GamePath, [string]$InitLine, [datetime]$LaunchStart = [datetime]::MaxValue, [bool]$AllowEpicHandoff = $false) {
+  # A direct child of our retained, live launch process proves ownership. Epic delegates the
+  # launch to its own long-running process, so nothing then links the game to this invocation
+  # except correlation: Epic parent, expected image, created after (and shortly after) we asked,
+  # exactly one game, and a command line equal to the new Init line. Another launch of the same
+  # account inside that window passes every check, so adopting a delegated game also needs the
+  # operator's explicit authorisation ($AllowEpicHandoff). Otherwise refuse and stop nothing.
   # Never include the command line in errors: it holds the Epic login.
   $refuse = 'Epic launch ownership unavailable; no game process will be stopped; close the bootstrap game manually before retrying'
-  if ($Launcher.HasExited) { throw "$refuse (launch process exited)" }
   $command = ($InitLine -replace '^.*Init: Command line:\s*', '').Trim()
   $games = @(Get-CimInstance Win32_Process -Filter "Name='RocketLeague.exe'")
   if ($games.Count -ne 1) { throw "$refuse ($($games.Count) game processes)" }
   $cim = $games[0]
-  if ($cim.ParentProcessId -ne $Launcher.Id) { throw "$refuse (not a direct child of this launch process)" }
+  $direct = (-not $Launcher.HasExited) -and $cim.ParentProcessId -eq $Launcher.Id
+  if ($direct) { $since = $Launcher.StartTime }
+  else {
+    if (-not $AllowEpicHandoff) { throw "$refuse (delegated launch; operator has not authorised the Epic handoff)" }
+    if (-not (Test-RlEpicParent $cim)) { throw "$refuse (not a child of the Epic launcher)" }
+    if ($LaunchStart -eq [datetime]::MaxValue) { throw "$refuse (no launch start time)" }
+    $since = $LaunchStart
+    if ($cim.CreationDate -gt $since.AddSeconds(180)) { throw "$refuse (started long after this launch)" }
+  }
   if ($cim.ExecutablePath -ne $GamePath) { throw "$refuse (unexpected image path)" }
-  if ($cim.CreationDate -lt $Launcher.StartTime) { throw "$refuse (started before this launch)" }
-  if (-not $command -or "$($cim.CommandLine)".Trim() -cne $command) { throw "$refuse (command line differs from the new Init line)" }
+  if ($cim.CreationDate -lt $since) { throw "$refuse (started before this launch)" }
+  $expected = Remove-RlExeToken $command
+  $actual = Remove-RlExeToken "$($cim.CommandLine)"
+  if (-not $expected -or $actual -cne $expected) { throw "$refuse (command line differs from the new Init line: $(Get-RlCommandLineShape $expected $actual))" }
   # Pin the native handle, then confirm it is the process CIM described. CIM times carry
   # microseconds and StartTime 100 ns ticks, so equal means within a millisecond.
   $game = Get-Process -Id $cim.ProcessId -ErrorAction Stop
   $null = $game.Handle
-  if ($Launcher.HasExited -or $game.HasExited -or $game.Path -ne $GamePath -or [Math]::Abs(($game.StartTime - $cim.CreationDate).TotalMilliseconds) -ge 1) {
+  if ((-not $direct -and $game.HasExited) -or ($direct -and $Launcher.HasExited) -or $game.HasExited -or $game.Path -ne $GamePath -or [Math]::Abs(($game.StartTime - $cim.CreationDate).TotalMilliseconds) -ge 1) {
     throw 'Epic launch identity changed; no game process will be stopped'
   }
   return $game

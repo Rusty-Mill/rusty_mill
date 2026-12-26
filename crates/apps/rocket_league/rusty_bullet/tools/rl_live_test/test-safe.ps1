@@ -70,15 +70,15 @@ try {
   $null = Add-RlOwnedProcess $owned $exited
   Stop-RlOwnedProcesses $owned
   Assert ($first.Kills -eq 1 -and $second.Kills -eq 1 -and $exited.Kills -eq 0 -and $unrelated.Kills -eq 0) 'owned-only cleanup'
-  # A verified direct child can be adopted; delegated Epic games cannot.
-  # Identity checks still reject each mismatch before adoption.
+  # A verified direct child can be adopted. A delegated Epic game needs correlation AND the
+  # operator's authorisation. Identity checks still reject each mismatch before adoption.
   $launchedAt = [datetime]'2026-10-25T12:00:00'
   $gamePath = 'C:\game\RocketLeague.exe'
   $command = '"C:\game\RocketLeague.exe" -AUTH_LOGIN=unused -AUTH_PASSWORD=synthetic -epicapp=Sugar'
   function Reset-Bootstrap {
     $script:init = "[0005.12] Init: Command line: $command"
     $script:cimGame = [pscustomobject]@{ ProcessId = 88; ParentProcessId = 55; ExecutablePath = $gamePath; CreationDate = $launchedAt.AddSeconds(5); CommandLine = $command }
-    $script:cimEpic = [pscustomobject]@{ ProcessId = 77; Name = 'EpicGamesLauncher.exe'; CreationDate = $launchedAt.AddHours(-1) }
+    $script:cimEpic = [pscustomobject]@{ ProcessId = 77; Name = 'EpicGamesLauncher.exe'; ExecutablePath = 'C:\Epic\Launcher\EpicGamesLauncher.exe'; CreationDate = $launchedAt.AddHours(-1) }
     $script:cimGames = @($script:cimGame)
     $script:launcher = FakeProcess 55
     $script:launcher | Add-Member NoteProperty StartTime $launchedAt
@@ -115,6 +115,43 @@ try {
   }
   $refusal = try { Reset-Bootstrap; $cimGame.CommandLine = 'x'; Get-RlOwnedBootstrap $launcher $gamePath $init } catch { "$_" }
   Assert ($refusal -notmatch 'AUTH|synthetic') 'refusal leaked the command line'
+
+  # Delegated Epic launch: refused unless authorised, then every correlation check must hold.
+  function Reset-Delegated { Reset-Bootstrap; $cimGame.ParentProcessId = 77; $launcher.HasExited = $true }
+  Reset-Delegated
+  Throws { Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $false }
+  Reset-Delegated
+  Assert ((Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $true) -eq $game) 'correlated delegated launch rejected'
+  # Win32_Process may prefix the quoted image that Launch.log omits.
+  Reset-Delegated
+  $script:init = "[0005.12] Init: Command line: -AUTH_LOGIN=unused -AUTH_PASSWORD=synthetic -epicapp=Sugar"
+  Assert ((Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $true) -eq $game) 'image prefix not tolerated'
+  $delegatedMismatches = @(
+    { $script:cimGames = @() },
+    { $script:cimGames = @($cimGame, $cimGame) },
+    { $cimGame.ParentProcessId = 66 },
+    { $cimEpic.Name = 'explorer.exe' },
+    { $cimEpic.ExecutablePath = 'C:\other\EpicGamesLauncher.exe.bak' },
+    { $cimEpic.CreationDate = $launchedAt.AddSeconds(6) },
+    { $cimGame.ExecutablePath = 'C:\other\RocketLeague.exe' },
+    { $cimGame.CreationDate = $launchedAt.AddSeconds(-1); $game.StartTime = $cimGame.CreationDate },
+    { $cimGame.CreationDate = $launchedAt.AddSeconds(181); $game.StartTime = $cimGame.CreationDate },
+    { $cimGame.CommandLine = "$command -extra" },
+    { $cimGame.CommandLine = $command.ToLowerInvariant() },
+    { $script:init = 'Init: Command line: '; $cimGame.CommandLine = '' },
+    { $game.HasExited = $true },
+    { $game.Path = 'C:\other\RocketLeague.exe' },
+    { $game.StartTime = $launchedAt.AddSeconds(6) }
+  )
+  foreach ($mutate in $delegatedMismatches) {
+    Reset-Delegated
+    & $mutate
+    Throws { Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $true }
+    Assert ($game.Kills -eq 0 -and $unrelated.Kills -eq 0) "refused delegated bootstrap was killed: $mutate"
+  }
+  Reset-Delegated; $cimGame.CommandLine = "$command -extra"
+  $refusal = try { Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $true } catch { "$_" }
+  Assert ($refusal -match 'first difference at \d+' -and $refusal -notmatch 'AUTH|synthetic') 'diagnostic must show shape, not content'
 
   # Execute only the production session function AST, with every external operation mocked.
   # An independent Epic launch appears during polling and satisfies all #1046 checks:
