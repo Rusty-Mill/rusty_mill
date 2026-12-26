@@ -39,8 +39,10 @@ fn cut(font: &UiText, s: &str, weight: Weight, px: f32, room: f32) -> String {
 /// the kit's own, and is centred on the line as is the label.
 ///
 /// Nothing leaves `width`: the label and hint get what the pads, the gap and
-/// the slot leave, and are cut to it with "…" (a `width` under
-/// `control_w + 2 * pad` leaves them none).
+/// the slot leave, and are cut to it with "…" (none when nothing is left).
+/// The least width that holds the control is `control_w + 2 * pad` (24 px at
+/// 1x); a row narrower than that, or with a non-finite or negative size,
+/// is an empty line of that width (no control, so no hit outside it).
 ///
 /// Call sites: the settings page and the plugin configuration dialog.
 pub fn form_row(
@@ -56,6 +58,19 @@ pub fn form_row(
         chrome: c,
         scale: s,
     } = skin;
+    let height = if hint.is_some() { HINT_ROW_H } else { ROW_H };
+    let sound = width.is_finite()
+        && control_w.is_finite()
+        && control_w >= 0.0
+        && width >= control_w + 2.0 * PAD * s;
+    if !sound {
+        let width = if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        };
+        return Node::row().width(width).height(height * s);
+    }
     // The gap also falls beside each side spacer, so the edge is PAD in all.
     let side = || Node::row().width((PAD - GAP) * s);
     let room = width - (2.0 * PAD + GAP) * s - control_w;
@@ -68,18 +83,17 @@ pub fn form_row(
         LABEL_PX * s,
         c.text,
     );
-    let (height, words) = match hint {
-        None => (ROW_H, Node::column().width(room).child(line(ROW_H, label))),
+    let words = match hint {
+        None => Node::column().width(room).child(line(ROW_H, label)),
         Some(h) => {
             let h = cut(font, h, Weight::Regular, HINT_PX * s, room);
             let hint = Node::text(h, Weight::Regular, HINT_PX * s, c.muted);
             let top = (HINT_ROW_H - LABEL_LINE - HINT_LINE) / 2.0;
-            let words = Node::column()
+            Node::column()
                 .width(room)
                 .child(Node::row().height(top * s))
                 .child(line(LABEL_LINE, label))
-                .child(line(HINT_LINE, hint));
-            (HINT_ROW_H, words)
+                .child(line(HINT_LINE, hint))
         }
     };
     let slot = Node::column()
@@ -105,19 +119,34 @@ pub fn form_row(
     row.child(slot).child(side())
 }
 
-/// A titled group of [`form_row`]s: `title` in muted text, then the rows
-/// with a hairline between each pair. No rows is just the title.
-pub fn form_section(
+/// What one line of a [`form_section`] holds: the arguments of [`form_row`]
+/// after the width.
+pub struct FormItem<'a> {
+    pub label: &'a str,
+    pub hint: Option<&'a str>,
+    pub control: Node,
+    pub control_w: f32,
+}
+
+/// A titled group of form rows exactly `width` px wide: `title` in muted
+/// text (cut to fit), then one [`form_row`] per item, built at that width, with
+/// a hairline between each pair. No items is just the title.
+pub fn form_section<'a>(
     skin: Skin,
     font: &UiText,
     width: f32,
     title: &str,
-    rows: impl IntoIterator<Item = Node>,
+    items: impl IntoIterator<Item = FormItem<'a>>,
 ) -> Node {
     let Skin {
         chrome: c,
         scale: s,
     } = skin;
+    let width = if width.is_finite() {
+        width.max(0.0)
+    } else {
+        0.0
+    };
     let heading = Node::row()
         .height(TITLE_H * s)
         .child(Node::row().width(PAD * s))
@@ -135,7 +164,14 @@ pub fn form_section(
         ));
     let rule = || Node::row().height(RULE * s).fill(c.line, 0.0);
     let mut section = Node::column().width(width).child(heading);
-    for (i, row) in rows.into_iter().enumerate() {
+    for (i, item) in items.into_iter().enumerate() {
+        let FormItem {
+            label,
+            hint,
+            control,
+            control_w,
+        } = item;
+        let row = form_row(skin, font, width, label, hint, control, control_w);
         if i > 0 {
             section = section.child(rule());
         }
@@ -298,20 +334,15 @@ mod tests {
     fn a_section_has_a_hairline_between_rows_and_none_around_them() {
         let (c, font) = setup();
         let skin = Skin::new(&c, 1.0);
-        let row = |i: u32| {
-            form_row(
-                skin,
-                &font,
-                300.0,
-                "Row",
-                None,
-                Node::row().width(10.0).id(i).focusable(),
-                CW,
-            )
+        let item = |i: u32| FormItem {
+            label: "Row",
+            hint: None,
+            control: Node::row().width(10.0).id(i).focusable(),
+            control_w: CW,
         };
         let rules = |n: u32| {
             let f = laid(
-                &form_section(skin, &font, 300.0, "Editor", (0..n).map(row)),
+                &form_section(skin, &font, 300.0, "Editor", (0..n).map(item)),
                 &font,
             );
             let rules = f
@@ -428,5 +459,50 @@ mod tests {
         let (cut, ..) = &texts(&f)[0];
         assert!(cut.ends_with('…'));
         assert!(PAD + font.width(cut, Weight::Medium, TITLE_PX) <= 120.0 + 0.01);
+    }
+
+    #[test]
+    fn a_row_under_slot_plus_pads_is_an_empty_line_with_no_control_outside_it() {
+        let (c, font) = setup();
+        for s in [1.0, 2.0] {
+            let skin = Skin::new(&c, s);
+            let least = CW * s + 2.0 * PAD * s;
+            for width in [least - 0.5, CW * s, 0.0, -5.0, f32::NAN, f32::INFINITY] {
+                let control = Node::row().width(CW * s).height(28.0 * s).id(7).focusable();
+                let row = form_row(skin, &font, width, "Wrap lines", None, control, CW * s);
+                let f = laid(&row, &font);
+                assert!(
+                    f.hits.is_empty() && f.focus.is_empty(),
+                    "{width}: {:?}",
+                    f.hits
+                );
+                assert!(texts(&f).is_empty(), "{width}");
+            }
+            // The least width itself still holds the control, inside it.
+            let control = Node::row().width(CW * s).height(28.0 * s).id(7);
+            let f = laid(
+                &form_row(skin, &font, least, "Wrap lines", None, control, CW * s),
+                &font,
+            );
+            let ctl = f.hits.iter().find(|h| h.id == 7).expect("control").rect;
+            assert!(ctl.x >= -0.01 && ctl.x + ctl.w <= least + 0.01, "{ctl:?}");
+        }
+    }
+
+    #[test]
+    fn a_section_builds_every_row_at_its_own_width() {
+        let (c, font) = setup();
+        let skin = Skin::new(&c, 1.0);
+        let items = (0..2).map(|i| FormItem {
+            label: "A long setting name that cannot fit in a narrow section",
+            hint: Some("and a hint that cannot fit either, however long it runs"),
+            control: Node::row().width(CW).height(28.0).id(i),
+            control_w: CW,
+        });
+        let f = laid(&form_section(skin, &font, 150.0, "Editor", items), &font);
+        for h in &f.hits {
+            assert!(h.rect.x + h.rect.w <= 150.0 - PAD + 0.01, "{:?}", h.rect);
+        }
+        assert_eq!(f.hits.len(), 2);
     }
 }

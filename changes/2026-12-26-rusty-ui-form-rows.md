@@ -12,3 +12,4 @@ plugin configuration dialog. Popover, overlay layer with focus trap, tooltip,
 splitter and select follow.
 
 Both builders take the font and an exact width, and `form_row` a control slot width: label, hint and title are cut with "…" to the room left, so nothing leaves the row.
+A row narrower than its control slot plus pads is an empty line of that width (no control, so no hit outside it); `form_section` takes `FormItem`s and builds every row at its own width.
