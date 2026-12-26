@@ -208,6 +208,17 @@ pub(crate) fn paint(
     width: usize,
     font: &mut UiText,
 ) -> Strip {
+    // Labels on a glass band take the lifted muted ink (see `on_glass`).
+    let lifted;
+    let look = if glass_material(&look.chrome, look.glass).is_some() {
+        lifted = Look {
+            chrome: on_glass(&look.chrome),
+            ..look.clone()
+        };
+        &lifted
+    } else {
+        look
+    };
     let s = look.scale;
     let c = &look.chrome;
     let mut p = Pixmap::new(width, height(s), c.frame);
@@ -665,10 +676,27 @@ fn hosted_tab(
 
 /// How many strips make the wash, and how much accent the brightest holds.
 pub(super) const WASH_STRIPS: usize = 64;
-pub(super) const WASH_PEAK: f32 = 0.55;
+pub(super) const WASH_PEAK: f32 = 0.8;
 /// How far the wash colour is lifted from the accent toward white, so a
 /// near-neutral accent still reads as a glow (Nano, 2026-12-21: "brighter").
 pub(super) const WASH_LIFT: f32 = 0.6;
+
+/// How far glass labels lift from `muted` toward `text`. The wash is bright
+/// enough to read as glass (Nano, 2026-12-26: it "never looked like anything"),
+/// which a dim label cannot hold 4.5:1 over, so labels on glass bars carry
+/// this lifted colour and stay dimmer than `text`.
+const GLASS_MUTED_LIFT: f32 = 0.8;
+
+/// How much of the wash the tint hides on a pixmap-painted bar.
+pub(super) const PIXMAP_GLASS_OPACITY: f32 = 0.7;
+
+/// `c` with the `muted` ink lifted for labels drawn on glass bars.
+pub(super) fn on_glass(c: &Chrome) -> Chrome {
+    Chrome {
+        muted: mix(c.muted, c.text, GLASS_MUTED_LIFT),
+        ..*c
+    }
+}
 
 /// The glass material of chrome `c` under `flags`, `None` when it stays
 /// opaque: no flags, or flags that make glass opaque (reduced transparency,
@@ -678,7 +706,13 @@ pub(super) fn glass_material(c: &Chrome, flags: Option<Flags>) -> Option<Materia
         tint: c.frame,
         ..c.glass(flags?)
     };
-    (m.opacity < 1.0).then_some(m)
+    // A pixmap's backdrop is the wash, not the desktop, so its fill can be
+    // thinner than `Chrome::glass`'s, which holds 4.5:1 over pure white. The
+    // tests below check the real pixels.
+    (m.opacity < 1.0).then_some(Material {
+        opacity: m.opacity.min(PIXMAP_GLASS_OPACITY),
+        ..m
+    })
 }
 
 /// Paint `r` of `p` as glass: a soft accent wash, brightest a quarter across
@@ -1234,7 +1268,7 @@ mod tests {
 
     #[test]
     fn the_glass_band_keeps_text_readable_on_every_tab_state() {
-        let c = look(1.0).chrome;
+        let c = super::on_glass(&look(1.0).chrome);
         let row = top_row(Some(Flags::default()));
         let lum = |p: u32| {
             let ch = |s: u32| {
