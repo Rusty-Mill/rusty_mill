@@ -19,6 +19,7 @@ mod route;
 mod skin;
 mod text_buffer;
 mod tree;
+mod windowed;
 
 pub use blocks::{Block, blocks};
 pub use focus::Focus;
@@ -30,3 +31,4 @@ pub use route::{Act, Input, Key, Msg, Route};
 pub use skin::Skin;
 pub use text_buffer::TextBuffer;
 pub use tree::{Row, tree};
+pub use windowed::{max_offset, visible, windowed};
