@@ -2,7 +2,7 @@
 // in it, beside the page, at the name the page asks for. Run:
 //   node tests/package_check.mjs <folder>
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const dir = process.argv[2];
@@ -28,5 +28,14 @@ for (const script of ["board.js", "driver.js", "auth.js", "mirror.js"]) {
 for (const name of mentioned) assert.ok(has(name), `the page asks for ${name}, which is missing`);
 // wasm-bindgen's glue loads its wasm by the module's own name.
 assert.match(readFileSync(join(dir, "rusty_board_web_gpu.js"), "utf8"), /rusty_board_web_gpu_bg\.wasm/);
+
+// Nothing ships that the page does not fetch, unless it carries its own
+// notice: a font beside the page is either asked for by a script or has an
+// `OFL-<Family>.txt` (family = the name before the first `-`). A wildcard copy
+// cannot ship a font without its licence (card #2001).
+for (const f of readdirSync(dir).filter((n) => n.endsWith(".ttf"))) {
+  const notice = `OFL-${f.split("-")[0]}.txt`;
+  assert.ok(mentioned.has(f) || has(notice), `${f} ships without being fetched or a notice (${notice})`);
+}
 
 console.log("package ok: " + [...mentioned].sort().join(", "));
