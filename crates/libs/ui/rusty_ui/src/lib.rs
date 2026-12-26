@@ -11,6 +11,7 @@ pub use rusty_render as render;
 
 mod blocks;
 mod focus;
+mod form;
 mod icons;
 mod kit;
 mod overlay;
@@ -23,6 +24,7 @@ mod windowed;
 
 pub use blocks::{Block, blocks};
 pub use focus::Focus;
+pub use form::{FormItem, form_row, form_section};
 pub use icons::Icon;
 pub use kit::{checkbox, tabs};
 pub use overlay::{Entry, button, dialog, menu};
