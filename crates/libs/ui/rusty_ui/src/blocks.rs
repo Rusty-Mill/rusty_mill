@@ -23,7 +23,8 @@ pub enum Block {
     Heading(u8, Vec<Span>),
     /// A horizontal rule.
     Rule,
-    /// Code lines, not reflowed: a line wider than the block is cut with "…".
+    /// Code lines in the monospace face, not reflowed: a line wider than the
+    /// block is cut with "…".
     Code(Vec<String>),
 }
 
@@ -64,8 +65,8 @@ fn block(skin: Skin, font: &UiText, width: f32, b: &Block) -> Node {
             let pad = (CODE_PAD * s).min(width / 2.0);
             let room = width - 2.0 * pad;
             let cut = |l: &String| {
-                let cut = font.fit(l, Weight::Regular, BODY_PX * s, room);
-                let fits = font.width(&cut, Weight::Regular, BODY_PX * s) <= room;
+                let cut = font.fit(l, Weight::Mono, BODY_PX * s, room);
+                let fits = font.width(&cut, Weight::Mono, BODY_PX * s) <= room;
                 if fits { cut } else { String::new() }
             };
             Node::column()
@@ -76,7 +77,7 @@ fn block(skin: Skin, font: &UiText, width: f32, b: &Block) -> Node {
                 .children(
                     lines
                         .iter()
-                        .map(|l| Node::text(cut(l), Weight::Regular, BODY_PX * s, c.text)),
+                        .map(|l| Node::text(cut(l), Weight::Mono, BODY_PX * s, c.text)),
                 )
         }
     }
@@ -231,6 +232,10 @@ mod tests {
         let f = laid(&blocks(skin, &font, 160.0, &b), &font);
         let r = runs(&f);
         assert_eq!(r.len(), 2, "one run per code line, no reflow");
+        assert!(
+            r.iter().all(|t| t.1 == Weight::Mono),
+            "code lines use the mono face"
+        );
         assert!(r[1].0.ends_with('…'));
         assert!(font.width(&r[1].0, r[1].1, r[1].2) <= 160.0 - 16.0 + 0.5);
         let lines = f
