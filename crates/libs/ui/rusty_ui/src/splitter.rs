@@ -89,7 +89,8 @@ pub fn split(skin: Skin, id: Id, geometry: Split, a: Node, b: Node) -> Node {
         total,
     );
     let h = handle_px(s);
-    if total < h {
+    // No area, no targets: nothing invisible may be tabbable.
+    if total < h || cross <= 0.0 {
         return outer;
     }
     let pos = split_pos(pos, total, h, 0.0, 0.0);
@@ -104,7 +105,13 @@ pub fn split(skin: Skin, id: Id, geometry: Split, a: Node, b: Node) -> Node {
     // not), so a pane wider than its share cannot reach over the handle or
     // the other pane. The stack inside keeps the pane filling its share.
     let pane = |len: f32, content: Node| {
-        sized(Node::column().scroll(0.0), len).child(sized(Node::stack(), len).child(content))
+        let clip = sized(Node::column().scroll(0.0), len);
+        // A collapsed pane drops its contents: a clipped child is still in
+        // the tab order.
+        if len <= 0.0 {
+            return clip;
+        }
+        clip.child(sized(Node::stack(), len).child(content))
     };
     outer
         .child(pane(pos, a))
@@ -342,5 +349,28 @@ mod tests {
             Some(5),
             "the handle is not covered"
         );
+    }
+
+    #[test]
+    fn a_collapsed_pane_or_a_box_with_no_cross_size_has_no_tab_stops() {
+        let (c, font) = setup();
+        let skin = Skin::new(&c, 1.0);
+        let btn = |id| Node::row().width(40.0).height(28.0).id(id).focusable();
+        for (pos, cross, ids) in [
+            (0.0, 300.0, vec![5, 2]),
+            (500.0, 300.0, vec![1, 5]),
+            (100.0, 0.0, vec![]),
+            (100.0, f32::NAN, vec![]),
+        ] {
+            let g = Split {
+                axis: Axis::Across,
+                total: 200.0,
+                cross,
+                pos,
+                active: false,
+            };
+            let f = laid(&split(skin, 5, g, btn(1), btn(2)), &font);
+            assert_eq!(f.focus, ids, "pos {pos} cross {cross}");
+        }
     }
 }
