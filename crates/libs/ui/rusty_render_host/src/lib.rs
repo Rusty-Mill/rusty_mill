@@ -17,6 +17,7 @@ pub mod clipboard;
 pub mod commands;
 #[cfg(feature = "softbuffer")]
 pub mod cpu;
+pub mod edges;
 mod event;
 mod frames;
 #[cfg(feature = "gpu")]
