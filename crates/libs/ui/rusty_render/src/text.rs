@@ -223,6 +223,16 @@ mod tests {
     }
 
     #[test]
+    fn mono_draws_the_missing_glyph_box_outside_its_subset() {
+        let mut t = text();
+        let g = t.layout("漢", Weight::Mono, 16.0);
+        assert!(
+            g[0].glyph.coverage.iter().any(|&c| c > 0),
+            "glyph 0 must have an outline"
+        );
+    }
+
+    #[test]
     fn each_face_rasterizes_distinct_glyphs() {
         let mut t = text();
         let mut ink = |w| {

@@ -38,10 +38,10 @@ fonttools varLib.instancer "InstrumentSans-Italic[wdth,wght].ttf" wght=400 wdth=
 Licence: SIL OFL 1.1, in `OFL-JetBrainsMono.txt`. Subset to Basic Latin,
 Latin-1 and Latin Extended-A, general punctuation, arrows, box drawing and
 block elements, without hinting or layout tables (`rusty_font` reads outlines
-and advances only): 36,996 bytes of the original 270,224.
+and advances only): 37,048 bytes of the original 270,224.
 
 ```
-pyftsubset JetBrainsMono-Regular.ttf --unicodes="U+0020-007E,U+00A0-017F,U+2010-2027,U+2030-203A,U+2190-21FF,U+2500-259F" --layout-features="" --no-hinting --desubroutinize --output-file=JetBrainsMono-Regular.ttf
+pyftsubset JetBrainsMono-Regular.ttf --unicodes="U+0020-007E,U+00A0-017F,U+2010-2027,U+2030-203A,U+2190-21FF,U+2500-259F" --layout-features="" --no-hinting --desubroutinize --notdef-outline --output-file=JetBrainsMono-Regular.ttf
 ```
 
-Embedding both adds 107,408 bytes to a binary that calls `UiText::embedded`.
+Embedding both adds 107,460 bytes to a binary that calls `UiText::embedded`.

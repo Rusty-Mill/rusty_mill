@@ -1652,7 +1652,7 @@ jobs:
           mkdir "$out"
           cp crates/apps/rusty_board_web/www/* "$out"/
           cp target/wasm32-unknown-unknown/web/rusty_board_web.wasm "$out"/
-          cp crates/libs/ui/rusty_render/assets/fonts/*.ttf crates/libs/ui/rusty_render/assets/fonts/OFL.txt "$out"/
+          f=crates/libs/ui/rusty_render/assets/fonts; cp "$f"/InstrumentSans-Regular.ttf "$f"/InstrumentSans-Medium.ttf "$f"/OFL.txt "$out"/
           cp "$RUNNER_TEMP"/board-gpu/* "$out"/
           node crates/apps/rusty_board_web/tests/package_check.mjs "$out"
           # Bytes before the columns draw (gzip -9, the page's JavaScript and HTML aside): the CPU
