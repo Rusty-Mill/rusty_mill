@@ -18,6 +18,7 @@ mod rich;
 mod route;
 mod skin;
 mod text_buffer;
+mod text_field;
 mod text_layout;
 mod tree;
 
@@ -30,5 +31,6 @@ pub use rich::{Span, Style, wrap};
 pub use route::{Act, Input, Key, Msg, Route};
 pub use skin::Skin;
 pub use text_buffer::TextBuffer;
+pub use text_field::{TextField, TextKey};
 pub use text_layout::TextLayout;
 pub use tree::{Row, tree};
