@@ -12,7 +12,10 @@ use rusty_render::{Id, Node, Rect};
 /// `bounds`, content larger than it is clipped, painting and hits), over a
 /// scrim that fills `bounds` and is one hit target `scrim_id` (not focusable):
 /// a click outside the content lands on it, which is the caller's cue to
-/// close the layer. The scrim paints nothing, so the view shows through (a
+/// close the layer. The content box is itself one hit target `panel_id`
+/// (not focusable, under the content's own targets): a click on its blank
+/// parts, a dialog's padding or a menu's rule, lands on it, not on the scrim,
+/// and the caller ignores it. The scrim paints nothing, so the view shows through (a
 /// popover or menu); dimming a modal needs a translucent fill, which the
 /// renderer's `0xRRGGBB` quads do not have, and follows with it. Content in a
 /// box with no area is dropped, so a hidden control is not in the tab order.
@@ -23,7 +26,7 @@ use rusty_render::{Id, Node, Rect};
 ///
 /// Call sites: the select menu under its trigger and the dialog centred over
 /// the view.
-pub fn layer(bounds: (f32, f32), at: Rect, scrim_id: Id, content: Node) -> Node {
+pub fn layer(bounds: (f32, f32), at: Rect, scrim_id: Id, panel_id: Id, content: Node) -> Node {
     let clean = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
     let (bw, bh) = (clean(bounds.0), clean(bounds.1));
     let outer = Node::stack().width(bw).height(bh);
@@ -45,7 +48,15 @@ pub fn layer(bounds: (f32, f32), at: Rect, scrim_id: Id, content: Node) -> Node 
     let clip = Node::column()
         .scroll(0.0)
         .inset(x, y, bw - x - w, bh - y - h);
-    outer.child(clip.child(Node::stack().width(w).height(h).child(content)))
+    outer.child(
+        clip.child(
+            Node::stack()
+                .width(w)
+                .height(h)
+                .child(Node::row().id(panel_id))
+                .child(content),
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -89,7 +100,7 @@ mod tests {
 
     #[test]
     fn a_click_inside_hits_the_content_and_outside_the_scrim() {
-        let f = laid(layer(VIEW, at(), 9, content()));
+        let f = laid(layer(VIEW, at(), 9, 8, content()));
         let mut focus = Focus::default();
         let inside = f.route(&mut focus, Input::Click { x: 110.0, y: 60.0 });
         assert_eq!(inside.map(|m| (m.id, m.act)), Some((1, Act::Activate)));
@@ -99,9 +110,20 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_a_blank_part_of_the_content_box_is_not_a_click_outside() {
+        let f = laid(layer(VIEW, at(), 9, 8, content()));
+        let mut focus = Focus::default();
+        let blank = f.route(&mut focus, Input::Click { x: 200.0, y: 120.0 });
+        assert_eq!(blank.map(|m| m.id), Some(8), "the panel, not the scrim");
+        assert_eq!(f.focus, vec![1, 2], "the panel is no tab stop");
+        let edge = f.route(&mut focus, Input::Click { x: 99.0, y: 60.0 });
+        assert_eq!(edge.map(|m| m.id), Some(9), "just outside the box");
+    }
+
+    #[test]
     fn tab_wraps_inside_the_layer_and_never_reaches_the_view() {
         let view = laid(Node::column().child(btn(50)).child(btn(51)));
-        let f = laid(layer(VIEW, at(), 9, content()));
+        let f = laid(layer(VIEW, at(), 9, 8, content()));
         assert_eq!(f.focus, vec![1, 2], "only the content is a tab stop");
         let mut focus = Focus::default();
         focus.next(&view);
@@ -122,7 +144,7 @@ mod tests {
     #[test]
     fn content_larger_than_its_box_is_clipped_and_cannot_cover_the_scrim() {
         let wide = Node::row().width(900.0).height(500.0).id(1).focusable();
-        let f = laid(layer(VIEW, at(), 9, wide));
+        let f = laid(layer(VIEW, at(), 9, 8, wide));
         let hit = f.hits.iter().find(|h| h.id == 1).expect("content").rect;
         assert!(hit.x >= 100.0 - 0.01 && hit.x + hit.w <= 220.01, "{hit:?}");
         assert!(hit.y >= 50.0 - 0.01 && hit.y + hit.h <= 130.01, "{hit:?}");
@@ -164,7 +186,7 @@ mod tests {
                 h: nan,
             },
         ] {
-            let f = laid(layer(VIEW, rect, 9, content()));
+            let f = laid(layer(VIEW, rect, 9, 8, content()));
             assert!(f.focus.is_empty(), "{rect:?}");
             assert_eq!(f.hit_test(5.0, 5.0), Some(9), "{rect:?}: the scrim stays");
         }
@@ -178,7 +200,7 @@ mod tests {
             w: 120.0,
             h: 80.0,
         };
-        let f = laid(layer(VIEW, rect, 9, content()));
+        let f = laid(layer(VIEW, rect, 9, 8, content()));
         for h in f.hits.iter().filter(|h| h.id != 9) {
             assert!(
                 h.rect.x + h.rect.w <= 400.01 && h.rect.y + h.rect.h <= 300.01,
@@ -195,7 +217,7 @@ mod tests {
             (f32::NAN, 300.0),
             (f32::INFINITY, f32::INFINITY),
         ] {
-            let f = laid(layer(bounds, at(), 9, content()));
+            let f = laid(layer(bounds, at(), 9, 8, content()));
             assert!(f.hits.is_empty() && f.focus.is_empty(), "{bounds:?}");
         }
     }
