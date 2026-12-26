@@ -99,6 +99,18 @@ impl TextBuffer {
         self.caret = to;
     }
 
+    /// Move the caret to byte offset `to`, as a click or Up and Down do:
+    /// extending the selection if `extend`, else dropping it. An offset past
+    /// the end goes to the end, one inside a `char` to the `char`'s start, and
+    /// one inside a `\r\n` pair past it, so the caret is always on a step.
+    pub fn move_to(&mut self, to: usize, extend: bool) {
+        let mut to = to.min(self.text.len());
+        while !self.text.is_char_boundary(to) {
+            to -= 1;
+        }
+        self.go(self.whole(to), extend);
+    }
+
     /// One step left. A plain move with a selection goes to its start.
     pub fn left(&mut self, extend: bool) {
         let to = match (extend, self.selection()) {
@@ -387,5 +399,19 @@ mod tests {
         b.delete();
         assert_eq!(b.text(), "x", "delete at the end removes nothing");
         assert!(!b.undo());
+    }
+
+    #[test]
+    fn move_to_lands_on_a_step_and_selects_when_asked() {
+        let mut b = TextBuffer::new("a日\r\nb");
+        b.move_to(2, false);
+        assert_eq!(b.caret(), 1, "inside a char goes to its start");
+        b.move_to(5, false);
+        assert_eq!(b.caret(), 6, "inside a CRLF goes past it");
+        b.move_to(99, true);
+        assert_eq!(b.caret(), 7);
+        assert_eq!(b.selection(), Some(6..7));
+        b.move_to(0, false);
+        assert_eq!((b.caret(), b.selection()), (0, None));
     }
 }
