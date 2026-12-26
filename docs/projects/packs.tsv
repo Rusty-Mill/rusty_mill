@@ -8,3 +8,7 @@ rusty_mill	docs/projects/ai-env-manager/handoff/OPEN_QUESTIONS.md	ai-env-manager
 rusty_mill	docs/projects/millwright/DECISIONS.md	millwright	decisions	--except tag:default
 rusty_mill	docs/projects/millwright/handoff/DECISIONS.md	millwright	decisions	--only tag:default
 rusty_mill	docs/projects/millwright/QUESTIONS.md	millwright	questions
+rusty_mill	docs/projects/rusty_term/handoff/DECISIONS.md	rusty_term	decisions	--except ref:gui-design
+rusty_mill	docs/projects/rusty_term/handoff/OPEN_QUESTIONS.md	rusty_term	questions	--except ref:gui-design
+rusty_mill	docs/projects/term/gui-design/DECISIONS.md	rusty_term	decisions	--only ref:gui-design
+rusty_mill	docs/projects/term/gui-design/OPEN_QUESTIONS.md	rusty_term	questions	--only ref:gui-design
