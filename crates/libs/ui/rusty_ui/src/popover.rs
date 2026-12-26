@@ -92,15 +92,26 @@ pub fn place(anchor: Rect, size: (f32, f32), bounds: Rect, side: Side, gap: f32)
     }
 }
 
-/// A tooltip's size in device px: `text` on one line, cut to `max_w`.
-pub fn tooltip_size(skin: Skin, font: &UiText, text: &str, max_w: f32) -> (f32, f32) {
+/// A tooltip's parts at `max_w` (device px; not finite counts as 0): the text
+/// that fits, the side pad (squeezed first when `max_w` is tiny) and the
+/// size. Never wider than `max_w`.
+fn tip(skin: Skin, font: &UiText, text: &str, max_w: f32) -> (String, f32, (f32, f32)) {
     let s = skin.scale;
-    let room = (max_w - 2.0 * TIP_PAD_X * s).max(0.0);
-    let shown = fit(font, text, TIP_PX * s, room);
-    (
-        font.width(&shown, Weight::Regular, TIP_PX * s) + 2.0 * TIP_PAD_X * s,
-        TIP_LINE * s + 2.0 * TIP_PAD_Y * s,
-    )
+    let max = if max_w.is_finite() {
+        max_w.max(0.0)
+    } else {
+        0.0
+    };
+    let pad = (TIP_PAD_X * s).min(max / 2.0);
+    let shown = fit(font, text, TIP_PX * s, max - 2.0 * pad);
+    let w = font.width(&shown, Weight::Regular, TIP_PX * s) + 2.0 * pad;
+    (shown, pad, (w, TIP_LINE * s + 2.0 * TIP_PAD_Y * s))
+}
+
+/// A tooltip's size in device px: `text` on one line, cut to `max_w`, never
+/// wider than it.
+pub fn tooltip_size(skin: Skin, font: &UiText, text: &str, max_w: f32) -> (f32, f32) {
+    tip(skin, font, text, max_w).2
 }
 
 /// `text` cut with "…" to `room`; empty when even that does not fit.
@@ -124,21 +135,15 @@ pub fn tooltip(skin: Skin, font: &UiText, text: &str, max_w: f32) -> Node {
         chrome: c,
         scale: s,
     } = skin;
-    let (w, h) = tooltip_size(skin, font, text, max_w);
-    let room = (max_w - 2.0 * TIP_PAD_X * s).max(0.0);
-    let side = || Node::row().width(TIP_PAD_X * s);
+    let (shown, pad, (w, h)) = tip(skin, font, text, max_w);
+    let side = || Node::row().width(pad);
     Node::row()
         .width(w)
         .height(h)
         .fill(c.raised, TIP_RADIUS * s)
         .border(s, c.line)
         .child(side())
-        .child(Node::text(
-            fit(font, text, TIP_PX * s, room),
-            Weight::Regular,
-            TIP_PX * s,
-            c.text,
-        ))
+        .child(Node::text(shown, Weight::Regular, TIP_PX * s, c.text))
         .child(side())
 }
 
@@ -283,6 +288,38 @@ mod tests {
                 _ => None,
             });
             assert!(cut.expect("text").ends_with('…'));
+        }
+    }
+
+    #[test]
+    fn a_tiny_maximum_squeezes_the_pad_and_never_exceeds_it() {
+        let c = Chrome::from_theme(&Theme::default());
+        let font = UiText::embedded().expect("fonts");
+        for s in [1.0, 2.0] {
+            let skin = Skin::new(&c, s);
+            for max in [
+                0.0,
+                8.0 * s,
+                16.0 * s,
+                20.0 * s,
+                -3.0,
+                f32::NAN,
+                f32::INFINITY,
+            ] {
+                let (w, _) = tooltip_size(skin, &font, "Save", max);
+                let cap = if max.is_finite() { max.max(0.0) } else { 0.0 };
+                assert!(w <= cap + 0.01, "{max}: {w}");
+                let f = compose(
+                    &Node::column().child(tooltip(skin, &font, "Save", max)),
+                    r(0.0, 0.0, 400.0 * s, 100.0 * s),
+                    &font,
+                );
+                let wide = f.scene.items.iter().any(|i| match i {
+                    Item::Quad { rect, .. } | Item::Border { rect, .. } => rect.w > cap + 0.01,
+                    _ => false,
+                });
+                assert!(!wide, "{max}");
+            }
         }
     }
 }
