@@ -58,7 +58,10 @@ pub fn form_row(
     } = skin;
     // The gap also falls beside each side spacer, so the edge is PAD in all.
     let side = || Node::row().width((PAD - GAP) * s);
-    let room = (width - (2.0 * PAD + GAP) * s - control_w).max(0.0);
+    let room = width - (2.0 * PAD + GAP) * s - control_w;
+    // No room for words: drop their column and its gap, so the control
+    // still ends at the right pad.
+    let words_fit = room > 0.0;
     let line = |h: f32, text: Node| Node::row().height(h * s).child(text);
     let label = Node::text(
         cut(font, label, Weight::Regular, LABEL_PX * s, room),
@@ -84,14 +87,13 @@ pub fn form_row(
         .width(control_w)
         .child(Node::row().height((height - CONTROL_H) / 2.0 * s))
         .child(control);
-    Node::row()
+    let row = Node::row()
         .width(width)
         .height(height * s)
         .gap(GAP * s)
-        .child(side())
-        .child(words)
-        .child(slot)
-        .child(side())
+        .child(side());
+    let row = if words_fit { row.child(words) } else { row };
+    row.child(slot).child(side())
 }
 
 /// A titled group of [`form_row`]s: `title` in muted text, then the rows
