@@ -30,8 +30,10 @@ Open question 1 asks whether to widen or narrow this list.
 ## Who the writer is, and `stated`
 
 `tag: stated` only when the actor is Nano himself under his own human board identity (D1161). The
-test is the credential **kind**, not a role: the transport-bound owner identity that
-`owner_authority.rs` already authenticates. `role: admin` plus "signed in" is **not** enough: a
+test is the credential **kind**, not a role. **Prerequisite for slice 1:** the board cannot tell this
+yet. The transport's `Identity` carries no owner marker, and `owner_authority.rs` is an inert model
+(private module, no transport, key discovery or production caller). Until an owner credential is
+authenticated, nothing is `stated`. `role: admin` plus "signed in" is **not** enough: a
 connector-admin, a named admin role or an agent's admin token must never produce `stated`, so the
 capture does not reuse `card_approve`'s `signed_in && admin` shortcut. Required tests: connector with
 admin, named actor with admin, agent with admin, and a non-owner signed-in admin each yield no
@@ -150,7 +152,7 @@ The board then appends the returned `D<number>` to the card's `log_refs` through
 ## Slices (each its own PR, after approval)
 
 1. `Capture` type, queue on the card, actor test for `stated`, pending entry for agent approvals.
-2. `DecisionSink` port, REST adapter, token flag, lookup-before-retry, fake; tests for outage, lost
+2. `DecisionSink` port, REST adapter, token flag, keyed retry (failure handling, step 3), fake; tests for outage, lost
    answer, duplicate delivery, `4xx`, wrong actor.
 3. Wire inbox actions and the decision comment; append the number to `log_refs`.
 4. Card view line: queued, logged D-number, refused with reason.
