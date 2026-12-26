@@ -175,6 +175,11 @@ try {
   # An independent Epic launch appears during polling and satisfies all #1046 checks:
   # Epic parent older than game, expected image, recent creation, matching shared Init line.
   . ([scriptblock]::Create($session.Extent.Text))
+  # Also with the switch on: the operator declines the candidate, so nothing is adopted or killed.
+  function Get-Date { $script:launchedAt }
+  function Read-Host { '' }
+  foreach ($authorize in @($false, $true)) {
+  $script:AuthorizeEpicHandoff = $authorize
   foreach ($launchExited in @($false, $true)) {
     Reset-Bootstrap
     $cimGame.ParentProcessId = $cimEpic.ProcessId
@@ -206,6 +211,9 @@ try {
     Assert ($game.Kills -eq 0 -and $unrelated.Kills -eq 0) 'independent Epic game was killed'
     Assert ($bridge.Kills -eq 1) 'owned bridge was not cleaned up after refusal'
   }
+  }
+  $script:AuthorizeEpicHandoff = $false
+  Remove-Item function:Get-Date, function:Read-Host
 
   $info = New-RlWatcherStartInfo (Join-Path $dir 'watch script.ps1') $dir
   Assert ($info.ArgumentList.Count -eq 4) 'watcher argument count'
