@@ -5,7 +5,7 @@
 //! layer's own targets and nothing of the view behind can be reached or
 //! activated. Pure node building; the caller keeps whether a layer is open.
 
-use rusty_render::{Id, Node, Rect};
+use rusty_render::{Frame, Id, Node, Rect};
 
 /// A layer `bounds` px big (the view's size): `content` in the box `at`
 /// (where [`place`](crate::place) put it, in the same px; held inside
@@ -20,6 +20,10 @@ use rusty_render::{Id, Node, Rect};
 /// renderer's `0xRRGGBB` quads do not have, and follows with it. Content in a
 /// box with no area is dropped, so a hidden control is not in the tab order.
 /// Bounds that are not finite are an empty box.
+///
+/// Content taller or wider than its box is clipped, but the renderer still lists
+/// its hidden controls as focus targets: pass the composed layer through
+/// [`reachable`] before routing input to it.
 ///
 /// To close it restore the focus the view had before: `Focus` is `Copy`, so
 /// keep a copy when opening.
@@ -57,6 +61,19 @@ pub fn layer(bounds: (f32, f32), at: Rect, scrim_id: Id, panel_id: Id, content: 
                 .child(content),
         ),
     )
+}
+
+/// `frame` with only the focus targets that can be seen: the renderer lists a
+/// focusable node even when a clip hides all of it (a control past the end of
+/// a layer's box, a scrolled-off row), so Tab would stop on something
+/// invisible and Enter would activate it. A visible target has a hit, since
+/// hits are cut to the clip; the rest are dropped. Route a layer's input
+/// through this.
+pub fn reachable(mut frame: Frame) -> Frame {
+    let seen = |id: &Id| frame.hits.iter().any(|h| h.id == *id);
+    let keep: Vec<Id> = frame.focus.iter().copied().filter(seen).collect();
+    frame.focus = keep;
+    frame
 }
 
 #[cfg(test)]
@@ -118,6 +135,27 @@ mod tests {
         assert_eq!(f.focus, vec![1, 2], "the panel is no tab stop");
         let edge = f.route(&mut focus, Input::Click { x: 99.0, y: 60.0 });
         assert_eq!(edge.map(|m| m.id), Some(9), "just outside the box");
+    }
+
+    #[test]
+    fn controls_hidden_by_the_clip_are_not_reachable() {
+        let tall = Node::column().child(btn(1)).child(btn(2));
+        let small = Rect {
+            x: 100.0,
+            y: 50.0,
+            w: 120.0,
+            h: 28.0,
+        };
+        let raw = laid(layer(VIEW, small, 9, 8, tall));
+        assert_eq!(raw.focus, vec![1, 2], "the renderer lists the hidden one");
+        let f = reachable(raw);
+        assert_eq!(f.focus, vec![1]);
+        let mut focus = Focus::default();
+        f.route(&mut focus, Input::Key(Key::Next));
+        f.route(&mut focus, Input::Key(Key::Next));
+        assert_eq!(focus.owner(), Some(1), "Tab never reaches the hidden one");
+        focus.set(2);
+        assert_eq!(f.route(&mut focus, Input::Key(Key::Activate)), None);
     }
 
     #[test]

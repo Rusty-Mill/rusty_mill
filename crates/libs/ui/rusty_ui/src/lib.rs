@@ -28,7 +28,7 @@ pub use focus::Focus;
 pub use form::{FormItem, form_row, form_section};
 pub use icons::Icon;
 pub use kit::{checkbox, tabs};
-pub use layer::layer;
+pub use layer::{layer, reachable};
 pub use overlay::{Entry, button, dialog, menu};
 pub use rich::{Span, Style, wrap};
 pub use route::{Act, Input, Key, Msg, Route};

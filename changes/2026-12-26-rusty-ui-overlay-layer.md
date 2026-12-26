@@ -13,3 +13,4 @@ inside it and nothing of the view behind is reachable; the view's `Focus` is
 is clipped (painting and hits); a box with no area drops its content and its
 tab stops. A dimmed modal scrim needs a translucent fill and follows with it;
 Escape needs a key in `Key` and follows with arrow keys.
+A layer's composed frame goes through `reachable` before routing, which drops the focus targets a clip hides entirely (the renderer lists them anyway).
