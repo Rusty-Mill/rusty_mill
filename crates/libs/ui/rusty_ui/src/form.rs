@@ -59,8 +59,7 @@ pub fn form_row(
     // The gap also falls beside each side spacer, so the edge is PAD in all.
     let side = || Node::row().width((PAD - GAP) * s);
     let room = width - (2.0 * PAD + GAP) * s - control_w;
-    // No room for words: drop their column and its gap, so the control
-    // still ends at the right pad.
+    // No room for words: drop their column and its gap.
     let words_fit = room > 0.0;
     let line = |h: f32, text: Node| Node::row().height(h * s).child(text);
     let label = Node::text(
@@ -87,12 +86,22 @@ pub fn form_row(
         .width(control_w)
         .child(Node::row().height((height - CONTROL_H) / 2.0 * s))
         .child(control);
+    // Without words a growing spacer takes their place and the left pad, so
+    // the control still ends at the right pad.
+    let (lead, words) = if words_fit {
+        (side(), Some(words))
+    } else {
+        (Node::row().grow(1.0), None)
+    };
     let row = Node::row()
         .width(width)
         .height(height * s)
         .gap(GAP * s)
-        .child(side());
-    let row = if words_fit { row.child(words) } else { row };
+        .child(lead);
+    let row = match words {
+        Some(w) => row.child(w),
+        None => row,
+    };
     row.child(slot).child(side())
 }
 
@@ -390,19 +399,24 @@ mod tests {
     }
 
     #[test]
-    fn a_row_too_narrow_for_its_control_drops_the_words_instead_of_overlapping() {
+    fn a_row_too_narrow_for_its_words_drops_them_and_keeps_the_control_at_the_pad() {
         let (c, font) = setup();
         let skin = Skin::new(&c, 1.0);
-        let control = Node::row().width(CW).height(28.0).id(7);
-        let f = laid(
-            &form_row(skin, &font, 80.0, "Wrap lines", None, control, CW),
-            &font,
-        );
-        assert!(
-            texts(&f).iter().all(|(t, ..)| t.is_empty()),
-            "{:?}",
-            texts(&f)
-        );
+        for width in [2.0 * PAD + CW, 90.0, 95.0, 100.0] {
+            let control = Node::row().width(CW).height(28.0).id(7);
+            let row = form_row(skin, &font, width, "Wrap lines", None, control, CW);
+            let f = laid(&row, &font);
+            assert!(
+                texts(&f).iter().all(|(t, ..)| t.is_empty()),
+                "{:?}",
+                texts(&f)
+            );
+            let ctl = f.hits.iter().find(|h| h.id == 7).expect("control").rect;
+            assert!(
+                (ctl.x + ctl.w - (width - PAD)).abs() < 0.01,
+                "right pad at {width}: {ctl:?}"
+            );
+        }
     }
 
     #[test]
