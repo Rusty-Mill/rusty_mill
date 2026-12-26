@@ -13,12 +13,14 @@
 
 use std::io::{self, ErrorKind, Read, Write};
 
+use rb_domain::{ControllerInput, PhysicsFrame};
 use rb_rlbot_core::{MatchBackend, Poll};
 use rb_rlbot_wire::{
     ControllerState, DesiredGameState, DesiredPhysics, FieldInfo, GamePacket, MatchConfiguration,
     MatchLengthMutator, PartialVec3, Physics, PlayerClass, PsyonixSkill, Rotator, Vec3,
 };
 
+use crate::capture::Recorder;
 use crate::game_wire::{BotSkill, Loadout};
 use crate::link::{BridgeLoop, GameCommand, GameLink};
 use crate::rl_link::{PollClump, RocketLeagueLink};
@@ -27,6 +29,13 @@ use crate::tick::Roster;
 /// Messages read per [`MatchBackend::poll`] before giving the server a turn, so a flood from the
 /// game cannot starve the bots' sockets.
 const MAX_CLUMPS_PER_POLL: usize = 256;
+
+/// Where the backend sends capture frames: every physics tick the game reports, with the input
+/// each bot sent for its car (`Recorder`), so a bot's tape is recorded exactly.
+struct Capture {
+    recorder: Recorder,
+    sink: Box<dyn FnMut(PhysicsFrame) -> io::Result<()>>,
+}
 
 /// A game behind a non-blocking stream, serving `rb_rlbot_core`.
 pub struct LinkBackend<S> {
@@ -40,6 +49,9 @@ pub struct LinkBackend<S> {
     map_seen: bool,
     /// How many of the configuration's players have had their spawn command sent for this map.
     spawn_sent: usize,
+    capture: Option<Capture>,
+    /// A console command to send once, after the game's first message.
+    open: Option<String>,
 }
 
 /// A player's spawn parameters, if it is a bot: name, skill, team. Humans are not spawned.
@@ -86,7 +98,30 @@ impl<S: Read + Write> LinkBackend<S> {
             spawning: false,
             map_seen: false,
             spawn_sent: 0,
+            capture: None,
+            open: None,
         }
+    }
+
+    /// Hands `sink` one frame per physics tick (see `Recorder`), with each bot car's input
+    /// recorded as the bot sent it. The game's other cars are written with unrecovered input.
+    pub fn with_capture(
+        mut self,
+        sink: impl FnMut(PhysicsFrame) -> io::Result<()> + 'static,
+    ) -> LinkBackend<S> {
+        self.capture = Some(Capture {
+            recorder: Recorder::new(),
+            sink: Box::new(sink),
+        });
+        self
+    }
+
+    /// Sends `command` to the game's console once, after its first message. RLBot core loads a
+    /// match this way: a console `Open <map>?game=...` (`PlayerSpawner.SpawnMap`), so no menu
+    /// input is needed.
+    pub fn with_open_command(mut self, command: String) -> LinkBackend<S> {
+        self.open = Some(command);
+        self
     }
 
     /// Whether to spawn the configuration's bots once the map is up (default off). Loadouts are
@@ -144,6 +179,35 @@ impl<S: Read + Write> LinkBackend<S> {
 
     pub fn link(&self) -> &RocketLeagueLink<S> {
         &self.link
+    }
+
+    /// Sends the pending open command, keeping it for the next turn if the byte budget refuses.
+    fn send_open_once(&mut self) -> io::Result<()> {
+        let Some(command) = self.open.take() else {
+            return Ok(());
+        };
+        match self.link.send(GameCommand::Console(command.clone())) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                self.open = Some(command);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// A bot's controller state as the capture format's input (every axis recovered).
+fn controller_input(state: &ControllerState) -> ControllerInput {
+    ControllerInput {
+        throttle: state.throttle,
+        steer: state.steer,
+        pitch: Some(state.pitch),
+        yaw: Some(state.yaw),
+        roll: Some(state.roll),
+        jump: state.jump,
+        boost: state.boost,
+        handbrake: state.handbrake,
     }
 }
 
@@ -208,6 +272,12 @@ impl<S: Read + Write> MatchBackend for LinkBackend<S> {
                 PollClump::Idle => return Ok(Poll::Idle),
                 PollClump::Closed => return Ok(Poll::Closed),
                 PollClump::Clump(clump) => {
+                    self.send_open_once()?;
+                    if let Some(capture) = &mut self.capture {
+                        if let Some(frame) = capture.recorder.on_clump(&clump) {
+                            (capture.sink)(frame)?;
+                        }
+                    }
                     let step = self.bridge.on_clump(clump);
                     if step.map_loaded {
                         // A new map has no cars: spawn the bots again.
@@ -228,11 +298,19 @@ impl<S: Read + Write> MatchBackend for LinkBackend<S> {
     }
 
     fn set_input(&mut self, player_index: u32, state: &ControllerState) -> io::Result<bool> {
+        let state = rb_rlbot_core::validation::sanitise_controller(state);
         match self.link.send(GameCommand::PlayerInput {
             player_index,
-            state: rb_rlbot_core::validation::sanitise_controller(state),
+            state,
         }) {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                if let Some(capture) = &mut self.capture {
+                    capture
+                        .recorder
+                        .set_input(player_index, controller_input(&state));
+                }
+                Ok(true)
+            }
             Err(e) if e.kind() == ErrorKind::InvalidInput => Ok(false),
             Err(e) => Err(e),
         }

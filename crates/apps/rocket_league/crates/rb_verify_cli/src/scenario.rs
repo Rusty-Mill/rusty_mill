@@ -257,6 +257,51 @@ fn inputs_match(recorded: &CarState, predicted: &CarState) -> bool {
     }
 }
 
+/// Ticks of travel past the start a capture may begin at: the game can report two physics ticks
+/// in one message, so the message that shows the placed car is sometimes the next tick's.
+const MAX_START_SKEW_TICKS: usize = 2;
+
+/// The first recorded frame that shows the scenario's start, and the capture time of tick 0.
+/// A frame whose car is within `START_MATCH_RADIUS` of the start location is tick 0. Failing
+/// that, a frame within the radius of the port's prediction of tick `k` (1 to
+/// `MAX_START_SKEW_TICKS`) is tick `k`, and tick 0 is `k` ticks before it.
+fn find_start(
+    predicted: &[PhysicsFrame],
+    recorded: &[PhysicsFrame],
+    location: &Vec3,
+) -> Result<(usize, f32), IngestError> {
+    let first_near = |at: &Vec3| {
+        recorded.iter().position(|frame| {
+            frame
+                .cars
+                .first()
+                .is_some_and(|car| near(&car.position, at, START_MATCH_RADIUS))
+        })
+    };
+    if let Some(i) = first_near(location) {
+        return Ok((i, recorded[i].timestamp_secs));
+    }
+    for k in 1..=MAX_START_SKEW_TICKS {
+        let Some(at) = predicted
+            .get(k)
+            .and_then(|f| f.cars.first())
+            .map(|c| c.position)
+        else {
+            break;
+        };
+        if let Some(i) = first_near(&at) {
+            return Ok((
+                i,
+                recorded[i].timestamp_secs - k as f32 * SCENARIO_TICK_SECS,
+            ));
+        }
+    }
+    Err(IngestError::Malformed(format!(
+        "no recorded frame has the car within {START_MATCH_RADIUS} uu of the scenario start, or of \
+         where it is {MAX_START_SKEW_TICKS} ticks later"
+    )))
+}
+
 /// Lines a scenario's recording (`recorded`, the whole capture) up with the
 /// port's free-run prediction of it. The start is the first recorded frame
 /// whose car is within `START_MATCH_RADIUS` of the scenario's start
@@ -277,24 +322,11 @@ pub fn compare_scenario(
     };
     let location = Vec3::new(location[0], location[1], location[2]);
     let predicted = simulate_scenario(scenario);
-    let start_index = recorded
-        .iter()
-        .position(|frame| {
-            frame
-                .cars
-                .first()
-                .is_some_and(|car| near(&car.position, &location, START_MATCH_RADIUS))
-        })
-        .ok_or_else(|| {
-            IngestError::Malformed(format!(
-                "no recorded frame has the car within {START_MATCH_RADIUS} uu of the scenario start"
-            ))
-        })?;
+    let (start_index, start_secs) = find_start(&predicted, recorded, &location)?;
 
     // Each recorded frame after the start, with its tick count since the
     // start frame read from its timestamp (not its row number: captures
     // have holes).
-    let start_secs = recorded[start_index].timestamp_secs;
     let recorded_ticks: Vec<(usize, &PhysicsFrame)> = recorded[start_index..]
         .iter()
         .map(|frame| (tick_after(start_secs, frame.timestamp_secs), frame))
@@ -479,20 +511,8 @@ pub fn compare_scenario_recorded(
         ));
     };
     let location = Vec3::new(location[0], location[1], location[2]);
-    let start_index = recorded
-        .iter()
-        .position(|frame| {
-            frame
-                .cars
-                .first()
-                .is_some_and(|car| near(&car.position, &location, START_MATCH_RADIUS))
-        })
-        .ok_or_else(|| {
-            IngestError::Malformed(format!(
-                "no recorded frame has the car within {START_MATCH_RADIUS} uu of the scenario start"
-            ))
-        })?;
-    let start_secs = recorded[start_index].timestamp_secs;
+    let predicted = simulate_scenario(scenario);
+    let (start_index, start_secs) = find_start(&predicted, recorded, &location)?;
     let limit = scenario.total_ticks() as usize + 2;
     let recorded_ticks: Vec<(usize, &PhysicsFrame)> = recorded[start_index..]
         .iter()
@@ -900,6 +920,23 @@ mod tests {
         assert_eq!(comparison.rows.len() as u64, sc.total_ticks() + 2 - 3);
         let ticks: Vec<usize> = comparison.rows.iter().map(|r| r.tick).take(4).collect();
         assert_eq!(ticks, vec![0, 1, 5, 6]);
+    }
+
+    #[test]
+    fn a_capture_that_starts_a_tick_late_still_aligns_on_the_start() {
+        // The game packed the start tick into the next message, so no frame shows the start
+        // location: the capture begins at tick 1 (the car already 8 uu on, at 900 uu/s).
+        let sc = scenario("wavedash_mid");
+        let mut capture = fake_capture(&sc, 4, 0);
+        capture.remove(4);
+        let comparison = compare_scenario(&sc, &capture).unwrap();
+        assert_eq!(comparison.start_index, 4);
+        assert_eq!(comparison.max_position_error(), 0.0);
+        assert_eq!(comparison.rows.first().map(|r| r.tick), Some(1));
+        // A capture more than the allowed skew late has no start to align on.
+        let mut too_late = fake_capture(&sc, 4, 0);
+        too_late.drain(4..4 + MAX_START_SKEW_TICKS + 1);
+        assert!(compare_scenario(&sc, &too_late).is_err());
     }
 
     #[test]

@@ -16,6 +16,9 @@ publish = false
 rb_scenario = { path = "../../../crates/rb_scenario" }
 rb_rlbot_client = { path = "../../../crates/rb_rlbot_client" }
 rb_rlbot_wire = { path = "../../../crates/rb_rlbot_wire" }
+# --no-bakkesmod: capture frames from core's packets with the #1990 recorder (workspace crates).
+rb_rl_game_bridge = { path = "../../../crates/rb_rl_game_bridge" }
+rb_capture_ingest = { path = "../../../crates/rb_capture_ingest" }
 
 [package.metadata.rusty_mill]
 layer = "apps"
