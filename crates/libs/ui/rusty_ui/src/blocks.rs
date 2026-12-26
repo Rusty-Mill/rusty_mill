@@ -372,14 +372,21 @@ mod tests {
         }
         // Every run is painted under its own column's clip, whatever the
         // width: clips stay inside the block and never overlap each other.
-        for (scale, width) in [
-            (1.0, 0.0),
-            (1.0, 2.0),
-            (1.0, 40.0),
-            (2.0, 40.0),
-            (1.0, 120.0),
+        let many = [Block::Table {
+            header: cells(&["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"]),
+            rows: vec![cells(&["one", "two", "three", "four"])],
+        }];
+        for (tbl, scale, width) in [
+            (&b, 1.0, 0.0),
+            (&b, 1.0, 2.0),
+            (&b, 1.0, 40.0),
+            (&b, 2.0, 40.0),
+            (&b, 1.0, 120.0),
+            (&many, 1.0, 0.0),
+            (&many, 1.0, 60.0),
+            (&many, 2.0, 60.0),
         ] {
-            let f = laid(&blocks(Skin::new(&c, scale), &font, width, &b), &font);
+            let f = laid(&blocks(Skin::new(&c, scale), &font, width, tbl), &font);
             let mut clip = None;
             let mut seen: Vec<(f32, f32)> = Vec::new();
             for i in &f.scene.items {
