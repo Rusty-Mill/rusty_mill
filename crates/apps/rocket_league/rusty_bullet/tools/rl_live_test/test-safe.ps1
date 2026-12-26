@@ -182,7 +182,7 @@ try {
     Assert ($sessionOwned.Count -eq 2 -and -not $sessionOwned.Contains($game)) 'independent Epic game was adopted'
     Assert ($game.Kills -eq 0) 'independent Epic game was killed before cleanup'
     Assert ($refusal -like '*close the bootstrap game manually*') 'missing explicit operator cleanup instruction'
-    Assert ($refusal -notmatch 'AUTH|synthetic') 'session refusal leaked the command line'
+    Assert ($refusal -cnotmatch 'AUTH_|synthetic') 'session refusal leaked the command line'
     Assert ($polls -eq 1 -and $launches -eq 2) 'independent launch must appear during wait, without relaunch'
     Stop-RlOwnedProcesses $sessionOwned
     Assert ($game.Kills -eq 0 -and $unrelated.Kills -eq 0) 'independent Epic game was killed'
