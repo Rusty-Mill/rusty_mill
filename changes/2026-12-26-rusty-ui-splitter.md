@@ -13,3 +13,4 @@ under the handle's thickness has no target. For the sidebar beside the editor
 and the terminal panel under it. Keyboard resizing needs arrow keys in
 `Key` and follows. Tooltip, popover and overlay layer with focus trap remain.
 Each pane is clipped to its share, painting and hits, so an oversized pane cannot reach over the handle or the other pane.
+Splitter frames route through `reachable`, which drops focus targets a pane's clip hides entirely.

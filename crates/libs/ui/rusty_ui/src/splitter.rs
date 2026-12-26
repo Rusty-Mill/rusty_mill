@@ -61,6 +61,11 @@ pub struct Split {
 /// the edge colour otherwise. A `total` under the handle's thickness, or
 /// not finite, gives an empty untargeted box.
 ///
+/// Routing: the renderer lists a focusable node in `Frame::focus` even when a
+/// pane's clip hides it entirely, so a partly visible pane can hold targets Tab
+/// would stop on unseen. Pass the composed frame through
+/// [`reachable`](crate::reachable), the one canonical filter, before routing.
+///
 /// Call sites: the sidebar beside the editor ([`Axis::Across`]) and the
 /// terminal panel under it ([`Axis::Down`]).
 pub fn split(skin: Skin, id: Id, geometry: Split, a: Node, b: Node) -> Node {
@@ -349,6 +354,36 @@ mod tests {
             Some(5),
             "the handle is not covered"
         );
+    }
+
+    #[test]
+    fn a_target_wholly_clipped_in_a_visible_pane_is_unreachable_once_filtered() {
+        use crate::reachable;
+        let (c, font) = setup();
+        let skin = Skin::new(&c, 1.0);
+        let btn = |id| Node::row().width(40.0).height(28.0).id(id).focusable();
+        let g = Split {
+            axis: Axis::Across,
+            total: 200.0,
+            cross: 28.0,
+            pos: 100.0,
+            active: false,
+        };
+        // Pane a is 100 x 28: its second button sits below the clip.
+        let tall = Node::column().child(btn(1)).child(btn(2));
+        let raw = laid(&split(skin, 5, g, tall, btn(3)), &font);
+        assert_eq!(raw.focus, vec![1, 2, 5, 3], "the renderer lists it");
+        let f = reachable(raw);
+        assert_eq!(f.focus, vec![1, 5, 3]);
+        let mut focus = Focus::default();
+        let mut seen = vec![];
+        for _ in 0..4 {
+            f.route(&mut focus, Input::Key(Key::Next));
+            seen.push(focus.owner());
+        }
+        assert_eq!(seen, [Some(1), Some(5), Some(3), Some(1)]);
+        focus.set(2);
+        assert_eq!(f.route(&mut focus, Input::Key(Key::Activate)), None);
     }
 
     #[test]
