@@ -14,6 +14,8 @@ const LINE_GAP: f32 = 2.0;
 const CHIP_RADIUS: f32 = 3.0;
 const CODE_RADIUS: f32 = 6.0;
 const CODE_PAD: f32 = 8.0;
+const CELL_GAP: f32 = 12.0;
+const ROW_GAP: f32 = 6.0;
 
 /// One block of a document.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +28,13 @@ pub enum Block {
     /// Code lines in the monospace face, not reflowed: a line wider than the
     /// block is cut with "…".
     Code(Vec<String>),
+    /// A table: `header` cells in Medium over a rule, then `rows`. The header
+    /// sets the column count; a short row leaves cells empty, extra cells are
+    /// dropped. Columns share the width equally and cells wrap inside them.
+    Table {
+        header: Vec<Vec<Span>>,
+        rows: Vec<Vec<Vec<Span>>>,
+    },
 }
 
 fn weight(style: Style, base: Weight) -> Weight {
@@ -60,6 +69,7 @@ fn block(skin: Skin, font: &UiText, width: f32, b: &Block) -> Node {
             text_lines(skin, font, width, spans, heading_px(*level), Weight::Medium)
         }
         Block::Rule => Node::row().height(s).fill(c.line, 0.0),
+        Block::Table { header, rows } => table(skin, font, width, header, rows),
         Block::Code(lines) => {
             // Padding gives way first, then the text: nothing leaves `width`.
             let pad = (CODE_PAD * s).min(width / 2.0);
@@ -81,6 +91,34 @@ fn block(skin: Skin, font: &UiText, width: f32, b: &Block) -> Node {
                 )
         }
     }
+}
+
+fn table(
+    skin: Skin,
+    font: &UiText,
+    width: f32,
+    header: &[Vec<Span>],
+    rows: &[Vec<Vec<Span>>],
+) -> Node {
+    let (c, s) = (skin.chrome, skin.scale);
+    let n = header.len();
+    if n == 0 {
+        return Node::column().width(width);
+    }
+    let gap = (CELL_GAP * s).min(width / n as f32);
+    let col = ((width - gap * (n - 1) as f32) / n as f32).max(0.0);
+    let row = |cells: &[Vec<Span>], base: Weight| {
+        Node::row().gap(gap).children((0..n).map(|i| {
+            let cell = cells.get(i).map_or(&[][..], Vec::as_slice);
+            text_lines(skin, font, col, cell, BODY_PX, base).width(col)
+        }))
+    };
+    Node::column()
+        .width(width)
+        .gap(ROW_GAP * s)
+        .child(row(header, Weight::Medium))
+        .child(Node::row().height(s).fill(c.line, 0.0))
+        .children(rows.iter().map(|r| row(r, Weight::Regular)))
 }
 
 /// Wrapped lines of styled spans: a column of rows of text runs.
@@ -279,6 +317,86 @@ mod tests {
         assert!(one[0].3 < one[1].3, "second block below the first");
         assert!(two[1].3 > one[1].3 * 1.5, "scale grows the layout");
         assert_eq!(two[0].2, 2.0 * one[0].2);
+    }
+
+    fn cells(t: &[&str]) -> Vec<Vec<Span>> {
+        t.iter()
+            .map(|c| vec![Span::new(*c, Style::default())])
+            .collect()
+    }
+
+    #[test]
+    fn a_table_has_a_medium_header_over_a_rule_and_cells_stay_in_their_columns() {
+        let (c, font) = setup();
+        let b = [Block::Table {
+            header: cells(&["Name", "Role"]),
+            rows: vec![
+                cells(&["Ada", "writes the analytical engine notes at some length"]),
+                cells(&["Bo"]),
+            ],
+        }];
+        let ink = |f: &Frame| {
+            f.scene
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Text(t) => Some(t.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for (scale, width) in [(1.0, 300.0), (2.0, 600.0)] {
+            let skin = Skin::new(&c, scale);
+            let f = laid(&blocks(skin, &font, width, &b), &font);
+            let runs = ink(&f);
+            let head = runs.iter().find(|t| t.text == "Name").expect("header");
+            assert_eq!(head.weight, Weight::Medium);
+            let ada = runs.iter().find(|t| t.text == "Ada").expect("cell");
+            assert_eq!(ada.weight, Weight::Regular);
+            let rules: Vec<_> = f
+                .scene
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Quad { color, rect, .. } if *color == c.line => Some(rect.y),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(rules.len(), 1, "one rule, under the header");
+            assert!(head.baseline < rules[0] && rules[0] < ada.baseline);
+        }
+        // Even where words must break (past one glyph per column), nothing leaves.
+        for width in [40.0, 120.0] {
+            let f = laid(&blocks(Skin::new(&c, 1.0), &font, width, &b), &font);
+            for t in ink(&f) {
+                let end = t.x + font.width(&t.text, t.weight, t.px);
+                assert!(end <= width + 0.5, "{:?} leaves {width}", t.text);
+            }
+        }
+    }
+
+    #[test]
+    fn a_table_without_columns_is_empty_and_a_short_row_leaves_cells_empty() {
+        let (c, font) = setup();
+        let skin = Skin::new(&c, 1.0);
+        let none = [Block::Table {
+            header: vec![],
+            rows: vec![cells(&["x"])],
+        }];
+        assert!(runs(&laid(&blocks(skin, &font, 200.0, &none), &font)).is_empty());
+        let short = [Block::Table {
+            header: cells(&["a", "b"]),
+            rows: vec![cells(&["1"]), cells(&["1", "2", "3"])],
+        }];
+        let texts: Vec<_> = runs(&laid(&blocks(skin, &font, 200.0, &short), &font))
+            .into_iter()
+            .map(|r| r.0)
+            .collect();
+        assert_eq!(
+            texts,
+            ["a", "b", "1", "1", "2"],
+            "extra cell dropped, short row empty"
+        );
     }
 
     #[test]
