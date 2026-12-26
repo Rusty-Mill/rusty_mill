@@ -77,6 +77,9 @@ fn block(skin: Skin, font: &UiText, width: f32, b: &Block) -> Node {
             text_lines(skin, font, width, spans, heading_px(*level), Weight::Medium)
         }
         Block::Rule => Node::row().height(s).fill(c.line, 0.0),
+        // No columns means nothing to draw: it must not reserve a pixel row
+        // per buffer element (the renderer divides length by width).
+        Block::Image { width: 0, .. } => Node::column().width(width),
         Block::Image { width: w, pixels } => Node::row()
             .width(width)
             .scroll(0.0)
@@ -489,6 +492,25 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn a_zero_width_image_takes_no_room() {
+        let (c, font) = setup();
+        let skin = Skin::new(&c, 1.0);
+        let zero = Block::Image {
+            width: 0,
+            pixels: vec![1; 10_000].into(),
+        };
+        let y = |b: &[Block]| {
+            let f = laid(&blocks(skin, &font, 100.0, b), &font);
+            runs(&f)[0].3
+        };
+        let shift = y(&[zero, para("x")]) - y(&[para("x")]);
+        assert!(
+            shift <= BLOCK_GAP + 0.5,
+            "shifted {shift}px by an invisible image"
+        );
     }
 
     #[test]
