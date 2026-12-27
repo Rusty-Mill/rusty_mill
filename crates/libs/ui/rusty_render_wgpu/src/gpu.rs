@@ -530,9 +530,13 @@ impl Gpu {
 
     /// The scene as instances, with its new glyphs uploaded. The atlas is
     /// emptied and the scene tried once more when it fills.
-    fn prepare(&mut self, scene: &Scene, text: &mut UiText) -> Result<Batch, Error> {
+    fn prepare(
+        &mut self,
+        scene: &Scene,
+        text: &mut UiText,
+        extent: (u32, u32),
+    ) -> Result<Batch, Error> {
         let glass = self.quality.blurs();
-        let extent = self.device.limits().max_texture_dimension_2d;
         let batch = match batch::build_with(scene, text, &mut self.atlas, glass, extent) {
             Some(b) => b,
             None => {
@@ -930,7 +934,7 @@ impl Gpu {
         self.check()?;
         let allocs = self.allocs;
         let mut stats = Stats::default();
-        let batch = self.prepare(scene, text)?;
+        let batch = self.prepare(scene, text, size)?;
         stats.instance_bytes = batch.bytes.len() as u32;
         let keys = self.pictures(&batch)?;
         if batch.bytes.len() > self.instances.size() as usize {
