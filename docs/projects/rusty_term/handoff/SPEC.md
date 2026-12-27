@@ -67,7 +67,9 @@ Owner: CODEOWNERS assigns `*` to @baileyrd. Status `active`: merged PRs in the l
   treated as `[stated]` (rusty_term D64), and if Nano disputes one, a superseding decision records it.
 - The detailed logs stay where they are: mux `docs/projects/mux/DECISIONS.md`, `docs/projects/term/NOTES.md`
   §1, `docs/projects/term/conhost/design.md` (D1–D6). Their "Owner" column is agent-written; a row
-  there is `[default]` unless a logged decision quotes Nano. A new row there cites the global D-number.
+  there is `[default]` unless a logged decision quotes Nano. A new row in NOTES.md or design.md cites the
+  global D-number. The mux log is frozen (card #1712, rusty-remind-me D248) and takes no new rows: a
+  new mux decision, including a capability row's *Proposed* row (D37), is logged under `rusty_term` only.
 - Decisions are never edited: a change is a new decision that says `confirms D<n>` or `supersedes D<n>`.
   A question records its recommendation and, if not blocking, the interim choice in its text; work goes
   on. It is closed by the deciding decision's `answers`, never by editing a file.
