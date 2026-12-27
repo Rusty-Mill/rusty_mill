@@ -190,6 +190,38 @@ mod tests {
         assert_ne!(glass.pixels(), opaque.pixels());
     }
 
+    /// Text drawn on a bar holds 4.5:1 over every pixel of it, thin fill
+    /// included, at both scales and under the opaque accessibility flags.
+    #[test]
+    fn text_on_a_bar_holds_the_floor_over_every_pixel() {
+        let mut font = UiText::embedded().expect("fonts");
+        let c = chrome();
+        let reduced = Flags {
+            reduce_transparency: true,
+            ..Flags::default()
+        };
+        let contrast = Flags {
+            high_contrast: true,
+            ..Flags::default()
+        };
+        for flags in [Flags::default(), reduced, contrast] {
+            for scale in [1.0, 2.0] {
+                let bar = cpu(flags)
+                    .bar((&c, scale), (400, (28.0 * scale) as usize), &mut font)
+                    .clone();
+                // The middle row, clear of the rounded ends: where text sits.
+                let mid = bar.height / 2;
+                let edge = (12.0 * scale) as usize;
+                let row = &bar.pixels()[mid * bar.width + edge..(mid + 1) * bar.width - edge];
+                let worst = row
+                    .iter()
+                    .map(|&p| rusty_term::core::contrast_ratio(c.text, p & 0xFF_FFFF))
+                    .fold(f32::MAX, f32::min);
+                assert!(worst >= 4.5, "{flags:?} at {scale}x: {worst}");
+            }
+        }
+    }
+
     #[test]
     fn a_resize_keeps_a_bounded_set_of_bars() {
         let mut bars = cpu(Flags::default());
