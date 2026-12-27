@@ -1,4 +1,4 @@
-//! `builder reconcile` (#1635, design §6 step 0, D~lel:1635:reconciler-command-and-mux-key):
+//! `builder reconcile` (#1635, design §6 step 0, let-em-loose D403):
 //! one pass over the board's launch records that ends the sessions a crash
 //! left stuck, then exits. It is a one-shot: no loop, no long-lived process
 //! (D398). The decisions are `orch_lens::launch::reconcile`'s; this is their
