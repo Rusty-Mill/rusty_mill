@@ -89,7 +89,13 @@ pub(super) fn view(
                 .child(title.grow(1.0));
             padded(
                 m,
-                c.on_glass(bar, Some(crate::glass::bar_material(c, f)), 8.0 * s, (inner, HEAD_H * s), None),
+                c.on_glass(
+                    bar,
+                    Some(crate::glass::bar_material(c, f)),
+                    8.0 * s,
+                    (inner, HEAD_H * s),
+                    None,
+                ),
             )
         }
         None => padded(m, title),

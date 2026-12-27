@@ -25,7 +25,7 @@ use super::paint::{Pixmap, Rect, icons};
 use super::render::blend;
 use super::ribbon::{self, Cap, Ribbon, keycap, keycap_width};
 use super::source::{BlockInfo, Gate, Link, Refusal, State, Take, Wait};
-use super::strip::{WASH_LIFT, WASH_PEAK, WASH_STRIPS, PIXMAP_GLASS_OPACITY, on_glass};
+use super::strip::{PIXMAP_GLASS_OPACITY, WASH_LIFT, WASH_PEAK, WASH_STRIPS, on_glass};
 use super::text::{UiText, Weight};
 use crate::core::contrast_ratio;
 use rusty_render::paint::mix;
@@ -901,7 +901,7 @@ fn paint_block(
     // Labels on a glass header take the lifted muted ink (strip::on_glass).
     if header_material(look).is_some() {
         let lifted = Look {
-            chrome: on_glass(&look.chrome),
+            chrome: on_glass(&look.chrome, look.chrome.base, HEADER_WASH),
             ..*look
         };
         paint_header(out, spots, head, block, &lifted, font);
@@ -1848,7 +1848,7 @@ mod tests {
     /// Text on the glass header keeps the 4.5:1 floor over the whole wash.
     #[test]
     fn the_glass_header_keeps_text_readable() {
-        let c = on_glass(&look().chrome);
+        let c = on_glass(&look().chrome, look().chrome.base, HEADER_WASH);
         let glass = painted_with(Some(Flags::default()));
         // A row inside the header, above any text, across the block.
         let row = &glass.pixels()[2 * glass.width + 20..2 * glass.width + 590];
@@ -1857,6 +1857,11 @@ mod tests {
             .map(|&p| contrast_ratio(c.muted, p & 0xFF_FFFF))
             .fold(f32::MAX, f32::min);
         assert!(worst >= 4.5, "muted on the glass header: {worst}");
+        let worst = row
+            .iter()
+            .map(|&p| contrast_ratio(c.failure, p & 0xFF_FFFF))
+            .fold(f32::MAX, f32::min);
+        assert!(worst >= 4.5, "failure on the glass header: {worst}");
         let worst = row
             .iter()
             .map(|&p| contrast_ratio(c.text, p & 0xFF_FFFF))
