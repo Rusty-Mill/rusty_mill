@@ -7,7 +7,7 @@
 //! on the plain pixmap painter, opaque. A bar has no text of its own, so one
 //! rendering serves every bar of its size until the chrome or scale changes.
 
-use crate::glass::Raster;
+use crate::glass::{Raster, bar_material};
 use rusty_term::gui::{Chrome, Node, Pixmap, Rect, UiText, compose};
 
 /// The corner of a bar, in px at scale 1.
@@ -96,7 +96,7 @@ impl Bars {
         let (wf, hf) = (w as f32, h as f32);
         let radius = (RADIUS * s).min(hf / 2.0);
         let bar = Node::row().width(wf).height(hf);
-        let node = c.on_glass(bar, Some(c.glass(flags)), radius, (wf, hf), None);
+        let node = c.on_glass(bar, Some(bar_material(c, flags)), radius, (wf, hf), None);
         let bounds = Rect {
             x: 0.0,
             y: 0.0,
