@@ -54,7 +54,7 @@ pub enum Login {
 /// connects to nothing. A `ProxyJump` is not followed: UDP goes straight
 /// to this name, and the client falls back to SSH if nothing answers.
 pub fn hostname(program: &OsStr, host: &str) -> Result<String, String> {
-    let out = Command::new(program)
+    let out = crate::child_env::scrub(&mut Command::new(program))
         .args(["-G", "--", host])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
