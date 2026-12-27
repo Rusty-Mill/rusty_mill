@@ -75,6 +75,7 @@ try {
   $launchedAt = [datetime]'2026-10-25T12:00:00'
   $gamePath = 'C:\game\RocketLeague.exe'
   $command = '"C:\game\RocketLeague.exe" -AUTH_LOGIN=unused -AUTH_PASSWORD=synthetic -epicapp=Sugar'
+  function Get-RlNativeProbe([int]$ProcId) { 'win32 error 5' }
   function Reset-Bootstrap {
     $script:init = "[0005.12] Init: Command line: $command"
     $script:cimGame = [pscustomobject]@{ ProcessId = 88; ParentProcessId = 55; ExecutablePath = $gamePath; CreationDate = $launchedAt.AddSeconds(5); CommandLine = $command }
@@ -168,6 +169,13 @@ try {
     Throws { Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $yes }
     Assert ($game.Kills -eq 0 -and $unrelated.Kills -eq 0) "refused delegated bootstrap was killed: $mutate"
   }
+  # Diagnostics for a delegated candidate carry facts, never the command line or login.
+  Reset-Delegated; $cimGame.ExecutablePath = $null
+  $diag = Get-RlCandidateDiag $cimGame $gamePath
+  Assert ($diag -match 'cim path empty' -and $diag -match 'get-process path equal' -and $diag -match 'open process win32 error 5' -and $diag -match 'pid 88') 'diag facts'
+  Assert ($diag -cnotmatch 'AUTH|synthetic|epicapp') 'diag leaked the command line'
+  $game.Path = $null
+  Assert ((Get-RlCandidateDiag $cimGame $gamePath) -match 'get-process path empty') 'diag empty path'
   # The exact PID must be typed; anything else declines.
   Assert (Confirm-RlPid 88 'x' { param($m) '88' }) 'exact pid rejected'
   Assert (-not (Confirm-RlPid 88 'x' { param($m) '' })) 'empty answer accepted'

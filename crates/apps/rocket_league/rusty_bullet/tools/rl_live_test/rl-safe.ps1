@@ -53,6 +53,30 @@ function Get-RlParentState($Cim) {
   if (($p.Name -ieq 'EpicGamesLauncher.exe') -and ("$($p.ExecutablePath)" -like '*\EpicGamesLauncher.exe') -and ($p.CreationDate -le $Cim.CreationDate)) { return 'epic' }
   return $null
 }
+function Get-RlNativeProbe([int]$ProcId) {
+  # OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) outcome: 'ok' or the Win32 error code.
+  # Diagnostic only; never throws.
+  try {
+    if (-not ('RlProbe' -as [type])) {
+      Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class RlProbe { [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint a, bool i, uint p); [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h); public static int Open(uint pid) { IntPtr h = OpenProcess(0x1000, false, pid); if (h == IntPtr.Zero) return Marshal.GetLastWin32Error(); CloseHandle(h); return 0; } }'
+    }
+    $code = [RlProbe]::Open([uint32]$ProcId)
+    if ($code -eq 0) { 'ok' } else { "win32 error $code" }
+  } catch { 'probe unavailable' }
+}
+function Get-RlCandidateDiag($Cim, [string]$GamePath) {
+  # Non-secret facts about why a delegated candidate may be unreadable. Never the command line.
+  $facts = @("pid $($Cim.ProcessId)", "cim path $(if ($Cim.ExecutablePath) { if ($Cim.ExecutablePath -eq $GamePath) { 'equal' } else { 'different' } } else { 'empty' })", "cim command line length $("$($Cim.CommandLine)".Length)")
+  try { $p = Get-Process -Id $Cim.ProcessId -ErrorAction Stop; $facts += 'get-process listed' } catch { $p = $null; $facts += "get-process error $($_.Exception.GetType().Name)" }
+  if ($p) {
+    $facts += "get-process path $(try { if ($p.Path) { if ($p.Path -eq $GamePath) { 'equal' } else { 'different' } } else { 'empty' } } catch { 'error ' + $_.Exception.GetType().Name })"
+    $facts += "has exited $(try { $p.HasExited } catch { 'error ' + $_.Exception.GetType().Name })"
+  }
+  $facts += "open process $(Get-RlNativeProbe $Cim.ProcessId)"
+  $admin = try { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { 'unknown' }
+  $facts += "caller elevated $admin"
+  'DIAG delegated candidate: ' + ($facts -join '; ')
+}
 function Get-RlOwnedBootstrap($Launcher, [string]$GamePath, [string]$InitLine, [datetime]$LaunchStart = [datetime]::MaxValue, [scriptblock]$Confirm = $null) {
   # A direct child of our retained, live launch process proves ownership. Epic delegates the
   # launch to its own process, so for a delegated game nothing proves it is ours: correlation
@@ -71,6 +95,7 @@ function Get-RlOwnedBootstrap($Launcher, [string]$GamePath, [string]$InitLine, [
   $parentState = $null
   if ($direct) { $since = $Launcher.StartTime }
   else {
+    Write-Host (Get-RlCandidateDiag $cim $GamePath)
     if (-not $Confirm) { throw "$refuse (delegated launch; no operator confirmation of the candidate)" }
     $parentState = Get-RlParentState $cim
     if (-not $parentState) { throw "$refuse (parent is neither exited nor the Epic launcher)" }
