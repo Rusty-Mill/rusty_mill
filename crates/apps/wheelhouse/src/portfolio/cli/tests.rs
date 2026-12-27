@@ -161,6 +161,15 @@ fn activity_runs_only_with_both_files_and_passes_them_last() {
     assert_eq!(page.items[3].basis, Some(Basis::Inferred));
 }
 
+/// An `env_remove` entry: the child does not inherit the parent's value.
+#[test]
+fn the_cli_child_never_gets_the_board_token() {
+    use rusty_term::child_env::BOARD_TOKEN;
+    let cmd = command(Path::new("portfolio-cli"), &[]);
+    let token = cmd.get_envs().find(|(k, _)| *k == BOARD_TOKEN);
+    assert_eq!(token, Some((std::ffi::OsStr::new(BOARD_TOKEN), None)));
+}
+
 #[test]
 fn request_files_are_removed_after_the_call() {
     let src = CliSource::new(config(false), full());
