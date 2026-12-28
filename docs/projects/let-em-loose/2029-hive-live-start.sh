@@ -136,7 +136,10 @@ final_gate "$LEL_REPO" "$LEL_COMMIT" "$LEL_PINS" "$LEL_PINS_SHA256" "$LEL_BOARD_
   || die "something changed while waiting for RUN: nothing was claimed or paid; scratch stays in $T"
 
 echo "=== 5. LIVE start, ONE paid builder, ${WALL}s wall, from $(date -u +%FT%TZ)"
-RUSTY_ORCH_LIVE_START=1 "$BIN/rusty_orch" builder start "$CFG" "${START_COMMON[@]}" --live \
+REV=$(jq -r '.rev' "$OUT/plan.json"); SHA=$(jq -r '.brief_sha256' "$OUT/plan.json")
+[[ $REV =~ ^[0-9]+$ && $SHA =~ ^[0-9a-f]{64}$ ]] || die "the dry-run plan names no revision and brief digest: is rusty_orch built from the reviewed commit?"
+# The live start re-reads the card and refuses, before the take, any revision or brief other than the one reviewed above.
+RUSTY_ORCH_LIVE_START=1 "$BIN/rusty_orch" builder start "$CFG" "${START_COMMON[@]}" --live --expect-rev "$REV" --expect-brief-sha256 "$SHA" \
   --roster "$T/roster.json" --profiles "$T/profiles.json" \
   --bbp "$BIN/bbp" --dir "$D" --state "$STATE" --repo "$LEL_REPO" --base "$BASE" --cgroup-parent "$CG/$SCOPE" --slots "$SLOTS" \
   --mux-ctl "$BIN/rusty-mux-ctl" --mux-socket "$SOCK" --jail "$BIN/lel-jail" "${READ[@]}" \

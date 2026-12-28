@@ -196,6 +196,7 @@ class DelayedConfirmationTests(unittest.TestCase):
         prompt, gate, live = text.index("read -r -p"), text.index("final_gate "), text.index("builder start \"$CFG\"")
         self.assertLess(prompt, gate)
         self.assertLess(gate, live)
+        self.assertIn('--expect-rev "$REV" --expect-brief-sha256 "$SHA"', text)
         self.assertLess(text.index("LEL_LIB_SHA256"), text.index('. "$HERE/2029-live-start-lib.sh"'))
         self.assertLess(text.index("LEL_PINS_SHA256"), text.index('. "$HERE/2029-live-start-lib.sh"'))
 
