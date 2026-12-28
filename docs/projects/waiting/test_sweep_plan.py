@@ -416,6 +416,36 @@ class Inventory(unittest.TestCase):
         self.assertIn("file", [a["do"] for a in out["actions"]])
         self.assertIn("report", [a["do"] for a in out["actions"]])
 
+    def test_bare_id_record_without_a_project_blocks_filing(self):
+        got = sp.drain(pager({None: page({"id": "owned"})}))
+        self.assertTrue(got["complete"])
+        acts = run([self.s], got["cards"], inventory={"waiting": got, "others": got})
+        self.assertNotIn("file", [a["do"] for a in acts])
+        self.assertIn("waiting inventory incomplete: card evidence missing on owned; nothing filed", [a.get("reason") for a in acts])
+
+    def test_blank_creator_body_or_missing_state_blocks_filing(self):
+        for key, bad in (("created_by", ""), ("created_by", "  "), ("body", " "), ("done", None), ("done", "no"), ("project", "other")):
+            with self.subTest(key=key, bad=bad):
+                weak = {**self.owned, key: bad}
+                self.assertNotIn("file", [a["do"] for a in run([self.s], [weak])])
+
+    def test_conflicting_id_drops_both_records_so_no_stale_closure(self):
+        stale = {**self.owned, "body": "key: stale\ndigest: d\noccurrence: unknown\nsession: session_EXAMPLE1\nlink: x"}
+        got = sp.drain(pager({None: page(self.owned, nxt="c1"), "c1": page(stale)}))
+        self.assertFalse(got["complete"])
+        self.assertEqual(got["cards"], [])
+        archived = {"id": "session_EXAMPLE1", "session_status": sp.ARCHIVED, "status_bucket": DONE, "post_turn_summary": {}}
+        acts = run([], got["cards"], direct={"session_EXAMPLE1": archived}, inventory={"waiting": got, "others": COMPLETE["others"]})
+        self.assertNotIn("close", [a["do"] for a in acts])
+
+    def test_valid_direct_closure_on_a_fully_evidenced_card_survives_a_conflict_elsewhere(self):
+        good = card("session_EXAMPLE2", "other step", cid="good")
+        clash = {"id": "clash", "project": "waiting", "done": False, "created_by": "waiting-sweep/run1", "body": "a"}
+        got = sp.drain(pager({None: page(good, clash, nxt="c1"), "c1": page({**clash, "body": "b"})}))
+        archived = {"id": "session_EXAMPLE2", "session_status": sp.ARCHIVED, "status_bucket": DONE, "post_turn_summary": {}}
+        acts = run([], got["cards"], direct={"session_EXAMPLE2": archived}, inventory={"waiting": got, "others": COMPLETE["others"]})
+        self.assertEqual([("close", "good")], [(a["do"], a["card"]) for a in acts if a["do"] == "close"])
+
     def test_a_page_without_next_cursor_is_incomplete(self):
         """An unpaged answer (no limit sent) has no cursor key; it is not proof of the last page."""
         got = sp.drain(pager({None: {"cards": [self.owned]}}))

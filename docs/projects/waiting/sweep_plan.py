@@ -169,6 +169,7 @@ def drain(fetch: Callable[[str | None], Any], max_pages: int = MAX_PAGES) -> dic
             return _partial(cards, "malformed cursor")
         for c in batch:
             if cards.setdefault(c["id"], c) != c:
+                del cards[c["id"]]  # ambiguous evidence is never used, not even the first record
                 return _partial(cards, f"conflicting duplicate id {c['id']}")
         if nxt is None:
             return {"cards": list(cards.values()), "complete": True, "reason": ""}
@@ -198,13 +199,19 @@ def _inventory(data: dict[str, Any], name: str) -> tuple[bool, str]:
     return False, str(reason or "not read")
 
 
+def _text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
 def _evidence_gap(cards: list[dict[str, Any]]) -> str | None:
-    """An open `waiting` card without a body or a creator proves nothing about ownership, so the
-    inventory cannot show a card absent. Returns the first such card's id, or None."""
+    """Every card of the `waiting` listing must be fully evidenced: this project, a usable id, an
+    explicit open/done state, a body and a nonblank creator. A bare or partial record proves
+    nothing about ownership, so the inventory cannot show a card absent. Returns the first
+    card's id that falls short, or None."""
     for c in cards:
-        if c.get("project") == "waiting" and not c.get("done"):
-            if not isinstance(c.get("body"), str) or not isinstance(c.get("created_by"), str):
-                return str(c.get("id"))
+        if not (c.get("project") == "waiting" and _ident(c.get("id")) and isinstance(c.get("done"), bool)
+                and _text(c.get("body")) and _text(c.get("created_by"))):
+            return str(c.get("id"))
     return None
 
 

@@ -29,8 +29,10 @@ add, update, move or comment. You may only read.
    reference loop: at most 50 pages; a failed page, a page with no `next_cursor` key, a
    repeated cursor, the cap or two different cards with one id makes the listing incomplete).
    Naming the project returns its cards whatever the project's status.
-   Every open card must carry its `body` and `created_by`; one without either makes the
-   inventory incomplete, never the card absent. Set `inventory.waiting` to `{"complete": bool, "reason": str}`. A card on
+   Every card must carry `project: "waiting"`, an explicit boolean `done`, its `body` and a
+   nonblank `created_by` (`done` is true when the card's `column` is the Done column from
+   `board_columns`); one that does not makes the inventory incomplete, never the card
+   absent. Set `inventory.waiting` to `{"complete": bool, "reason": str}`. A card on
    page two counts as much as one on page one; never treat an unseen card as absent. For each
    card read the creator actor from the `created` event in `board_events` into `created_by`.
    For every card whose session id is in its body, read that session now with `get_session`
@@ -44,7 +46,7 @@ add, update, move or comment. You may only read.
    tags, `state`) to `others`, never to `cards`, so the planner can report ones whose state says Decided or
    Shipped. They are never written to. Their coverage is tracked apart from the waiting
    inventory and never blocks filing.
-6. **Plan.** Build the input (`now`, `discovery`, `inventory`, `occurrences`, `direct`, `cards`) and run
+6. **Plan.** Build the input (`now`, `discovery`, `inventory`, `occurrences`, `direct`, `cards`, `others`) and run
    `python3 docs/projects/waiting/sweep_plan.py`. Never decide a write yourself.
 7. **Apply.**
    - `DRY_RUN`: print the plan, the count of pages read and the lock state. Stop here.
