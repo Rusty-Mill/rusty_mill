@@ -11,10 +11,11 @@ import json
 import re
 import sys
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
 OWNER_PREFIX = "waiting-sweep"
 MAX_AGE = timedelta(days=45)
+MAX_PAGES = 50
 STEP_MAX = 120
 NEEDS_NANO, NEEDS_HANDS = "needs-nano", "needs-hands-on"
 ARCHIVED = "SESSION_STATUS_ARCHIVED"
@@ -146,6 +147,48 @@ def _owned_open(cards: list[dict[str, Any]], prefix: str) -> list[dict[str, Any]
     ]
 
 
+def drain(fetch: Callable[[str | None], Any], max_pages: int = MAX_PAGES) -> dict[str, Any]:
+    """Drain a paged Board listing. `fetch(cursor)` returns `{"cards": [...], "next_cursor": str|None}`
+    and may raise. Returns `{"cards", "complete", "reason"}`; a failed or malformed page, a repeated
+    cursor or the page cap makes it incomplete, never "the rest is absent"."""
+    cards: dict[str, dict[str, Any]] = {}
+    seen: set[str] = set()
+    cursor: str | None = None
+    for _ in range(max_pages):
+        try:
+            page = fetch(cursor)
+        except Exception as exc:  # the reason is reported, and the inventory is marked incomplete
+            return _partial(cards, f"page failed: {type(exc).__name__}")
+        batch = page.get("cards") if isinstance(page, dict) else None
+        nxt = page.get("next_cursor") if isinstance(page, dict) else None
+        if not isinstance(batch, list) or not all(isinstance(c, dict) and "id" in c for c in batch):
+            return _partial(cards, "malformed page")
+        if nxt is not None and not isinstance(nxt, str):
+            return _partial(cards, "malformed cursor")
+        cards.update({c["id"]: c for c in batch})
+        if nxt is None:
+            return {"cards": list(cards.values()), "complete": True, "reason": ""}
+        if nxt in seen:
+            return _partial(cards, "repeated cursor")
+        seen.add(nxt)
+        cursor = nxt
+    return _partial(cards, "page cap reached")
+
+
+def _partial(cards: dict[str, dict[str, Any]], reason: str) -> dict[str, Any]:
+    return {"cards": list(cards.values()), "complete": False, "reason": reason}
+
+
+def _inventory(data: dict[str, Any], name: str) -> tuple[bool, str]:
+    """Whether a Board listing was read to its end. Absent or malformed means not complete."""
+    inv = data.get("inventory", {})
+    entry = inv.get(name) if isinstance(inv, dict) else None
+    if isinstance(entry, dict) and entry.get("complete") is True:
+        return True, ""
+    reason = entry.get("reason") if isinstance(entry, dict) else None
+    return False, str(reason or "not read")
+
+
 def observe(read: Any, session_id: str) -> tuple[str, str] | str:
     """What a direct read positively shows: `("archived", "")`, `("blocked", step)` or
     `("settled", step)`, with the step taken only from an explicit `post_turn_summary`; else
@@ -210,8 +253,10 @@ def _close_reason(obs: tuple[str, str], read: dict[str, Any], card: dict[str, An
 
 
 def plan(data: dict[str, Any]) -> dict[str, Any]:
-    """The actions for one run. Closures come only from `direct` reads; incomplete discovery
-    creates and updates nothing."""
+    """The actions for one run. Closures come only from `direct` reads. Filing needs complete
+    session discovery and a complete read of the `waiting` cards (`inventory.waiting`); a partial
+    read also stops duplicate repair, since the older twin may be on an unread page. Cross-project
+    coverage (`inventory.others`) only qualifies the report-only lines."""
     prefix = data.get("owner_prefix", OWNER_PREFIX)
     now = _time(data["now"])
     cards: list[dict[str, Any]] = data.get("cards", [])
@@ -219,12 +264,16 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
     complete = bool(discovery.get("complete"))
     direct: dict[str, Any] = data.get("direct", {})
     occurrences: dict[str, str | None] = data.get("occurrences", {})
+    waiting_ok, waiting_why = _inventory(data, "waiting")
+    others_ok, others_why = _inventory(data, "others")
     owned = _owned_open(cards, prefix)
     actions: list[dict[str, Any]] = []
 
     seen: dict[str, dict[str, Any]] = {}
     for card in sorted(owned, key=lambda c: c.get("created_ms", 0)):
         key = _card_key(card) or ""
+        if not waiting_ok:
+            break
         if key in seen:
             actions.append({"do": "close", "card": card["id"], "reason": "duplicate"})
         else:
@@ -252,8 +301,12 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
 
     if not complete:
         actions.append({"do": "skip", "reason": "discovery incomplete: " + str(discovery.get("reason", "unknown"))})
+    if not waiting_ok:
+        actions.append({"do": "skip", "reason": f"waiting inventory incomplete: {waiting_why}; nothing filed"})
+    if not others_ok:
+        actions.append({"do": "skip", "reason": f"cross-project inventory incomplete: {others_why}"})
     closed_keys = {_card_key(c) for c in owned if c["id"] in closed}
-    for session in _latest(discovery.get("sessions", [])) if complete else []:
+    for session in _latest(discovery.get("sessions", [])) if complete and waiting_ok else []:
         if not _selected(session, now):
             continue
         sid, step = session["id"], _step(session)
@@ -281,7 +334,7 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
             continue
         if _DONE_STATE.search(card.get("state", "")):
             actions.append({"do": "report", "card": card["id"], "reason": "state says Decided or Shipped"})
-    return {"complete": complete, "actions": actions}
+    return {"complete": complete, "waiting_complete": waiting_ok, "others_complete": others_ok, "actions": actions}
 
 
 if __name__ == "__main__":

@@ -23,17 +23,23 @@ add, update, move or comment. You may only read.
 3. **Candidates.** For each listed session that is not archived and is BLOCKED or has a
    `needs_action`, read the id of its latest turn-ending event with `list_events` and put it
    in `occurrences` (null if unreadable).
-4. **Fresh evidence for owned cards.** `board_list` project `waiting`, all open cards, and for
-   each read the creator actor from the `created` event in `board_events` into `created_by`.
+4. **Fresh evidence for owned cards.** Page `board_list` for project `waiting`, all open
+   cards, following `next_cursor` to its end (`drain` in `sweep_plan.py` is the reference
+   loop: at most 50 pages; a failed page, a repeated cursor or the cap makes the listing
+   incomplete). Set `inventory.waiting` to `{"complete": bool, "reason": str}`. A card on
+   page two counts as much as one on page one; never treat an unseen card as absent. For each
+   card read the creator actor from the `created` event in `board_events` into `created_by`.
    For every card whose session id is in its body, read that session now with `get_session`
    **and** its latest turn-ending event id with `list_events`, and put the result in `direct`
    as the session object exactly as `get_session` returned it (never add, default or normalize
    `post_turn_summary`, `status_bucket` or `needs_action`) plus `occurrence` (omit it if unreadable; use `null` if the session
    read fails). These direct reads, never the list, are what the planner closes on.
-5. **Report-only cards.** `board_list` all projects for open cards tagged `needs-nano` and add
-   them (id, project, tags, `state`) to `cards`, so the planner can report ones whose state
-   says Decided or Shipped. They are never written to.
-6. **Plan.** Build the input (`now`, `discovery`, `occurrences`, `direct`, `cards`) and run
+5. **Report-only cards.** Page `board_list` over all projects for open cards tagged
+   `needs-nano` the same way, set `inventory.others` the same way, and add them (id, project,
+   tags, `state`) to `cards`, so the planner can report ones whose state says Decided or
+   Shipped. They are never written to. Their coverage is tracked apart from the waiting
+   inventory and never blocks filing.
+6. **Plan.** Build the input (`now`, `discovery`, `inventory`, `occurrences`, `direct`, `cards`) and run
    `python3 docs/projects/waiting/sweep_plan.py`. Never decide a write yourself.
 7. **Apply.**
    - `DRY_RUN`: print the plan, the count of pages read and the lock state. Stop here.

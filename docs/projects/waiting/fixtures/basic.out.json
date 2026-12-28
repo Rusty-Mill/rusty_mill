@@ -24,5 +24,7 @@
       "title": "run the synthetic script"
     }
   ],
-  "complete": true
+  "complete": true,
+  "others_complete": true,
+  "waiting_complete": true
 }
