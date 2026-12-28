@@ -1174,6 +1174,10 @@ pub struct Event {
     pub column: Column,
     /// Unix milliseconds.
     pub at_ms: i64,
+    /// For [`EventKind::Acquired`]: the column the card was taken from. Absent on every
+    /// other event and on logs written before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Column>,
 }
 
 /// The id for the next event: a fresh UUIDv7, forced above `last` so ids are
@@ -1198,6 +1202,7 @@ impl Event {
             rev: card.rev,
             column: card.column.clone(),
             at_ms: card.updated_ms,
+            from: None,
         }
     }
 }

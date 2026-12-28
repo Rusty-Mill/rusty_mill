@@ -341,7 +341,7 @@ fn a_take_leaves_the_project_status_lock_free() {
 }
 
 #[test]
-fn an_imported_card_with_an_empty_log_still_undoes_to_its_one_source_queue() {
+fn an_imported_card_with_an_empty_log_undoes_to_the_source_the_take_recorded() {
     use rusty_mill_board::sqlite::{Import, SqliteStore};
     let dir = std::env::temp_dir().join(format!("mill_untake_import_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -372,4 +372,98 @@ fn an_imported_card_with_an_empty_log_still_undoes_to_its_one_source_queue() {
         .expect("take");
     let back = b.untake_exact(card.id, &dev, t.rev).expect("untake");
     assert_eq!(back.column, Column::READY);
+}
+
+/// A Ready card imported with an empty log, taken once; then the workflow is replaced.
+fn imported_then_taken(
+    name: &str,
+    next: rusty_mill_board::workflow::Workflow,
+) -> (
+    Board<rusty_mill_board::sqlite::SqliteStore>,
+    Actor,
+    rusty_mill_board::domain::Card,
+) {
+    use rusty_mill_board::sqlite::{Import, SqliteStore};
+    let dir = std::env::temp_dir().join(format!("mill_untake_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let store = SqliteStore::open(dir.join("board.db")).expect("open");
+    let mut card =
+        rusty_mill_board::domain::Card::new("a", "", vec![APPROVED.into()], 1).expect("card");
+    card.column = Column::READY;
+    card.rev = 3;
+    store
+        .import(&Import {
+            cards: std::slice::from_ref(&card),
+            numbers: &[(1, card.id)],
+            moves: &[],
+            milestones: &[],
+            source: &[],
+        })
+        .expect("import");
+    let b = Board::new(store, Roles::default());
+    let dev = b.roles().actor("claude", "builder").expect("role");
+    let (req, forbid) = ([APPROVED.to_owned()], []);
+    let t = b
+        .take_exact(
+            &dev,
+            card.id,
+            &fence(card.rev, &card.project, &req, &forbid),
+        )
+        .expect("take");
+    b.set_workflow(next, |_| Ok(()))
+        .expect("replace the workflow");
+    (b, dev, t)
+}
+
+#[test]
+fn a_workflow_replaced_after_the_take_refuses_and_writes_nothing() {
+    use rusty_mill_board::workflow::{ColumnDef, Kind, Transition, Workflow};
+    let base = Workflow::default();
+    let rush = Column::new("rush").expect("id");
+    let mut columns = base.columns().to_vec();
+    columns.insert(
+        2,
+        ColumnDef {
+            id: rush.clone(),
+            label: "rush".into(),
+            kind: Kind::Queue,
+            takers: Default::default(),
+        },
+    );
+    // Ready no longer enters Building; Rush does.
+    let mut transitions: Vec<Transition> = base
+        .transitions()
+        .iter()
+        .filter(|t| !(t.from == Column::READY && t.to == Column::BUILDING))
+        .cloned()
+        .collect();
+    transitions.push(Transition {
+        from: rush,
+        to: Column::BUILDING,
+        cap: Capability::Build,
+        gate: false,
+    });
+    let next = Workflow::new(columns, transitions).expect("valid");
+    let (b, dev, t) = imported_then_taken("flow", next);
+    let before = b.get(t.id).expect("get");
+    let events = b.events(None, 100).expect("events").len();
+    // Neither the recorded Ready nor the now-unique Rush is taken on faith.
+    assert!(matches!(
+        b.untake_exact(t.id, &dev, t.rev),
+        Err(BoardError::Refused(_))
+    ));
+    let after = b.get(t.id).expect("get");
+    assert_eq!(after, before, "no revision or claim changed");
+    assert_eq!(b.events(None, 100).expect("events").len(), events);
+}
+
+#[test]
+fn an_unchanged_workflow_undoes_the_imported_take_to_the_recorded_ready() {
+    use rusty_mill_board::workflow::Workflow;
+    let (b, dev, t) = imported_then_taken("same", Workflow::default());
+    assert_eq!(
+        b.untake_exact(t.id, &dev, t.rev).expect("untake").column,
+        Column::READY
+    );
 }

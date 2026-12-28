@@ -2571,8 +2571,9 @@ impl<S: Store> Board<S> {
     /// Undo [`Board::take_exact`] for a start that never began. The board's own event log is
     /// the receipt: the card's newest event must be that take's [`EventKind::Acquired`], by
     /// `by`, at revision `if_rev` (so a legacy take, a comment, an edit or any later write
-    /// refuses), and the card goes back to the queue the event before it left it in: the
-    /// caller names none. The claim holder only, and the revision is fenced again inside the
+    /// refuses), and the card goes back to the queue that event records as its source: the
+    /// caller names none and none is inferred (a workflow that no longer enters the card's
+    /// column from it refuses). The claim holder only, and the revision is fenced again inside the
     /// write. It is not a release of anyone's claim and not a movement-policy bypass.
     ///
     /// # Errors
@@ -2582,7 +2583,7 @@ impl<S: Store> Board<S> {
     pub fn untake_exact(&self, id: Uuid, by: &Actor, if_rev: u64) -> Result<Card, BoardError> {
         let _links = self.links();
         let flow = self.flow();
-        let source = self.acquired_from(&flow, id, &by.name, if_rev)?;
+        let source = self.acquired_from(id, &by.name, if_rev)?;
         self.apply_in(&flow, id, by, EventKind::Released, |c, now| {
             if c.rev != if_rev {
                 return Err(BoardError::StaleRev {
@@ -2604,20 +2605,13 @@ impl<S: Store> Board<S> {
 
     /// The column a conditional take by `actor` at `rev` left card `id` in, when that take
     /// is the card's newest event; else a refusal.
-    fn acquired_from(
-        &self,
-        flow: &Workflow,
-        id: Uuid,
-        actor: &str,
-        rev: u64,
-    ) -> Result<Column, BoardError> {
-        let mut mine: Vec<Event> = self
+    fn acquired_from(&self, id: Uuid, actor: &str, rev: u64) -> Result<Column, BoardError> {
+        let newest = self
             .store
             .events_since(None, usize::MAX)?
             .into_iter()
-            .filter(|e| e.card == id)
-            .collect();
-        let Some(taken) = mine.pop() else {
+            .rfind(|e| e.card == id);
+        let Some(taken) = newest else {
             return Err(BoardError::Refused(
                 "no conditional take is on record".into(),
             ));
@@ -2627,23 +2621,11 @@ impl<S: Store> Board<S> {
                 "the card's newest event is not that conditional take".into(),
             ));
         }
-        // The queue the card sat in is where the event before it left it. A card imported
-        // into SQLite has no such event (its log starts empty), so then the one queue that
-        // enters the card's column is the source; with several, the source is unknown and
-        // the undo is refused.
-        if let Some(before) = mine.pop() {
-            return Ok(before.column);
-        }
-        let mut sources = flow
-            .work_queues()
-            .into_iter()
-            .filter(|q| flow.entry_column(q) == Some(&taken.column));
-        match (sources.next(), sources.next()) {
-            (Some(only), None) => Ok(only),
-            _ => Err(BoardError::Refused(
-                "the card's source queue is not on record".into(),
-            )),
-        }
+        // The take records where it took the card from; a log without it (written before the
+        // field, or by a store that drops it) cannot be undone: the source is never inferred.
+        taken.from.ok_or_else(|| {
+            BoardError::Refused("the conditional take did not record its source queue".into())
+        })
     }
 
     /// Refuse `card` while it is superseded or waits on a dependency. Checked on the card
@@ -2698,7 +2680,11 @@ impl<S: Store> Board<S> {
             if next == current {
                 return Ok(current);
             }
-            match self.store.replace(&next, Event::of(&next, kind, &by.name)) {
+            let mut event = Event::of(&next, kind, &by.name);
+            if kind == EventKind::Acquired {
+                event.from = Some(current.column.clone());
+            }
+            match self.store.replace(&next, event) {
                 Err(BoardError::Conflict) => continue,
                 // The store's revision, not ours: an adapter that commits in two
                 // steps moves it twice, and the caller's next edit names it.
