@@ -58,10 +58,21 @@ function Get-RlNativeProbe([int]$ProcId) {
   # Diagnostic only; never throws.
   try {
     if (-not ('RlProbe' -as [type])) {
-      Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class RlProbe { [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint a, bool i, uint p); [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h); public static int Open(uint pid) { IntPtr h = OpenProcess(0x1000, false, pid); if (h == IntPtr.Zero) return Marshal.GetLastWin32Error(); CloseHandle(h); return 0; } }'
+      Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class RlProbe { [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint a, bool i, uint p); [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h); [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool QueryFullProcessImageNameW(IntPtr h, uint f, System.Text.StringBuilder b, ref uint n); public static int Open(uint pid) { IntPtr h = OpenProcess(0x1000, false, pid); if (h == IntPtr.Zero) return Marshal.GetLastWin32Error(); CloseHandle(h); return 0; } public static string Image(uint pid) { IntPtr h = OpenProcess(0x1000, false, pid); if (h == IntPtr.Zero) return "open error " + Marshal.GetLastWin32Error(); try { var b = new System.Text.StringBuilder(1024); uint n = 1024; if (!QueryFullProcessImageNameW(h, 0, b, ref n)) return "query error " + Marshal.GetLastWin32Error(); return b.ToString(); } finally { CloseHandle(h); } } }'
     }
     $code = [RlProbe]::Open([uint32]$ProcId)
     if ($code -eq 0) { 'ok' } else { "win32 error $code" }
+  } catch { 'probe unavailable' }
+}
+function Get-RlNativeImage([int]$ProcId, [string]$GamePath) {
+  # QueryFullProcessImageName on a fresh limited handle: reports only equal/different/empty or the Win32 error, never the path.
+  # Diagnostic only; never throws.
+  try {
+    $null = Get-RlNativeProbe $ProcId
+    $r = [RlProbe]::Image([uint32]$ProcId)
+    if ($r -match '^(open|query) error \d+$') { return $r }
+    if (-not $r) { return 'empty' }
+    if ($r -ieq $GamePath) { 'equal' } else { 'different' }
   } catch { 'probe unavailable' }
 }
 function Get-RlCandidateDiag($Cim, [string]$GamePath) {
@@ -73,6 +84,7 @@ function Get-RlCandidateDiag($Cim, [string]$GamePath) {
     $facts += "has exited $(try { $p.HasExited } catch { 'error ' + $_.Exception.GetType().Name })"
   }
   $facts += "open process $(Get-RlNativeProbe $Cim.ProcessId)"
+  $facts += "native image $(Get-RlNativeImage $Cim.ProcessId $GamePath)"
   $admin = try { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { 'unknown' }
   $facts += "caller elevated $admin"
   'DIAG delegated candidate: ' + ($facts -join '; ')
