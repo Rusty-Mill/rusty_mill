@@ -8,11 +8,12 @@
 # Run on Hive in tmux as lel (see the runbook for the sudo line). Required environment, no defaults:
 #   LEL_BIN          directory with bbp, rusty_orch (built from main at or after 719d259), lel-jail, rusty-mux-server, rusty-mux-ctl
 #   LEL_REPO         a clean git checkout of Rusty-Mill/rusty_mill at current main (the builder works from its HEAD)
-#   LEL_BOARD_URL    the main Mill Board, http:// only: loopback or a protected tunnel to the board
+#   LEL_BOARD_URL    http://127.0.0.1:<port> (or localhost, [::1]) only: a protected tunnel to the main Mill Board
 #   LEL_BOARD_TOKEN  file holding a builder-role board token (never printed, never in any argv, never passed to bbp)
 #   LEL_COMMIT       the reviewed full 40-hex commit of rusty_mill; $LEL_REPO HEAD must equal it
 #   LEL_PINS         a sha256sum file listing the reviewed binaries and configs: bbp, rusty_orch, lel-jail,
-#                    rusty-mux-server, rusty-mux-ctl, the lens config and this directory's 1318-acp-handshake.py.
+#                    rusty-mux-server, rusty-mux-ctl, the lens config, the gateway config and executable, and this directory's
+#                    1318-acp-handshake.py, 2029-live-start-lib.sh and this script: exactly one `<sha256>  <canonical path>` line each.
 #                    Made once by the person who built them and reviewed; `sha256sum -c` must pass.
 set -euo pipefail
 unset CDPATH ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL
@@ -20,8 +21,11 @@ die() { echo "STOP: $*" >&2; exit 1; }
 need() { [ -n "${!1:-}" ] || die "set $1 (see the header of this script)"; }
 for v in LEL_BIN LEL_REPO LEL_BOARD_URL LEL_BOARD_TOKEN LEL_COMMIT LEL_PINS; do need "$v"; done
 
-[[ $LEL_BOARD_URL == http://* ]] || die "LEL_BOARD_URL must be http://: rusty_orch speaks plain HTTP only (use a loopback address or a protected tunnel)"
 HERE=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=2029-live-start-lib.sh
+. "$HERE/2029-live-start-lib.sh"
+loopback_url "$LEL_BOARD_URL" || die "LEL_BOARD_URL"
+token_ok "$LEL_BOARD_TOKEN" || die "LEL_BOARD_TOKEN"
 CARD=2029; PROJECT=let_em_loose; TASK=card-$CARD
 BIN=$LEL_BIN
 CFG=${LEL_CFG:-$HOME/builder-lens.json}
@@ -49,11 +53,6 @@ for f in "$KEY" "$CFG" "$LEL_BOARD_TOKEN" "$STATE/tokens/revoked.jsonl"; do [ -f
 [[ $LEL_COMMIT =~ ^[0-9a-f]{40}$ ]] || die "LEL_COMMIT must be a full 40-hex commit"
 BASE=$(git -C "$LEL_REPO" rev-parse HEAD)
 [ "$BASE" = "$LEL_COMMIT" ] || die "$LEL_REPO is at $BASE, not the reviewed $LEL_COMMIT"
-[ -f "$LEL_PINS" ] || die "no pins file $LEL_PINS"
-for f in "$BIN/bbp" "$BIN/rusty_orch" "$BIN/lel-jail" "$BIN/rusty-mux-server" "$BIN/rusty-mux-ctl" "$CFG" "$HERE/1318-acp-handshake.py" "$HERE/$(basename "$0")"; do
-  grep -qF "$(readlink -f "$f")" "$LEL_PINS" || die "$f is not listed in $LEL_PINS"
-done
-sha256sum --check --quiet "$LEL_PINS" || die "a binary or config differs from $LEL_PINS: nothing was written"
 grep -qw landlock /sys/kernel/security/lsm || die "Landlock is not active"
 ss -ltn | grep -q "$(printf '%s' "$GATEWAY" | sed 's/\./\\./g')" || die "nothing listens on $GATEWAY: the gateway is down"
 WATCHED=$(sed -n 's/^[[:space:]]*revoked:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' "$GWCFG" 2>/dev/null || true)
@@ -66,6 +65,10 @@ tr '\0' '\n' <"/proc/$GWPID/cmdline" | grep -qxF "$(readlink -f "$GWCFG")" || di
 # Real process start: /proc/PID/stat field 22 (clock ticks since boot; strip "pid (comm) " first) plus boot time.
 GWSTART=$(( $(awk '/^btime/{print $2}' /proc/stat) + $(sed 's/^.*) //' "/proc/$GWPID/stat" | awk '{print $20}') / $(getconf CLK_TCK) ))
 [ "$(stat -c %Y "$GWCFG")" -le "$GWSTART" ] || die "$GWCFG changed after the gateway started: restart it so it watches the revoked list"
+GWEXE=$(readlink -f "/proc/$GWPID/exe") || die "cannot read the gateway executable"
+REQUIRED=("$BIN/bbp" "$BIN/rusty_orch" "$BIN/lel-jail" "$BIN/rusty-mux-server" "$BIN/rusty-mux-ctl" "$CFG" "$GWCFG" "$GWEXE" \
+  "$HERE/1318-acp-handshake.py" "$HERE/2029-live-start-lib.sh" "$HERE/$(basename "$0")")
+verify_pins "$LEL_PINS" "${REQUIRED[@]}" || die "a binary, config or script differs from $LEL_PINS"
 for d in builders wt; do [ ! -e "$STATE/$d" ] || die "$STATE/$d holds an earlier run's sessions: move it aside first (Nano's call)"; done
 [ ! -e "$T" ] || die "$T exists: remove it or move it aside first"
 jq -e --argjson w "$WALL" '(.builders.builder_wall_secs|type=="number") and .builders.builder_wall_secs <= $w and .builders.builders_per_claim == 1 and .builders.max_live_builders == 1' "$CFG" >/dev/null \
@@ -124,6 +127,8 @@ cat > "$T/profiles.json" <<'EOF2'
 EOF2
 role() { printf '{"id":"%s","turn_order":%s,"post":["Claim","Evidence"],"write":["Diff","Candidate","Source"],"read_artifacts":["Brief","Diff","Candidate","TestReport","Log","Source"],"read_messages":"All","verdict_at":[],"final_decision":false,"consultable":false}' "$1" "$2"; }
 printf '[%s,%s]\n' "$(role claude-builder 0)" "$(role architect 1)" > "$T/roster.json"
+[ "$(git -C "$LEL_REPO" rev-parse HEAD)" = "$LEL_COMMIT" ] && [ -z "$(git -C "$LEL_REPO" status --porcelain)" ] || die "$LEL_REPO changed since pre-flight"
+verify_pins "$LEL_PINS" "${REQUIRED[@]}" || die "a pinned file changed since pre-flight: nothing was written"
 read -r -p "Free checks passed. Type RUN to start ONE paid builder on card #$CARD (anything else stops here, nothing was written): " GO || GO=
 [ "$GO" = RUN ] || die "not confirmed: no Board or BBP write and no paid call happened (scratch files stay in $T)"
 
@@ -139,9 +144,10 @@ echo "=== 6. read back $(date -u +%FT%TZ)"
 "$BIN/bbp" card --dir "$D" --task "$TASK" | tee "$OUT/card-after.json" >/dev/null || echo "no BBP task $TASK"
 "$BIN/rusty_orch" builder sessions "$CFG" --dir "$D" --task "$TASK" --state "$STATE" | tee "$OUT/sessions.jsonl"
 cat "$OUT/row.json"
-# The bearer goes to curl on stdin as a config line (printf is a builtin): never in argv, env or a log.
+# The bearer goes to curl on stdin as a config line (printf is a builtin), never in argv, env or a log. -q skips ~/.curlrc,
+# --noproxy keeps it off any proxy; token_ok already proved the token cannot break out of the quoted value.
 { printf 'header = "Authorization: Bearer '; tr -d '\r\n' <"$LEL_BOARD_TOKEN"; printf '"\n'; } \
-  | curl -fsS --config - -X POST "$LEL_BOARD_URL/api/card_get" -H 'Content-Type: application/json' \
+  | curl -q -fsS --noproxy '*' --max-time 30 --config - -X POST "$LEL_BOARD_URL/api/card_get" -H 'Content-Type: application/json' \
   -d "{\"id\":\"$CARD\"}" | jq '{number: .card.number, column: .card.column, claim: .card.claim, rev: .card.rev}' | tee "$OUT/board-after.json"
 jq -e '.claim != null' "$OUT/board-after.json" >/dev/null \
   && echo "CARD CLAIMED (see the column in $OUT/board-after.json)" || echo "CARD NOT CLAIMED: see $OUT/start.err and the board"

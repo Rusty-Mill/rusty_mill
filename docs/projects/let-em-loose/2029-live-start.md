@@ -13,9 +13,11 @@ Card #2029 is Ready and `design-approved`. The builder adds one line to `docs/pr
    (`lel-jail`, `rusty-mux-server`, `rusty-mux-ctl`). `rusty_orch builder start --help` must show `--live`.
 2. A clean checkout of `Rusty-Mill/rusty_mill` (`LEL_REPO`) at the reviewed commit (`LEL_COMMIT`, full sha, which must
    contain #2690). The script stops if HEAD differs. Fetch this script and the handshake from that same commit, not `main`.
-   `LEL_PINS` is a `sha256sum` file of `bbp`, `rusty_orch`, `lel-jail`, `rusty-mux-server`, `rusty-mux-ctl`,
-   `builder-lens.json`, `1318-acp-handshake.py` and this script, made by whoever built them; the script runs `sha256sum --check` on it.
-3. A builder-role board token in a file (`LEL_BOARD_TOKEN`), for the main board, reached at `LEL_BOARD_URL`. `rusty_orch` speaks plain `http://` only (its client rejects `https://`), so the URL must be a loopback address or a protected tunnel to the board, for example an SSH port forward; the script stops on anything else. Which tunnel to use is Nano's call. Never paste it into chat.
+   `LEL_PINS` holds exactly one `<sha256>  <canonical absolute path>` line for each of: `bbp`, `rusty_orch`, `lel-jail`,
+   `rusty-mux-server`, `rusty-mux-ctl`, `builder-lens.json`, the gateway config and the gateway executable, and this
+   directory's `2029-hive-live-start.sh`, `2029-live-start-lib.sh` and `1318-acp-handshake.py`, and nothing else. The script
+   parses it strictly (no substring matches, no duplicates, no extras) and checks it again just before `RUN`.
+3. A builder-role board token in a file (`LEL_BOARD_TOKEN`), for the main board, reached at `LEL_BOARD_URL`. `rusty_orch` speaks plain `http://` only (its client rejects `https://`), so the URL must be `http://127.0.0.1:<port>` (or `localhost`, `[::1]`) with no path or userinfo, a protected tunnel to the board such as an SSH port forward. The script stops on anything else, and on a token file that is not one plain token line. Which tunnel to use is Nano's call. Never paste it into chat.
 4. `lens check $HOME/builder-lens.json` ready. The Codex/Claude no-overage assertion lapsed 2026-12-25 for Codex; the
    script needs the Claude assertion to be ready and `claude auth status` to name that account.
 5. `$STATE/builders` and `$STATE/wt` absent (move the 1894 run's aside) and no `~/live-start-2029`.
@@ -24,7 +26,7 @@ Card #2029 is Ready and `design-approved`. The builder adds one line to `docs/pr
 Fetch the script and its handshake helper next to each other:
 ```bash
 mkdir -p ~/live-start-files && cd ~/live-start-files
-for f in 2029-hive-live-start.sh 1318-acp-handshake.py; do
+for f in 2029-hive-live-start.sh 2029-live-start-lib.sh 1318-acp-handshake.py; do
   gh api -H "Accept: application/vnd.github.raw" "repos/Rusty-Mill/rusty_mill/contents/docs/projects/let-em-loose/$f?ref=$LEL_COMMIT" > $f; done
 chmod +x 2029-hive-live-start.sh; chown lel: . *   # needs your sudo; or copy them in as lel
 ```
