@@ -84,16 +84,11 @@ fn start(program: &Path, socket: &Path) -> Result<Child, String> {
         .map_err(|e| format!("starting {}: {e}", program.display()))
 }
 
-/// The board client's bearer (rusty_mill_board `--call`). A server's blocks
-/// take the server's environment, so a server started here must not carry
-/// it: only the board client may (rusty_term pack D460).
-const BOARD_TOKEN: &str = "MILL_BOARD_CLIENT_TOKEN";
-
-/// The server's command line and environment, not yet started.
+/// The server's command line and environment, not yet started. A server's
+/// blocks take its environment, so the board token stops here too.
 fn server_command(program: &Path, socket: &Path) -> Command {
     let mut command = Command::new(program);
-    command
-        .env_remove(BOARD_TOKEN)
+    crate::child_env::scrub(&mut command)
         .arg("--idle-exit")
         .arg(IDLE_EXIT_SECS.to_string())
         .arg(socket)
@@ -123,6 +118,7 @@ fn detach(command: &mut Command) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::child_env::BOARD_TOKEN;
 
     fn socket(tag: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!("rmx-auto-{tag}-{}.sock", std::process::id()));

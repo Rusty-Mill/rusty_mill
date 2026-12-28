@@ -15,10 +15,11 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
 
 use crate::clipboard::{Clipboard, Memory};
 use crate::commands::{Command, Commands};
+use crate::edges::{Edge, edge_at};
 use crate::{Frames, Host, HostEvent, HostKey, Next};
 
 /// Device px one wheel notch scrolls.
@@ -74,6 +75,9 @@ pub trait App {
     fn file_dropped(&mut self, _path: PathBuf, _cx: &mut Cx) {}
 }
 
+/// Logical px from the window's border that start a resize, when undecorated.
+const RESIZE_INSET: f32 = 6.0;
+
 /// How to open the window.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -122,6 +126,7 @@ pub fn run(config: Config, app: impl App) -> Result<(), Error> {
         host: Host::new((1.0, 1.0), 1.0, Flags::default()),
         frame: Frame::default(),
         cursor: (0.0, 0.0),
+        edge: None,
         mods: ModifiersState::empty(),
         failed: None,
         io: Io {
@@ -144,6 +149,8 @@ struct Shell<A: App> {
     /// The last composed frame: what input is routed against.
     frame: Frame,
     cursor: (f32, f32),
+    /// The resize edge under the cursor (undecorated, not maximized only).
+    edge: Option<Edge>,
     mods: ModifiersState,
     /// Why the window could not be made, reported when the loop ends.
     failed: Option<winit::error::OsError>,
@@ -185,6 +192,41 @@ impl<A: App> Shell<A> {
         }
     }
 
+    /// The resize edge at the cursor, or none: edges only exist on an
+    /// undecorated window that is not maximized.
+    fn edge_here(&self) -> Option<Edge> {
+        let window = self.window.as_ref()?;
+        if self.config.decorations || window.is_maximized() {
+            return None;
+        }
+        edge_at(self.cursor, self.host.size, RESIZE_INSET * self.host.scale)
+    }
+
+    /// Show the resize cursor over an edge, the default one off it.
+    fn track_edge(&mut self) {
+        let edge = self.edge_here();
+        if edge == self.edge {
+            return;
+        }
+        self.edge = edge;
+        if let Some(window) = &self.window {
+            window.set_cursor(edge.map_or(CursorIcon::Default, cursor_icon));
+        }
+    }
+
+    /// A press on an edge starts a resize instead of a click. True when it did.
+    fn start_resize(&mut self) -> bool {
+        let Some(edge) = self.edge_here() else {
+            return false;
+        };
+        if let Some(window) = &self.window
+            && let Err(e) = window.drag_resize_window(resize_direction(edge))
+        {
+            eprintln!("host: drag_resize_window: {e}");
+        }
+        true
+    }
+
     fn drop_file(&mut self, path: PathBuf) {
         let now = self.now();
         let mut cx = cx(&mut self.host, &mut self.io, now);
@@ -213,12 +255,16 @@ impl<A: App> Shell<A> {
                 ..
             } => {
                 self.cursor = (x as f32, y as f32);
+                self.track_edge();
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
             } => {
+                if self.start_resize() {
+                    return;
+                }
                 let (x, y) = self.cursor;
                 self.send(HostEvent::Click { x, y });
             }
@@ -342,6 +388,28 @@ impl<A: App> ApplicationHandler for Shell<A> {
         } else {
             event_loop.set_control_flow(flow);
         }
+    }
+}
+
+fn resize_direction(edge: Edge) -> ResizeDirection {
+    match edge {
+        Edge::North => ResizeDirection::North,
+        Edge::South => ResizeDirection::South,
+        Edge::East => ResizeDirection::East,
+        Edge::West => ResizeDirection::West,
+        Edge::NorthEast => ResizeDirection::NorthEast,
+        Edge::NorthWest => ResizeDirection::NorthWest,
+        Edge::SouthEast => ResizeDirection::SouthEast,
+        Edge::SouthWest => ResizeDirection::SouthWest,
+    }
+}
+
+fn cursor_icon(edge: Edge) -> CursorIcon {
+    match edge {
+        Edge::North | Edge::South => CursorIcon::NsResize,
+        Edge::East | Edge::West => CursorIcon::EwResize,
+        Edge::NorthEast | Edge::SouthWest => CursorIcon::NeswResize,
+        Edge::NorthWest | Edge::SouthEast => CursorIcon::NwseResize,
     }
 }
 
@@ -576,6 +644,7 @@ mod tests {
             host: Host::new((50.0, 50.0), 1.0, Flags::default()),
             frame: Frame::default(),
             cursor: (0.0, 0.0),
+            edge: None,
             mods: ModifiersState::empty(),
             failed: None,
             io: Io::default(),

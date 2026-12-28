@@ -14,10 +14,12 @@ param(
   [switch]$ThroughMatchEnd,      # also wait for the match to end and test the roll-over hold
   [switch]$HumanPlays,           # human joins Blue and drives (throttle + boost) instead of spectating
   [switch]$NoClickAfterRollover, # at the roll-over, wait for BroadcastResumed with NO click first
-  [int]$MatchEndTimeoutSeconds = 600
+  [int]$MatchEndTimeoutSeconds = 600,
+  [switch]$AuthorizeEpicHandoff  # Epic's delegated game can't be proven ours: show the one correlated candidate and ask you to type its PID before stopping it
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'rl-lib.ps1')
+$script:AuthorizeEpicHandoff = [bool]$AuthorizeEpicHandoff
 
 $stamp = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N')
 $dir   = Join-Path $env:TEMP "rl-auto-$stamp"

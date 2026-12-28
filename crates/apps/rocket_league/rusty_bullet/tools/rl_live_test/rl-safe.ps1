@@ -28,26 +28,99 @@ function Assert-RlPreflight([string]$Bin, [string]$GameDir) {
     throw 'matching processes already running; close them manually before starting a live test'
   }
 }
-function Get-RlOwnedBootstrap($Launcher, [string]$GamePath, [string]$InitLine) {
-  # Only a direct child of our retained, still-live launch process proves ownership.
-  # Epic delegation, recent creation and a matching shared log do not correlate a game
-  # to this invocation. Refuse delegated launches; the operator must clean up manually.
-  # Never include the command line in errors: it holds the Epic login.
+function Remove-RlExeToken([string]$CommandLine) {
+  # Launch.log logs the arguments; Win32_Process may prefix the (quoted) image. Drop one leading
+  # *.exe token from both sides so only the arguments are compared, ordinally and exactly.
+  ($CommandLine.Trim() -replace '^(?:"[^"]*\.exe"|\S*\.exe)\s*', '')
+}
+function Get-RlCommandLineShape([string]$Expected, [string]$Actual) {
+  # Lengths and first differing index only: the command line holds the Epic login.
+  $n = [Math]::Min($Expected.Length, $Actual.Length); $at = $n
+  for ($i = 0; $i -lt $n; $i++) { if ($Expected[$i] -cne $Actual[$i]) { $at = $i; break } }
+  "init length $($Expected.Length), process length $($Actual.Length), first difference at $at"
+}
+function Confirm-RlPid([int]$ProcId, [string]$Summary, [scriptblock]$Read) {
+  # The operator must type the exact PID of the one candidate shown; anything else declines.
+  "$ProcId" -ceq ("$(& $Read "Candidate bootstrap game: $Summary. Type its PID to stop it, anything else to refuse")".Trim())
+}
+function Get-RlParentState($Cim) {
+  # 'epic' = live Epic launcher that predates the game; 'exited' = no such pid (Epic starts the
+  # game through a short-lived helper); $null = a live non-Epic parent, never acceptable.
+  $parent = @(Get-CimInstance Win32_Process -Filter "ProcessId=$($Cim.ParentProcessId)")
+  if ($parent.Count -eq 0) { return 'exited' }
+  if ($parent.Count -ne 1) { return $null }
+  $p = $parent[0]
+  if (($p.Name -ieq 'EpicGamesLauncher.exe') -and ("$($p.ExecutablePath)" -like '*\EpicGamesLauncher.exe') -and ($p.CreationDate -le $Cim.CreationDate)) { return 'epic' }
+  return $null
+}
+function Get-RlNativeProbe([int]$ProcId) {
+  # OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) outcome: 'ok' or the Win32 error code.
+  # Diagnostic only; never throws.
+  try {
+    if (-not ('RlProbe' -as [type])) {
+      Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class RlProbe { [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint a, bool i, uint p); [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h); public static int Open(uint pid) { IntPtr h = OpenProcess(0x1000, false, pid); if (h == IntPtr.Zero) return Marshal.GetLastWin32Error(); CloseHandle(h); return 0; } }'
+    }
+    $code = [RlProbe]::Open([uint32]$ProcId)
+    if ($code -eq 0) { 'ok' } else { "win32 error $code" }
+  } catch { 'probe unavailable' }
+}
+function Get-RlCandidateDiag($Cim, [string]$GamePath) {
+  # Non-secret facts about why a delegated candidate may be unreadable. Never the command line.
+  $facts = @("pid $($Cim.ProcessId)", "cim path $(if ($Cim.ExecutablePath) { if ($Cim.ExecutablePath -eq $GamePath) { 'equal' } else { 'different' } } else { 'empty' })", "cim command line length $("$($Cim.CommandLine)".Length)")
+  try { $p = Get-Process -Id $Cim.ProcessId -ErrorAction Stop; $facts += 'get-process listed' } catch { $p = $null; $facts += "get-process error $($_.Exception.GetType().Name)" }
+  if ($p) {
+    $facts += "get-process path $(try { if ($p.Path) { if ($p.Path -eq $GamePath) { 'equal' } else { 'different' } } else { 'empty' } } catch { 'error ' + $_.Exception.GetType().Name })"
+    $facts += "has exited $(try { $p.HasExited } catch { 'error ' + $_.Exception.GetType().Name })"
+  }
+  $facts += "open process $(Get-RlNativeProbe $Cim.ProcessId)"
+  $admin = try { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { 'unknown' }
+  $facts += "caller elevated $admin"
+  'DIAG delegated candidate: ' + ($facts -join '; ')
+}
+function Get-RlOwnedBootstrap($Launcher, [string]$GamePath, [string]$InitLine, [datetime]$LaunchStart = [datetime]::MaxValue, [scriptblock]$Confirm = $null) {
+  # A direct child of our retained, live launch process proves ownership. Epic delegates the
+  # launch to its own process, so for a delegated game nothing proves it is ours: correlation
+  # (exactly one game, created 0-180 s after our request, command line equal to the new Init
+  # line, image equal when readable, parent exited or the Epic launcher) only picks a
+  # candidate. A same-account independent launch passes it too, so the operator must confirm
+  # that exact candidate ($Confirm gets its PID and a non-secret summary), and identity is
+  # revalidated against the pinned handle afterwards. Without $Confirm: refuse, stop nothing.
+  # Never include the command line in errors or the summary: it holds the Epic login.
   $refuse = 'Epic launch ownership unavailable; no game process will be stopped; close the bootstrap game manually before retrying'
-  if ($Launcher.HasExited) { throw "$refuse (launch process exited)" }
   $command = ($InitLine -replace '^.*Init: Command line:\s*', '').Trim()
   $games = @(Get-CimInstance Win32_Process -Filter "Name='RocketLeague.exe'")
   if ($games.Count -ne 1) { throw "$refuse ($($games.Count) game processes)" }
   $cim = $games[0]
-  if ($cim.ParentProcessId -ne $Launcher.Id) { throw "$refuse (not a direct child of this launch process)" }
-  if ($cim.ExecutablePath -ne $GamePath) { throw "$refuse (unexpected image path)" }
-  if ($cim.CreationDate -lt $Launcher.StartTime) { throw "$refuse (started before this launch)" }
-  if (-not $command -or "$($cim.CommandLine)".Trim() -cne $command) { throw "$refuse (command line differs from the new Init line)" }
-  # Pin the native handle, then confirm it is the process CIM described. CIM times carry
-  # microseconds and StartTime 100 ns ticks, so equal means within a millisecond.
+  $direct = (-not $Launcher.HasExited) -and $cim.ParentProcessId -eq $Launcher.Id
+  $parentState = $null
+  if ($direct) { $since = $Launcher.StartTime }
+  else {
+    Write-Host (Get-RlCandidateDiag $cim $GamePath)
+    if (-not $Confirm) { throw "$refuse (delegated launch; no operator confirmation of the candidate)" }
+    $parentState = Get-RlParentState $cim
+    if (-not $parentState) { throw "$refuse (parent is neither exited nor the Epic launcher)" }
+    if ($LaunchStart -eq [datetime]::MaxValue) { throw "$refuse (no launch start time)" }
+    $since = $LaunchStart
+    if ($cim.CreationDate -gt $since.AddSeconds(180)) { throw "$refuse (started long after this launch)" }
+  }
+  $pathKnown = [bool]$cim.ExecutablePath
+  if ($direct -or $pathKnown) { if ($cim.ExecutablePath -ne $GamePath) { throw "$refuse (unexpected image path)" } }
+  if ($cim.CreationDate -lt $since) { throw "$refuse (started before this launch)" }
+  $expected = Remove-RlExeToken $command
+  $actual = Remove-RlExeToken "$($cim.CommandLine)"
+  if (-not $expected -or $actual -cne $expected) { throw "$refuse (command line differs from the new Init line: $(Get-RlCommandLineShape $expected $actual))" }
+  # Pin the native handle first, so the operator confirms the process we hold.
   $game = Get-Process -Id $cim.ProcessId -ErrorAction Stop
   $null = $game.Handle
-  if ($Launcher.HasExited -or $game.HasExited -or $game.Path -ne $GamePath -or [Math]::Abs(($game.StartTime - $cim.CreationDate).TotalMilliseconds) -ge 1) {
+  if (-not $direct) {
+    $summary = "pid $($cim.ProcessId), started $($cim.CreationDate.ToString('o')), image $(if ($pathKnown) { 'matches' } else { 'unreadable by CIM' }), parent $parentState"
+    if (-not (& $Confirm $cim.ProcessId $summary)) { throw "$refuse (operator declined the candidate)" }
+  }
+  # Revalidate after confirmation. CIM times carry microseconds and StartTime 100 ns ticks,
+  # so equal means within a millisecond.
+  # The pinned handle must prove the image itself, even when CIM could not read it.
+  $pinnedPath = try { $game.Path } catch { $null }
+  if ($game.HasExited -or ($direct -and $Launcher.HasExited) -or -not $pinnedPath -or $pinnedPath -ne $GamePath -or [Math]::Abs(($game.StartTime - $cim.CreationDate).TotalMilliseconds) -ge 1) {
     throw 'Epic launch identity changed; no game process will be stopped'
   }
   return $game
