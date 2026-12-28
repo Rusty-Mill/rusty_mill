@@ -168,6 +168,53 @@ class Closing(unittest.TestCase):
         self.assertEqual(out, [{"do": "close", "card": "new", "reason": "duplicate"}])
 
 
+class Reconciliation(unittest.TestCase):
+    """Filing never rests on a stale discovery snapshot when fresh direct evidence disagrees."""
+    STEP = "pick a direction"
+
+    def test_discovery_says_waiting_but_direct_says_finished(self):
+        old = card("session_EXAMPLE1", self.STEP, occurrence="evt1")
+        out = run([session(1, step=self.STEP)], [old], {"session_EXAMPLE1": session(1, bucket=DONE)},
+                  occurrences={"session_EXAMPLE1": "evt1"})
+        self.assertEqual(kinds(out), [("close", "session archived or no longer waiting"),
+                                      ("skip", "direct read says the session is finished")])
+
+    def test_direct_shows_a_new_step_but_discovery_is_stale(self):
+        old = card("session_EXAMPLE1", self.STEP, occurrence="evt1")
+        out = run([session(1, step=self.STEP)], [old], {"session_EXAMPLE1": session(1, step="step B", occurrence="evt2")},
+                  occurrences={"session_EXAMPLE1": "evt1"})
+        self.assertEqual(kinds(out), [("close", "step changed"),
+                                      ("skip", "discovery and direct read disagree on the step")])
+
+    def test_stale_event_id_defers_the_refile(self):
+        old = card("session_EXAMPLE1", self.STEP, occurrence="evt1")
+        out = run([session(1, step=self.STEP)], [old], {"session_EXAMPLE1": session(1, step=self.STEP, occurrence="evt2")},
+                  occurrences={"session_EXAMPLE1": "evt1"})
+        self.assertEqual(kinds(out), [("close", "repeated question"),
+                                      ("skip", "discovery and direct read disagree on the event")])
+
+    def test_partial_direct_status_is_not_evidence(self):
+        old = card("session_EXAMPLE1", self.STEP, occurrence="evt1")
+        for read in (
+            {"id": "session_EXAMPLE1", "session_status": "SESSION_STATUS_IDLE"},
+            {"id": "session_EXAMPLE1", "status_bucket": "SESSION_STATUS_BUCKET_SOMETHING_NEW"},
+        ):
+            self.assertEqual(kinds(run([], [old], {"session_EXAMPLE1": read})),
+                             [("skip", "evidence missing or contradictory")])
+
+    def test_positive_archived_evidence_alone_is_enough(self):
+        old = card("session_EXAMPLE1", self.STEP)
+        read = {"id": "session_EXAMPLE1", "session_status": sp.ARCHIVED}
+        self.assertEqual(run([], [old], {"session_EXAMPLE1": read})[0]["do"], "close")
+
+    def test_repeated_discovery_entries_file_once_from_the_latest(self):
+        a = session(1, step="old step", updated="2026-12-26T00:00:00Z")
+        b = session(1, step="new step", updated="2026-12-27T00:00:00Z")
+        out = run([a, b, a])
+        self.assertEqual([x["do"] for x in out], ["file"])
+        self.assertEqual(out[0]["title"], "new step")
+
+
 class Incomplete(unittest.TestCase):
     def test_incomplete_discovery_files_nothing_but_still_closes_from_direct_reads(self):
         c = card("session_EXAMPLE1", "pick a direction")

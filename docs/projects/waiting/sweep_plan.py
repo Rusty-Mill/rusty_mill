@@ -17,6 +17,8 @@ OWNER_PREFIX = "waiting-sweep"
 MAX_AGE = timedelta(days=45)
 STEP_MAX = 120
 NEEDS_NANO, NEEDS_HANDS = "needs-nano", "needs-hands-on"
+ARCHIVED = "SESSION_STATUS_ARCHIVED"
+KNOWN_BUCKETS = frozenset(f"SESSION_STATUS_BUCKET_{b}" for b in ("BLOCKED", "COMPLETED", "REVIEW_READY"))
 
 _PLACEHOLDER = re.compile(r"askuserquestion|^approve or deny\b", re.I)
 _HANDS_ON = re.compile(r"\b(run|merge|sign[ -]?in|log ?in|install|restart|deploy|execute|paste)\b|`", re.I)
@@ -102,7 +104,7 @@ def _step(session: dict[str, Any]) -> str:
 
 def waiting(session: dict[str, Any]) -> bool:
     """A session that is not archived and is BLOCKED or carries a needs_action."""
-    if session.get("session_status") == "SESSION_STATUS_ARCHIVED":
+    if session.get("session_status") == ARCHIVED:
         return False
     return session.get("status_bucket") == "SESSION_STATUS_BUCKET_BLOCKED" or bool(_step(session))
 
@@ -143,11 +145,36 @@ def _owned_open(cards: list[dict[str, Any]], prefix: str) -> list[dict[str, Any]
 
 
 def _fresh(read: Any, session_id: str) -> bool:
-    """A direct read usable as evidence: this session, with a status in it."""
+    """A direct read usable to close on: this session, and either positively archived or
+    carrying a recognised status bucket. A partial read (no bucket, an unknown bucket) is
+    never read as 'nothing waiting'."""
     return (
         isinstance(read, dict) and read.get("id") == session_id
-        and ("status_bucket" in read or "session_status" in read)
+        and (read.get("session_status") == ARCHIVED or read.get("status_bucket") in KNOWN_BUCKETS)
     )
+
+
+def _latest(sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One entry per session id from paged discovery, the most recently updated."""
+    best: dict[str, dict[str, Any]] = {}
+    for s in sessions:
+        if s["id"] not in best or _time(s["updated_at"]) > _time(best[s["id"]]["updated_at"]):
+            best[s["id"]] = s
+    return list(best.values())
+
+
+def _disagrees(read: Any, session: dict[str, Any], occurrence: str | None) -> str | None:
+    """Why a fresh direct read forbids filing the discovery snapshot, else None."""
+    if not _fresh(read, session["id"]):
+        return None
+    if not waiting(read):
+        return "direct read says the session is finished"
+    if step_digest(session["id"], _step(read)) != step_digest(session["id"], _step(session)):
+        return "discovery and direct read disagree on the step"
+    now = read.get("occurrence")
+    if now and occurrence and now != occurrence:
+        return "discovery and direct read disagree on the event"
+    return None
 
 
 def _close_reason(read: dict[str, Any], card: dict[str, Any], session_id: str) -> str | None:
@@ -203,7 +230,8 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
 
     if not complete:
         actions.append({"do": "skip", "reason": "discovery incomplete: " + str(discovery.get("reason", "unknown"))})
-    for session in discovery.get("sessions", []) if complete else []:
+    closed_keys = {_card_key(c) for c in owned if c["id"] in closed}
+    for session in _latest(discovery.get("sessions", [])) if complete else []:
         if not _selected(session, now):
             continue
         sid, step = session["id"], _step(session)
@@ -211,6 +239,10 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
             continue
         occurrence = occurrences.get(sid)
         key = step_key(sid, step, occurrence)
+        why = _disagrees(direct.get(sid), session, occurrence)
+        if why or key in closed_keys:
+            actions.append({"do": "skip", "session": sid, "reason": why or "that step was closed in this plan"})
+            continue
         actions.append({
             "do": "file", "session": sid, "key": key,
             "title": render_title(sid, session.get("title", ""), step),

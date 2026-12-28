@@ -41,6 +41,10 @@ add, update, move or comment. You may only read.
      `close` moves it to Done with the reason as a comment, carrying the `rev` just read;
      `report` and `skip` are lines in the summary. Before each batch re-read the lock and stop
      if it is no longer yours.
+     If a write is refused for a stale `rev`, re-read the card and re-read its session
+     (`get_session` and `list_events`), re-run the planner for that session, and act only on
+     the new plan. Never reuse the earlier action's reason, and never retry a close or a file
+     the new evidence no longer supports.
 8. **Live only:** release the lock. Print one summary: pages read, filed, closed, reported,
    skipped.
 
