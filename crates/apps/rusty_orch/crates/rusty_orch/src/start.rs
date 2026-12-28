@@ -482,7 +482,7 @@ impl Claims for HttpClaims {
             .insert("project", plan.project.as_str())
             .insert("if_rev", plan.rev)
             .insert("require_tags", strings(&[crate::board_watch::APPROVED]))
-            .insert("forbid_tags", strings(&crate::board_watch::HOLDS));
+            .insert("forbid_tags", strings(crate::board_watch::HOLDS));
         let failed = match self.board.call("card_take", &args) {
             Ok(reply) => match taken(&reply, plan, card) {
                 Some(rev) => return Take::Taken(rev),
