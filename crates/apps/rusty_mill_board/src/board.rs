@@ -38,6 +38,19 @@ const RETRIES: usize = 3;
 /// The actor named on the events that number cards.
 const NUMBERER: &str = "board";
 
+/// What [`Board::take_exact`] checks on the card inside its one write.
+#[derive(Debug, Clone, Copy)]
+pub struct TakeFence<'a> {
+    /// The revision the taker last read.
+    pub rev: u64,
+    /// The project the taker read the card in.
+    pub project: &'a str,
+    /// Tags the card must carry.
+    pub require: &'a [String],
+    /// Tags the card must not carry.
+    pub forbid: &'a [String],
+}
+
 /// Role name -> capabilities. The board enforces roles; defining them is
 /// the caller's job (orch), so [`Roles::default`] is only a starting set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +192,18 @@ impl<S> Board<S> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+}
+
+/// Refuse new cards for `project` unless its status in `statuses` takes them.
+fn refuse_unless_accepting(statuses: &Statuses, project: &str) -> Result<(), BoardError> {
+    let status = statuses.of(project);
+    if status.accepts_cards() {
+        return Ok(());
+    }
+    Err(BoardError::Refused(format!(
+        "project {project:?} is {}: it takes no new cards until it is active again",
+        status.as_str()
+    )))
 }
 
 /// Whether `card` has started: it is claimed, or sits in a work column.
@@ -431,14 +456,7 @@ impl<S: Store> Board<S> {
 
     /// Refuse new cards for `project` unless its status takes them.
     fn check_accepts(&self, project: &str) -> Result<(), BoardError> {
-        let status = self.statuses().of(project);
-        if status.accepts_cards() {
-            return Ok(());
-        }
-        Err(BoardError::Refused(format!(
-            "project {project:?} is {}: it takes no new cards until it is active again",
-            status.as_str()
-        )))
+        refuse_unless_accepting(&self.statuses(), project)
     }
 
     /// Refuse to start work (move a card into a work column from outside one) in a project
@@ -2490,6 +2508,126 @@ impl<S: Store> Board<S> {
         })
     }
 
+    /// Take exactly one card, exclusively: a card in a queue, at revision `fence.rev`, of
+    /// `fence.project`, unclaimed (a claim of `by` counts as held: a resume is `take`'s),
+    /// carrying every `require` tag and no `forbid` tag, with its dependencies Done and its
+    /// project open. All of it is checked on the card being committed, so no writer slips in
+    /// between; any miss refuses the whole take and writes nothing. The returned card's `rev`
+    /// is the acquisition identity [`Board::untake_exact`] needs.
+    ///
+    /// # Errors
+    /// [`BoardError::StaleRev`] on a changed card, [`BoardError::Claimed`] on a held one,
+    /// [`BoardError::Invalid`] on another project or a tag miss, and whatever [`Board::take`]
+    /// would refuse (dependencies, project, role, scope).
+    pub fn take_exact(
+        &self,
+        by: &Actor,
+        id: Uuid,
+        fence: &TakeFence<'_>,
+    ) -> Result<Card, BoardError> {
+        let _links = self.links();
+        let flow = self.flow();
+        // Held through the commit, so a project paused meanwhile waits for this take (lock
+        // order as `set_project_status`: the status lock is taken last).
+        let statuses = self
+            .statuses
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.apply_in(&flow, id, by, EventKind::Acquired, |c, now| {
+            if c.rev != fence.rev {
+                return Err(BoardError::StaleRev {
+                    expected: fence.rev,
+                    actual: c.rev,
+                });
+            }
+            if c.project != fence.project {
+                return Err(BoardError::Invalid("card is in another project"));
+            }
+            if let Some(holder) = &c.claim {
+                return Err(BoardError::Claimed(holder.clone()));
+            }
+            if !fence.require.iter().all(|t| c.tags.contains(t))
+                || fence.forbid.iter().any(|t| c.tags.contains(t))
+            {
+                return Err(BoardError::Invalid("card tags do not allow a start"));
+            }
+            let Some(enter) = flow.entry_column(&c.column) else {
+                return Err(BoardError::Conflict);
+            };
+            if !flow.actionable(&c.column, &by.caps) || !flow.actionable(enter, &by.caps) {
+                return Err(BoardError::Forbidden(Capability::Build));
+            }
+            refuse_unless_accepting(&statuses, &c.project)?;
+            self.check_takeable(c)?;
+            let entered = c.move_to(&flow, enter, by, now)?;
+            let claimed = Card {
+                claim: Some(by.name.clone()),
+                ..entered
+            };
+            crate::duties::on_claim(&claimed, &flow, by, now)
+        })
+    }
+
+    /// Undo [`Board::take_exact`] for a start that never began. The board's own event log is
+    /// the receipt: the card's newest event must be that take's [`EventKind::Acquired`], by
+    /// `by`, at revision `if_rev` (so a legacy take, a comment, an edit or any later write
+    /// refuses), and the card goes back to the queue that event records as its source: the
+    /// caller names none and none is inferred (a workflow that no longer enters the card's
+    /// column from it refuses). The claim holder only, and the revision is fenced again inside the
+    /// write. It is not a release of anyone's claim and not a movement-policy bypass.
+    ///
+    /// # Errors
+    /// [`BoardError::StaleRev`] when the card changed since, [`BoardError::NotClaimant`] when
+    /// `by` does not hold it, [`BoardError::Refused`] when no conditional take by `by` is the
+    /// card's newest event.
+    pub fn untake_exact(&self, id: Uuid, by: &Actor, if_rev: u64) -> Result<Card, BoardError> {
+        let _links = self.links();
+        let flow = self.flow();
+        let source = self.acquired_from(id, &by.name, if_rev)?;
+        self.apply_in(&flow, id, by, EventKind::Released, |c, now| {
+            if c.rev != if_rev {
+                return Err(BoardError::StaleRev {
+                    expected: if_rev,
+                    actual: c.rev,
+                });
+            }
+            if c.claim.as_deref() != Some(&by.name) {
+                return Err(BoardError::NotClaimant);
+            }
+            if flow.entry_column(&source) != Some(&c.column) {
+                return Err(BoardError::Refused(
+                    "the card's source queue no longer enters its column".into(),
+                ));
+            }
+            Ok(c.arrive(&source, now))
+        })
+    }
+
+    /// The column a conditional take by `actor` at `rev` left card `id` in, when that take
+    /// is the card's newest event; else a refusal.
+    fn acquired_from(&self, id: Uuid, actor: &str, rev: u64) -> Result<Column, BoardError> {
+        let newest = self
+            .store
+            .events_since(None, usize::MAX)?
+            .into_iter()
+            .rfind(|e| e.card == id);
+        let Some(taken) = newest else {
+            return Err(BoardError::Refused(
+                "no conditional take is on record".into(),
+            ));
+        };
+        if taken.kind != EventKind::Acquired || taken.actor != actor || taken.rev != rev {
+            return Err(BoardError::Refused(
+                "the card's newest event is not that conditional take".into(),
+            ));
+        }
+        // The take records where it took the card from; a log without it (written before the
+        // field, or by a store that drops it) cannot be undone: the source is never inferred.
+        taken.from.ok_or_else(|| {
+            BoardError::Refused("the conditional take did not record its source queue".into())
+        })
+    }
+
     /// Refuse `card` while it is superseded or waits on a dependency. Checked on the card
     /// being committed, so links planned after `take` listed it still count.
     fn check_takeable(&self, card: &Card) -> Result<(), BoardError> {
@@ -2542,7 +2680,11 @@ impl<S: Store> Board<S> {
             if next == current {
                 return Ok(current);
             }
-            match self.store.replace(&next, Event::of(&next, kind, &by.name)) {
+            let mut event = Event::of(&next, kind, &by.name);
+            if kind == EventKind::Acquired {
+                event.from = Some(current.column.clone());
+            }
+            match self.store.replace(&next, event) {
                 Err(BoardError::Conflict) => continue,
                 // The store's revision, not ours: an adapter that commits in two
                 // steps moves it twice, and the caller's next edit names it.
