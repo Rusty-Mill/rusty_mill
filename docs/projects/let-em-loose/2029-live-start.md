@@ -15,7 +15,7 @@ Card #2029 is Ready and `design-approved`. The builder adds one line to `docs/pr
    contain #2690). The script stops if HEAD differs. Fetch this script and the handshake from that same commit, not `main`.
    `LEL_PINS` is a `sha256sum` file of `bbp`, `rusty_orch`, `lel-jail`, `rusty-mux-server`, `rusty-mux-ctl`,
    `builder-lens.json`, `1318-acp-handshake.py` and this script, made by whoever built them; the script runs `sha256sum --check` on it.
-3. A builder-role board token in a file (`LEL_BOARD_TOKEN`), for the main board (`LEL_BOARD_URL`). Never paste it into chat.
+3. A builder-role board token in a file (`LEL_BOARD_TOKEN`), for the main board, reached at `LEL_BOARD_URL`. `rusty_orch` speaks plain `http://` only (its client rejects `https://`), so the URL must be a loopback address or a protected tunnel to the board, for example an SSH port forward; the script stops on anything else. Which tunnel to use is Nano's call. Never paste it into chat.
 4. `lens check $HOME/builder-lens.json` ready. The Codex/Claude no-overage assertion lapsed 2026-12-25 for Codex; the
    script needs the Claude assertion to be ready and `claude auth status` to name that account.
 5. `$STATE/builders` and `$STATE/wt` absent (move the 1894 run's aside) and no `~/live-start-2029`.
@@ -31,7 +31,7 @@ chmod +x 2029-hive-live-start.sh; chown lel: . *   # needs your sudo; or copy th
 Then, in tmux, as lel:
 ```bash
 sudo -u lel -H env XDG_RUNTIME_DIR=/run/user/1005 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1005/bus \
-  LEL_BIN=/home/lel/lel-bin LEL_REPO=/home/lel/rusty_mill LEL_BOARD_URL=https://board.baileyfam.us \
+  LEL_BIN=/home/lel/lel-bin LEL_REPO=/home/lel/rusty_mill LEL_BOARD_URL=http://127.0.0.1:<port> \
   LEL_BOARD_TOKEN=/home/lel/.config/lel-orch/board-token \
   LEL_COMMIT=<reviewed full sha> LEL_PINS=/home/lel/live-start.sha256 ./2029-hive-live-start.sh
 ```

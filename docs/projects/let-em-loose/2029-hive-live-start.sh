@@ -8,7 +8,7 @@
 # Run on Hive in tmux as lel (see the runbook for the sudo line). Required environment, no defaults:
 #   LEL_BIN          directory with bbp, rusty_orch (built from main at or after 719d259), lel-jail, rusty-mux-server, rusty-mux-ctl
 #   LEL_REPO         a clean git checkout of Rusty-Mill/rusty_mill at current main (the builder works from its HEAD)
-#   LEL_BOARD_URL    the main Mill Board, e.g. https://board.baileyfam.us
+#   LEL_BOARD_URL    the main Mill Board, http:// only: loopback or a protected tunnel to the board
 #   LEL_BOARD_TOKEN  file holding a builder-role board token (never printed, never in any argv, never passed to bbp)
 #   LEL_COMMIT       the reviewed full 40-hex commit of rusty_mill; $LEL_REPO HEAD must equal it
 #   LEL_PINS         a sha256sum file listing the reviewed binaries and configs: bbp, rusty_orch, lel-jail,
@@ -20,6 +20,7 @@ die() { echo "STOP: $*" >&2; exit 1; }
 need() { [ -n "${!1:-}" ] || die "set $1 (see the header of this script)"; }
 for v in LEL_BIN LEL_REPO LEL_BOARD_URL LEL_BOARD_TOKEN LEL_COMMIT LEL_PINS; do need "$v"; done
 
+[[ $LEL_BOARD_URL == http://* ]] || die "LEL_BOARD_URL must be http://: rusty_orch speaks plain HTTP only (use a loopback address or a protected tunnel)"
 HERE=$(cd "$(dirname "$0")" && pwd)
 CARD=2029; PROJECT=let_em_loose; TASK=card-$CARD
 BIN=$LEL_BIN
@@ -58,6 +59,13 @@ ss -ltn | grep -q "$(printf '%s' "$GATEWAY" | sed 's/\./\\./g')" || die "nothing
 WATCHED=$(sed -n 's/^[[:space:]]*revoked:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' "$GWCFG" 2>/dev/null || true)
 [ -n "$WATCHED" ] && [ "$(readlink -f "$WATCHED")" = "$(readlink -f "$STATE/tokens/revoked.jsonl")" ] \
   || die "the gateway watches '${WATCHED:-nothing}' ($GWCFG), not $STATE/tokens/revoked.jsonl (set LEL_GWCFG if its config is elsewhere)"
+# Tie the listening gateway to that config: its process must name $GWCFG and have started after the file's last change.
+GWPID=$(ss -ltnpH "sport = :${GATEWAY##*:}" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2 || true)
+[ -n "$GWPID" ] && [ -r "/proc/$GWPID/cmdline" ] || die "cannot identify the gateway process listening on $GATEWAY (it must run as lel)"
+tr '\0' '\n' <"/proc/$GWPID/cmdline" | grep -qxF "$(readlink -f "$GWCFG")" || die "the gateway process $GWPID was not started with $GWCFG"
+# Real process start: /proc/PID/stat field 22 (clock ticks since boot; strip "pid (comm) " first) plus boot time.
+GWSTART=$(( $(awk '/^btime/{print $2}' /proc/stat) + $(sed 's/^.*) //' "/proc/$GWPID/stat" | awk '{print $20}') / $(getconf CLK_TCK) ))
+[ "$(stat -c %Y "$GWCFG")" -le "$GWSTART" ] || die "$GWCFG changed after the gateway started: restart it so it watches the revoked list"
 for d in builders wt; do [ ! -e "$STATE/$d" ] || die "$STATE/$d holds an earlier run's sessions: move it aside first (Nano's call)"; done
 [ ! -e "$T" ] || die "$T exists: remove it or move it aside first"
 jq -e --argjson w "$WALL" '(.builders.builder_wall_secs|type=="number") and .builders.builder_wall_secs <= $w and .builders.builders_per_claim == 1 and .builders.max_live_builders == 1' "$CFG" >/dev/null \
@@ -68,7 +76,7 @@ ACCOUNT=$(sed -n 's/^claude[[:space:]].*ready if logged in as \([^[:space:]]*\).
 claude auth status 2>&1 | grep -qF "$ACCOUNT" || die "claude is not logged in as the asserted account"
 echo "pre-flight ok (base $BASE)"
 
-mkdir -p "$OUT" "$SLOTS"
+mkdir -p "$OUT" "$SLOTS" "$D"   # empty BBP dir: bbp cgroup-scope needs it to exist; no task or record is written
 LOG=$OUT/script-$(date -u +%Y%m%dT%H%M%SZ).log
 exec > >(tee -a "$LOG") 2>&1
 ROOTS=()
