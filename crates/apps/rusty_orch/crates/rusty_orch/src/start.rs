@@ -507,7 +507,9 @@ impl Claims for HttpClaims {
 
     fn untake(&mut self, plan: &Plan, card: u64, rev: u64) -> Result<(), String> {
         let mut args = Value::object();
-        args.insert("id", plan.id.as_str()).insert("if_rev", rev);
+        args.insert("id", plan.id.as_str())
+            .insert("if_rev", rev)
+            .insert("to", "ready");
         let failed = match self.board.call("card_untake", &args) {
             Ok(reply)
                 if returned(
@@ -584,22 +586,25 @@ impl Bbp for BbpCli {
             .arg(&self.roster)
             .arg("--profiles")
             .arg(&self.profiles);
-        let opened = self.run(c).and_then(|out| match out.contains("ejected") {
-            true => Err(format!("bbp open was refused: {}", out.trim())),
-            false => Ok(out),
-        });
+        // `bbp` never starting is the one failure that proves no task was made.
+        let out = match c.output() {
+            Ok(out) => out,
+            Err(e) => return Ok(Open::Failed(format!("bbp did not start: {e}"))),
+        };
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        let opened = match (out.status.success(), text.contains("ejected")) {
+            (true, false) => Ok(()),
+            (true, true) => Err(format!("bbp open was refused: {}", text.trim())),
+            (false, _) => Err(format!("bbp open: {stderr}")),
+        };
         if let Err(why) = opened {
-            // A task that can be read already exists, whatever else went wrong.
             let mut probe = self.command();
             probe
                 .args(["card", "--dir"])
                 .arg(&self.dir)
                 .args(["--task", &plan.task]);
-            return match self.run(probe) {
-                Ok(_) => Ok(Open::Exists),
-                // No task can be read: the open failed before it made one.
-                Err(_) => Ok(Open::Failed(why)),
-            };
+            return open_failed(why, self.run(probe));
         }
         for (role, vendor) in [("claude-builder", "claude"), ("architect", "fixture")] {
             let mut c = self.command();
@@ -649,6 +654,18 @@ impl Bbp for BbpCli {
             .wait_with_output()
             .map_err(|e| format!("bbp mcp: {e}"))?;
         posted(&String::from_utf8_lossy(&out.stdout))
+    }
+}
+
+/// What a failed `bbp open` means, given the `bbp card` probe made afterwards: a task
+/// that can be read exists (another start owns it); a probe that fails proves nothing
+/// (an unreadable log fails it too), so the outcome stays ambiguous.
+fn open_failed(why: String, probe: Result<String, String>) -> Result<Open, String> {
+    match probe {
+        Ok(_) => Ok(Open::Exists),
+        Err(e) => Err(format!(
+            "{why}; whether the task exists could not be checked: {e}"
+        )),
     }
 }
 
@@ -772,6 +789,10 @@ pub fn run(o: &Options) -> Result<String, String> {
             role: None,
         })?,
     };
+    // What a start needs on disk is checked before the card is taken.
+    for f in [&live.roster, &live.profiles] {
+        std::fs::metadata(f).map_err(|e| format!("{}: {e}", f.display()))?;
+    }
     let b = &live.builder;
     let scratch = b.state.join("start");
     std::fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
@@ -1248,6 +1269,13 @@ mod tests {
         assert!(live_enabled(None).is_err());
         assert!(live_enabled(Some("yes")).is_err());
         assert!(live_enabled(Some("1")).is_ok());
+    }
+
+    #[test]
+    fn a_failed_open_is_ambiguous_unless_the_task_is_seen() {
+        assert_eq!(open_failed("x".into(), Ok("{}".into())), Ok(Open::Exists));
+        let e = open_failed("bbp open: boom".into(), Err("unreadable log".into())).unwrap_err();
+        assert!(e.contains("boom") && e.contains("could not be checked"));
     }
 
     #[test]

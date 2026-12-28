@@ -192,7 +192,9 @@ fn untake_returns_an_untouched_acquisition_to_the_queue_and_a_restart_works() {
     let c = ready(&b);
     let dev = who(&b, "claude", "builder");
     let t = go(&b, &dev, &c).expect("take");
-    let back = b.untake_exact(c.id, &dev, t.rev).expect("untake");
+    let back = b
+        .untake_exact(c.id, &dev, t.rev, &Column::READY)
+        .expect("untake");
     assert_eq!(
         (back.column.clone(), back.claim.clone()),
         (Column::READY, None)
@@ -208,17 +210,17 @@ fn untake_refuses_other_holders_stale_revs_and_unentered_cards() {
     let dev = who(&b, "claude", "builder");
     let other = who(&b, "codex", "builder");
     // Not taken: nothing to undo.
-    assert!(b.untake_exact(c.id, &dev, c.rev).is_err());
+    assert!(b.untake_exact(c.id, &dev, c.rev, &Column::READY).is_err());
     let t = go(&b, &dev, &c).expect("take");
     // Another actor cannot release it.
     assert!(matches!(
-        b.untake_exact(c.id, &other, t.rev),
+        b.untake_exact(c.id, &other, t.rev, &Column::READY),
         Err(BoardError::NotClaimant)
     ));
     // Any write since the take (a comment) makes the start not "unstarted".
     let commented = b.comment(c.id, &dev, "note").expect("comment");
     assert!(matches!(
-        b.untake_exact(c.id, &dev, t.rev),
+        b.untake_exact(c.id, &dev, t.rev, &Column::READY),
         Err(BoardError::StaleRev { .. })
     ));
     let held = b.get(c.id).expect("get");
@@ -238,4 +240,57 @@ fn a_paused_project_hands_out_no_exact_take() {
         .expect("pause");
     assert!(go(&b, &dev, &c).is_err());
     assert_eq!(b.get(c.id).expect("get").column, Column::READY);
+}
+
+#[test]
+fn an_untake_goes_back_to_the_queue_named_and_only_one_that_enters_the_column() {
+    use rusty_mill_board::workflow::{ColumnDef, Kind, Transition, Workflow};
+    let base = Workflow::default();
+    let mut columns = base.columns().to_vec();
+    columns.insert(
+        2,
+        ColumnDef {
+            id: Column::new("rush").expect("id"),
+            label: "rush".into(),
+            kind: Kind::Queue,
+            takers: Default::default(),
+        },
+    );
+    let mut transitions = base.transitions().to_vec();
+    transitions.push(Transition {
+        from: Column::BACKLOG,
+        to: Column::new("rush").expect("id"),
+        cap: rusty_mill_board::domain::Capability::Triage,
+        gate: false,
+    });
+    transitions.push(Transition {
+        from: Column::new("rush").expect("id"),
+        to: Column::BUILDING,
+        cap: rusty_mill_board::domain::Capability::Build,
+        gate: false,
+    });
+    let flow = Workflow::new(columns, transitions).expect("valid");
+    let b = board().with_workflow(flow);
+    let h = who(&b, "nano", "human");
+    let dev = who(&b, "claude", "builder");
+    let rush = Column::new("rush").expect("id");
+    // Put the card in the second queue, then take it from there.
+    let c = b.add(&h, "a", "", vec![APPROVED.into()]).expect("add");
+    let c = b.move_card(c.id, &rush, &h).expect("rush");
+    let t = go(&b, &dev, &c).expect("take");
+    // Not a queue that enters Building, nor the other queue's name for it by mistake.
+    assert!(b.untake_exact(c.id, &dev, t.rev, &Column::BACKLOG).is_err());
+    let back = b.untake_exact(c.id, &dev, t.rev, &rush).expect("untake");
+    assert_eq!(back.column, rush, "back where it was taken from");
+}
+
+#[test]
+fn a_take_leaves_the_project_status_lock_free() {
+    use rusty_mill_board::domain::ProjectStatus;
+    let b = board();
+    let c = ready(&b);
+    let dev = who(&b, "claude", "builder");
+    go(&b, &dev, &c).expect("take");
+    b.set_project_status(&c.project, ProjectStatus::Paused, |_| Ok(()))
+        .expect("a pause is not blocked after the take");
 }

@@ -194,6 +194,18 @@ impl<S> Board<S> {
     }
 }
 
+/// Refuse new cards for `project` unless its status in `statuses` takes them.
+fn refuse_unless_accepting(statuses: &Statuses, project: &str) -> Result<(), BoardError> {
+    let status = statuses.of(project);
+    if status.accepts_cards() {
+        return Ok(());
+    }
+    Err(BoardError::Refused(format!(
+        "project {project:?} is {}: it takes no new cards until it is active again",
+        status.as_str()
+    )))
+}
+
 /// Whether `card` has started: it is claimed, or sits in a work column.
 fn started(flow: &Workflow, card: &Card) -> bool {
     card.claim.is_some() || flow.kind(&card.column) == Some(crate::workflow::Kind::Work)
@@ -444,14 +456,7 @@ impl<S: Store> Board<S> {
 
     /// Refuse new cards for `project` unless its status takes them.
     fn check_accepts(&self, project: &str) -> Result<(), BoardError> {
-        let status = self.statuses().of(project);
-        if status.accepts_cards() {
-            return Ok(());
-        }
-        Err(BoardError::Refused(format!(
-            "project {project:?} is {}: it takes no new cards until it is active again",
-            status.as_str()
-        )))
+        refuse_unless_accepting(&self.statuses(), project)
     }
 
     /// Refuse to start work (move a card into a work column from outside one) in a project
@@ -2522,6 +2527,12 @@ impl<S: Store> Board<S> {
     ) -> Result<Card, BoardError> {
         let _links = self.links();
         let flow = self.flow();
+        // Held through the commit, so a project paused meanwhile waits for this take (lock
+        // order as `set_project_status`: the status lock is taken last).
+        let statuses = self
+            .statuses
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.apply_in(&flow, id, by, EventKind::Moved, |c, now| {
             if c.rev != fence.rev {
                 return Err(BoardError::StaleRev {
@@ -2546,7 +2557,7 @@ impl<S: Store> Board<S> {
             if !flow.actionable(&c.column, &by.caps) || !flow.actionable(enter, &by.caps) {
                 return Err(BoardError::Forbidden(Capability::Build));
             }
-            self.check_accepts(&c.project)?;
+            refuse_unless_accepting(&statuses, &c.project)?;
             self.check_takeable(c)?;
             let entered = c.move_to(&flow, enter, by, now)?;
             let claimed = Card {
@@ -2559,14 +2570,21 @@ impl<S: Store> Board<S> {
 
     /// Undo [`Board::take_exact`] for a start that never began: only the claim holder, only
     /// while the card is still at the acquisition revision `if_rev` (so nothing was written
-    /// since: no comment, move or edit), and only back into the queue it was entered from.
+    /// since: no comment, move or edit), and only back into `queue`, the queue the taker read
+    /// the card in, which must be one that enters the card's current column.
     /// Not a release of someone else's claim and not a movement-policy bypass: it is the
     /// reverse of the one move `take_exact` made.
     ///
     /// # Errors
     /// [`BoardError::StaleRev`] when the card changed since, [`BoardError::NotClaimant`] when
-    /// `by` does not hold it, [`BoardError::Invalid`] when the card is not in an entered column.
-    pub fn untake_exact(&self, id: Uuid, by: &Actor, if_rev: u64) -> Result<Card, BoardError> {
+    /// `by` does not hold it, [`BoardError::Invalid`] when `queue` does not enter the card's column.
+    pub fn untake_exact(
+        &self,
+        id: Uuid,
+        by: &Actor,
+        if_rev: u64,
+        queue: &Column,
+    ) -> Result<Card, BoardError> {
         let _links = self.links();
         let flow = self.flow();
         self.apply_in(&flow, id, by, EventKind::Released, |c, now| {
@@ -2579,14 +2597,12 @@ impl<S: Store> Board<S> {
             if c.claim.as_deref() != Some(&by.name) {
                 return Err(BoardError::NotClaimant);
             }
-            let Some(queue) = flow
-                .work_queues()
-                .into_iter()
-                .find(|q| flow.entry_column(q) == Some(&c.column))
-            else {
-                return Err(BoardError::Invalid("card is not in an entered column"));
-            };
-            Ok(c.arrive(&queue, now))
+            if flow.entry_column(queue) != Some(&c.column) {
+                return Err(BoardError::Invalid(
+                    "that queue does not enter the card's column",
+                ));
+            }
+            Ok(c.arrive(queue, now))
         })
     }
 
