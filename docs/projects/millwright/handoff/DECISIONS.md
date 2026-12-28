@@ -1,6 +1,6 @@
 # Decisions: millwright
 
-Generated from remind-me on 2026-12-24 by `rusty-remind-me export --template decisions --project millwright --only tag:default`; do not hand-edit.
+Generated from remind-me on 2026-12-27 by `rusty-remind-me export --template decisions --project millwright --only tag:default`; do not hand-edit.
 D1001 and up are global; lower numbers are this project's legacy numbers.
 
 | D | Date | Decision | Why |
@@ -20,4 +20,5 @@ D1001 and up are global; lower numbers are this project's legacy numbers.
 | D1236 | 2026-12-23 | Millwright pack switch (card #1712): sections of the hand-written decision files that a generated file cannot hold move out: status marks go to ROADMAP.md, "Not decided" goes to README.md, the preambles go to SPEC.md, and README.md gets one line "Decisions logged under other projects: D1183 (rusty_fuse)". | A generated file holds only rows; ROADMAP.md already holds status and SPEC.md holds the pack's framing (rusty-remind-me D182 (4)). File layout only, reversible. |
 | D1237 | 2026-12-23 | Millwright pack switch (card #1712): the top-level row rusty-fuse-high is not imported into Millwright. It only points at rusty_fuse D1183, which renders in rusty_fuse's own file; the README line on decisions logged elsewhere carries the pointer. | Importing it would put a second copy of D1183 under Millwright; one owner per fact (card #1766). |
 | D1238 | 2026-12-23 | Millwright pack switch (card #1712): handoff D8 gets its Source and Rejected fields written by hand from the repo row, because decisions import --apply skips a row with ambiguous supersede wording. D8 also gets partially_supersedes D7 and D9 gets reverses D8, as metadata only, so D7, D8 and D9 all stay live as history. | The apply would leave D8 without the fields the other ten rows get; metadata-only links record the D7-D8-D9 history without hiding any row. |
-<!-- remind-me sha256:073c211c7a95531ffd884f1314a953044493d2c6ec74fec03e7878eeb00b0590; verify: sed '$d' FILE | sha256sum -->
+| D1286 | 2026-12-27 | mw:1112-measure-first-history. Millwright takes over the misfiled memory mem_f0a45e46 (the 2026-12-09 #1112 "measure-first" pick, filed as a fact under let-em-loose by let-em-loose D1276) as history only. It is not moved to another project and no question is logged. The pick is spent: #1109 (PR #2324) and #1110 (PR #2370) merged, and #1112 closed on D1129 (no phase 4 migration for now), which is the decision that now governs. The memory stays unchanged. | The pick was carried out and #1112 closed on D1129, which is the decision that now governs. Moving the memory or numbering it would add a spent duplicate to the log, and D1276 already rejected numbering such notes. Nothing remains open for the programme, so no question is needed. |
+<!-- remind-me sha256:4cfa5da92748a2c93dbccf36b3c89cd092b8cd5dc913b90301faafd0e7c339e6; verify: sed '$d' FILE | sha256sum -->
