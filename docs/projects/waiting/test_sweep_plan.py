@@ -35,9 +35,12 @@ def card(sess, step, occurrence=None, by="waiting-sweep/run1", cid=None, created
     return {**base, **kw}
 
 
-def run(sessions=(), cards=(), direct=None, complete=True, occurrences=None):
+COMPLETE = {"waiting": {"complete": True}, "others": {"complete": True}}
+
+
+def run(sessions=(), cards=(), direct=None, complete=True, occurrences=None, inventory=COMPLETE):
     return sp.plan({
-        "now": NOW, "cards": list(cards), "direct": direct or {},
+        "now": NOW, "cards": list(cards), "direct": direct or {}, "inventory": inventory,
         "occurrences": occurrences or {},
         "discovery": {"complete": complete, "reason": "page 3 failed", "sessions": list(sessions)},
     })["actions"]
@@ -308,8 +311,236 @@ class Redaction(unittest.TestCase):
 class Report(unittest.TestCase):
     def test_needs_nano_cards_that_say_decided_are_reported_only(self):
         c = {"id": "c1", "project": "other", "done": False, "tags": [sp.NEEDS_NANO], "state": "Decided: go"}
-        out = run([], [c])
+        out = sp.plan({"now": NOW, "cards": [], "others": [c], "inventory": COMPLETE,
+                       "discovery": {"complete": True, "sessions": []}})["actions"]
         self.assertEqual(out, [{"do": "report", "card": "c1", "reason": "state says Decided or Shipped"}])
+
+
+def pager(pages, fail_on="never"):
+    """A fake Board listing: `pages` maps cursor -> page; `fail_on` raises for that cursor."""
+    calls = []
+
+    def fetch(cursor):
+        calls.append(cursor)
+        if cursor == fail_on:
+            raise OSError("synthetic page failure")
+        return pages[cursor]
+    fetch.calls = calls
+    return fetch
+
+
+def page(*cards, nxt=None):
+    return {"cards": list(cards), "next_cursor": nxt}  # the board sends an explicit null last
+
+
+class Inventory(unittest.TestCase):
+    """Board paging is drained and checked on its own, never inferred from session discovery."""
+
+    def setUp(self):
+        self.s = session(1, step="pick one")
+        self.owned = card("session_EXAMPLE1", "pick one", cid="owned-on-page-two")
+        self.filler = [card(f"session_EXAMPLE{n}", "x", cid=f"filler-{n}", created=n) for n in range(10, 15)]
+
+    def test_drain_follows_next_cursor_to_the_last_page(self):
+        fetch = pager({None: page(*self.filler, nxt="c1"), "c1": page(self.owned)})
+        got = sp.drain(fetch)
+        self.assertTrue(got["complete"])
+        self.assertEqual(fetch.calls, [None, "c1"])
+        self.assertIn("owned-on-page-two", {c["id"] for c in got["cards"]})
+
+    def test_page_two_owned_card_prevents_a_duplicate_filing(self):
+        got = sp.drain(pager({None: page(*self.filler, nxt="c1"), "c1": page(self.owned)}))
+        acts = run([self.s], got["cards"], inventory={"waiting": got, "others": got})
+        self.assertNotIn("file", [a["do"] for a in acts])
+
+    def test_first_page_only_would_have_filed_so_completeness_is_what_protects(self):
+        first_only = [c for c in self.filler]
+        acts = run([self.s], first_only)
+        self.assertIn("file", [a["do"] for a in acts])
+        acts = run([self.s], first_only, inventory={"waiting": {"complete": False, "reason": "page failed: OSError"}, "others": {"complete": True}})
+        self.assertNotIn("file", [a["do"] for a in acts])
+        self.assertIn("waiting inventory incomplete: page failed: OSError; nothing filed", [a.get("reason") for a in acts])
+
+    def test_page_two_failure_is_incomplete_and_keeps_page_one(self):
+        got = sp.drain(pager({None: page(*self.filler, nxt="c1")}, fail_on="c1"))
+        self.assertFalse(got["complete"])
+        self.assertEqual(got["reason"], "page failed: OSError")
+        self.assertEqual(len(got["cards"]), 5)
+
+    def test_repeated_cursor_is_incomplete(self):
+        got = sp.drain(pager({None: page(self.owned, nxt="c1"), "c1": page(nxt="c1")}))
+        self.assertEqual((got["complete"], got["reason"]), (False, "repeated cursor"))
+
+    def test_page_cap_is_incomplete(self):
+        pages = {None: page(nxt="c0")}
+        pages.update({f"c{i}": page(nxt=f"c{i + 1}") for i in range(10)})
+        got = sp.drain(pager(pages), max_pages=3)
+        self.assertEqual((got["complete"], got["reason"]), (False, "page cap reached"))
+
+    def test_malformed_pages_are_incomplete(self):
+        for bad in ({}, {"cards": "x"}, {"cards": [{"no": "id"}]}, {"cards": [], "next_cursor": 7}, None):
+            with self.subTest(bad=bad):
+                self.assertFalse(sp.drain(pager({None: bad}))["complete"])
+
+    def test_blank_cursor_and_unusable_ids_are_incomplete(self):
+        bad_ids = ("", None, 7, ["x"], {"x": 1})
+        for bid in bad_ids:
+            with self.subTest(id=bid):
+                self.assertFalse(sp.drain(pager({None: page({"id": bid})}))["complete"])
+        self.assertEqual(sp.drain(pager({None: page(nxt="")}))["reason"], "malformed cursor")
+
+    def test_page_one_missing_cursor_never_pages_on(self):
+        fetch = pager({None: {"cards": [self.owned]}})
+        self.assertFalse(sp.drain(fetch)["complete"])
+        self.assertEqual(fetch.calls, [None])
+
+    def test_summary_only_owned_card_on_page_two_blocks_filing(self):
+        summary = {"id": "owned-on-page-two", "project": "waiting", "done": False, "tags": [sp.NEEDS_NANO]}
+        got = sp.drain(pager({None: page(*self.filler, nxt="c1"), "c1": page(summary)}))
+        self.assertTrue(got["complete"])
+        acts = run([self.s], got["cards"], inventory={"waiting": got, "others": got})
+        self.assertNotIn("file", [a["do"] for a in acts])
+        self.assertIn("waiting inventory incomplete: card evidence missing on owned-on-page-two; nothing filed", [a.get("reason") for a in acts])
+
+    def test_unread_creator_evidence_blocks_filing_and_duplicate_repair(self):
+        no_creator = {k: v for k, v in self.owned.items() if k != "created_by"}
+        twin = card("session_EXAMPLE1", "pick one", cid="twin", created=2)
+        acts = run([self.s], [no_creator, twin])
+        self.assertNotIn("file", [a["do"] for a in acts])
+        self.assertNotIn("close", [a["do"] for a in acts])
+
+    def test_a_cross_project_card_with_a_waiting_id_never_stands_in_for_waiting_inventory(self):
+        out = sp.plan({"now": NOW, "cards": [], "inventory": COMPLETE, "occurrences": {},
+                       "others": [{**self.owned, "project": "other", "state": "Decided"}],
+                       "discovery": {"complete": True, "sessions": [self.s]}})
+        self.assertIn("file", [a["do"] for a in out["actions"]])
+        self.assertIn("report", [a["do"] for a in out["actions"]])
+
+    def test_bare_id_record_without_a_project_blocks_filing(self):
+        got = sp.drain(pager({None: page({"id": "owned"})}))
+        self.assertTrue(got["complete"])
+        acts = run([self.s], got["cards"], inventory={"waiting": got, "others": got})
+        self.assertNotIn("file", [a["do"] for a in acts])
+        self.assertIn("waiting inventory incomplete: card evidence missing on owned; nothing filed", [a.get("reason") for a in acts])
+
+    def test_blank_creator_body_or_missing_state_blocks_filing(self):
+        for key, bad in (("created_by", ""), ("created_by", "  "), ("body", " "), ("done", None), ("done", "no"), ("project", "other")):
+            with self.subTest(key=key, bad=bad):
+                weak = {**self.owned, key: bad}
+                self.assertNotIn("file", [a["do"] for a in run([self.s], [weak])])
+
+    def test_conflicting_id_drops_both_records_so_no_stale_closure(self):
+        stale = {**self.owned, "body": "key: stale\ndigest: d\noccurrence: unknown\nsession: session_EXAMPLE1\nlink: x"}
+        got = sp.drain(pager({None: page(self.owned, nxt="c1"), "c1": page(stale)}))
+        self.assertFalse(got["complete"])
+        self.assertEqual(got["cards"], [])
+        archived = {"id": "session_EXAMPLE1", "session_status": sp.ARCHIVED, "status_bucket": DONE, "post_turn_summary": {}}
+        acts = run([], got["cards"], direct={"session_EXAMPLE1": archived}, inventory={"waiting": got, "others": COMPLETE["others"]})
+        self.assertNotIn("close", [a["do"] for a in acts])
+
+    def test_valid_direct_closure_on_a_fully_evidenced_card_survives_a_conflict_elsewhere(self):
+        good = card("session_EXAMPLE2", "other step", cid="good")
+        clash = {"id": "clash", "project": "waiting", "done": False, "created_by": "waiting-sweep/run1", "body": "a"}
+        got = sp.drain(pager({None: page(good, clash, nxt="c1"), "c1": page({**clash, "body": "b"})}))
+        archived = {"id": "session_EXAMPLE2", "session_status": sp.ARCHIVED, "status_bucket": DONE, "post_turn_summary": {}}
+        acts = run([], got["cards"], direct={"session_EXAMPLE2": archived}, inventory={"waiting": got, "others": COMPLETE["others"]})
+        self.assertEqual([("close", "good")], [(a["do"], a["card"]) for a in acts if a["do"] == "close"])
+
+    def raw(self, **kw):
+        base = json.loads((FIXTURES / "board_card_full.json").read_text())
+        key = sp.step_key("session_EXAMPLE1", "pick one", "evt-1")
+        base["body"] = base["body"].replace("KEY", key).replace("DIGEST", sp.step_digest("session_EXAMPLE1", "pick one"))
+        return {**base, **kw}
+
+    def test_a_pinned_api_shaped_open_card_normalizes_and_blocks_a_duplicate_filing(self):
+        card_ = sp.normalize_card(self.raw(), "waiting-sweep/run1")
+        self.assertIs(card_["done"], False)
+        self.assertEqual(card_["project"], "waiting")
+        got = sp.drain(pager({None: page(self.raw())}))
+        self.assertTrue(got["complete"])
+        acts = run([self.s], [card_], occurrences={"session_EXAMPLE1": "evt-1"})
+        self.assertNotIn("file", [a["do"] for a in acts])
+
+    def test_the_cli_input_takes_raw_board_cards_with_their_creator(self):
+        raw = {"card": self.raw(), "created_by": "waiting-sweep/run1"}
+        out = sp.plan({"now": NOW, "waiting_raw": [raw], "inventory": COMPLETE, "occurrences": {"session_EXAMPLE1": "evt-1"},
+                       "discovery": {"complete": True, "sessions": [self.s]}})
+        self.assertNotIn("file", [a["do"] for a in out["actions"]])
+        out = sp.plan({"now": NOW, "waiting_raw": [{"card": self.raw(column=None), "created_by": "waiting-sweep/run1"}, "junk"],
+                       "inventory": COMPLETE, "discovery": {"complete": True, "sessions": [self.s]}})
+        self.assertFalse(out["waiting_complete"])
+
+    def test_done_and_closed_cards_are_done_even_without_done_ms(self):
+        shipped = sp.normalize_card(self.raw(column="done", done_ms=5), "waiting-sweep/run1")
+        dropped = sp.normalize_card(self.raw(column="done", closed={"reason": "wont_do", "at_ms": 5}), "waiting-sweep/run1")
+        bare = sp.normalize_card(self.raw(column="done"), "waiting-sweep/run1")
+        self.assertEqual([True, True, True], [shipped["done"], dropped["done"], bare["done"]])
+
+    def test_contradictory_or_malformed_state_is_invalid_and_never_closed_or_trusted(self):
+        for kw in ({"done_ms": 5}, {"closed": {"reason": "wont_do", "at_ms": 5}}, {"column": ""}, {"column": None},
+                   {"column": ["done"]}, {"done_ms": "5"}, {"done_ms": True}, {"closed": "yes"}):
+            with self.subTest(kw=kw):
+                norm = sp.normalize_card(self.raw(**kw), "waiting-sweep/run1")
+                self.assertIsNone(norm["done"])
+                archived = {"id": "session_EXAMPLE1", "session_status": sp.ARCHIVED, "status_bucket": DONE, "post_turn_summary": {}}
+                acts = run([], [norm], direct={"session_EXAMPLE1": archived})
+                self.assertNotIn("close", [a["do"] for a in acts])
+                self.assertIn("waiting inventory incomplete: card evidence missing on 00000000-0000-4000-8000-000000000001; nothing filed",
+                              [a.get("reason") for a in acts])
+
+    def test_an_invalid_record_is_skipped_but_unrelated_valid_closures_stand(self):
+        bad = sp.normalize_card(self.raw(column=None), "waiting-sweep/run1")
+        good = card("session_EXAMPLE2", "other step", cid="good")
+        archived = {"id": "session_EXAMPLE2", "session_status": sp.ARCHIVED, "status_bucket": DONE, "post_turn_summary": {}}
+        acts = run([], [bad, good], direct={"session_EXAMPLE2": archived})
+        self.assertEqual([("close", "good")], [(a["do"], a["card"]) for a in acts if a["do"] == "close"])
+
+    def test_missing_done_state_is_never_open(self):
+        c = card("session_EXAMPLE1", "pick one", cid="nodone")
+        del c["done"]
+        archived = {"id": "session_EXAMPLE1", "session_status": sp.ARCHIVED, "status_bucket": DONE, "post_turn_summary": {}}
+        acts = run([], [c], direct={"session_EXAMPLE1": archived})
+        self.assertNotIn("close", [a["do"] for a in acts])
+
+    def test_a_page_without_next_cursor_is_incomplete(self):
+        """An unpaged answer (no limit sent) has no cursor key; it is not proof of the last page."""
+        got = sp.drain(pager({None: {"cards": [self.owned]}}))
+        self.assertEqual((got["complete"], got["reason"]), (False, "page without next_cursor"))
+
+    def test_conflicting_duplicate_ids_are_incomplete(self):
+        other = {**self.owned, "tags": ["changed"]}
+        got = sp.drain(pager({None: page(self.owned, nxt="c1"), "c1": page(other)}))
+        self.assertEqual((got["complete"], got["reason"]), (False, "conflicting duplicate id owned-on-page-two"))
+
+    def test_duplicate_cards_across_pages_collapse_by_id(self):
+        got = sp.drain(pager({None: page(self.owned, nxt="c1"), "c1": page(self.owned)}))
+        self.assertEqual(len(got["cards"]), 1)
+
+    def test_missing_or_malformed_inventory_counts_as_incomplete(self):
+        for inv in ({}, {"waiting": {}}, {"waiting": {"complete": "yes"}}, {"waiting": None}):
+            with self.subTest(inv=inv):
+                self.assertNotIn("file", [a["do"] for a in run([self.s], inventory=inv)])
+
+    def test_incomplete_waiting_inventory_skips_duplicate_repair(self):
+        old = card("session_EXAMPLE1", "pick one", cid="old", created=1)
+        new = card("session_EXAMPLE1", "pick one", cid="new", created=2)
+        inv = {"waiting": {"complete": False, "reason": "repeated cursor"}, "others": {"complete": True}}
+        self.assertNotIn("close", [a["do"] for a in run([], [old, new], inventory=inv)])
+
+    def test_incomplete_waiting_inventory_still_closes_from_a_fresh_direct_read(self):
+        c = card("session_EXAMPLE1", "pick one", cid="c")
+        done = {"id": "session_EXAMPLE1", "session_status": sp.ARCHIVED, "status_bucket": DONE, "post_turn_summary": {}}
+        inv = {"waiting": {"complete": False, "reason": "page cap reached"}, "others": {"complete": True}}
+        acts = run([], [c], direct={"session_EXAMPLE1": done}, inventory=inv)
+        self.assertEqual([("close", "c")], [(a["do"], a["card"]) for a in acts if a["do"] == "close"])
+
+    def test_cross_project_coverage_is_reported_separately_and_never_blocks_filing(self):
+        inv = {"waiting": {"complete": True}, "others": {"complete": False, "reason": "page failed: OSError"}}
+        out = sp.plan({"now": NOW, "cards": [], "direct": {}, "inventory": inv, "occurrences": {},
+                       "discovery": {"complete": True, "sessions": [self.s]}})
+        self.assertEqual((out["waiting_complete"], out["others_complete"]), (True, False))
+        self.assertIn("file", [a["do"] for a in out["actions"]])
+        self.assertIn("cross-project inventory incomplete: page failed: OSError", [a.get("reason") for a in out["actions"]])
 
 
 class Golden(unittest.TestCase):

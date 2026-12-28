@@ -11,10 +11,12 @@ import json
 import re
 import sys
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
 OWNER_PREFIX = "waiting-sweep"
 MAX_AGE = timedelta(days=45)
+MAX_PAGES = 50
+DONE_COLUMN = "done"  # `Column::DONE` in domain.rs
 STEP_MAX = 120
 NEEDS_NANO, NEEDS_HANDS = "needs-nano", "needs-hands-on"
 ARCHIVED = "SESSION_STATUS_ARCHIVED"
@@ -136,14 +138,108 @@ def _card_occurrence(card: dict[str, Any]) -> str | None:
     return match.group(1) if match and match.group(1) != "unknown" else None
 
 
+def _text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _valid(c: Any) -> bool:
+    """A fully evidenced `waiting` card: this project, a usable id, an explicit boolean `done`, a
+    body and a nonblank creator. Only such a record may take part in any closure or write."""
+    return (isinstance(c, dict) and c.get("project") == "waiting" and _ident(c.get("id"))
+            and isinstance(c.get("done"), bool) and _text(c.get("body")) and _text(c.get("created_by")))
+
+
+def normalize_card(raw: Any, created_by: Any) -> dict[str, Any]:
+    """The planner's card from one raw `board_list` full-view card (`api.rs` `CardOut`, which flattens
+    `domain.rs` `Card`) and its creator from the `created` event. Open or done comes only from the
+    stored column: `done` is true for the Done column (a dropped card has `closed` and no `done_ms`),
+    false for any other column with neither `done_ms` nor `closed` set. A card that says otherwise,
+    or has an unreadable column, gets `done: None` and so fails `_valid`."""
+    r = raw if isinstance(raw, dict) else {}
+    column, done_ms, closed = r.get("column"), r.get("done_ms"), r.get("closed")
+    stamp_ok = done_ms is None or (isinstance(done_ms, int) and not isinstance(done_ms, bool))
+    done: bool | None = None
+    if _ident(column) and stamp_ok and (closed is None or isinstance(closed, dict)):
+        marked = done_ms is not None or closed is not None
+        done = True if column == DONE_COLUMN else (None if marked else False)
+    tags = r.get("tags")
+    return {
+        "id": r.get("id"), "project": r.get("project"), "body": r.get("body"),
+        "tags": tags if isinstance(tags, list) else [], "state": r.get("state", ""),
+        "created_ms": r.get("created_ms"), "created_by": created_by, "done": done,
+    }
+
+
 def _owned_open(cards: list[dict[str, Any]], prefix: str) -> list[dict[str, Any]]:
-    """Open cards in `waiting` whose own created event names the routine's credential."""
+    """Open cards in `waiting` whose own created event names the routine's credential. A record
+    that is not fully evidenced is never eligible, for closure or anything else."""
     return [
         c for c in cards
-        if c.get("project") == "waiting" and not c.get("done")
-        and hand(c.get("created_by", "")) == prefix and _card_key(c) and _card_session(c)
+        if _valid(c) and not c["done"]
+        and hand(c["created_by"]) == prefix and _card_key(c) and _card_session(c)
         and _card_digest(c)
     ]
+
+
+def drain(fetch: Callable[[str | None], Any], max_pages: int = MAX_PAGES) -> dict[str, Any]:
+    """Drain a paged Board listing. `fetch(cursor)` returns `{"cards": [...], "next_cursor": str|None}`
+    and may raise. Returns `{"cards", "complete", "reason"}`; a failed or malformed page, a repeated
+    cursor or the page cap makes it incomplete, never "the rest is absent"."""
+    cards: dict[str, dict[str, Any]] = {}
+    seen: set[str] = set()
+    cursor: str | None = None
+    for _ in range(max_pages):
+        try:
+            page = fetch(cursor)
+        except Exception as exc:  # the reason is reported, and the inventory is marked incomplete
+            return _partial(cards, f"page failed: {type(exc).__name__}")
+        batch = page.get("cards") if isinstance(page, dict) else None
+        if not isinstance(batch, list) or not all(isinstance(c, dict) and _ident(c.get("id")) for c in batch):
+            return _partial(cards, "malformed page")
+        if "next_cursor" not in page:  # the board sends an explicit null on the last page
+            return _partial(cards, "page without next_cursor")
+        nxt = page["next_cursor"]
+        if nxt is not None and not _ident(nxt):
+            return _partial(cards, "malformed cursor")
+        for c in batch:
+            if cards.setdefault(c["id"], c) != c:
+                del cards[c["id"]]  # ambiguous evidence is never used, not even the first record
+                return _partial(cards, f"conflicting duplicate id {c['id']}")
+        if nxt is None:
+            return {"cards": list(cards.values()), "complete": True, "reason": ""}
+        if nxt in seen:
+            return _partial(cards, "repeated cursor")
+        seen.add(nxt)
+        cursor = nxt
+    return _partial(cards, "page cap reached")
+
+
+def _ident(value: Any) -> bool:
+    """A usable id or cursor: a nonempty string (never a list or dict, which cannot index)."""
+    return isinstance(value, str) and bool(value)
+
+
+def _partial(cards: dict[str, dict[str, Any]], reason: str) -> dict[str, Any]:
+    return {"cards": list(cards.values()), "complete": False, "reason": reason}
+
+
+def _inventory(data: dict[str, Any], name: str) -> tuple[bool, str]:
+    """Whether a Board listing was read to its end. Absent or malformed means not complete."""
+    inv = data.get("inventory", {})
+    entry = inv.get(name) if isinstance(inv, dict) else None
+    if isinstance(entry, dict) and entry.get("complete") is True:
+        return True, ""
+    reason = entry.get("reason") if isinstance(entry, dict) else None
+    return False, str(reason or "not read")
+
+
+def _evidence_gap(cards: list[dict[str, Any]]) -> str | None:
+    """The id of the first card of the `waiting` listing that is not fully evidenced, else None.
+    Such a record cannot show a card absent, so the inventory is incomplete."""
+    for c in cards:
+        if not _valid(c):
+            return str(c.get("id")) if isinstance(c, dict) else "?"
+    return None
 
 
 def observe(read: Any, session_id: str) -> tuple[str, str] | str:
@@ -210,21 +306,34 @@ def _close_reason(obs: tuple[str, str], read: dict[str, Any], card: dict[str, An
 
 
 def plan(data: dict[str, Any]) -> dict[str, Any]:
-    """The actions for one run. Closures come only from `direct` reads; incomplete discovery
-    creates and updates nothing."""
+    """The actions for one run. Closures come only from `direct` reads. Filing needs complete
+    session discovery and a complete read of the `waiting` cards (`inventory.waiting`); a partial
+    read also stops duplicate repair, since the older twin may be on an unread page. Cross-project
+    coverage (`inventory.others`) only qualifies the report-only lines, which come from their own
+    `others` list and can never overwrite or stand in for a `waiting` card."""
     prefix = data.get("owner_prefix", OWNER_PREFIX)
     now = _time(data["now"])
-    cards: list[dict[str, Any]] = data.get("cards", [])
+    cards: list[dict[str, Any]] = data.get("cards", []) + [
+        normalize_card(item.get("card"), item.get("created_by")) if isinstance(item, dict) else normalize_card(None, None)
+        for item in data.get("waiting_raw", [])
+    ]
     discovery = data.get("discovery", {})
     complete = bool(discovery.get("complete"))
     direct: dict[str, Any] = data.get("direct", {})
     occurrences: dict[str, str | None] = data.get("occurrences", {})
+    waiting_ok, waiting_why = _inventory(data, "waiting")
+    gap = _evidence_gap(cards) if waiting_ok else None
+    if gap:
+        waiting_ok, waiting_why = False, f"card evidence missing on {gap}"
+    others_ok, others_why = _inventory(data, "others")
     owned = _owned_open(cards, prefix)
     actions: list[dict[str, Any]] = []
 
     seen: dict[str, dict[str, Any]] = {}
     for card in sorted(owned, key=lambda c: c.get("created_ms", 0)):
         key = _card_key(card) or ""
+        if not waiting_ok:
+            break
         if key in seen:
             actions.append({"do": "close", "card": card["id"], "reason": "duplicate"})
         else:
@@ -252,8 +361,12 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
 
     if not complete:
         actions.append({"do": "skip", "reason": "discovery incomplete: " + str(discovery.get("reason", "unknown"))})
+    if not waiting_ok:
+        actions.append({"do": "skip", "reason": f"waiting inventory incomplete: {waiting_why}; nothing filed"})
+    if not others_ok:
+        actions.append({"do": "skip", "reason": f"cross-project inventory incomplete: {others_why}"})
     closed_keys = {_card_key(c) for c in owned if c["id"] in closed}
-    for session in _latest(discovery.get("sessions", [])) if complete else []:
+    for session in _latest(discovery.get("sessions", [])) if complete and waiting_ok else []:
         if not _selected(session, now):
             continue
         sid, step = session["id"], _step(session)
@@ -276,12 +389,12 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
             ),
         })
 
-    for card in cards:
+    for card in data.get("others", []):
         if card.get("done") or NEEDS_NANO not in card.get("tags", []):
             continue
         if _DONE_STATE.search(card.get("state", "")):
             actions.append({"do": "report", "card": card["id"], "reason": "state says Decided or Shipped"})
-    return {"complete": complete, "actions": actions}
+    return {"complete": complete, "waiting_complete": waiting_ok, "others_complete": others_ok, "actions": actions}
 
 
 if __name__ == "__main__":

@@ -55,6 +55,14 @@
       }
     ]
   },
+  "inventory": {
+    "others": {
+      "complete": true
+    },
+    "waiting": {
+      "complete": true
+    }
+  },
   "now": "2026-12-28T12:00:00Z",
   "occurrences": {
     "session_EXAMPLE1": "evt-1",
