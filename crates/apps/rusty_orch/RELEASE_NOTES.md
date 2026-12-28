@@ -4,6 +4,11 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## builder start: a live start is bound to the reviewed plan
+**2026-12-28**
+
+- Operator action: `rusty_orch builder start --live` now requires `--expect-id`, `--expect-rev` and `--expect-brief-sha256`. Run the same command without `--live` first (the dry run) and copy `id`, `rev` and `brief_sha256` from its one-line JSON plan into those flags. The live start re-reads the card and refuses, before it takes the card, writes to BBP or calls a model, any card whose board id, revision or brief digest differs, so a card edited while the operator waited is not started. `--dry-run` rejects the three flags. Nothing else about the exact-revision take changes. `builder start --live` has never run against a live board (Let Em Loose #1892).
+
 ## Witness acceptance against the real gateway
 **2026-12-20**
 
