@@ -40,6 +40,11 @@ def hand(actor: str) -> str:
     return re.split(r"[/#]", actor, maxsplit=1)[0]
 
 
+def step_digest(session_id: str, step: str) -> str:
+    """Digest of the raw step text for one session; what 'the same step' means."""
+    return hashlib.sha256(f"{session_id}\n{step}".encode()).hexdigest()
+
+
 def step_key(session_id: str, step: str, occurrence: str | None) -> str:
     """Full identity of one waiting step: the raw text plus the event that raised it."""
     raw = "\n".join((session_id, step, occurrence or "unknown"))
@@ -52,24 +57,31 @@ def unsafe(text: str) -> bool:
     return any(p.search(text) for p in _UNSAFE)
 
 
+def normalize(text: str) -> str:
+    """Collapse whitespace; never cuts, so redaction sees the whole text."""
+    return " ".join(text.split())
+
+
 def one_line(text: str) -> str:
     """Collapse whitespace and cut to the step limit."""
-    return " ".join(text.split())[:STEP_MAX]
+    return normalize(text)[:STEP_MAX]
 
 
 def render_title(session_id: str, session_title: str, step: str) -> str:
-    """A Board title that never carries unsafe text (design, "Redaction")."""
+    """A Board title that never carries unsafe text (design, "Redaction"). The unsafe check
+    runs on the complete text before any cut, and again on the rendered title."""
     generic = f"Session {session_id[-8:]} waits on you"
-    title = one_line(session_title)
-    if unsafe(title) or not title:
+    title_full = normalize(session_title)
+    if not title_full or unsafe(title_full):
         return generic
-    step = one_line(step)
-    if not step or unsafe(step):
+    title = title_full[:STEP_MAX]
+    step_full = normalize(step)
+    if not step_full or unsafe(step_full):
         out = f"{title} waits on you (see session)"
-    elif _PLACEHOLDER.search(step):
+    elif _PLACEHOLDER.search(step_full):
         out = f"{title} has a question open"
     else:
-        out = step
+        out = step_full[:STEP_MAX]
     return generic if unsafe(out) else out
 
 
@@ -109,21 +121,45 @@ def _card_session(card: dict[str, Any]) -> str | None:
     return match.group(1) if match else None
 
 
+def _card_digest(card: dict[str, Any]) -> str | None:
+    match = re.search(r"^digest: ([0-9a-f]{64})$", card.get("body", ""), re.M)
+    return match.group(1) if match else None
+
+
+def _card_occurrence(card: dict[str, Any]) -> str | None:
+    """The event id stored on the card, or None when it was `unknown`."""
+    match = re.search(r"^occurrence: (\S+)$", card.get("body", ""), re.M)
+    return match.group(1) if match and match.group(1) != "unknown" else None
+
+
 def _owned_open(cards: list[dict[str, Any]], prefix: str) -> list[dict[str, Any]]:
     """Open cards in `waiting` whose own created event names the routine's credential."""
     return [
         c for c in cards
         if c.get("project") == "waiting" and not c.get("done")
         and hand(c.get("created_by", "")) == prefix and _card_key(c) and _card_session(c)
+        and _card_digest(c)
     ]
 
 
-def _close_reason(direct: dict[str, Any], key: str, card_session: str) -> str | None:
-    if not waiting(direct):
+def _fresh(read: Any, session_id: str) -> bool:
+    """A direct read usable as evidence: this session, with a status in it."""
+    return (
+        isinstance(read, dict) and read.get("id") == session_id
+        and ("status_bucket" in read or "session_status" in read)
+    )
+
+
+def _close_reason(read: dict[str, Any], card: dict[str, Any], session_id: str) -> str | None:
+    """Why a fresh direct read says the card is finished. A repeated question needs both
+    event ids known and different; an unknown id on either side never churns the card."""
+    if not waiting(read):
         return "session archived or no longer waiting"
-    occurrence = direct.get("occurrence")
-    if step_key(card_session, _step(direct), occurrence) != key:
+    if step_digest(session_id, _step(read)) != _card_digest(card):
         return "step changed"
+    was, now = _card_occurrence(card), read.get("occurrence")
+    if was and now and was != now:
+        return "repeated question"
     return None
 
 
@@ -147,8 +183,8 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
             actions.append({"do": "close", "card": card["id"], "reason": "duplicate"})
         else:
             seen[key] = card
-    closed = {a["card"] for a in actions}
 
+    closed = {a["card"] for a in actions}
     for card in owned:
         if card["id"] in closed:
             continue
@@ -157,9 +193,13 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
         if read is None:
             actions.append({"do": "skip", "card": card["id"], "reason": "session not read"})
             continue
-        reason = _close_reason(read, _card_key(card) or "", sid)
+        if not _fresh(read, sid):
+            actions.append({"do": "skip", "card": card["id"], "reason": "evidence missing or contradictory"})
+            continue
+        reason = _close_reason(read, card, sid)
         if reason:
             actions.append({"do": "close", "card": card["id"], "reason": reason})
+            closed.add(card["id"])
 
     if not complete:
         actions.append({"do": "skip", "reason": "discovery incomplete: " + str(discovery.get("reason", "unknown"))})
@@ -167,14 +207,19 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
         if not _selected(session, now):
             continue
         sid, step = session["id"], _step(session)
-        key = step_key(sid, step, occurrences.get(sid))
-        if key in seen:
+        if any(_card_session(c) == sid and c["id"] not in closed for c in owned):
             continue
+        occurrence = occurrences.get(sid)
+        key = step_key(sid, step, occurrence)
         actions.append({
             "do": "file", "session": sid, "key": key,
             "title": render_title(sid, session.get("title", ""), step),
             "tag": classify(step), "project": "waiting",
-            "body": f"key: {key}\nsession: {sid}\nlink: https://claude.ai/code/{sid}",
+            "body": (
+                f"key: {key}\ndigest: {step_digest(sid, step)}\n"
+                f"occurrence: {occurrence or 'unknown'}\nsession: {sid}\n"
+                f"link: https://claude.ai/code/{sid}"
+            ),
         })
 
     for card in cards:

@@ -11,12 +11,15 @@ DONE = "SESSION_STATUS_BUCKET_COMPLETED"
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
-def session(n, bucket=BLOCKED, step="", status="SESSION_STATUS_IDLE", updated="2026-12-27T00:00:00Z", title=None):
-    return {
+def session(n, bucket=BLOCKED, step="", status="SESSION_STATUS_IDLE", updated="2026-12-27T00:00:00Z", title=None, occurrence=None):
+    out = {
         "id": f"session_EXAMPLE{n}", "title": title or f"Example session {n}",
         "session_status": status, "status_bucket": bucket, "updated_at": updated,
         "post_turn_summary": {"needs_action": step} if step else {},
     }
+    if occurrence:
+        out["occurrence"] = occurrence
+    return out
 
 
 def card(sess, step, occurrence=None, by="waiting-sweep/run1", cid=None, created=1, **kw):
@@ -24,7 +27,10 @@ def card(sess, step, occurrence=None, by="waiting-sweep/run1", cid=None, created
     base = {
         "id": cid or f"card-{sess}-{created}", "project": "waiting", "done": False,
         "created_by": by, "created_ms": created, "tags": [sp.NEEDS_NANO],
-        "body": f"key: {key}\nsession: {sess}\nlink: x",
+        "body": (
+            f"key: {key}\ndigest: {sp.step_digest(sess, step)}\n"
+            f"occurrence: {occurrence or 'unknown'}\nsession: {sess}\nlink: x"
+        ),
     }
     return {**base, **kw}
 
@@ -68,17 +74,58 @@ class Filing(unittest.TestCase):
         existing = card("session_EXAMPLE1", "pick a direction")
         self.assertEqual(run([s], [existing], {"session_EXAMPLE1": s}), [])
 
-    def test_repeated_placeholder_with_new_occurrence_is_a_new_step(self):
+    def test_repeated_placeholder_with_known_different_events_is_a_new_step(self):
         step = "Approve or deny AskUserQuestion"
-        s = session(1, step=step)
         old = card("session_EXAMPLE1", step, occurrence="evt1")
-        out = run([s], [old], {"session_EXAMPLE1": s}, occurrences={"session_EXAMPLE1": "evt2"})
-        self.assertEqual(sorted(a["do"] for a in out), ["close", "file"])
+        read = session(1, step=step, occurrence="evt2")
+        out = run([read], [old], {"session_EXAMPLE1": read}, occurrences={"session_EXAMPLE1": "evt2"})
+        self.assertEqual(kinds(out), [("close", "repeated question"), ("file", "needs-nano")])
 
-    def test_unknown_occurrence_never_churns_an_unchanged_step(self):
-        s = session(1, step="pick a direction")
-        old = card("session_EXAMPLE1", "pick a direction", occurrence=None)
-        self.assertEqual(run([s], [old], {"session_EXAMPLE1": s}), [])
+
+class OccurrenceTransitions(unittest.TestCase):
+    """Event ids only ever decide a repeat when both are known and fresh direct evidence says so."""
+    STEP = "pick a direction"
+
+    def check(self, card_occ, read_occ, disc_occ, want):
+        old = card("session_EXAMPLE1", self.STEP, occurrence=card_occ)
+        read = session(1, step=self.STEP, occurrence=read_occ)
+        out = run([session(1, step=self.STEP)], [old], {"session_EXAMPLE1": read},
+                  occurrences={"session_EXAMPLE1": disc_occ})
+        self.assertEqual([a["do"] for a in out], want)
+
+    def test_known_to_missing_does_not_churn(self):
+        self.check("evt1", None, None, [])
+
+    def test_missing_to_known_does_not_churn(self):
+        self.check(None, "evt1", "evt1", [])
+
+    def test_known_to_same_does_not_churn(self):
+        self.check("evt1", "evt1", "evt1", [])
+
+    def test_known_to_different_is_a_repeat(self):
+        self.check("evt1", "evt2", "evt2", ["close", "file"])
+
+    def test_text_change_with_missing_event_still_closes(self):
+        old = card("session_EXAMPLE1", self.STEP, occurrence="evt1")
+        read = session(1, step="another step")
+        out = run([], [old], {"session_EXAMPLE1": read})
+        self.assertEqual(kinds(out), [("close", "step changed")])
+
+    def test_absent_or_contradictory_direct_evidence_is_skipped(self):
+        old = card("session_EXAMPLE1", self.STEP, occurrence="evt1")
+        for read in ({}, {"id": "session_EXAMPLE9", "status_bucket": BLOCKED}, {"id": "session_EXAMPLE1"}):
+            self.assertEqual(kinds(run([], [old], {"session_EXAMPLE1": read})),
+                             [("skip", "evidence missing or contradictory")])
+
+    def test_old_card_not_closed_blocks_a_new_filing(self):
+        old = card("session_EXAMPLE1", self.STEP, occurrence="evt1")
+        out = run([session(1, step="another step")], [old], {"session_EXAMPLE1": None})
+        self.assertEqual(kinds(out), [("skip", "session not read")])
+
+    def test_discovery_alone_never_closes(self):
+        old = card("session_EXAMPLE1", self.STEP, occurrence="evt1")
+        out = run([session(1, step="another step")], [old], {})
+        self.assertEqual(kinds(out), [("skip", "session not read")])
 
 
 class Closing(unittest.TestCase):
@@ -145,6 +192,20 @@ class Redaction(unittest.TestCase):
             "A" * 32, "Bearer abc", "ghp_abcdefgh1234", "api_key=abc",
         ):
             self.assertTrue(sp.unsafe(text), text)
+
+    def test_secret_shapes_straddling_the_cut_are_caught_before_truncating(self):
+        for step in (
+            ("choose " * 16) + "token=" + ("A" * 40),
+            ("x " * 55) + ("B" * 40),
+            ("see " * 29) + "https://example.com/p?q=1",
+        ):
+            title = sp.render_title("session_EXAMPLE1", "Example session 1", step)
+            self.assertEqual(title, "Example session 1 waits on you (see session)")
+            self.assertNotIn("choose", title)
+
+    def test_long_unsafe_session_title_uses_generic(self):
+        title = sp.render_title("session_EXAMPLE1", ("w " * 70) + ("C" * 40), "pick a direction")
+        self.assertEqual(title, "Session EXAMPLE1 waits on you")
 
     def test_plain_words_are_safe_and_steps_are_cut(self):
         self.assertFalse(sp.unsafe("pick a direction"))

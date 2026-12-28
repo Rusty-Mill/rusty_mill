@@ -1,7 +1,7 @@
 {
   "cards": [
     {
-      "body": "key: 3bd4a5a7431e0510b3aefcd432c6e9a4a0a63b4f603579e0f05cc193ccfa1ffc\nsession: session_EXAMPLE3\nlink: x",
+      "body": "key: 3bd4a5a7431e0510b3aefcd432c6e9a4a0a63b4f603579e0f05cc193ccfa1ffc\ndigest: d18fb35ba88751a31f9f74052b172b0e325d1eb046cb704dbb196eac4dc5aab7\noccurrence: unknown\nsession: session_EXAMPLE3\nlink: x",
       "created_by": "waiting-sweep/run1",
       "created_ms": 1,
       "done": false,
