@@ -161,10 +161,10 @@ def observe(read: Any, session_id: str) -> tuple[str, str] | str:
     summary = read.get("post_turn_summary")
     if not isinstance(summary, dict):
         return "summary evidence missing"
-    action = summary.get("needs_action")
-    if action is not None and not isinstance(action, str):
+    action = summary.get("needs_action", "")  # an absent field is an explicit empty step
+    if not isinstance(action, str):  # a present null or other type is not evidence
         return "summary evidence malformed"
-    return ("blocked" if bucket == BUCKET_BLOCKED else "settled", action or "")
+    return ("blocked" if bucket == BUCKET_BLOCKED else "settled", action)
 
 
 def _latest(sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:

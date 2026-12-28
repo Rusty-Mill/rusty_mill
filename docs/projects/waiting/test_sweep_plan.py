@@ -240,8 +240,13 @@ class SummaryEvidence(unittest.TestCase):
 
     def test_non_string_needs_action_is_malformed(self):
         for bucket in (BLOCKED, DONE):
-            read = {"id": "session_EXAMPLE1", "status_bucket": bucket, "post_turn_summary": {"needs_action": 5}}
-            self.assertEqual(kinds(self.direct_run(read)), [("skip", "summary evidence malformed")])
+            for value in (5, None, ["x"]):
+                read = {"id": "session_EXAMPLE1", "status_bucket": bucket, "post_turn_summary": {"needs_action": value}}
+                self.assertEqual(kinds(self.direct_run(read)), [("skip", "summary evidence malformed")])
+
+    def test_an_absent_needs_action_in_an_explicit_summary_is_an_empty_step(self):
+        read = {"id": "session_EXAMPLE1", "status_bucket": DONE, "post_turn_summary": {"recent_action": "x"}}
+        self.assertEqual(kinds(self.direct_run(read))[0], ("close", "session archived or no longer waiting"))
 
     def test_blocked_with_an_explicit_empty_summary_keeps_the_card(self):
         read = session(1, bucket=BLOCKED, occurrence="E1")
