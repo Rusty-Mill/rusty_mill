@@ -38,6 +38,19 @@ const RETRIES: usize = 3;
 /// The actor named on the events that number cards.
 const NUMBERER: &str = "board";
 
+/// What [`Board::take_exact`] checks on the card inside its one write.
+#[derive(Debug, Clone, Copy)]
+pub struct TakeFence<'a> {
+    /// The revision the taker last read.
+    pub rev: u64,
+    /// The project the taker read the card in.
+    pub project: &'a str,
+    /// Tags the card must carry.
+    pub require: &'a [String],
+    /// Tags the card must not carry.
+    pub forbid: &'a [String],
+}
+
 /// Role name -> capabilities. The board enforces roles; defining them is
 /// the caller's job (orch), so [`Roles::default`] is only a starting set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2487,6 +2500,93 @@ impl<S: Store> Board<S> {
                 ..entered
             };
             crate::duties::on_claim(&claimed, flow, by, now)
+        })
+    }
+
+    /// Take exactly one card, exclusively: a card in a queue, at revision `fence.rev`, of
+    /// `fence.project`, unclaimed (a claim of `by` counts as held: a resume is `take`'s),
+    /// carrying every `require` tag and no `forbid` tag, with its dependencies Done and its
+    /// project open. All of it is checked on the card being committed, so no writer slips in
+    /// between; any miss refuses the whole take and writes nothing. The returned card's `rev`
+    /// is the acquisition identity [`Board::untake_exact`] needs.
+    ///
+    /// # Errors
+    /// [`BoardError::StaleRev`] on a changed card, [`BoardError::Claimed`] on a held one,
+    /// [`BoardError::Invalid`] on another project or a tag miss, and whatever [`Board::take`]
+    /// would refuse (dependencies, project, role, scope).
+    pub fn take_exact(
+        &self,
+        by: &Actor,
+        id: Uuid,
+        fence: &TakeFence<'_>,
+    ) -> Result<Card, BoardError> {
+        let _links = self.links();
+        let flow = self.flow();
+        self.apply_in(&flow, id, by, EventKind::Moved, |c, now| {
+            if c.rev != fence.rev {
+                return Err(BoardError::StaleRev {
+                    expected: fence.rev,
+                    actual: c.rev,
+                });
+            }
+            if c.project != fence.project {
+                return Err(BoardError::Invalid("card is in another project"));
+            }
+            if let Some(holder) = &c.claim {
+                return Err(BoardError::Claimed(holder.clone()));
+            }
+            if !fence.require.iter().all(|t| c.tags.contains(t))
+                || fence.forbid.iter().any(|t| c.tags.contains(t))
+            {
+                return Err(BoardError::Invalid("card tags do not allow a start"));
+            }
+            let Some(enter) = flow.entry_column(&c.column) else {
+                return Err(BoardError::Conflict);
+            };
+            if !flow.actionable(&c.column, &by.caps) || !flow.actionable(enter, &by.caps) {
+                return Err(BoardError::Forbidden(Capability::Build));
+            }
+            self.check_accepts(&c.project)?;
+            self.check_takeable(c)?;
+            let entered = c.move_to(&flow, enter, by, now)?;
+            let claimed = Card {
+                claim: Some(by.name.clone()),
+                ..entered
+            };
+            crate::duties::on_claim(&claimed, &flow, by, now)
+        })
+    }
+
+    /// Undo [`Board::take_exact`] for a start that never began: only the claim holder, only
+    /// while the card is still at the acquisition revision `if_rev` (so nothing was written
+    /// since: no comment, move or edit), and only back into the queue it was entered from.
+    /// Not a release of someone else's claim and not a movement-policy bypass: it is the
+    /// reverse of the one move `take_exact` made.
+    ///
+    /// # Errors
+    /// [`BoardError::StaleRev`] when the card changed since, [`BoardError::NotClaimant`] when
+    /// `by` does not hold it, [`BoardError::Invalid`] when the card is not in an entered column.
+    pub fn untake_exact(&self, id: Uuid, by: &Actor, if_rev: u64) -> Result<Card, BoardError> {
+        let _links = self.links();
+        let flow = self.flow();
+        self.apply_in(&flow, id, by, EventKind::Released, |c, now| {
+            if c.rev != if_rev {
+                return Err(BoardError::StaleRev {
+                    expected: if_rev,
+                    actual: c.rev,
+                });
+            }
+            if c.claim.as_deref() != Some(&by.name) {
+                return Err(BoardError::NotClaimant);
+            }
+            let Some(queue) = flow
+                .work_queues()
+                .into_iter()
+                .find(|q| flow.entry_column(q) == Some(&c.column))
+            else {
+                return Err(BoardError::Invalid("card is not in an entered column"));
+            };
+            Ok(c.arrive(&queue, now))
         })
     }
 

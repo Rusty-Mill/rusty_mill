@@ -2,13 +2,15 @@
 //! command. It reads a Ready card, checks it is still startable (the watcher
 //! is keyless and only a hint; orch decides), and plans the BBP task and
 //! claim the card becomes: task `card-<n>`, the brief from the card's text,
-//! one `claim` post. Without `--dry-run` it then does it (slice 3, Nano's go
-//! 2026-12-28): [`begin`] claims the card on the board (`card_take`, atomic,
-//! Ready to Building), opens the BBP task, posts the claim and, on any
-//! failure after the card is taken, notes it and releases the card. `run`
-//! then hands the claim to `builder run`, which is the paid part. Restarts:
-//! `bbp open` refuses an existing `card-<n>` task, so a second start fails
-//! closed and a card is never given two claims.
+//! one `claim` post. With `--live` (and `RUSTY_ORCH_LIVE_START=1`; the default
+//! is a dry run) it then does it: [`begin`] takes exactly that card on the board
+//! (`card_take` with `if_rev`: one write checks revision, project, approval,
+//! holds, dependencies and the project's state, and refuses a card anyone holds),
+//! opens the BBP task and posts the claim. Only a failure that proves nothing
+//! began is undone, with `card_untake` at the acquisition revision; once a task
+//! may exist the card stays claimed with a note. `run` then hands the claim to
+//! `builder run`, which is the paid part. Restarts: `bbp open` refuses an
+//! existing `card-<n>` task, so a second start fails closed.
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -19,7 +21,7 @@ use crate::args::ArgsError;
 use crate::board_watch::{summary, Board, HttpBoard};
 use crate::builder;
 
-pub const USAGE: &str = "usage: rusty_orch builder start --card <n> --board <http://host:port> --project <name> [--token-file <path>] --dry-run\n       rusty_orch builder start <config.json> --card <n> --board <url> --project <name> [--token-file <path>]\n           --roster <roster.json> --profiles <profiles.json> <builder run flags, except --task and --claim>\n\nRead Ready card <n>, check it is still startable and plan its run. Refuses when the project is paused or\narchived, when the board answers for a different card, or for a card that is not Ready, is claimed, lacks the\n`design-approved` tag, carries `needs-nano`, `gate:owner`, `parked` or `blocked`, or has a dependency not Done\n(#1892).\n\nWith --dry-run it prints the plan as one JSON line (the BBP task `card-<n>`, the brief made from the card's text\nand the claim to post) and writes nothing. Without it: take the card on the board (atomic claim, Ready to\nBuilding), open BBP task `card-<n>` with --roster and --profiles, post the claim, then run `builder run` on it\nwith the remaining flags (see `builder run --help`): that makes real model calls. If anything fails after the\ncard was taken, it comments on the card and releases it. The board token is read from --token-file and is not\npassed to bbp.";
+pub const USAGE: &str = "usage: rusty_orch builder start --card <n> --board <http://host:port> --project <name> [--token-file <path>] [--dry-run]\n       rusty_orch builder start <config.json> --card <n> --board <url> --project <name> [--token-file <path>] --live\n           --roster <roster.json> --profiles <profiles.json> <builder run flags, except --task and --claim>\n\nRead Ready card <n>, check it is still startable and plan its run. Refuses when the project is paused or\narchived, when the board answers for a different card, or for a card that is not Ready, is claimed, lacks the\n`design-approved` tag, carries `needs-nano`, `gate:owner`, `parked` or `blocked`, or has a dependency not Done\n(#1892).\n\nBy default (or with --dry-run) it prints the plan as one JSON line (the BBP task `card-<n>`, the brief made from the card's text\nand the claim to post) and writes nothing. With --live, and RUSTY_ORCH_LIVE_START=1 in the environment: take that exact card on the\nboard (exclusive, at the revision read, Ready to Building), open BBP task `card-<n>` with --roster and --profiles, post the claim, then\nrun `builder run` on it with the remaining flags (see `builder run --help`): that makes real model calls. A failure that proves nothing\nbegan returns the card to Ready; otherwise it is left claimed with a note. The board token is read from --token-file and is not\npassed to bbp.";
 
 /// What `builder start` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,8 +62,8 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
         Some("start") => {}
         _ => return Err(ArgsError::Help),
     }
-    let (mut card, mut board, mut project, mut token_file, mut dry_run) =
-        (None, None, None, None, false);
+    let (mut card, mut board, mut project, mut token_file) = (None, None, None, None);
+    let (mut dry_run, mut live_flag) = (false, false);
     let (mut roster, mut profiles) = (None, None);
     // Everything else is `builder run`'s: its config path and flags.
     let mut rest = Vec::new();
@@ -69,8 +71,8 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
         if a == "-h" || a == "--help" {
             return Err(ArgsError::Help);
         }
-        if a == "--dry-run" {
-            dry_run = true;
+        if a == "--dry-run" || a == "--live" {
+            (dry_run, live_flag) = (dry_run || a == "--dry-run", live_flag || a == "--live");
             continue;
         }
         if !a.starts_with('-') {
@@ -94,14 +96,17 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
         }
     }
     let card = card.ok_or_else(|| usage("--card is required".into()))?;
-    let live = match dry_run {
+    if dry_run && live_flag {
+        return Err(usage("--dry-run and --live exclude each other".into()));
+    }
+    let live = match !live_flag {
         true => match rest.first() {
             Some(extra) => return Err(usage(format!("unknown argument {extra}"))),
             None => None,
         },
         false => {
             let need = |v: Option<PathBuf>, f: &str| {
-                v.ok_or_else(|| usage(format!("{f} is required without --dry-run")))
+                v.ok_or_else(|| usage(format!("{f} is required with --live")))
             };
             let argv = ["run".to_owned()].into_iter().chain(rest).chain([
                 "--task".to_owned(),
@@ -128,6 +133,9 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
 /// The card's text, as `card_get` gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardText {
+    /// The card's id and revision as read: what the take is fenced on.
+    pub id: String,
+    pub rev: u64,
     pub number: u64,
     pub project: String,
     pub title: String,
@@ -149,6 +157,8 @@ impl CardText {
         .filter_map(|(h, k)| field(k).filter(|s| !s.is_empty()).map(|s| (h, s)))
         .collect();
         Some(Self {
+            id: field("id")?,
+            rev: card.get("rev")?.as_u64()?,
             number: card.get("number")?.as_u64()?,
             project: field("project")?,
             title: field("title")?,
@@ -160,6 +170,10 @@ impl CardText {
 /// What the card becomes in BBP.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
+    /// The card's id and revision the plan was read at; the take names both.
+    pub id: String,
+    pub rev: u64,
+    pub project: String,
     /// The BBP task id; the card number makes it unique, so a restart's
     /// `bbp open` refuses it rather than making a second claim.
     pub task: String,
@@ -176,6 +190,9 @@ pub fn plan(card: &CardText) -> Plan {
         brief.push_str(&format!("\n## {heading}\n\n{text}\n"));
     }
     Plan {
+        id: card.id.clone(),
+        rev: card.rev,
+        project: card.project.clone(),
         task: format!("card-{}", card.number),
         brief,
         claim: format!(
@@ -257,9 +274,10 @@ pub fn prepare(
 /// What `card_take` did, as far as `start` can prove.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Take {
-    Taken,
-    /// The card was read again and is still Ready and unclaimed: nothing was
-    /// acquired.
+    /// Taken exclusively; the acquisition revision (what an undo is fenced on).
+    Taken(u64),
+    /// The card was read again at the planned revision, Ready and unclaimed:
+    /// nothing was acquired.
     NotTaken(String),
     /// The write's outcome is unknown (a lost reply, say) and the card is no
     /// longer Ready and unclaimed: it may be held by this start.
@@ -268,14 +286,14 @@ pub enum Take {
 
 /// The board writes `start` makes, as the orchestrator's credential.
 pub trait Claims {
-    /// Claim the card and move it Ready to Building (`card_take`).
-    fn take(&mut self, card: u64) -> Take;
+    /// Take exactly the planned card, exclusively, at the planned revision
+    /// (`card_take` with `if_rev`).
+    fn take(&mut self, plan: &Plan, card: u64) -> Take;
     /// The card as the board states it now (`card_get`).
     fn read(&mut self, card: u64) -> Result<Value, String>;
-    /// Move the held card back to Ready; the board needs the claim for it.
-    fn requeue(&mut self, card: u64) -> Result<(), String>;
-    /// Give the claim back (`card_release`).
-    fn release(&mut self, card: u64) -> Result<(), String>;
+    /// Undo the take (`card_untake`): back to Ready, only while the card is
+    /// still at the acquisition revision `rev` and this credential holds it.
+    fn untake(&mut self, plan: &Plan, card: u64, rev: u64) -> Result<(), String>;
     /// Leave a note on the card.
     fn note(&mut self, card: u64, text: &str) -> Result<(), String>;
 }
@@ -284,83 +302,82 @@ pub trait Claims {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Open {
     Opened,
+    /// The task is readable: another start owns it.
     Exists,
+    /// Nothing was opened: the failure came before the task existed.
+    Failed(String),
 }
 
 /// The BBP task a card becomes.
 pub trait Bbp {
     /// Open task `plan.task` with the plan's brief and assign the roles.
-    /// [`Open::Exists`] when the task already exists: another start owns it.
+    /// [`Open::Exists`] when the task already exists: another start owns it;
+    /// [`Open::Failed`] only when nothing was opened. An `Err` is ambiguous: the
+    /// task may exist.
     fn open(&mut self, plan: &Plan) -> Result<Open, String>;
     /// Post the plan's claim; its message id.
     fn post_claim(&mut self, plan: &Plan) -> Result<u64, String>;
 }
 
-/// Note a failed start on the card, put it back in Ready and release it, so
-/// it can start again once the cause is gone. Each step is reported; none
-/// stops the next.
-fn abandon(claims: &mut dyn Claims, card: u64, why: &str) -> String {
-    let ok = |r: Result<(), String>| r.map_or_else(|e| e, |()| "ok".into());
-    let noted = ok(claims.note(card, &format!("Orch could not start this card: {why}")));
-    let requeued = ok(claims.requeue(card));
-    let released = ok(claims.release(card));
-    format!("{why} (note: {noted}; back to Ready: {requeued}; release: {released})")
-}
-
-/// Whether the card, read again after the take, is still the one `plan` was
-/// made from: same project, still approved and free of holds, and the same
-/// text. The take cannot be conditional on this (it takes no revision), so
-/// it is checked once the claim is held.
-fn fence(plan: &Plan, project: &str, card: &Value) -> Result<(), String> {
-    let s = crate::board_watch::summary(card).ok_or("the card is unreadable after the take")?;
-    let text = CardText::read(card).ok_or("the card has no title or number after the take")?;
-    let approved = s.tags.iter().any(|t| t == crate::board_watch::APPROVED);
-    let held = s
-        .tags
-        .iter()
-        .any(|t| crate::board_watch::HOLDS.contains(&t.as_str()));
-    match (
-        s.project == project,
-        approved,
-        held,
-        self::plan(&text) == *plan,
-    ) {
-        (true, true, false, true) => Ok(()),
-        _ => {
-            Err("the card changed after it was read (project, approval, hold tags or text)".into())
+/// A start proven not to have begun: undo the take at its acquisition revision
+/// first (a note would move the revision), then say so on the card. When the
+/// undo cannot be shown to have worked, the card is left claimed and the note
+/// says so: nothing unfenced is tried.
+fn abandon(claims: &mut dyn Claims, plan: &Plan, card: u64, rev: u64, why: &str) -> String {
+    match claims.untake(plan, card, rev) {
+        Ok(()) => {
+            let _ = claims.note(
+                card,
+                &format!("Orch could not start this card ({why}); it is back in Ready."),
+            );
+            format!("{why} (card #{card} is back in Ready)")
+        }
+        Err(e) => {
+            let _ = claims.note(
+                card,
+                &format!("Orch could not start this card ({why}) and could not return it to Ready ({e}); it is left claimed."),
+            );
+            format!("{why} (card #{card} could not be returned to Ready: {e}; it is left claimed)")
         }
     }
 }
 
-/// Take the card, check it is still what `plan` was made from, open its task
-/// and post its claim. Any failure once the card is held is noted on it and
-/// the card put back in Ready and released. A take whose outcome is unknown
-/// is left alone: the card may be held, and only a person can tell.
+/// Leave the card claimed, with a note, for a start whose outcome is unclear.
+fn stop(claims: &mut dyn Claims, card: u64, why: &str) -> String {
+    let _ = claims.note(
+        card,
+        &format!("Orch stopped this start ({why}). The card is left claimed; nothing was undone."),
+    );
+    format!("{why}; card #{card} is left claimed and nothing was undone")
+}
+
+/// Take the card exclusively at the revision `plan` was read at (the board
+/// checks revision, project, approval, holds, dependencies and the project's
+/// state in the same write), open its task and post its claim. Only a failure
+/// that proves nothing began (the take's own refusal, or `bbp open` failing
+/// before the task existed) is undone, and only at the acquisition revision.
+/// Anything after the task exists, or an unknown take, leaves the card claimed
+/// for a person: no claim is released that may be active.
 ///
 /// # Errors
 ///
-/// The step that failed, with what the cleanup did.
+/// The step that failed, with what was and was not done.
 pub fn begin(
     plan: &Plan,
-    project: &str,
     card: u64,
     claims: &mut dyn Claims,
     bbp: &mut dyn Bbp,
 ) -> Result<u64, String> {
-    match claims.take(card) {
-        Take::Taken => {}
+    let rev = match claims.take(plan, card) {
+        Take::Taken(rev) => rev,
         Take::NotTaken(why) => return Err(why),
         Take::Unknown(why) => {
             return Err(format!(
                 "card_take's outcome is unknown ({why}); card #{card} may be held: check the board, nothing was cleaned up"
             ))
         }
-    }
-    let opened = claims
-        .read(card)
-        .and_then(|c| fence(plan, project, &c))
-        .and_then(|()| bbp.open(plan));
-    let made = match opened {
+    };
+    match bbp.open(plan) {
         // Another start made the task first and owns the card: leave both.
         Ok(Open::Exists) => {
             let why = format!(
@@ -368,57 +385,50 @@ pub fn begin(
                 plan.task
             );
             let _ = claims.note(card, &format!("Orch did not start this card: {why}."));
-            return Err(why);
+            Err(why)
         }
-        Ok(Open::Opened) => bbp.post_claim(plan),
-        Err(e) => Err(e),
-    };
-    match made {
-        Ok(id) => {
-            // A lost note is not a reason to stop.
-            let _ = claims.note(
+        Ok(Open::Failed(why)) => Err(abandon(claims, plan, card, rev, &why)),
+        Err(why) => Err(stop(claims, card, &format!("the task may exist: {why}"))),
+        Ok(Open::Opened) => match bbp.post_claim(plan) {
+            Ok(id) => {
+                // A lost note is not a reason to stop.
+                let _ = claims.note(
+                    card,
+                    &format!(
+                        "Orch opened task {} and posted claim {id}; starting the builder.",
+                        plan.task
+                    ),
+                );
+                Ok(id)
+            }
+            Err(why) => Err(stop(
+                claims,
                 card,
-                &format!(
-                    "Orch opened task {} and posted claim {id}; starting the builder.",
-                    plan.task
-                ),
-            );
-            Ok(id)
-        }
-        Err(why) => Err(abandon(claims, card, &why)),
+                &format!("the task is open and a claim may have been issued: {why}"),
+            )),
+        },
     }
 }
 
-/// `builder run`'s result for a started card. A failure before any session
-/// was stored means the builder never launched, so the card is abandoned like
-/// any failed start; with a session, or when that cannot be checked, the
-/// launch may be live and the card is left claimed with a note.
+/// `builder run`'s result for a started card. The task and claim exist by
+/// now, so a failure never returns the card to Ready: it stays claimed, with a
+/// note, for `builder rerun` or a person.
 fn after_run(
     result: Result<String, String>,
-    session_stored: Result<bool, String>,
     card: u64,
     claims: &mut dyn Claims,
 ) -> Result<String, String> {
     let Err(why) = result else {
         return result;
     };
-    match session_stored {
-        Ok(false) => Err(abandon(claims, card, &why)),
-        other => {
-            let seen = other.map_or_else(
-                |e| format!("not checked: {e}"),
-                |_| "a session exists".into(),
-            );
-            let _ = claims.note(
-                card,
-                &format!("builder run failed ({seen}); the card is left claimed: {why}"),
-            );
-            Err(why)
-        }
-    }
+    let _ = claims.note(
+        card,
+        &format!("builder run failed; the card is left claimed with its task and claim: {why}"),
+    );
+    Err(why)
 }
 
-/// `card_take`, `card_release` and `card_comment` over Millboard's HTTP API.
+/// `card_take` and `card_untake` (fenced) and `card_comment` over Millboard's HTTP API.
 struct HttpClaims {
     board: crate::millboard::HttpMillboard,
 }
@@ -432,31 +442,58 @@ impl HttpClaims {
         }
         self.board.call(op, &args)
     }
+
+    /// The card now, as a summary.
+    fn state(&mut self, card: u64) -> Option<crate::board_watch::Summary> {
+        crate::board_watch::summary(&self.read(card).ok()?)
+    }
+}
+
+fn strings(v: &[&str]) -> Value {
+    let mut a = Value::array();
+    v.iter().for_each(|s| {
+        a.push(*s);
+    });
+    a
+}
+
+/// The acquisition revision, when `reply` is the planned card, taken and claimed.
+fn taken(reply: &Value, plan: &Plan, card: u64) -> Option<u64> {
+    let s = reply.get("card").and_then(crate::board_watch::summary)?;
+    (s.number == card && s.id == plan.id && s.column == "building" && s.claimed && s.rev > plan.rev)
+        .then_some(s.rev)
+}
+
+/// Whether the card, read again after a take that did not clearly succeed, is
+/// exactly as planned: Ready, unclaimed, at the planned revision.
+fn untouched(now: Option<&crate::board_watch::Summary>, plan: &Plan) -> bool {
+    now.is_some_and(|s| s.id == plan.id && s.column == "ready" && !s.claimed && s.rev == plan.rev)
+}
+
+/// Whether `now` shows the planned card back in Ready and unclaimed.
+fn returned(now: Option<&crate::board_watch::Summary>, plan: &Plan) -> bool {
+    now.is_some_and(|s| s.id == plan.id && s.column == "ready" && !s.claimed)
 }
 
 impl Claims for HttpClaims {
-    fn take(&mut self, card: u64) -> Take {
-        let failed = match self.call("card_take", card, &[]) {
-            Ok(reply) => {
-                let got = reply
-                    .get("card")
-                    .and_then(|c| c.get("number"))
-                    .and_then(Value::as_u64);
-                if got == Some(card) {
-                    return Take::Taken;
-                }
-                format!("card_take did not give card #{card}")
-            }
+    fn take(&mut self, plan: &Plan, card: u64) -> Take {
+        let mut args = Value::object();
+        args.insert("id", plan.id.as_str())
+            .insert("project", plan.project.as_str())
+            .insert("if_rev", plan.rev)
+            .insert("require_tags", strings(&[crate::board_watch::APPROVED]))
+            .insert("forbid_tags", strings(&crate::board_watch::HOLDS));
+        let failed = match self.board.call("card_take", &args) {
+            Ok(reply) => match taken(&reply, plan, card) {
+                Some(rev) => return Take::Taken(rev),
+                None => format!("card_take did not give card #{card} as taken"),
+            },
             Err(e) => e,
         };
         // Whatever went wrong, only the card itself says whether it was taken.
-        let free = self.read(card).ok().and_then(|c| {
-            let s = crate::board_watch::summary(&c)?;
-            (s.column == "ready" && !s.claimed).then_some(())
-        });
-        match free {
-            Some(()) => Take::NotTaken(failed),
-            None => Take::Unknown(failed),
+        match untouched(self.state(card).as_ref(), plan) {
+            true => Take::NotTaken(failed),
+            false => Take::Unknown(failed),
         }
     }
 
@@ -468,12 +505,29 @@ impl Claims for HttpClaims {
             .ok_or_else(|| "card_get: no card in the reply".into())
     }
 
-    fn requeue(&mut self, card: u64) -> Result<(), String> {
-        self.call("card_move", card, &[("to", "ready")]).map(drop)
-    }
-
-    fn release(&mut self, card: u64) -> Result<(), String> {
-        self.call("card_release", card, &[]).map(drop)
+    fn untake(&mut self, plan: &Plan, card: u64, rev: u64) -> Result<(), String> {
+        let mut args = Value::object();
+        args.insert("id", plan.id.as_str()).insert("if_rev", rev);
+        let failed = match self.board.call("card_untake", &args) {
+            Ok(reply)
+                if returned(
+                    reply
+                        .get("card")
+                        .and_then(crate::board_watch::summary)
+                        .as_ref(),
+                    plan,
+                ) =>
+            {
+                return Ok(())
+            }
+            Ok(_) => format!("card_untake did not return card #{card} to Ready"),
+            Err(e) => e,
+        };
+        // An ambiguous reply is settled by the card, never by a second write.
+        match returned(self.state(card).as_ref(), plan) {
+            true => Ok(()),
+            false => Err(failed),
+        }
     }
 
     fn note(&mut self, card: u64, text: &str) -> Result<(), String> {
@@ -516,8 +570,9 @@ impl BbpCli {
 impl Bbp for BbpCli {
     fn open(&mut self, plan: &Plan) -> Result<Open, String> {
         let brief = self.scratch.join(format!("{}.brief.md", plan.task));
-        std::fs::write(&brief, &plan.brief)
-            .map_err(|e| format!("brief {}: {e}", brief.display()))?;
+        if let Err(e) = std::fs::write(&brief, &plan.brief) {
+            return Ok(Open::Failed(format!("brief {}: {e}", brief.display())));
+        }
         let mut c = self.command();
         c.args(["open", "--mode", "claims", "--dir"])
             .arg(&self.dir)
@@ -542,7 +597,8 @@ impl Bbp for BbpCli {
                 .args(["--task", &plan.task]);
             return match self.run(probe) {
                 Ok(_) => Ok(Open::Exists),
-                Err(_) => Err(why),
+                // No task can be read: the open failed before it made one.
+                Err(_) => Ok(Open::Failed(why)),
             };
         }
         for (role, vendor) in [("claude-builder", "claude"), ("architect", "fixture")] {
@@ -661,12 +717,29 @@ fn posted(output: &str) -> Result<u64, String> {
     Err("bbp mcp: no reply to the claim".into())
 }
 
+/// The environment variable that must be `1` for a live start: execution stays off
+/// until the operator turns it on for that process.
+pub const LIVE_ENV: &str = "RUSTY_ORCH_LIVE_START";
+
+/// Refuse a live start unless [`LIVE_ENV`] is `1`.
+fn live_enabled(value: Option<&str>) -> Result<(), String> {
+    match value {
+        Some("1") => Ok(()),
+        _ => Err(format!(
+            "a live start is disabled: set {LIVE_ENV}=1 for it (it makes paid model calls and needs the owner's go)"
+        )),
+    }
+}
+
 /// Run `builder start`.
 ///
 /// # Errors
 ///
 /// As [`prepare`] and [`begin`]; past the dry run, as `builder run`.
 pub fn run(o: &Options) -> Result<String, String> {
+    if o.live.is_some() {
+        live_enabled(std::env::var(LIVE_ENV).ok().as_deref())?;
+    }
     let board = || HttpBoard {
         url: o.board.clone(),
         project: o.project.clone(),
@@ -710,23 +783,11 @@ pub fn run(o: &Options) -> Result<String, String> {
         roster: live.roster.clone(),
         profiles: live.profiles.clone(),
     };
-    let claim = begin(&plan, &o.project, o.card, &mut claims, &mut bbp)?;
+    let claim = begin(&plan, o.card, &mut claims, &mut bbp)?;
     let mut opts = b.clone();
     opts.task = plan.task.clone();
     opts.claim = rusty_bbp::MsgId(claim);
-    let result = builder::run(&opts);
-    let stored = || {
-        builder::sessions(&builder::SessionsOptions {
-            config: b.config.clone(),
-            dir: b.dir.clone(),
-            task: plan.task.clone(),
-            state: b.state.clone(),
-            claim: Some(opts.claim),
-        })
-        .map(|rows| !rows.trim().is_empty())
-    };
-    let stored = if result.is_err() { stored() } else { Ok(true) };
-    after_run(result, stored, o.card, &mut claims)
+    after_run(builder::run(&opts), o.card, &mut claims)
 }
 
 #[cfg(test)]
@@ -961,29 +1022,30 @@ mod tests {
     struct FakeClaims<'a> {
         log: &'a std::cell::RefCell<Log>,
         take: Take,
-        /// What `read` returns after the take.
-        card: Value,
-        fail_requeue: bool,
+        /// Whether `untake` is refused.
+        fail_untake: bool,
     }
     impl Claims for FakeClaims<'_> {
-        fn take(&mut self, card: u64) -> Take {
-            self.log.borrow_mut().0.push(format!("take {card}"));
+        fn take(&mut self, plan: &Plan, card: u64) -> Take {
+            self.log
+                .borrow_mut()
+                .0
+                .push(format!("take {card} {} rev {}", plan.id, plan.rev));
             self.take.clone()
         }
         fn read(&mut self, card: u64) -> Result<Value, String> {
             self.log.borrow_mut().0.push(format!("read {card}"));
-            Ok(self.card.get("card").cloned().unwrap())
+            Err("not used".into())
         }
-        fn requeue(&mut self, card: u64) -> Result<(), String> {
-            self.log.borrow_mut().0.push(format!("requeue {card}"));
-            match self.fail_requeue {
-                true => Err("move refused".into()),
+        fn untake(&mut self, _: &Plan, card: u64, rev: u64) -> Result<(), String> {
+            self.log
+                .borrow_mut()
+                .0
+                .push(format!("untake {card} rev {rev}"));
+            match self.fail_untake {
+                true => Err("stale".into()),
                 false => Ok(()),
             }
-        }
-        fn release(&mut self, card: u64) -> Result<(), String> {
-            self.log.borrow_mut().0.push(format!("release {card}"));
-            Ok(())
         }
         fn note(&mut self, card: u64, text: &str) -> Result<(), String> {
             self.log.borrow_mut().0.push(format!("note {card}: {text}"));
@@ -991,211 +1053,201 @@ mod tests {
         }
     }
 
+    /// What the fake `bbp` does.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Bbps {
+        Fine,
+        Exists,
+        /// `open` fails before any task exists.
+        Unopened,
+        /// `open` fails with the task possibly made.
+        OpenAmbiguous,
+        PostFails,
+    }
+
     struct FakeBbp<'a> {
         log: &'a std::cell::RefCell<Log>,
-        fail_open: bool,
-        fail_post: bool,
-        exists: bool,
+        how: Bbps,
     }
     impl Bbp for FakeBbp<'_> {
         fn open(&mut self, plan: &Plan) -> Result<Open, String> {
             self.log.borrow_mut().0.push(format!("open {}", plan.task));
-            match (self.exists, self.fail_open) {
-                (true, _) => Ok(Open::Exists),
-                (_, true) => Err("task exists".into()),
+            match self.how {
+                Bbps::Exists => Ok(Open::Exists),
+                Bbps::Unopened => Ok(Open::Failed("bbp open: no such roster".into())),
+                Bbps::OpenAmbiguous => Err("assign refused".into()),
                 _ => Ok(Open::Opened),
             }
         }
         fn post_claim(&mut self, plan: &Plan) -> Result<u64, String> {
             self.log.borrow_mut().0.push(format!("post {}", plan.task));
-            match self.fail_post {
-                true => Err("claim refused".into()),
-                false => Ok(41),
+            match self.how {
+                Bbps::PostFails => Err("claim refused".into()),
+                _ => Ok(41),
             }
         }
     }
 
-    struct Setup {
-        take: Take,
-        /// The card as read after the take.
-        after: Option<Value>,
-        fail_open: bool,
-        fail_post: bool,
-        exists: bool,
-    }
-
-    impl Default for Setup {
-        fn default() -> Self {
-            Self {
-                take: Take::Taken,
-                after: None,
-                fail_open: false,
-                fail_post: false,
-                exists: false,
-            }
-        }
-    }
-
-    fn begun(setup: Setup) -> (Result<u64, String>, Vec<String>) {
+    fn begun(take: Take, how: Bbps, fail_untake: bool) -> (Result<u64, String>, Vec<String>) {
         let log = std::cell::RefCell::new(Log::default());
-        let ready = card(7, "ready", "null", &OK);
-        let plan = go(ready.clone()).unwrap();
-        let after = setup
-            .after
-            .unwrap_or_else(|| card(7, "building", r#""me""#, &OK));
+        let plan = go(card(7, "ready", "null", &OK)).unwrap();
         let r = begin(
             &plan,
-            "p",
             7,
             &mut FakeClaims {
                 log: &log,
-                take: setup.take,
-                card: after,
-                fail_requeue: false,
+                take,
+                fail_untake,
             },
-            &mut FakeBbp {
-                log: &log,
-                fail_open: setup.fail_open,
-                fail_post: setup.fail_post,
-                exists: setup.exists,
-            },
+            &mut FakeBbp { log: &log, how },
         );
         (r, log.into_inner().0)
     }
 
     #[test]
-    fn begin_takes_checks_opens_then_posts() {
-        let (r, log) = begun(Setup::default());
+    fn begin_takes_the_exact_card_then_opens_then_posts() {
+        let (r, log) = begun(Take::Taken(2), Bbps::Fine, false);
         assert_eq!(r, Ok(41));
-        assert_eq!(
-            &log[..4],
-            ["take 7", "read 7", "open card-7", "post card-7"]
-        );
-        assert!(log[4].starts_with("note 7: Orch opened task card-7 and posted claim 41"));
-        assert_eq!(log.len(), 5);
+        assert_eq!(&log[..3], ["take 7 u7 rev 1", "open card-7", "post card-7"]);
+        assert!(log[3].starts_with("note 7: Orch opened task card-7 and posted claim 41"));
+        assert_eq!(log.len(), 4);
     }
 
     #[test]
     fn a_refused_take_touches_nothing_else() {
-        let (r, log) = begun(Setup {
-            take: Take::NotTaken("already claimed".into()),
-            ..Setup::default()
-        });
-        assert!(r.unwrap_err().contains("already claimed"));
-        assert_eq!(log, ["take 7"]);
+        let (r, log) = begun(Take::NotTaken("stale rev".into()), Bbps::Fine, false);
+        assert!(r.unwrap_err().contains("stale rev"));
+        assert_eq!(log, ["take 7 u7 rev 1"]);
     }
 
     #[test]
     fn an_unknown_take_is_left_alone_and_said_so() {
-        let (r, log) = begun(Setup {
-            take: Take::Unknown("timed out".into()),
-            ..Setup::default()
-        });
+        let (r, log) = begun(Take::Unknown("timed out".into()), Bbps::Fine, false);
         let e = r.unwrap_err();
         assert!(e.contains("unknown") && e.contains("may be held") && e.contains("timed out"));
-        assert_eq!(log, ["take 7"]);
+        assert_eq!(log, ["take 7 u7 rev 1"]);
     }
 
     #[test]
-    fn a_failure_after_the_take_notes_requeues_then_releases() {
-        for (fail_open, fail_post, why) in
-            [(true, false, "task exists"), (false, true, "claim refused")]
-        {
-            let (r, log) = begun(Setup {
-                fail_open,
-                fail_post,
-                ..Setup::default()
-            });
-            assert!(r.unwrap_err().contains(why));
-            assert_eq!(log.first().map(String::as_str), Some("take 7"));
-            let n = log.len();
-            assert!(log[n - 3].starts_with("note 7: Orch could not start this card"));
-            assert_eq!(&log[n - 2..], ["requeue 7", "release 7"]);
-            // A failed open never posts.
-            assert_eq!(log.iter().any(|l| l.starts_with("post")), !fail_open);
+    fn a_proven_unstarted_failure_untakes_at_the_acquisition_rev_then_notes() {
+        let (r, log) = begun(Take::Taken(2), Bbps::Unopened, false);
+        assert!(r.unwrap_err().contains("back in Ready"));
+        assert_eq!(
+            &log[1..],
+            ["open card-7", "untake 7 rev 2", log[3].as_str()]
+        );
+        assert!(log[3].starts_with("note 7: Orch could not start this card"));
+        assert!(!log.iter().any(|l| l.starts_with("post")));
+    }
+
+    #[test]
+    fn a_failed_untake_leaves_the_card_claimed_and_says_so() {
+        let (r, log) = begun(Take::Taken(2), Bbps::Unopened, true);
+        assert!(r.unwrap_err().contains("left claimed"));
+        assert!(log.last().unwrap().contains("could not return it to Ready"));
+    }
+
+    #[test]
+    fn an_ambiguous_task_or_claim_is_never_undone() {
+        for how in [Bbps::OpenAmbiguous, Bbps::PostFails] {
+            let (r, log) = begun(Take::Taken(2), how, false);
+            let e = r.unwrap_err();
+            assert!(
+                e.contains("left claimed") && e.contains("nothing was undone"),
+                "{e}"
+            );
+            assert!(!log.iter().any(|l| l.starts_with("untake")));
+            assert_eq!(
+                log.iter().any(|l| l.starts_with("post")),
+                how == Bbps::PostFails
+            );
         }
     }
 
     #[test]
     fn an_existing_task_leaves_the_card_with_its_owner() {
-        let (r, log) = begun(Setup {
-            exists: true,
-            ..Setup::default()
-        });
+        let (r, log) = begun(Take::Taken(2), Bbps::Exists, false);
         assert!(r.unwrap_err().contains("another start owns this card"));
-        // Noted, but neither moved back nor released: that would strand the other start.
-        assert!(!log.iter().any(|l| l.starts_with("requeue")
-            || l.starts_with("release")
-            || l.starts_with("post")));
+        assert!(!log
+            .iter()
+            .any(|l| l.starts_with("untake") || l.starts_with("post")));
         assert!(log
             .last()
             .unwrap()
             .starts_with("note 7: Orch did not start this card"));
     }
 
-    #[test]
-    fn a_card_that_changed_after_the_read_is_abandoned_before_bbp() {
-        let ok = ["design-approved"];
-        let edited = {
-            let mut c = card(7, "building", r#""me""#, &ok);
-            c.get_mut("card")
-                .unwrap()
-                .insert("body", "a different brief");
-            c
-        };
-        for changed in [
-            card(7, "building", r#""me""#, &[]),
-            card(7, "building", r#""me""#, &["design-approved", "needs-nano"]),
-            card(7, "building", r#""me""#, &["design-approved", "blocked"]),
-            edited,
-            Value::parse(
-                &card(7, "building", r#""me""#, &ok)
-                    .to_json_string()
-                    .replace(r#""project":"p""#, r#""project":"q""#),
-            )
-            .unwrap(),
-        ] {
-            let (r, log) = begun(Setup {
-                after: Some(changed),
-                ..Setup::default()
-            });
-            assert!(r.unwrap_err().contains("changed after it was read"));
-            assert!(!log
-                .iter()
-                .any(|l| l.starts_with("open") || l.starts_with("post")));
-            assert_eq!(&log[log.len() - 2..], ["requeue 7", "release 7"]);
-        }
-    }
-
-    fn after(
-        result: Result<String, String>,
-        stored: Result<bool, String>,
-    ) -> (Result<String, String>, Vec<String>) {
+    fn after(result: Result<String, String>) -> (Result<String, String>, Vec<String>) {
         let log = std::cell::RefCell::new(Log::default());
         let mut claims = FakeClaims {
             log: &log,
-            take: Take::Taken,
-            card: card(7, "building", "null", &OK),
-            fail_requeue: false,
+            take: Take::Taken(2),
+            fail_untake: false,
         };
-        let r = after_run(result, stored, 7, &mut claims);
+        let r = after_run(result, 7, &mut claims);
         (r, log.into_inner().0)
     }
 
     #[test]
-    fn a_run_that_never_stored_a_session_is_abandoned() {
-        let (r, log) = after(Err("bad config".into()), Ok(false));
-        assert!(r.unwrap_err().contains("bad config"));
-        assert_eq!(&log[log.len() - 2..], ["requeue 7", "release 7"]);
-        // A run that went on, or whose sessions could not be read, stays claimed.
-        for stored in [Ok(true), Err("store locked".to_owned())] {
-            let (r, log) = after(Err("died".into()), stored);
-            assert_eq!(r, Err("died".into()));
-            assert_eq!(log.len(), 1);
-            assert!(log[0].contains("left claimed"));
-        }
-        let (r, log) = after(Ok("row".into()), Ok(true));
+    fn a_failed_run_never_returns_the_card_to_ready() {
+        let (r, log) = after(Err("bad config".into()));
+        assert_eq!(r, Err("bad config".into()));
+        assert_eq!(log.len(), 1);
+        assert!(log[0].contains("left claimed"));
+        let (r, log) = after(Ok("row".into()));
         assert_eq!((r, log.len()), (Ok("row".into()), 0));
+    }
+
+    fn summary_of(column: &str, claim: &str, rev: u64) -> Value {
+        let mut c = card(7, column, claim, &OK);
+        c.get_mut("card").unwrap().insert("rev", rev);
+        c
+    }
+
+    #[test]
+    fn only_the_planned_card_taken_and_claimed_counts_as_taken() {
+        let plan = go(card(7, "ready", "null", &OK)).unwrap();
+        assert_eq!(
+            taken(&summary_of("building", r#""me""#, 2), &plan, 7),
+            Some(2)
+        );
+        // Wrong card, not claimed, not entered, or no new revision: not taken.
+        assert_eq!(taken(&summary_of("building", r#""me""#, 2), &plan, 8), None);
+        assert_eq!(taken(&summary_of("building", "null", 2), &plan, 7), None);
+        assert_eq!(taken(&summary_of("ready", r#""me""#, 2), &plan, 7), None);
+        assert_eq!(taken(&summary_of("building", r#""me""#, 1), &plan, 7), None);
+        assert_eq!(taken(&Value::parse("{}").unwrap(), &plan, 7), None);
+    }
+
+    #[test]
+    fn an_ambiguous_take_is_unstarted_only_when_the_card_is_exactly_as_planned() {
+        let plan = go(card(7, "ready", "null", &OK)).unwrap();
+        let s = |v: Value| crate::board_watch::summary(v.get("card").unwrap());
+        assert!(untouched(s(summary_of("ready", "null", 1)).as_ref(), &plan));
+        // Committed (timeout after commit), held by a rival, or edited since: unknown.
+        assert!(!untouched(
+            s(summary_of("building", r#""me""#, 2)).as_ref(),
+            &plan
+        ));
+        assert!(!untouched(
+            s(summary_of("ready", "null", 2)).as_ref(),
+            &plan
+        ));
+        assert!(!untouched(None, &plan));
+        // A failed undo is settled by the card: back in Ready counts, still held does not.
+        assert!(returned(s(summary_of("ready", "null", 3)).as_ref(), &plan));
+        assert!(!returned(
+            s(summary_of("building", r#""me""#, 2)).as_ref(),
+            &plan
+        ));
+        assert!(!returned(None, &plan));
+    }
+
+    #[test]
+    fn a_live_start_is_off_unless_the_environment_says_one() {
+        assert!(live_enabled(None).is_err());
+        assert!(live_enabled(Some("yes")).is_err());
+        assert!(live_enabled(Some("1")).is_ok());
     }
 
     #[test]
@@ -1247,6 +1299,7 @@ mod tests {
             "http://x",
             "--project",
             "p",
+            "--live",
         ];
         let with = |extra: &[&str]| a(&[&base[..], extra].concat());
         assert!(matches!(with(&[]), Err(ArgsError::Usage(m)) if m.contains("--roster")));
@@ -1258,10 +1311,14 @@ mod tests {
         assert!(
             matches!(e, Err(ArgsError::Usage(m)) if m.contains("--bbp") || m.contains("is required"))
         );
-        // Extra flags with --dry-run are refused.
+        // Without --live it is a dry run, and extra flags are refused.
+        let dry = |extra: &[&str]| a(&[&base[..7], extra].concat());
+        assert!(dry(&[]).unwrap().dry_run());
+        assert!(matches!(dry(&["--bbp", "x"]), Err(ArgsError::Usage(_))));
+        // The two modes exclude each other.
         assert!(matches!(
-            with(&["--dry-run", "--bbp", "x"]),
-            Err(ArgsError::Usage(_))
+            with(&["--dry-run"]),
+            Err(ArgsError::Usage(m)) if m.contains("exclude")
         ));
     }
 }
