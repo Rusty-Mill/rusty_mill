@@ -2582,7 +2582,7 @@ impl<S: Store> Board<S> {
     pub fn untake_exact(&self, id: Uuid, by: &Actor, if_rev: u64) -> Result<Card, BoardError> {
         let _links = self.links();
         let flow = self.flow();
-        let source = self.acquired_from(id, &by.name, if_rev)?;
+        let source = self.acquired_from(&flow, id, &by.name, if_rev)?;
         self.apply_in(&flow, id, by, EventKind::Released, |c, now| {
             if c.rev != if_rev {
                 return Err(BoardError::StaleRev {
@@ -2604,14 +2604,20 @@ impl<S: Store> Board<S> {
 
     /// The column a conditional take by `actor` at `rev` left card `id` in, when that take
     /// is the card's newest event; else a refusal.
-    fn acquired_from(&self, id: Uuid, actor: &str, rev: u64) -> Result<Column, BoardError> {
+    fn acquired_from(
+        &self,
+        flow: &Workflow,
+        id: Uuid,
+        actor: &str,
+        rev: u64,
+    ) -> Result<Column, BoardError> {
         let mut mine: Vec<Event> = self
             .store
             .events_since(None, usize::MAX)?
             .into_iter()
             .filter(|e| e.card == id)
             .collect();
-        let (Some(taken), Some(before)) = (mine.pop(), mine.pop()) else {
+        let Some(taken) = mine.pop() else {
             return Err(BoardError::Refused(
                 "no conditional take is on record".into(),
             ));
@@ -2621,7 +2627,23 @@ impl<S: Store> Board<S> {
                 "the card's newest event is not that conditional take".into(),
             ));
         }
-        Ok(before.column)
+        // The queue the card sat in is where the event before it left it. A card imported
+        // into SQLite has no such event (its log starts empty), so then the one queue that
+        // enters the card's column is the source; with several, the source is unknown and
+        // the undo is refused.
+        if let Some(before) = mine.pop() {
+            return Ok(before.column);
+        }
+        let mut sources = flow
+            .work_queues()
+            .into_iter()
+            .filter(|q| flow.entry_column(q) == Some(&taken.column));
+        match (sources.next(), sources.next()) {
+            (Some(only), None) => Ok(only),
+            _ => Err(BoardError::Refused(
+                "the card's source queue is not on record".into(),
+            )),
+        }
     }
 
     /// Refuse `card` while it is superseded or waits on a dependency. Checked on the card

@@ -339,3 +339,37 @@ fn a_take_leaves_the_project_status_lock_free() {
     b.set_project_status(&c.project, ProjectStatus::Paused, |_| Ok(()))
         .expect("a pause is not blocked after the take");
 }
+
+#[test]
+fn an_imported_card_with_an_empty_log_still_undoes_to_its_one_source_queue() {
+    use rusty_mill_board::sqlite::{Import, SqliteStore};
+    let dir = std::env::temp_dir().join(format!("mill_untake_import_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let store = SqliteStore::open(dir.join("board.db")).expect("open");
+    let mut card =
+        rusty_mill_board::domain::Card::new("a", "", vec![APPROVED.into()], 1).expect("card");
+    card.column = Column::READY;
+    card.rev = 3;
+    store
+        .import(&Import {
+            cards: std::slice::from_ref(&card),
+            numbers: &[(1, card.id)],
+            moves: &[],
+            milestones: &[],
+            source: &[],
+        })
+        .expect("import");
+    let b = Board::new(store, Roles::default());
+    let dev = b.roles().actor("claude", "builder").expect("role");
+    let (req, forbid) = ([APPROVED.to_owned()], []);
+    let t = b
+        .take_exact(
+            &dev,
+            card.id,
+            &fence(card.rev, &card.project, &req, &forbid),
+        )
+        .expect("take");
+    let back = b.untake_exact(card.id, &dev, t.rev).expect("untake");
+    assert_eq!(back.column, Column::READY);
+}
