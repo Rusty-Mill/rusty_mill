@@ -2,18 +2,24 @@
 //! command. It reads a Ready card, checks it is still startable (the watcher
 //! is keyless and only a hint; orch decides), and plans the BBP task and
 //! claim the card becomes: task `card-<n>`, the brief from the card's text,
-//! one `claim` post. Opening the task, claiming the card and the paid
-//! builder run are later slices and need Nano's go (#1892, 1894), so a start
-//! without `--dry-run` fails closed here.
+//! one `claim` post. Without `--dry-run` it then does it (slice 3, Nano's go
+//! 2026-12-28): [`begin`] claims the card on the board (`card_take`, atomic,
+//! Ready to Building), opens the BBP task, posts the claim and, on any
+//! failure after the card is taken, notes it and releases the card. `run`
+//! then hands the claim to `builder run`, which is the paid part. Restarts:
+//! `bbp open` refuses an existing `card-<n>` task, so a second start fails
+//! closed and a card is never given two claims.
 
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 
 use rusty_json::Value;
 
 use crate::args::ArgsError;
 use crate::board_watch::{summary, Board, HttpBoard};
+use crate::builder;
 
-pub const USAGE: &str = "usage: rusty_orch builder start --card <n> --board <http://host:port> --project <name> [--token-file <path>] --dry-run\n\nRead Ready card <n> and print the plan for its run as one JSON line: the BBP task (`card-<n>`), the brief\nmade from the card's text and the claim to post. Refuses when the project is paused or archived, when the board answers for a different card, or for a card that is not Ready, is claimed, lacks the\n`design-approved` tag, carries `needs-nano`, `gate:owner`, `parked` or `blocked`, or has a dependency not Done\n(#1892). Writes nothing. Only --dry-run is built: opening the task and the paid run wait for Nano's go.";
+pub const USAGE: &str = "usage: rusty_orch builder start --card <n> --board <http://host:port> --project <name> [--token-file <path>] --dry-run\n       rusty_orch builder start <config.json> --card <n> --board <url> --project <name> [--token-file <path>]\n           --roster <roster.json> --profiles <profiles.json> <builder run flags, except --task and --claim>\n\nRead Ready card <n>, check it is still startable and plan its run. Refuses when the project is paused or\narchived, when the board answers for a different card, or for a card that is not Ready, is claimed, lacks the\n`design-approved` tag, carries `needs-nano`, `gate:owner`, `parked` or `blocked`, or has a dependency not Done\n(#1892).\n\nWith --dry-run it prints the plan as one JSON line (the BBP task `card-<n>`, the brief made from the card's text\nand the claim to post) and writes nothing. Without it: take the card on the board (atomic claim, Ready to\nBuilding), open BBP task `card-<n>` with --roster and --profiles, post the claim, then run `builder run` on it\nwith the remaining flags (see `builder run --help`): that makes real model calls. If anything fails after the\ncard was taken, it comments on the card and releases it. The board token is read from --token-file and is not\npassed to bbp.";
 
 /// What `builder start` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,7 +28,24 @@ pub struct Options {
     pub board: String,
     pub project: String,
     pub token_file: Option<PathBuf>,
-    pub dry_run: bool,
+    /// `None` with `--dry-run`; else what the live start needs.
+    pub live: Option<Live>,
+}
+
+/// What a start past the dry run needs beyond the board flags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Live {
+    pub roster: PathBuf,
+    pub profiles: PathBuf,
+    /// `builder run`'s options; its `task` and `claim` are placeholders until
+    /// [`begin`] has made the claim.
+    pub builder: builder::Options,
+}
+
+impl Options {
+    pub fn dry_run(&self) -> bool {
+        self.live.is_none()
+    }
 }
 
 /// Parse `start --card … --board … [--token-file …] [--dry-run]`.
@@ -39,12 +62,19 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
     }
     let (mut card, mut board, mut project, mut token_file, mut dry_run) =
         (None, None, None, None, false);
+    let (mut roster, mut profiles) = (None, None);
+    // Everything else is `builder run`'s: its config path and flags.
+    let mut rest = Vec::new();
     while let Some(a) = it.next() {
         if a == "-h" || a == "--help" {
             return Err(ArgsError::Help);
         }
         if a == "--dry-run" {
             dry_run = true;
+            continue;
+        }
+        if !a.starts_with('-') {
+            rest.push(a);
             continue;
         }
         let v = it
@@ -58,15 +88,40 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
             "--board" => board = Some(v),
             "--project" => project = Some(v),
             "--token-file" => token_file = Some(PathBuf::from(v)),
-            other => return Err(usage(format!("unknown argument {other}"))),
+            "--roster" => roster = Some(PathBuf::from(v)),
+            "--profiles" => profiles = Some(PathBuf::from(v)),
+            _ => rest.extend([a, v]),
         }
     }
+    let card = card.ok_or_else(|| usage("--card is required".into()))?;
+    let live = match dry_run {
+        true => match rest.first() {
+            Some(extra) => return Err(usage(format!("unknown argument {extra}"))),
+            None => None,
+        },
+        false => {
+            let need = |v: Option<PathBuf>, f: &str| {
+                v.ok_or_else(|| usage(format!("{f} is required without --dry-run")))
+            };
+            let argv = ["run".to_owned()].into_iter().chain(rest).chain([
+                "--task".to_owned(),
+                format!("card-{card}"),
+                "--claim".to_owned(),
+                "0".to_owned(),
+            ]);
+            Some(Live {
+                roster: need(roster, "--roster")?,
+                profiles: need(profiles, "--profiles")?,
+                builder: builder::options(argv)?,
+            })
+        }
+    };
     Ok(Options {
-        card: card.ok_or_else(|| usage("--card is required".into()))?,
+        card,
         board: board.ok_or_else(|| usage("--board is required".into()))?,
         project: project.ok_or_else(|| usage("--project is required".into()))?,
         token_file,
-        dry_run,
+        live,
     })
 }
 
@@ -199,37 +254,308 @@ pub fn prepare(
     Ok(plan(&text))
 }
 
-/// Run `builder start`: only `--dry-run` is built.
+/// The board writes `start` makes: all through the board's own atomic
+/// operations, as the orchestrator's credential.
+pub trait Claims {
+    /// Claim the card and move it Ready to Building (`card_take`); refused
+    /// when anyone has claimed it or it is no longer Ready.
+    fn take(&mut self, card: u64) -> Result<(), String>;
+    /// Give the claim back (`card_release`).
+    fn release(&mut self, card: u64) -> Result<(), String>;
+    /// Leave a note on the card.
+    fn note(&mut self, card: u64, text: &str) -> Result<(), String>;
+}
+
+/// The BBP task a card becomes.
+pub trait Bbp {
+    /// Open task `plan.task` with the plan's brief and assign the roles;
+    /// refused when the task exists.
+    fn open(&mut self, plan: &Plan) -> Result<(), String>;
+    /// Post the plan's claim; its message id.
+    fn post_claim(&mut self, plan: &Plan) -> Result<u64, String>;
+}
+
+/// Take the card, open its task and post its claim. The card is taken first,
+/// so two starters cannot both go on; any failure after that is noted on the
+/// card and the card released, so it can start again once the cause is gone
+/// (an existing task is the cause that needs a person: `bbp open` refuses it).
 ///
 /// # Errors
 ///
-/// As [`prepare`]; without `--dry-run`, always.
-pub fn run(o: &Options) -> Result<String, String> {
-    if !o.dry_run {
-        return Err(
-            "only --dry-run is built: opening the task and the run wait for Nano's go (#1892)"
-                .into(),
-        );
+/// The step that failed, with what the cleanup did.
+pub fn begin(
+    plan: &Plan,
+    card: u64,
+    claims: &mut dyn Claims,
+    bbp: &mut dyn Bbp,
+) -> Result<u64, String> {
+    claims.take(card)?;
+    let made = bbp.open(plan).and_then(|()| bbp.post_claim(plan));
+    let Err(why) = made else {
+        let id = made.unwrap_or_default();
+        let note = format!("Orch started task {} with claim {id}.", plan.task);
+        // The claim exists and the run can go on; a lost note is not a reason to stop.
+        let _ = claims.note(card, &note);
+        return Ok(id);
+    };
+    let noted = claims.note(card, &format!("Orch could not start this card: {why}"));
+    let released = claims.release(card);
+    Err(format!(
+        "{why} (note: {}; release: {})",
+        noted.map_or_else(|e| e, |()| "ok".into()),
+        released.map_or_else(|e| e, |()| "ok".into())
+    ))
+}
+
+/// `card_take`, `card_release` and `card_comment` over Millboard's HTTP API.
+struct HttpClaims {
+    board: crate::millboard::HttpMillboard,
+}
+
+impl HttpClaims {
+    fn call(&self, op: &str, card: u64, extra: &[(&str, &str)]) -> Result<Value, String> {
+        let mut args = Value::object();
+        args.insert("id", card.to_string());
+        for (k, v) in extra {
+            args.insert(*k, *v);
+        }
+        self.board.call(op, &args)
     }
-    let mut board = HttpBoard {
+}
+
+impl Claims for HttpClaims {
+    fn take(&mut self, card: u64) -> Result<(), String> {
+        let reply = self.call("card_take", card, &[])?;
+        let got = reply
+            .get("card")
+            .and_then(|c| c.get("number"))
+            .and_then(Value::as_u64);
+        match got == Some(card) {
+            true => Ok(()),
+            false => Err(format!("card_take did not give card #{card}")),
+        }
+    }
+
+    fn release(&mut self, card: u64) -> Result<(), String> {
+        self.call("card_release", card, &[]).map(drop)
+    }
+
+    fn note(&mut self, card: u64, text: &str) -> Result<(), String> {
+        self.call("card_comment", card, &[("text", text)]).map(drop)
+    }
+}
+
+/// `bbp` run as a child process, as the toy run does (`1318-toy-run.sh`
+/// step 5). The board's token is not passed on.
+struct BbpCli {
+    bbp: PathBuf,
+    dir: PathBuf,
+    repo: PathBuf,
+    scratch: PathBuf,
+    roster: PathBuf,
+    profiles: PathBuf,
+}
+
+impl BbpCli {
+    fn command(&self) -> Command {
+        let mut c = Command::new(&self.bbp);
+        c.env_remove(orch_cli::BOARD_TOKEN_ENV).stdin(Stdio::null());
+        c
+    }
+
+    fn run(&self, mut c: Command) -> Result<String, String> {
+        let out = c.output().map_err(|e| format!("bbp: {e}"))?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        match out.status.success() {
+            true => Ok(text),
+            false => Err(format!(
+                "bbp {:?}: {}",
+                c.get_args().next().unwrap_or_default(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
+        }
+    }
+}
+
+impl Bbp for BbpCli {
+    fn open(&mut self, plan: &Plan) -> Result<(), String> {
+        let brief = self.scratch.join(format!("{}.brief.md", plan.task));
+        std::fs::write(&brief, &plan.brief)
+            .map_err(|e| format!("brief {}: {e}", brief.display()))?;
+        let mut c = self.command();
+        c.args(["open", "--mode", "claims", "--dir"])
+            .arg(&self.dir)
+            .args(["--task", &plan.task, "--repo"])
+            .arg(&self.repo)
+            .arg("--brief")
+            .arg(&brief)
+            .arg("--roster")
+            .arg(&self.roster)
+            .arg("--profiles")
+            .arg(&self.profiles);
+        let opened = self.run(c)?;
+        if opened.contains("ejected") {
+            return Err(format!("bbp open was refused: {}", opened.trim()));
+        }
+        for (role, vendor) in [("claude-builder", "claude"), ("architect", "fixture")] {
+            let mut c = self.command();
+            c.args(["assign", "--dir"]).arg(&self.dir).args([
+                "--task",
+                &plan.task,
+                "--role",
+                role,
+                "--principal",
+                role,
+                "--vendor",
+                vendor,
+            ]);
+            self.run(c)?;
+        }
+        Ok(())
+    }
+
+    fn post_claim(&mut self, plan: &Plan) -> Result<u64, String> {
+        let mut c = self.command();
+        c.args(["card", "--dir"])
+            .arg(&self.dir)
+            .args(["--task", &plan.task]);
+        let card = Value::parse(&self.run(c)?).map_err(|e| format!("bbp card: {e}"))?;
+        let brief = card
+            .get("brief")
+            .and_then(Value::as_u64)
+            .ok_or("bbp card: no brief id")?;
+        let mut c = self.command();
+        c.arg("mcp")
+            .env("BBP_DIR", &self.dir)
+            .env("BBP_TASK", &plan.task)
+            .env("BBP_PRINCIPAL", "architect")
+            .env("BBP_SESSION", "yes")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = c.spawn().map_err(|e| format!("bbp mcp: {e}"))?;
+        let mut stdin = child.stdin.take().ok_or("bbp mcp: no stdin")?;
+        std::io::Write::write_all(&mut stdin, claim_request(plan, brief).as_bytes())
+            .map_err(|e| format!("bbp mcp: {e}"))?;
+        drop(stdin);
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("bbp mcp: {e}"))?;
+        posted(&String::from_utf8_lossy(&out.stdout))
+    }
+}
+
+/// The JSON-RPC lines that post `plan`'s claim on `brief`, as the toy run
+/// does: initialize, initialized, then the `post` call (id 2).
+fn claim_request(plan: &Plan, brief: u64) -> String {
+    let strings = |v: &[String]| {
+        let mut a = Value::array();
+        v.iter().for_each(|s| {
+            a.push(s.as_str());
+        });
+        a
+    };
+    let mut args = Value::object();
+    args.insert("op", format!("{}-claim", plan.task))
+        .insert("kind", "claim")
+        .insert("text", plan.claim.as_str())
+        .insert("domains", strings(&["card".to_owned()]))
+        .insert("stakes", "low")
+        .insert("reversible", true)
+        .insert("deps", Value::array())
+        .insert("refs", strings(&[format!("art:{brief}")]));
+    let mut params = Value::object();
+    params.insert("name", "post").insert("arguments", args);
+    let mut call = Value::object();
+    call.insert("jsonrpc", "2.0")
+        .insert("id", 2u64)
+        .insert("method", "tools/call")
+        .insert("params", params);
+    format!(
+        "{}\n{}\n{}\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"orch-start","version":"0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        call.to_json_string()
+    )
+}
+
+/// The claim's message id from `bbp mcp`'s output: the `Posted` field of the
+/// reply with id 2. Anything else is a refusal.
+fn posted(output: &str) -> Result<u64, String> {
+    for line in output.lines() {
+        let Ok(v) = Value::parse(line) else { continue };
+        if v.get("id").and_then(Value::as_u64) != Some(2) {
+            continue;
+        }
+        let text = v
+            .get("result")
+            .and_then(|r| r.get("content"))
+            .and_then(|c| c.get_index(0))
+            .and_then(|c| c.get("text"))
+            .and_then(Value::as_str)
+            .ok_or("bbp mcp: the post reply has no text")?;
+        return Value::parse(text)
+            .ok()
+            .and_then(|t| t.get("Posted").and_then(Value::as_u64))
+            .ok_or_else(|| format!("the claim was refused: {text}"));
+    }
+    Err("bbp mcp: no reply to the claim".into())
+}
+
+/// Run `builder start`.
+///
+/// # Errors
+///
+/// As [`prepare`] and [`begin`]; past the dry run, as `builder run`.
+pub fn run(o: &Options) -> Result<String, String> {
+    let board = || HttpBoard {
         url: o.board.clone(),
         project: o.project.clone(),
         token_file: o.token_file.clone(),
     };
-    let reader = HttpBoard {
-        url: o.board.clone(),
-        project: o.project.clone(),
-        token_file: o.token_file.clone(),
-    };
-    let get = |n: u64| {
+    let reader = board();
+    let read = |n: u64| {
         let mut args = Value::object();
         args.insert("id", n.to_string());
         reader.call("card_get", &args)
     };
-    Ok(format!(
-        "{}\n",
-        prepare(&mut board, &get, &o.project, o.card)?.json()
-    ))
+    let plan = prepare(&mut board(), &read, &o.project, o.card)?;
+    let Some(live) = &o.live else {
+        return Ok(format!("{}\n", plan.json()));
+    };
+    let token = match &o.token_file {
+        Some(f) => Some(crate::millboard::Token(
+            std::fs::read_to_string(f)
+                .map_err(|e| format!("token file {}: {e}", f.display()))?
+                .trim()
+                .to_owned(),
+        )),
+        None => None,
+    };
+    let mut claims = HttpClaims {
+        board: crate::millboard::HttpMillboard::new(crate::millboard::BoardAccess {
+            url: o.board.clone(),
+            token,
+            actor: None,
+            role: None,
+        })?,
+    };
+    let b = &live.builder;
+    let scratch = b.state.join("start");
+    std::fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+    let mut bbp = BbpCli {
+        bbp: b.bbp.clone(),
+        dir: b.dir.clone(),
+        repo: b.repo.clone(),
+        scratch,
+        roster: live.roster.clone(),
+        profiles: live.profiles.clone(),
+    };
+    let claim = begin(&plan, o.card, &mut claims, &mut bbp)?;
+    let mut opts = b.clone();
+    opts.task = plan.task.clone();
+    opts.claim = rusty_bbp::MsgId(claim);
+    builder::run(&opts)
 }
 
 #[cfg(test)]
@@ -321,7 +647,7 @@ mod tests {
             "--dry-run",
         ])
         .unwrap();
-        assert_eq!((o.card, o.dry_run, o.project.as_str()), (12, true, "p"));
+        assert_eq!((o.card, o.dry_run(), o.project.as_str()), (12, true, "p"));
     }
 
     #[test]
@@ -458,15 +784,157 @@ mod tests {
         assert!(prepare(&mut b, &move |_| Ok(get.clone()), "p", 7).is_err());
     }
 
+    #[derive(Default)]
+    struct Log(Vec<String>);
+
+    struct FakeClaims<'a> {
+        log: &'a std::cell::RefCell<Log>,
+        refuse: bool,
+    }
+    impl Claims for FakeClaims<'_> {
+        fn take(&mut self, card: u64) -> Result<(), String> {
+            self.log.borrow_mut().0.push(format!("take {card}"));
+            match self.refuse {
+                true => Err("already claimed".into()),
+                false => Ok(()),
+            }
+        }
+        fn release(&mut self, card: u64) -> Result<(), String> {
+            self.log.borrow_mut().0.push(format!("release {card}"));
+            Ok(())
+        }
+        fn note(&mut self, card: u64, text: &str) -> Result<(), String> {
+            self.log.borrow_mut().0.push(format!("note {card}: {text}"));
+            Ok(())
+        }
+    }
+
+    struct FakeBbp<'a> {
+        log: &'a std::cell::RefCell<Log>,
+        fail_open: bool,
+        fail_post: bool,
+    }
+    impl Bbp for FakeBbp<'_> {
+        fn open(&mut self, plan: &Plan) -> Result<(), String> {
+            self.log.borrow_mut().0.push(format!("open {}", plan.task));
+            match self.fail_open {
+                true => Err("task exists".into()),
+                false => Ok(()),
+            }
+        }
+        fn post_claim(&mut self, plan: &Plan) -> Result<u64, String> {
+            self.log.borrow_mut().0.push(format!("post {}", plan.task));
+            match self.fail_post {
+                true => Err("claim refused".into()),
+                false => Ok(41),
+            }
+        }
+    }
+
+    fn begun(refuse: bool, fail_open: bool, fail_post: bool) -> (Result<u64, String>, Vec<String>) {
+        let log = std::cell::RefCell::new(Log::default());
+        let plan = go(card(7, "ready", "null", &OK)).unwrap();
+        let r = begin(
+            &plan,
+            7,
+            &mut FakeClaims { log: &log, refuse },
+            &mut FakeBbp {
+                log: &log,
+                fail_open,
+                fail_post,
+            },
+        );
+        (r, log.into_inner().0)
+    }
+
     #[test]
-    fn only_dry_run_is_built() {
-        let o = Options {
-            card: 1,
-            board: "http://x".into(),
-            project: "p".into(),
-            token_file: None,
-            dry_run: false,
-        };
-        assert!(run(&o).unwrap_err().contains("only --dry-run"));
+    fn begin_takes_the_card_then_opens_then_posts() {
+        let (r, log) = begun(false, false, false);
+        assert_eq!(r, Ok(41));
+        assert_eq!(&log[..3], ["take 7", "open card-7", "post card-7"]);
+        assert!(log[3].starts_with("note 7: Orch started task card-7 with claim 41"));
+        assert_eq!(log.len(), 4);
+    }
+
+    #[test]
+    fn a_refused_take_touches_nothing_else() {
+        let (r, log) = begun(true, false, false);
+        assert!(r.unwrap_err().contains("already claimed"));
+        assert_eq!(log, ["take 7"]);
+    }
+
+    #[test]
+    fn a_failure_after_the_take_notes_and_releases_the_card() {
+        for (fail_open, fail_post, why) in
+            [(true, false, "task exists"), (false, true, "claim refused")]
+        {
+            let (r, log) = begun(false, fail_open, fail_post);
+            assert!(r.unwrap_err().contains(why));
+            assert_eq!(log.first().map(String::as_str), Some("take 7"));
+            let n = log.len();
+            assert!(log[n - 2].starts_with("note 7: Orch could not start this card"));
+            assert_eq!(log[n - 1], "release 7");
+            // A failed open never posts.
+            assert_eq!(log.iter().any(|l| l.starts_with("post")), !fail_open);
+        }
+    }
+
+    #[test]
+    fn the_claim_request_names_the_card_and_the_brief() {
+        let plan = go(card(7, "ready", "null", &OK)).unwrap();
+        let request = claim_request(&plan, 5);
+        let lines: Vec<&str> = request.lines().collect();
+        assert_eq!(lines.len(), 3);
+        let call = Value::parse(lines[2]).unwrap();
+        let a = call.pointer("/params/arguments").unwrap();
+        assert_eq!(a.get("op").and_then(Value::as_str), Some("card-7-claim"));
+        assert_eq!(a.get("kind").and_then(Value::as_str), Some("claim"));
+        assert!(a
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap()
+            .starts_with("Card #7: Do it."));
+        assert_eq!(a.pointer("/refs/0").and_then(Value::as_str), Some("art:5"));
+    }
+
+    #[test]
+    fn posted_reads_only_the_reply_with_id_two() {
+        let ok = r#"{"jsonrpc":"2.0","id":1,"result":{}}
+{"jsonrpc":"2.0","id":2,"result":{"content":[{"text":"{\"Posted\":17}"}]}}"#;
+        assert_eq!(posted(ok), Ok(17));
+        let refused =
+            r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"text":"{\"Rejected\":\"no\"}"}]}}"#;
+        assert!(posted(refused).unwrap_err().contains("refused"));
+        assert!(posted(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#).is_err());
+        assert!(posted("").is_err());
+    }
+
+    #[test]
+    fn a_live_start_needs_roster_profiles_and_builder_flags() {
+        let a = |s: &[&str]| options(s.iter().map(|s| (*s).to_owned()));
+        let base = [
+            "start",
+            "--card",
+            "7",
+            "--board",
+            "http://x",
+            "--project",
+            "p",
+        ];
+        let with = |extra: &[&str]| a(&[&base[..], extra].concat());
+        assert!(matches!(with(&[]), Err(ArgsError::Usage(m)) if m.contains("--roster")));
+        assert!(
+            matches!(with(&["--roster", "r.json"]), Err(ArgsError::Usage(m)) if m.contains("--profiles"))
+        );
+        // The builder flags are checked by `builder run`'s own parser.
+        let e = with(&["--roster", "r", "--profiles", "p", "cfg.json"]);
+        assert!(
+            matches!(e, Err(ArgsError::Usage(m)) if m.contains("--bbp") || m.contains("is required"))
+        );
+        // Extra flags with --dry-run are refused.
+        assert!(matches!(
+            with(&["--dry-run", "--bbp", "x"]),
+            Err(ArgsError::Usage(_))
+        ));
     }
 }
