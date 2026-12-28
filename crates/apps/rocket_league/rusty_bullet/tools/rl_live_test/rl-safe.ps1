@@ -53,13 +53,9 @@ function Get-RlParentState($Cim) {
   if (($p.Name -ieq 'EpicGamesLauncher.exe') -and ("$($p.ExecutablePath)" -like '*\EpicGamesLauncher.exe') -and ($p.CreationDate -le $Cim.CreationDate)) { return 'epic' }
   return $null
 }
-function Get-RlNativeProbe([int]$ProcId, [string]$GamePath) {
-  # OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) and QueryFullProcessImageName outcomes:
-  # 'ok' / Win32 error codes, and whether the image equals $GamePath. Never the path itself.
-  # Diagnostic only; never throws.
-  try {
-    if (-not ('RlProbe' -as [type])) {
-      Add-Type -TypeDefinition @'
+function Initialize-RlProbe {
+  if ('RlProbe' -as [type]) { return }
+  Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices; using System.Text;
 public static class RlProbe {
   [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint a, bool i, uint p);
@@ -78,7 +74,17 @@ public static class RlProbe {
   }
 }
 '@
-    }
+}
+function Get-RlNativeImage([int]$ProcId) {
+  # Image path through a query-only handle opened here (works when CIM and Get-Process.Path are
+  # empty). Used only for comparison; never printed. $null when it cannot be read.
+  try { Initialize-RlProbe; $image = [RlProbe]::Image([uint32]$ProcId); if ([RlProbe]::Err -eq 0 -and $image) { $image } else { $null } } catch { $null }
+}
+function Get-RlNativeProbe([int]$ProcId, [string]$GamePath) {
+  # OpenProcess / QueryFullProcessImageName outcomes for the diagnostic line: 'ok' / Win32 error
+  # codes and whether the image equals $GamePath. Never the path itself. Never throws.
+  try {
+    Initialize-RlProbe
     $image = [RlProbe]::Image([uint32]$ProcId)
     $err = [RlProbe]::Err
     if ($err -gt 0) { return "open win32 error $err" }
@@ -131,18 +137,24 @@ function Get-RlOwnedBootstrap($Launcher, [string]$GamePath, [string]$InitLine, [
   if ($cim.CreationDate -lt $since) { throw "$refuse (started before this launch)" }
   $expected = Remove-RlExeToken $command
   $actual = Remove-RlExeToken "$($cim.CommandLine)"
-  if (-not $expected -or $actual -cne $expected) { throw "$refuse (command line differs from the new Init line: $(Get-RlCommandLineShape $expected $actual))" }
+  if (-not $expected) { throw "$refuse (no command line in the new Init line)" }
+  # Windows may hide a delegated game's command line (empty from CIM). Only then is the Init-line
+  # match skipped; the operator-confirmed candidate still needs every other check. A readable
+  # command line must match, and a direct child's must always be readable.
+  $cmdUnreadable = (-not $direct) -and (-not "$($cim.CommandLine)".Trim())
+  if (-not $cmdUnreadable -and $actual -cne $expected) { throw "$refuse (command line differs from the new Init line: $(Get-RlCommandLineShape $expected $actual))" }
   # Pin the native handle first, so the operator confirms the process we hold.
   $game = Get-Process -Id $cim.ProcessId -ErrorAction Stop
   $null = $game.Handle
   if (-not $direct) {
-    $summary = "pid $($cim.ProcessId), started $($cim.CreationDate.ToString('o')), image $(if ($pathKnown) { 'matches' } else { 'unreadable by CIM' }), parent $parentState"
+    $summary = "pid $($cim.ProcessId), started $($cim.CreationDate.ToString('o')), image $(if ($pathKnown) { 'matches' } else { 'unreadable by CIM' }), command line $(if ($cmdUnreadable) { 'unreadable' } else { 'matches' }), parent $parentState"
     if (-not (& $Confirm $cim.ProcessId $summary)) { throw "$refuse (operator declined the candidate)" }
   }
   # Revalidate after confirmation. CIM times carry microseconds and StartTime 100 ns ticks,
   # so equal means within a millisecond.
   # The pinned handle must prove the image itself, even when CIM could not read it.
   $pinnedPath = try { $game.Path } catch { $null }
+  if (-not $pinnedPath) { $pinnedPath = Get-RlNativeImage $cim.ProcessId }
   if ($game.HasExited -or ($direct -and $Launcher.HasExited) -or -not $pinnedPath -or $pinnedPath -ne $GamePath -or [Math]::Abs(($game.StartTime - $cim.CreationDate).TotalMilliseconds) -ge 1) {
     throw 'Epic launch identity changed; no game process will be stopped'
   }
