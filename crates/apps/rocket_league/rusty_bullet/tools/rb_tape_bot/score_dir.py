@@ -25,6 +25,14 @@ def scenario_path(name: str) -> pathlib.Path | None:
     return None
 
 
+def coverage(text: str) -> str:
+    """The suffix for a score line; silence is only for a complete capture."""
+    gapped = re.search(r"coverage: INCOMPLETE, (\d+) ticks missing", text)
+    if gapped:
+        return f"  INCOMPLETE ({gapped.group(1)} ticks missing)"
+    return "" if "coverage: complete" in text else "  coverage unknown"
+
+
 def score(scenario: pathlib.Path, capture: pathlib.Path) -> str:
     out = subprocess.run(
         [str(VERIFY), "--scenario", str(scenario), "--against", str(capture)],
@@ -35,13 +43,12 @@ def score(scenario: pathlib.Path, capture: pathlib.Path) -> str:
     lag = re.search(r"lag (\d+) ticks", text)
     car = re.search(r"position error: mean ([\d.]+) uu, max ([\d.]+)", text)
     ball = re.search(r"ball error: mean ([\d.]+) uu, max ([\d.]+)", text)
-    gapped = re.search(r"coverage: INCOMPLETE, (\d+) ticks missing", text)
     if not (lag and car and ball):
         return "unscored: " + text.strip().splitlines()[0][:100]
     return (
         f"lag {lag.group(1)}  car {car.group(1):>6} / {car.group(2):>6}"
         f"  ball {ball.group(1):>6} / {ball.group(2):>6}"
-        + (f"  INCOMPLETE ({gapped.group(1)} ticks missing)" if gapped else "")
+        + coverage(text)
     )
 
 

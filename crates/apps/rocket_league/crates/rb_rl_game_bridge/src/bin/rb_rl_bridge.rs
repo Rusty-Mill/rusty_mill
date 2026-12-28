@@ -257,7 +257,7 @@ fn capture_sink(
         let mut capture = capture.borrow_mut();
         capture.last_frame = Instant::now();
         write_frames(&[frame], &mut capture.file).map_err(|e| io::Error::other(e.to_string()))?;
-        if frames % 1_000 == 0 {
+        if frames.is_multiple_of(1_000) {
             say(&format!("capture: {frames} frames"));
         }
         Ok(())

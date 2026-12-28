@@ -133,15 +133,28 @@ pub struct ScenarioComparison {
 }
 
 impl ScenarioComparison {
-    /// Ticks of the scenario with no recorded row: holes, a late start or a
-    /// truncated end. Nonzero means the errors cover only part of the run.
+    /// Ticks of the scenario that lack a recorded row for any of its cars:
+    /// holes, a late start, a truncated end, or a demolished car. Rows past
+    /// the scenario's end don't count. Nonzero means the errors cover only
+    /// part of the run.
     pub fn missing_ticks(&self, scenario: &Scenario) -> usize {
         // The start frame, the tape's ticks and the final neutral tick.
         let expected = scenario.total_ticks() as usize + 2;
-        let mut ticks: Vec<usize> = self.rows.iter().map(|row| row.tick).collect();
-        ticks.sort_unstable();
-        ticks.dedup();
-        expected.saturating_sub(ticks.len())
+        let cover = |ticks: &mut dyn Iterator<Item = usize>| {
+            let mut seen = vec![false; expected];
+            for tick in ticks {
+                if let Some(slot) = seen.get_mut(tick) {
+                    *slot = true;
+                }
+            }
+            seen
+        };
+        let mut covered = cover(&mut self.rows.iter().map(|row| row.tick));
+        for rows in &self.other_rows {
+            let other = cover(&mut rows.iter().map(|(tick, ..)| *tick));
+            covered.iter_mut().zip(other).for_each(|(c, o)| *c &= o);
+        }
+        covered.into_iter().filter(|c| !c).count()
     }
 
     /// First tick whose position error exceeds `threshold` uu.
@@ -880,6 +893,30 @@ mod tests {
         holed.drain(40..45);
         assert_eq!(missing(&holed), 5);
         assert_eq!(missing(&whole[..whole.len() - 7]), 7);
+    }
+
+    #[test]
+    fn extra_and_repeated_rows_do_not_hide_a_hole_and_every_car_counts() {
+        let sc = scenario("pogo");
+        let whole = compare_scenario(&sc, &fake_capture(&sc, 4, 0)).unwrap();
+        let end = sc.total_ticks() as usize + 2;
+
+        let mut holed = whole.clone();
+        let mut extra = holed.rows.remove(40);
+        extra.tick = end;
+        holed.rows.push(extra);
+        holed.rows.push(holed.rows[10]);
+        assert_eq!(holed.missing_ticks(&sc), 1);
+
+        let mut two_cars = whole.clone();
+        let second: Vec<_> = two_cars
+            .rows
+            .iter()
+            .filter(|row| row.tick != 7)
+            .map(|row| (row.tick, row.recorded, row.predicted))
+            .collect();
+        two_cars.other_rows = vec![second];
+        assert_eq!(two_cars.missing_ticks(&sc), 1);
     }
 
     /// `RB-VERIFY-003-FR-016`: fed the recorded input, a recording whose bot
