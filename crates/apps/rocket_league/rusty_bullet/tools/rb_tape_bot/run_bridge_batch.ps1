@@ -25,6 +25,23 @@ $ErrorActionPreference = "Stop"
 $Scenarios = @($Scenarios | ForEach-Object { $_ -split "," } | Where-Object { $_ })
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $bot = Join-Path $root "tools\rb_tape_bot"
+
+function Get-ScenarioPath([string]$name) {
+    foreach ($folder in "scenarios", "experiments") {
+        $path = Join-Path $bot "$folder\$name.json"
+        if (Test-Path $path) { return $path }
+    }
+    throw "no scenario named $name"
+}
+$names = if ($Scenarios.Count) { $Scenarios } else {
+    Get-ChildItem (Join-Path $bot "scenarios") -Filter *.json | ForEach-Object { $_.BaseName } | Sort-Object
+}
+# This route hosts one bot, for car 0. Refuse multi-car tapes before building or launching.
+foreach ($name in $names) {
+    if ((Get-Content (Get-ScenarioPath $name) -Raw | ConvertFrom-Json).others) {
+        throw "$name has more than one car; run_bridge_batch.ps1 drives only car 0 (use run_batch.ps1)"
+    }
+}
 $repo = (Resolve-Path (Join-Path $root "..\..\..\..")).Path
 . (Join-Path $root "tools\rl_live_test\rl-lib.ps1")   # Get-InitLine, $script:EpicUrl, $script:GameDir
 
@@ -46,9 +63,6 @@ try {
 $bridgeExe = Join-Path $targetDir "release\rb_rl_bridge.exe"
 $botExe = Join-Path $bot "target\release\rb_tape_bot.exe"
 
-$names = if ($Scenarios.Count) { $Scenarios } else {
-    Get-ChildItem (Join-Path $bot "scenarios") -Filter *.json | ForEach-Object { $_.BaseName } | Sort-Object
-}
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $out = Join-Path $root "replays\batch_bridge_$stamp"
 New-Item -ItemType Directory -Force $out | Out-Null
@@ -93,9 +107,7 @@ function Start-BridgedGame {
 
 foreach ($rep in 1..$Repeat) {
     foreach ($name in $names) {
-        $scenario = Join-Path $bot "scenarios\$name.json"
-        if (-not (Test-Path $scenario)) { $scenario = Join-Path $bot "experiments\$name.json" }
-        if (-not (Test-Path $scenario)) { throw "no scenario named $name" }
+        $scenario = Get-ScenarioPath $name
         $capture = Join-Path $out "${name}_run$rep.jsonl"
         $log = Join-Path $out "${name}_run$rep.bridge.log"
         Write-Host "$name (run $rep)"

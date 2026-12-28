@@ -133,6 +133,17 @@ pub struct ScenarioComparison {
 }
 
 impl ScenarioComparison {
+    /// Ticks of the scenario with no recorded row: holes, a late start or a
+    /// truncated end. Nonzero means the errors cover only part of the run.
+    pub fn missing_ticks(&self, scenario: &Scenario) -> usize {
+        // The start frame, the tape's ticks and the final neutral tick.
+        let expected = scenario.total_ticks() as usize + 2;
+        let mut ticks: Vec<usize> = self.rows.iter().map(|row| row.tick).collect();
+        ticks.sort_unstable();
+        ticks.dedup();
+        expected.saturating_sub(ticks.len())
+    }
+
     /// First tick whose position error exceeds `threshold` uu.
     pub fn first_position_error_over(&self, threshold: f32) -> Option<usize> {
         self.rows
@@ -856,6 +867,19 @@ mod tests {
             frame.timestamp_secs = i as f32 * SCENARIO_TICK_SECS;
         }
         frames
+    }
+
+    #[test]
+    fn holes_and_a_truncated_end_are_counted_as_missing_ticks() {
+        let sc = scenario("pogo");
+        let whole = fake_capture(&sc, 4, 0);
+        let missing =
+            |capture: &[PhysicsFrame]| compare_scenario(&sc, capture).unwrap().missing_ticks(&sc);
+        assert_eq!(missing(&whole), 0);
+        let mut holed = whole.clone();
+        holed.drain(40..45);
+        assert_eq!(missing(&holed), 5);
+        assert_eq!(missing(&whole[..whole.len() - 7]), 7);
     }
 
     /// `RB-VERIFY-003-FR-016`: fed the recorded input, a recording whose bot
