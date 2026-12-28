@@ -3,13 +3,18 @@
 Nano's go for ONE live start: 2026-12-28, thread messages on card #2029 (see its comment). Bound: one builder, one
 Claude turn, 1800 s wall. Do not rerun without a new go. Nothing here runs from a cloud session.
 
+Authority: the `design-approved` tag on #2029 was added by an agent after Nano's relayed go (card comment); it does not authorize anyone else to run or spend. Only Nano types `RUN`.
+
 Card #2029 is Ready and `design-approved`. The builder adds one line to `docs/projects/let-em-loose/README.md`.
 
 ## What you need on Hive (as `lel`)
 1. `rusty_orch` and `bbp` built from `main` at or after `719d259` (the binaries in `/opt/lel/current/bin` predate #2690).
    Put them in a new directory, e.g. `$HOME/lel-bin`, with the other binaries copied from `/opt/lel/current/bin`
    (`lel-jail`, `rusty-mux-server`, `rusty-mux-ctl`). `rusty_orch builder start --help` must show `--live`.
-2. A clean checkout of `Rusty-Mill/rusty_mill` at current `main` (`LEL_REPO`). The builder works from its HEAD.
+2. A clean checkout of `Rusty-Mill/rusty_mill` (`LEL_REPO`) at the reviewed commit (`LEL_COMMIT`, full sha, which must
+   contain #2690). The script stops if HEAD differs. Fetch this script and the handshake from that same commit, not `main`.
+   `LEL_PINS` is a `sha256sum` file of `bbp`, `rusty_orch`, `lel-jail`, `rusty-mux-server`, `rusty-mux-ctl`,
+   `builder-lens.json`, `1318-acp-handshake.py` and this script, made by whoever built them; the script runs `sha256sum --check` on it.
 3. A builder-role board token in a file (`LEL_BOARD_TOKEN`), for the main board (`LEL_BOARD_URL`). Never paste it into chat.
 4. `lens check $HOME/builder-lens.json` ready. The Codex/Claude no-overage assertion lapsed 2026-12-25 for Codex; the
    script needs the Claude assertion to be ready and `claude auth status` to name that account.
@@ -20,17 +25,18 @@ Fetch the script and its handshake helper next to each other:
 ```bash
 mkdir -p ~/live-start-files && cd ~/live-start-files
 for f in 2029-hive-live-start.sh 1318-acp-handshake.py; do
-  gh api -H "Accept: application/vnd.github.raw" "repos/Rusty-Mill/rusty_mill/contents/docs/projects/let-em-loose/$f?ref=main" > $f; done
+  gh api -H "Accept: application/vnd.github.raw" "repos/Rusty-Mill/rusty_mill/contents/docs/projects/let-em-loose/$f?ref=$LEL_COMMIT" > $f; done
 chmod +x 2029-hive-live-start.sh; chown lel: . *   # needs your sudo; or copy them in as lel
 ```
 Then, in tmux, as lel:
 ```bash
 sudo -u lel -H env XDG_RUNTIME_DIR=/run/user/1005 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1005/bus \
   LEL_BIN=/home/lel/lel-bin LEL_REPO=/home/lel/rusty_mill LEL_BOARD_URL=https://board.baileyfam.us \
-  LEL_BOARD_TOKEN=/home/lel/.config/lel-orch/board-token ./2029-hive-live-start.sh
+  LEL_BOARD_TOKEN=/home/lel/.config/lel-orch/board-token \
+  LEL_COMMIT=<reviewed full sha> LEL_PINS=/home/lel/live-start.sha256 ./2029-hive-live-start.sh
 ```
 Steps 0 to 4 are free (pre-flight, a dry-run plan from the board, mux server, a jailed handshake with no prompt). It stops
-with `STOP: ...` on any failed check, before anything is written. It then asks you to type `RUN`. Step 5 takes the card,
+with `STOP: ...` on any failed check, with no Board or BBP write and no model call. Steps 0 to 4 do write scratch files under `~/live-start-2029` and run a mux server in a systemd scope, which the script stops on exit; a cancelled run leaves only those files. It then asks you to type `RUN`. Step 5 takes the card,
 opens BBP task `card-2029`, posts the claim and runs the one paid builder.
 
 ## After

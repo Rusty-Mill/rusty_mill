@@ -2,18 +2,23 @@
 # #1892 / #2029: ONE live `rusty_orch builder start --live` on Hive, as the `lel` user. It takes Ready card #2029 on the
 # board, opens BBP task card-2029, posts the claim and runs ONE paid builder (30-minute wall, one Claude turn).
 # Runbook: docs/projects/let-em-loose/2029-live-start.md. Needs Nano's go for the run; the paid call is step 5 and only
-# after you type RUN. Every earlier step is free. Never uses sudo; stops (STOP:) before any paid call on a failed check.
+# after you type RUN. Steps 0-4 make no Board or BBP write and no model call (they do write scratch files under
+# ~/live-start-2029 and run a mux server in a systemd scope, stopped on exit). Never uses sudo; stops (STOP:) on a failed check.
 #
 # Run on Hive in tmux as lel (see the runbook for the sudo line). Required environment, no defaults:
 #   LEL_BIN          directory with bbp, rusty_orch (built from main at or after 719d259), lel-jail, rusty-mux-server, rusty-mux-ctl
 #   LEL_REPO         a clean git checkout of Rusty-Mill/rusty_mill at current main (the builder works from its HEAD)
 #   LEL_BOARD_URL    the main Mill Board, e.g. https://board.baileyfam.us
-#   LEL_BOARD_TOKEN  file holding a builder-role board token (never printed, never passed to bbp)
+#   LEL_BOARD_TOKEN  file holding a builder-role board token (never printed, never in any argv, never passed to bbp)
+#   LEL_COMMIT       the reviewed full 40-hex commit of rusty_mill; $LEL_REPO HEAD must equal it
+#   LEL_PINS         a sha256sum file listing the reviewed binaries and configs: bbp, rusty_orch, lel-jail,
+#                    rusty-mux-server, rusty-mux-ctl, the lens config and this directory's 1318-acp-handshake.py.
+#                    Made once by the person who built them and reviewed; `sha256sum -c` must pass.
 set -euo pipefail
 unset CDPATH ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL
 die() { echo "STOP: $*" >&2; exit 1; }
 need() { [ -n "${!1:-}" ] || die "set $1 (see the header of this script)"; }
-for v in LEL_BIN LEL_REPO LEL_BOARD_URL LEL_BOARD_TOKEN; do need "$v"; done
+for v in LEL_BIN LEL_REPO LEL_BOARD_URL LEL_BOARD_TOKEN LEL_COMMIT LEL_PINS; do need "$v"; done
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 CARD=2029; PROJECT=let_em_loose; TASK=card-$CARD
@@ -40,7 +45,14 @@ for b in bbp rusty_orch lel-jail rusty-mux-server rusty-mux-ctl; do [ -x "$BIN/$
 for f in "$KEY" "$CFG" "$LEL_BOARD_TOKEN" "$STATE/tokens/revoked.jsonl"; do [ -f "$f" ] || die "no file $f"; done
 [ -z "$(git -C "$LEL_REPO" status --porcelain)" ] || die "$LEL_REPO is not clean"
 [ -f "$LEL_REPO/docs/projects/let-em-loose/README.md" ] || die "$LEL_REPO has no docs/projects/let-em-loose/README.md (is it current main?)"
+[[ $LEL_COMMIT =~ ^[0-9a-f]{40}$ ]] || die "LEL_COMMIT must be a full 40-hex commit"
 BASE=$(git -C "$LEL_REPO" rev-parse HEAD)
+[ "$BASE" = "$LEL_COMMIT" ] || die "$LEL_REPO is at $BASE, not the reviewed $LEL_COMMIT"
+[ -f "$LEL_PINS" ] || die "no pins file $LEL_PINS"
+for f in "$BIN/bbp" "$BIN/rusty_orch" "$BIN/lel-jail" "$BIN/rusty-mux-server" "$BIN/rusty-mux-ctl" "$CFG" "$HERE/1318-acp-handshake.py" "$HERE/$(basename "$0")"; do
+  grep -qF "$(readlink -f "$f")" "$LEL_PINS" || die "$f is not listed in $LEL_PINS"
+done
+sha256sum --check --quiet "$LEL_PINS" || die "a binary or config differs from $LEL_PINS: nothing was written"
 grep -qw landlock /sys/kernel/security/lsm || die "Landlock is not active"
 ss -ltn | grep -q "$(printf '%s' "$GATEWAY" | sed 's/\./\\./g')" || die "nothing listens on $GATEWAY: the gateway is down"
 WATCHED=$(sed -n 's/^[[:space:]]*revoked:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' "$GWCFG" 2>/dev/null || true)
@@ -105,7 +117,7 @@ EOF2
 role() { printf '{"id":"%s","turn_order":%s,"post":["Claim","Evidence"],"write":["Diff","Candidate","Source"],"read_artifacts":["Brief","Diff","Candidate","TestReport","Log","Source"],"read_messages":"All","verdict_at":[],"final_decision":false,"consultable":false}' "$1" "$2"; }
 printf '[%s,%s]\n' "$(role claude-builder 0)" "$(role architect 1)" > "$T/roster.json"
 read -r -p "Free checks passed. Type RUN to start ONE paid builder on card #$CARD (anything else stops here, nothing was written): " GO || GO=
-[ "$GO" = RUN ] || die "not confirmed: nothing was taken and nothing paid ran"
+[ "$GO" = RUN ] || die "not confirmed: no Board or BBP write and no paid call happened (scratch files stay in $T)"
 
 echo "=== 5. LIVE start, ONE paid builder, ${WALL}s wall, from $(date -u +%FT%TZ)"
 RUSTY_ORCH_LIVE_START=1 "$BIN/rusty_orch" builder start "$CFG" "${START_COMMON[@]}" --live \
@@ -119,7 +131,9 @@ echo "=== 6. read back $(date -u +%FT%TZ)"
 "$BIN/bbp" card --dir "$D" --task "$TASK" | tee "$OUT/card-after.json" >/dev/null || echo "no BBP task $TASK"
 "$BIN/rusty_orch" builder sessions "$CFG" --dir "$D" --task "$TASK" --state "$STATE" | tee "$OUT/sessions.jsonl"
 cat "$OUT/row.json"
-curl -fsS -X POST "$LEL_BOARD_URL/api/card_get" -H "Authorization: Bearer $(cat "$LEL_BOARD_TOKEN")" -H 'Content-Type: application/json' \
+# The bearer goes to curl on stdin as a config line (printf is a builtin): never in argv, env or a log.
+{ printf 'header = "Authorization: Bearer '; tr -d '\r\n' <"$LEL_BOARD_TOKEN"; printf '"\n'; } \
+  | curl -fsS --config - -X POST "$LEL_BOARD_URL/api/card_get" -H 'Content-Type: application/json' \
   -d "{\"id\":\"$CARD\"}" | jq '{number: .card.number, column: .card.column, claim: .card.claim, rev: .card.rev}' | tee "$OUT/board-after.json"
 jq -e '.claim != null' "$OUT/board-after.json" >/dev/null \
   && echo "CARD CLAIMED (see the column in $OUT/board-after.json)" || echo "CARD NOT CLAIMED: see $OUT/start.err and the board"
