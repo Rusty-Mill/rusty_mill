@@ -29,12 +29,15 @@ add, update, move or comment. You may only read.
    reference loop: at most 50 pages; a failed page, a page with no `next_cursor` key, a
    repeated cursor, the cap or two different cards with one id makes the listing incomplete).
    Naming the project returns its cards whatever the project's status.
-   Every card must carry `project: "waiting"`, an explicit boolean `done`, its `body` and a
-   nonblank `created_by` (`done` is true when the card's `column` is the Done column from
-   `board_columns`); one that does not makes the inventory incomplete, never the card
-   absent. Set `inventory.waiting` to `{"complete": bool, "reason": str}`. A card on
-   page two counts as much as one on page one; never treat an unseen card as absent. For each
-   card read the creator actor from the `created` event in `board_events` into `created_by`.
+   Pass every card exactly as the Board returned it, never edited, as
+   `waiting_raw: [{"card": <raw card>, "created_by": <actor>}]`, reading the actor from the
+   card's `created` event in `board_events` (null if unreadable). The planner derives open
+   or done from the stored `column`, `done_ms` and `closed` itself (`normalize_card`); you
+   never set `done`. A card without `project: "waiting"`, a body, a creator or a readable
+   state is excluded from every closure and write, and makes the inventory incomplete,
+   never the card absent. Set `inventory.waiting` to `{"complete": bool, "reason": str}`
+   from the paging alone. A card on page two counts as much as one on page one; never treat
+   an unseen card as absent.
    For every card whose session id is in its body, read that session now with `get_session`
    **and** its latest turn-ending event id with `list_events`, and put the result in `direct`
    as the session object exactly as `get_session` returned it (never add, default or normalize
@@ -46,7 +49,7 @@ add, update, move or comment. You may only read.
    tags, `state`) to `others`, never to `cards`, so the planner can report ones whose state says Decided or
    Shipped. They are never written to. Their coverage is tracked apart from the waiting
    inventory and never blocks filing.
-6. **Plan.** Build the input (`now`, `discovery`, `inventory`, `occurrences`, `direct`, `cards`, `others`) and run
+6. **Plan.** Build the input (`now`, `discovery`, `inventory`, `occurrences`, `direct`, `waiting_raw`, `others`) and run
    `python3 docs/projects/waiting/sweep_plan.py`. Never decide a write yourself.
 7. **Apply.**
    - `DRY_RUN`: print the plan, the count of pages read and the lock state. Stop here.

@@ -16,6 +16,7 @@ from typing import Any, Callable
 OWNER_PREFIX = "waiting-sweep"
 MAX_AGE = timedelta(days=45)
 MAX_PAGES = 50
+DONE_COLUMN = "done"  # `Column::DONE` in domain.rs
 STEP_MAX = 120
 NEEDS_NANO, NEEDS_HANDS = "needs-nano", "needs-hands-on"
 ARCHIVED = "SESSION_STATUS_ARCHIVED"
@@ -137,12 +138,45 @@ def _card_occurrence(card: dict[str, Any]) -> str | None:
     return match.group(1) if match and match.group(1) != "unknown" else None
 
 
+def _text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _valid(c: Any) -> bool:
+    """A fully evidenced `waiting` card: this project, a usable id, an explicit boolean `done`, a
+    body and a nonblank creator. Only such a record may take part in any closure or write."""
+    return (isinstance(c, dict) and c.get("project") == "waiting" and _ident(c.get("id"))
+            and isinstance(c.get("done"), bool) and _text(c.get("body")) and _text(c.get("created_by")))
+
+
+def normalize_card(raw: Any, created_by: Any) -> dict[str, Any]:
+    """The planner's card from one raw `board_list` full-view card (`api.rs` `CardOut`, which flattens
+    `domain.rs` `Card`) and its creator from the `created` event. Open or done comes only from the
+    stored column: `done` is true for the Done column (a dropped card has `closed` and no `done_ms`),
+    false for any other column with neither `done_ms` nor `closed` set. A card that says otherwise,
+    or has an unreadable column, gets `done: None` and so fails `_valid`."""
+    r = raw if isinstance(raw, dict) else {}
+    column, done_ms, closed = r.get("column"), r.get("done_ms"), r.get("closed")
+    stamp_ok = done_ms is None or (isinstance(done_ms, int) and not isinstance(done_ms, bool))
+    done: bool | None = None
+    if _ident(column) and stamp_ok and (closed is None or isinstance(closed, dict)):
+        marked = done_ms is not None or closed is not None
+        done = True if column == DONE_COLUMN else (None if marked else False)
+    tags = r.get("tags")
+    return {
+        "id": r.get("id"), "project": r.get("project"), "body": r.get("body"),
+        "tags": tags if isinstance(tags, list) else [], "state": r.get("state", ""),
+        "created_ms": r.get("created_ms"), "created_by": created_by, "done": done,
+    }
+
+
 def _owned_open(cards: list[dict[str, Any]], prefix: str) -> list[dict[str, Any]]:
-    """Open cards in `waiting` whose own created event names the routine's credential."""
+    """Open cards in `waiting` whose own created event names the routine's credential. A record
+    that is not fully evidenced is never eligible, for closure or anything else."""
     return [
         c for c in cards
-        if c.get("project") == "waiting" and not c.get("done")
-        and hand(c.get("created_by", "")) == prefix and _card_key(c) and _card_session(c)
+        if _valid(c) and not c["done"]
+        and hand(c["created_by"]) == prefix and _card_key(c) and _card_session(c)
         and _card_digest(c)
     ]
 
@@ -199,19 +233,12 @@ def _inventory(data: dict[str, Any], name: str) -> tuple[bool, str]:
     return False, str(reason or "not read")
 
 
-def _text(value: Any) -> bool:
-    return isinstance(value, str) and bool(value.strip())
-
-
 def _evidence_gap(cards: list[dict[str, Any]]) -> str | None:
-    """Every card of the `waiting` listing must be fully evidenced: this project, a usable id, an
-    explicit open/done state, a body and a nonblank creator. A bare or partial record proves
-    nothing about ownership, so the inventory cannot show a card absent. Returns the first
-    card's id that falls short, or None."""
+    """The id of the first card of the `waiting` listing that is not fully evidenced, else None.
+    Such a record cannot show a card absent, so the inventory is incomplete."""
     for c in cards:
-        if not (c.get("project") == "waiting" and _ident(c.get("id")) and isinstance(c.get("done"), bool)
-                and _text(c.get("body")) and _text(c.get("created_by"))):
-            return str(c.get("id"))
+        if not _valid(c):
+            return str(c.get("id")) if isinstance(c, dict) else "?"
     return None
 
 
@@ -286,7 +313,10 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
     `others` list and can never overwrite or stand in for a `waiting` card."""
     prefix = data.get("owner_prefix", OWNER_PREFIX)
     now = _time(data["now"])
-    cards: list[dict[str, Any]] = data.get("cards", [])
+    cards: list[dict[str, Any]] = data.get("cards", []) + [
+        normalize_card(item.get("card"), item.get("created_by")) if isinstance(item, dict) else normalize_card(None, None)
+        for item in data.get("waiting_raw", [])
+    ]
     discovery = data.get("discovery", {})
     complete = bool(discovery.get("complete"))
     direct: dict[str, Any] = data.get("direct", {})

@@ -446,6 +446,62 @@ class Inventory(unittest.TestCase):
         acts = run([], got["cards"], direct={"session_EXAMPLE2": archived}, inventory={"waiting": got, "others": COMPLETE["others"]})
         self.assertEqual([("close", "good")], [(a["do"], a["card"]) for a in acts if a["do"] == "close"])
 
+    def raw(self, **kw):
+        base = json.loads((FIXTURES / "board_card_full.json").read_text())
+        key = sp.step_key("session_EXAMPLE1", "pick one", "evt-1")
+        base["body"] = base["body"].replace("KEY", key).replace("DIGEST", sp.step_digest("session_EXAMPLE1", "pick one"))
+        return {**base, **kw}
+
+    def test_a_pinned_api_shaped_open_card_normalizes_and_blocks_a_duplicate_filing(self):
+        card_ = sp.normalize_card(self.raw(), "waiting-sweep/run1")
+        self.assertIs(card_["done"], False)
+        self.assertEqual(card_["project"], "waiting")
+        got = sp.drain(pager({None: page(self.raw())}))
+        self.assertTrue(got["complete"])
+        acts = run([self.s], [card_], occurrences={"session_EXAMPLE1": "evt-1"})
+        self.assertNotIn("file", [a["do"] for a in acts])
+
+    def test_the_cli_input_takes_raw_board_cards_with_their_creator(self):
+        raw = {"card": self.raw(), "created_by": "waiting-sweep/run1"}
+        out = sp.plan({"now": NOW, "waiting_raw": [raw], "inventory": COMPLETE, "occurrences": {"session_EXAMPLE1": "evt-1"},
+                       "discovery": {"complete": True, "sessions": [self.s]}})
+        self.assertNotIn("file", [a["do"] for a in out["actions"]])
+        out = sp.plan({"now": NOW, "waiting_raw": [{"card": self.raw(column=None), "created_by": "waiting-sweep/run1"}, "junk"],
+                       "inventory": COMPLETE, "discovery": {"complete": True, "sessions": [self.s]}})
+        self.assertFalse(out["waiting_complete"])
+
+    def test_done_and_closed_cards_are_done_even_without_done_ms(self):
+        shipped = sp.normalize_card(self.raw(column="done", done_ms=5), "waiting-sweep/run1")
+        dropped = sp.normalize_card(self.raw(column="done", closed={"reason": "wont_do", "at_ms": 5}), "waiting-sweep/run1")
+        bare = sp.normalize_card(self.raw(column="done"), "waiting-sweep/run1")
+        self.assertEqual([True, True, True], [shipped["done"], dropped["done"], bare["done"]])
+
+    def test_contradictory_or_malformed_state_is_invalid_and_never_closed_or_trusted(self):
+        for kw in ({"done_ms": 5}, {"closed": {"reason": "wont_do", "at_ms": 5}}, {"column": ""}, {"column": None},
+                   {"column": ["done"]}, {"done_ms": "5"}, {"done_ms": True}, {"closed": "yes"}):
+            with self.subTest(kw=kw):
+                norm = sp.normalize_card(self.raw(**kw), "waiting-sweep/run1")
+                self.assertIsNone(norm["done"])
+                archived = {"id": "session_EXAMPLE1", "session_status": sp.ARCHIVED, "status_bucket": DONE, "post_turn_summary": {}}
+                acts = run([], [norm], direct={"session_EXAMPLE1": archived})
+                self.assertNotIn("close", [a["do"] for a in acts])
+                self.assertIn("waiting inventory incomplete: card evidence missing on 00000000-0000-4000-8000-000000000001; nothing filed",
+                              [a.get("reason") for a in acts])
+
+    def test_an_invalid_record_is_skipped_but_unrelated_valid_closures_stand(self):
+        bad = sp.normalize_card(self.raw(column=None), "waiting-sweep/run1")
+        good = card("session_EXAMPLE2", "other step", cid="good")
+        archived = {"id": "session_EXAMPLE2", "session_status": sp.ARCHIVED, "status_bucket": DONE, "post_turn_summary": {}}
+        acts = run([], [bad, good], direct={"session_EXAMPLE2": archived})
+        self.assertEqual([("close", "good")], [(a["do"], a["card"]) for a in acts if a["do"] == "close"])
+
+    def test_missing_done_state_is_never_open(self):
+        c = card("session_EXAMPLE1", "pick one", cid="nodone")
+        del c["done"]
+        archived = {"id": "session_EXAMPLE1", "session_status": sp.ARCHIVED, "status_bucket": DONE, "post_turn_summary": {}}
+        acts = run([], [c], direct={"session_EXAMPLE1": archived})
+        self.assertNotIn("close", [a["do"] for a in acts])
+
     def test_a_page_without_next_cursor_is_incomplete(self):
         """An unpaged answer (no limit sent) has no cursor key; it is not proof of the last page."""
         got = sp.drain(pager({None: {"cards": [self.owned]}}))
