@@ -160,12 +160,12 @@ def drain(fetch: Callable[[str | None], Any], max_pages: int = MAX_PAGES) -> dic
         except Exception as exc:  # the reason is reported, and the inventory is marked incomplete
             return _partial(cards, f"page failed: {type(exc).__name__}")
         batch = page.get("cards") if isinstance(page, dict) else None
-        if not isinstance(batch, list) or not all(isinstance(c, dict) and "id" in c for c in batch):
+        if not isinstance(batch, list) or not all(isinstance(c, dict) and _ident(c.get("id")) for c in batch):
             return _partial(cards, "malformed page")
         if "next_cursor" not in page:  # the board sends an explicit null on the last page
             return _partial(cards, "page without next_cursor")
         nxt = page["next_cursor"]
-        if nxt is not None and not isinstance(nxt, str):
+        if nxt is not None and not _ident(nxt):
             return _partial(cards, "malformed cursor")
         for c in batch:
             if cards.setdefault(c["id"], c) != c:
@@ -177,6 +177,11 @@ def drain(fetch: Callable[[str | None], Any], max_pages: int = MAX_PAGES) -> dic
         seen.add(nxt)
         cursor = nxt
     return _partial(cards, "page cap reached")
+
+
+def _ident(value: Any) -> bool:
+    """A usable id or cursor: a nonempty string (never a list or dict, which cannot index)."""
+    return isinstance(value, str) and bool(value)
 
 
 def _partial(cards: dict[str, dict[str, Any]], reason: str) -> dict[str, Any]:
@@ -191,6 +196,16 @@ def _inventory(data: dict[str, Any], name: str) -> tuple[bool, str]:
         return True, ""
     reason = entry.get("reason") if isinstance(entry, dict) else None
     return False, str(reason or "not read")
+
+
+def _evidence_gap(cards: list[dict[str, Any]]) -> str | None:
+    """An open `waiting` card without a body or a creator proves nothing about ownership, so the
+    inventory cannot show a card absent. Returns the first such card's id, or None."""
+    for c in cards:
+        if c.get("project") == "waiting" and not c.get("done"):
+            if not isinstance(c.get("body"), str) or not isinstance(c.get("created_by"), str):
+                return str(c.get("id"))
+    return None
 
 
 def observe(read: Any, session_id: str) -> tuple[str, str] | str:
@@ -260,7 +275,8 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
     """The actions for one run. Closures come only from `direct` reads. Filing needs complete
     session discovery and a complete read of the `waiting` cards (`inventory.waiting`); a partial
     read also stops duplicate repair, since the older twin may be on an unread page. Cross-project
-    coverage (`inventory.others`) only qualifies the report-only lines."""
+    coverage (`inventory.others`) only qualifies the report-only lines, which come from their own
+    `others` list and can never overwrite or stand in for a `waiting` card."""
     prefix = data.get("owner_prefix", OWNER_PREFIX)
     now = _time(data["now"])
     cards: list[dict[str, Any]] = data.get("cards", [])
@@ -269,6 +285,9 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
     direct: dict[str, Any] = data.get("direct", {})
     occurrences: dict[str, str | None] = data.get("occurrences", {})
     waiting_ok, waiting_why = _inventory(data, "waiting")
+    gap = _evidence_gap(cards) if waiting_ok else None
+    if gap:
+        waiting_ok, waiting_why = False, f"card evidence missing on {gap}"
     others_ok, others_why = _inventory(data, "others")
     owned = _owned_open(cards, prefix)
     actions: list[dict[str, Any]] = []
@@ -333,7 +352,7 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
             ),
         })
 
-    for card in cards:
+    for card in data.get("others", []):
         if card.get("done") or NEEDS_NANO not in card.get("tags", []):
             continue
         if _DONE_STATE.search(card.get("state", "")):

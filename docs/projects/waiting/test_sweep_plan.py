@@ -311,7 +311,8 @@ class Redaction(unittest.TestCase):
 class Report(unittest.TestCase):
     def test_needs_nano_cards_that_say_decided_are_reported_only(self):
         c = {"id": "c1", "project": "other", "done": False, "tags": [sp.NEEDS_NANO], "state": "Decided: go"}
-        out = run([], [c])
+        out = sp.plan({"now": NOW, "cards": [], "others": [c], "inventory": COMPLETE,
+                       "discovery": {"complete": True, "sessions": []}})["actions"]
         self.assertEqual(out, [{"do": "report", "card": "c1", "reason": "state says Decided or Shipped"}])
 
 
@@ -380,6 +381,40 @@ class Inventory(unittest.TestCase):
         for bad in ({}, {"cards": "x"}, {"cards": [{"no": "id"}]}, {"cards": [], "next_cursor": 7}, None):
             with self.subTest(bad=bad):
                 self.assertFalse(sp.drain(pager({None: bad}))["complete"])
+
+    def test_blank_cursor_and_unusable_ids_are_incomplete(self):
+        bad_ids = ("", None, 7, ["x"], {"x": 1})
+        for bid in bad_ids:
+            with self.subTest(id=bid):
+                self.assertFalse(sp.drain(pager({None: page({"id": bid})}))["complete"])
+        self.assertEqual(sp.drain(pager({None: page(nxt="")}))["reason"], "malformed cursor")
+
+    def test_page_one_missing_cursor_never_pages_on(self):
+        fetch = pager({None: {"cards": [self.owned]}})
+        self.assertFalse(sp.drain(fetch)["complete"])
+        self.assertEqual(fetch.calls, [None])
+
+    def test_summary_only_owned_card_on_page_two_blocks_filing(self):
+        summary = {"id": "owned-on-page-two", "project": "waiting", "done": False, "tags": [sp.NEEDS_NANO]}
+        got = sp.drain(pager({None: page(*self.filler, nxt="c1"), "c1": page(summary)}))
+        self.assertTrue(got["complete"])
+        acts = run([self.s], got["cards"], inventory={"waiting": got, "others": got})
+        self.assertNotIn("file", [a["do"] for a in acts])
+        self.assertIn("waiting inventory incomplete: card evidence missing on owned-on-page-two; nothing filed", [a.get("reason") for a in acts])
+
+    def test_unread_creator_evidence_blocks_filing_and_duplicate_repair(self):
+        no_creator = {k: v for k, v in self.owned.items() if k != "created_by"}
+        twin = card("session_EXAMPLE1", "pick one", cid="twin", created=2)
+        acts = run([self.s], [no_creator, twin])
+        self.assertNotIn("file", [a["do"] for a in acts])
+        self.assertNotIn("close", [a["do"] for a in acts])
+
+    def test_a_cross_project_card_with_a_waiting_id_never_stands_in_for_waiting_inventory(self):
+        out = sp.plan({"now": NOW, "cards": [], "inventory": COMPLETE, "occurrences": {},
+                       "others": [{**self.owned, "project": "other", "state": "Decided"}],
+                       "discovery": {"complete": True, "sessions": [self.s]}})
+        self.assertIn("file", [a["do"] for a in out["actions"]])
+        self.assertIn("report", [a["do"] for a in out["actions"]])
 
     def test_a_page_without_next_cursor_is_incomplete(self):
         """An unpaged answer (no limit sent) has no cursor key; it is not proof of the last page."""
