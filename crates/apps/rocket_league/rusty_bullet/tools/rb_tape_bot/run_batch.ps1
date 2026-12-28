@@ -182,6 +182,8 @@ foreach ($name in $names) {
         $verdict = if ($dMean -le 5 -and $dMax -le 20) { "yes" } else { "NO" }
         $repeatable = "{0} (spread of {1} runs: mean {2:N1}, max {3:N1})" -f $verdict, $good.Count, $dMean, $dMax
     }
+    # A verdict over runs that lack ticks (or don't say) is labelled, never a plain pass.
+    if (@($good | Where-Object { $_.Coverage -ne "complete" }).Count) { $repeatable += " [incomplete capture]" }
     $gap = "{0:N3}" -f (($good | Measure-Object Gap -Maximum).Maximum)
     $rows += "| $name | $(& $join 'Lag') | $(($good | ForEach-Object { '{0:N1} / {1:N1}' -f $_.Mean, $_.Max }) -join '; ') | $(($good | ForEach-Object { '{0:N1} / {1:N1}' -f $_.BallMean, $_.BallMax }) -join '; ') | $(($good | ForEach-Object { '{0} / {1}' -f $_.Over10, $_.Over100 }) -join '; ') | $(& $join 'Frames') | $gap | $(& $join 'Start') | $repeatable | $(& $join 'Coverage') |"
 }
@@ -195,7 +197,7 @@ $md = @(
     "|---|---|---|---|---|---|---|---|---|---|"
 ) + $rows + @(
     "",
-    "Start-frame error is the distance of the capture's first aligned frame from the scenario's start location (acceptance: under 5 uu). ``Repeatable`` compares the two runs' error against the port, a proxy for run-to-run noise (session 1 floor: 2.8 uu mean, 13.8 uu max). Every capture is known to have one 5-tick hole (about 0.042 s, RB-RESEARCH-O009); it shows in the largest gap, it is not hidden. ``INCOMPLETE`` under Coverage means scenario ticks are missing from the capture, so its errors and verdict cover only the recorded ticks."
+    "Start-frame error is the distance of the capture's first aligned frame from the scenario's start location (acceptance: under 5 uu). ``Repeatable`` compares the two runs' error against the port, a proxy for run-to-run noise (session 1 floor: 2.8 uu mean, 13.8 uu max). Every capture is known to have one 5-tick hole (about 0.042 s, RB-RESEARCH-O009); it shows in the largest gap, it is not hidden. ``INCOMPLETE`` under Coverage means scenario ticks are missing from the capture, so its errors and verdict (marked ``[incomplete capture]``) cover only the recorded ticks."
 )
 $md | Set-Content -Encoding utf8 (Join-Path $out "results.md")
 Write-Host "wrote $(Join-Path $out 'results.md')"
