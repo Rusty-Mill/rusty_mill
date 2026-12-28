@@ -324,6 +324,12 @@ fn run_scenario_against(
         comparison.lag_ticks,
         comparison.rows.len()
     );
+    match comparison.missing_ticks(&scenario) {
+        0 => println!("coverage: complete"),
+        missing => println!(
+            "coverage: INCOMPLETE, {missing} ticks missing; errors cover only the recorded ticks"
+        ),
+    }
     if let Some(offset) = comparison.input_offset {
         println!("port fed the recorded input (offset {offset}), not the tape");
     }
