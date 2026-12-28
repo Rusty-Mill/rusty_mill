@@ -1,0 +1,28 @@
+{
+  "actions": [
+    {
+      "card": "card-3",
+      "do": "close",
+      "reason": "session archived or no longer waiting"
+    },
+    {
+      "body": "key: c565aa88579cf3ce7aa16b5c47e681a15b0760d441862d5f5cd9e2f9940b9e3c\nsession: session_EXAMPLE1\nlink: https://claude.ai/code/session_EXAMPLE1",
+      "do": "file",
+      "key": "c565aa88579cf3ce7aa16b5c47e681a15b0760d441862d5f5cd9e2f9940b9e3c",
+      "project": "waiting",
+      "session": "session_EXAMPLE1",
+      "tag": "needs-nano",
+      "title": "Example session 1 has a question open"
+    },
+    {
+      "body": "key: e2085b0f5e9a2d4094bd3ed7ddcad13ee0579894c8763f60a6c5485cc3f22df7\nsession: session_EXAMPLE2\nlink: https://claude.ai/code/session_EXAMPLE2",
+      "do": "file",
+      "key": "e2085b0f5e9a2d4094bd3ed7ddcad13ee0579894c8763f60a6c5485cc3f22df7",
+      "project": "waiting",
+      "session": "session_EXAMPLE2",
+      "tag": "needs-hands-on",
+      "title": "run the synthetic script"
+    }
+  ],
+  "complete": true
+}

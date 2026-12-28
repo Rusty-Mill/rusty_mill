@@ -1,0 +1,190 @@
+"""Pure planner for the waiting-on-you session sweep (card #1870).
+
+No I/O. `plan(data)` takes what the routine read (sessions, direct session reads, board
+cards) and returns the actions it may take. Design: docs/projects/let-em-loose/
+1870-waiting-on-you-sweep-design.md. CLI: `python3 sweep_plan.py < in.json > out.json`.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+OWNER_PREFIX = "waiting-sweep"
+MAX_AGE = timedelta(days=45)
+STEP_MAX = 120
+NEEDS_NANO, NEEDS_HANDS = "needs-nano", "needs-hands-on"
+
+_PLACEHOLDER = re.compile(r"askuserquestion|^approve or deny\b", re.I)
+_HANDS_ON = re.compile(r"\b(run|merge|sign[ -]?in|log ?in|install|restart|deploy|execute|paste)\b|`", re.I)
+_DONE_STATE = re.compile(r"\b(decided|shipped)\b", re.I)
+_UNSAFE = [
+    re.compile(p, re.I)
+    for p in (
+        r"https?://\S*\?\S*",
+        r"[\w.+-]+@[\w-]+\.[\w.-]+",
+        r"(~|/home/\w+|/Users/\w+|[A-Za-z]:\\Users\\\w+)[/\\]?\S*",
+        r"[A-Za-z0-9_\-]{32,}",
+        r"\bbearer\s+\S+",
+        r"\b(sk|ghp|gho|xox[bp])[-_][A-Za-z0-9_\-]{8,}",
+        r"\w*(key|token|secret|password)\s*[=:]\s*\S+",
+    )
+]
+
+
+def hand(actor: str) -> str:
+    """The credential behind an actor name (`name/label` or `name#id`), as the board does."""
+    return re.split(r"[/#]", actor, maxsplit=1)[0]
+
+
+def step_key(session_id: str, step: str, occurrence: str | None) -> str:
+    """Full identity of one waiting step: the raw text plus the event that raised it."""
+    raw = "\n".join((session_id, step, occurrence or "unknown"))
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def unsafe(text: str) -> bool:
+    """True when `text` holds anything the redaction rules drop (URLs with queries, emails,
+    home paths, token-shaped runs)."""
+    return any(p.search(text) for p in _UNSAFE)
+
+
+def one_line(text: str) -> str:
+    """Collapse whitespace and cut to the step limit."""
+    return " ".join(text.split())[:STEP_MAX]
+
+
+def render_title(session_id: str, session_title: str, step: str) -> str:
+    """A Board title that never carries unsafe text (design, "Redaction")."""
+    generic = f"Session {session_id[-8:]} waits on you"
+    title = one_line(session_title)
+    if unsafe(title) or not title:
+        return generic
+    step = one_line(step)
+    if not step or unsafe(step):
+        out = f"{title} waits on you (see session)"
+    elif _PLACEHOLDER.search(step):
+        out = f"{title} has a question open"
+    else:
+        out = step
+    return generic if unsafe(out) else out
+
+
+def classify(step: str) -> str:
+    """`needs-hands-on` for a command, merge or sign-in; else `needs-nano` (the default)."""
+    if _PLACEHOLDER.search(step):
+        return NEEDS_NANO
+    return NEEDS_HANDS if _HANDS_ON.search(step) else NEEDS_NANO
+
+
+def _time(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+def _step(session: dict[str, Any]) -> str:
+    return str((session.get("post_turn_summary") or {}).get("needs_action") or "")
+
+
+def waiting(session: dict[str, Any]) -> bool:
+    """A session that is not archived and is BLOCKED or carries a needs_action."""
+    if session.get("session_status") == "SESSION_STATUS_ARCHIVED":
+        return False
+    return session.get("status_bucket") == "SESSION_STATUS_BUCKET_BLOCKED" or bool(_step(session))
+
+
+def _selected(session: dict[str, Any], now: datetime) -> bool:
+    return waiting(session) and now - _time(session["updated_at"]) < MAX_AGE
+
+
+def _card_key(card: dict[str, Any]) -> str | None:
+    match = re.search(r"^key: ([0-9a-f]{64})$", card.get("body", ""), re.M)
+    return match.group(1) if match else None
+
+
+def _card_session(card: dict[str, Any]) -> str | None:
+    match = re.search(r"^session: (\S+)$", card.get("body", ""), re.M)
+    return match.group(1) if match else None
+
+
+def _owned_open(cards: list[dict[str, Any]], prefix: str) -> list[dict[str, Any]]:
+    """Open cards in `waiting` whose own created event names the routine's credential."""
+    return [
+        c for c in cards
+        if c.get("project") == "waiting" and not c.get("done")
+        and hand(c.get("created_by", "")) == prefix and _card_key(c) and _card_session(c)
+    ]
+
+
+def _close_reason(direct: dict[str, Any], key: str, card_session: str) -> str | None:
+    if not waiting(direct):
+        return "session archived or no longer waiting"
+    occurrence = direct.get("occurrence")
+    if step_key(card_session, _step(direct), occurrence) != key:
+        return "step changed"
+    return None
+
+
+def plan(data: dict[str, Any]) -> dict[str, Any]:
+    """The actions for one run. Closures come only from `direct` reads; incomplete discovery
+    creates and updates nothing."""
+    prefix = data.get("owner_prefix", OWNER_PREFIX)
+    now = _time(data["now"])
+    cards: list[dict[str, Any]] = data.get("cards", [])
+    discovery = data.get("discovery", {})
+    complete = bool(discovery.get("complete"))
+    direct: dict[str, Any] = data.get("direct", {})
+    occurrences: dict[str, str | None] = data.get("occurrences", {})
+    owned = _owned_open(cards, prefix)
+    actions: list[dict[str, Any]] = []
+
+    seen: dict[str, dict[str, Any]] = {}
+    for card in sorted(owned, key=lambda c: c.get("created_ms", 0)):
+        key = _card_key(card) or ""
+        if key in seen:
+            actions.append({"do": "close", "card": card["id"], "reason": "duplicate"})
+        else:
+            seen[key] = card
+    closed = {a["card"] for a in actions}
+
+    for card in owned:
+        if card["id"] in closed:
+            continue
+        sid = _card_session(card) or ""
+        read = direct.get(sid)
+        if read is None:
+            actions.append({"do": "skip", "card": card["id"], "reason": "session not read"})
+            continue
+        reason = _close_reason(read, _card_key(card) or "", sid)
+        if reason:
+            actions.append({"do": "close", "card": card["id"], "reason": reason})
+
+    if not complete:
+        actions.append({"do": "skip", "reason": "discovery incomplete: " + str(discovery.get("reason", "unknown"))})
+    for session in discovery.get("sessions", []) if complete else []:
+        if not _selected(session, now):
+            continue
+        sid, step = session["id"], _step(session)
+        key = step_key(sid, step, occurrences.get(sid))
+        if key in seen:
+            continue
+        actions.append({
+            "do": "file", "session": sid, "key": key,
+            "title": render_title(sid, session.get("title", ""), step),
+            "tag": classify(step), "project": "waiting",
+            "body": f"key: {key}\nsession: {sid}\nlink: https://claude.ai/code/{sid}",
+        })
+
+    for card in cards:
+        if card.get("done") or NEEDS_NANO not in card.get("tags", []):
+            continue
+        if _DONE_STATE.search(card.get("state", "")):
+            actions.append({"do": "report", "card": card["id"], "reason": "state says Decided or Shipped"})
+    return {"complete": complete, "actions": actions}
+
+
+if __name__ == "__main__":
+    json.dump(plan(json.load(sys.stdin)), sys.stdout, indent=2, sort_keys=True)
+    print()
