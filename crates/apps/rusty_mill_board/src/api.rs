@@ -333,6 +333,27 @@ struct TakeArgs {
     id: Option<String>,
     /// Only cards of this project (see `board_projects`).
     project: Option<String>,
+    /// An exclusive take of exactly the card `id` (needs `id` and `project`): the card `rev`
+    /// you saw. Refused, with nothing written, if the card changed, is claimed (even by you),
+    /// is in another project, or lacks `require_tags` / has `forbid_tags`. The returned
+    /// card's `rev` is the acquisition identity `card_untake` needs.
+    if_rev: Option<u64>,
+    /// With `if_rev`: tags the card must carry.
+    #[serde(default)]
+    require_tags: Vec<String>,
+    /// With `if_rev`: tags the card must not carry.
+    #[serde(default)]
+    forbid_tags: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct UntakeArgs {
+    #[serde(flatten)]
+    who: Who,
+    /// Card id, or its number.
+    id: String,
+    /// The `rev` `card_take` with `if_rev` returned.
+    if_rev: u64,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1417,6 +1438,22 @@ pub fn ops() -> Vec<Op> {
             |b, i, a: TakeArgs| {
                 let who = acting(b, i, &a.who)?;
                 let id = a.id.as_deref().map(|r| card_ref(b, r)).transpose()?;
+                if let Some(rev) = a.if_rev {
+                    let (Some(id), Some(project)) = (id, a.project.as_deref()) else {
+                        return Err(BoardError::Invalid("if_rev needs id and project"));
+                    };
+                    if !in_scope(scope(i), project) {
+                        return Err(BoardError::OutOfScope(project.to_owned()));
+                    }
+                    let fence = crate::board::TakeFence {
+                        rev,
+                        project,
+                        require: &a.require_tags,
+                        forbid: &a.forbid_tags,
+                    };
+                    let taken = b.take_exact(&who, id, &fence)?;
+                    return to_json(json!({ "card": CardOut::new(b, &taken) }));
+                }
                 let taken = b.take_in(&who, id, a.project.as_deref())?;
                 to_json(json!({ "card": taken.as_ref().map(|c| CardOut::new(b, c)) }))
             },
@@ -1568,6 +1605,14 @@ pub fn ops() -> Vec<Op> {
             |b, i, a: IdArgs| {
                 let who = acting(b, i, &a.who)?;
                 card(b, &b.claim(card_ref(b, &a.id)?, &who)?)
+            },
+        ),
+        op(
+            "card_untake",
+            "Undo a `card_take` made with `if_rev` for a start that never began: only the claim holder, only while the card is still at the `rev` that take returned (no write since), back into the queue it was taken from. The board checks its own record that this take is the card's newest event. Refused with nothing written otherwise.",
+            |b, i, a: UntakeArgs| {
+                let who = acting(b, i, &a.who)?;
+                card(b, &b.untake_exact(card_ref(b, &a.id)?, &who, a.if_rev)?)
             },
         ),
         op(
