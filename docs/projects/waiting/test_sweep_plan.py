@@ -329,7 +329,7 @@ def pager(pages, fail_on="never"):
 
 
 def page(*cards, nxt=None):
-    return {"cards": list(cards), "next_cursor": nxt}
+    return {"cards": list(cards), "next_cursor": nxt}  # the board sends an explicit null last
 
 
 class Inventory(unittest.TestCase):
@@ -380,6 +380,16 @@ class Inventory(unittest.TestCase):
         for bad in ({}, {"cards": "x"}, {"cards": [{"no": "id"}]}, {"cards": [], "next_cursor": 7}, None):
             with self.subTest(bad=bad):
                 self.assertFalse(sp.drain(pager({None: bad}))["complete"])
+
+    def test_a_page_without_next_cursor_is_incomplete(self):
+        """An unpaged answer (no limit sent) has no cursor key; it is not proof of the last page."""
+        got = sp.drain(pager({None: {"cards": [self.owned]}}))
+        self.assertEqual((got["complete"], got["reason"]), (False, "page without next_cursor"))
+
+    def test_conflicting_duplicate_ids_are_incomplete(self):
+        other = {**self.owned, "tags": ["changed"]}
+        got = sp.drain(pager({None: page(self.owned, nxt="c1"), "c1": page(other)}))
+        self.assertEqual((got["complete"], got["reason"]), (False, "conflicting duplicate id owned-on-page-two"))
 
     def test_duplicate_cards_across_pages_collapse_by_id(self):
         got = sp.drain(pager({None: page(self.owned, nxt="c1"), "c1": page(self.owned)}))

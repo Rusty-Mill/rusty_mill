@@ -160,12 +160,16 @@ def drain(fetch: Callable[[str | None], Any], max_pages: int = MAX_PAGES) -> dic
         except Exception as exc:  # the reason is reported, and the inventory is marked incomplete
             return _partial(cards, f"page failed: {type(exc).__name__}")
         batch = page.get("cards") if isinstance(page, dict) else None
-        nxt = page.get("next_cursor") if isinstance(page, dict) else None
         if not isinstance(batch, list) or not all(isinstance(c, dict) and "id" in c for c in batch):
             return _partial(cards, "malformed page")
+        if "next_cursor" not in page:  # the board sends an explicit null on the last page
+            return _partial(cards, "page without next_cursor")
+        nxt = page["next_cursor"]
         if nxt is not None and not isinstance(nxt, str):
             return _partial(cards, "malformed cursor")
-        cards.update({c["id"]: c for c in batch})
+        for c in batch:
+            if cards.setdefault(c["id"], c) != c:
+                return _partial(cards, f"conflicting duplicate id {c['id']}")
         if nxt is None:
             return {"cards": list(cards.values()), "complete": True, "reason": ""}
         if nxt in seen:

@@ -23,10 +23,12 @@ add, update, move or comment. You may only read.
 3. **Candidates.** For each listed session that is not archived and is BLOCKED or has a
    `needs_action`, read the id of its latest turn-ending event with `list_events` and put it
    in `occurrences` (null if unreadable).
-4. **Fresh evidence for owned cards.** Page `board_list` for project `waiting`, all open
-   cards, following `next_cursor` to its end (`drain` in `sweep_plan.py` is the reference
-   loop: at most 50 pages; a failed page, a repeated cursor or the cap makes the listing
-   incomplete). Set `inventory.waiting` to `{"complete": bool, "reason": str}`. A card on
+4. **Fresh evidence for owned cards.** Page `board_list` with `project: "waiting"`,
+   `view: "full"` (the summary view has no body, so no key) and `limit: 500`, following
+   `next_cursor` with the same arguments until it is null (`drain` in `sweep_plan.py` is the
+   reference loop: at most 50 pages; a failed page, a page with no `next_cursor` key, a
+   repeated cursor, the cap or two different cards with one id makes the listing incomplete).
+   Naming the project returns its cards whatever the project's status. Set `inventory.waiting` to `{"complete": bool, "reason": str}`. A card on
    page two counts as much as one on page one; never treat an unseen card as absent. For each
    card read the creator actor from the `created` event in `board_events` into `created_by`.
    For every card whose session id is in its body, read that session now with `get_session`
@@ -34,8 +36,9 @@ add, update, move or comment. You may only read.
    as the session object exactly as `get_session` returned it (never add, default or normalize
    `post_turn_summary`, `status_bucket` or `needs_action`) plus `occurrence` (omit it if unreadable; use `null` if the session
    read fails). These direct reads, never the list, are what the planner closes on.
-5. **Report-only cards.** Page `board_list` over all projects for open cards tagged
-   `needs-nano` the same way, set `inventory.others` the same way, and add them (id, project,
+5. **Report-only cards.** Page `board_list` over all projects for cards tagged `needs-nano`
+   (`tag`, `view: "full"`, `limit: 500`, `project_status` all four statuses, else only active
+   projects are listed) the same way, set `inventory.others` the same way, and add them (id, project,
    tags, `state`) to `cards`, so the planner can report ones whose state says Decided or
    Shipped. They are never written to. Their coverage is tracked apart from the waiting
    inventory and never blocks filing.
