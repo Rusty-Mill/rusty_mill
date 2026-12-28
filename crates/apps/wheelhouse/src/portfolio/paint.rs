@@ -6,7 +6,7 @@ use super::rows::{Row, Tone};
 use rusty_board_ui::Flags;
 #[cfg(test)]
 use rusty_term::gui::Pixmap;
-use rusty_term::gui::{Frame, Id, Node, Rect, Skin, UiText, Weight, compose};
+use rusty_term::gui::{Chrome, Frame, Id, Material, Node, Rect, Skin, UiText, Weight, compose};
 
 /// The strip above the view and the view's inset from it and the sides.
 pub(super) const STRIP_H: f32 = 52.0;
@@ -53,7 +53,11 @@ pub(super) fn visible(h: usize, s: f32) -> usize {
 }
 
 /// The tab as a tree for a view of `size` px: one raised panel, a title, then
-/// `skip`-th row on, as many as fit. The picked row sits on a bar. With
+/// `skip`-th row on, as many as fit. The picked row sits on a bar. With a
+/// `panel` material (an opted-in see-through panel, D1142; the flags decide
+/// whether it stays) the whole panel is glass over the wash and every row is
+/// primary text, as neither `muted`, `dim` nor the accent holds 4.5:1 over the
+/// worst backdrop. With
 /// `glass` the title is a chrome glass bar over a soft wash, shaped by the
 /// flags (opaque under reduced transparency or increased contrast); the rows
 /// stay opaque (D1132, card #1947).
@@ -65,9 +69,11 @@ pub(super) fn view(
         scale: s,
     }: Skin,
     glass: Option<Flags>,
+    panel: Option<Material>,
     font: &UiText,
     (w, h): (usize, usize),
 ) -> Node {
+    let panel = Chrome::admit(panel, glass);
     let (m, inner) = (MARGIN * s, w as f32 - 2.0 * MARGIN * s);
     let title = Node::text(
         "Portfolio Intelligence",
@@ -88,8 +94,7 @@ pub(super) fn view(
         }
         None => padded(m, title),
     };
-    Node::column()
-        .fill(c.base, RADIUS * s)
+    let body = Node::column()
         .border(s, c.line)
         .child(gap(m))
         .child(head)
@@ -97,8 +102,14 @@ pub(super) fn view(
             rows.iter()
                 .skip(skip)
                 .take(visible(h, s))
-                .map(|row| line(row, Skin::new(c, s), font, inner)),
-        )
+                .map(|row| line(row, Skin::new(c, s), panel.is_some(), font, inner)),
+        );
+    match panel {
+        Some(m) => Node::stack()
+            .child(c.wash(w as f32, h as f32))
+            .child(body.glass(m, RADIUS * s)),
+        None => body.fill(c.base, RADIUS * s),
+    }
 }
 
 fn gap(h: f32) -> Node {
@@ -121,10 +132,12 @@ fn line(
         chrome: c,
         scale: s,
     }: Skin,
+    on_panel: bool,
     font: &UiText,
     inner: f32,
 ) -> Node {
     let (name, rest) = match row.tone {
+        _ if on_panel => (c.text, c.text),
         Tone::Plain => (c.text, c.muted),
         Tone::Notice => (c.accent, c.muted),
         Tone::Dimmed => (c.dim, c.dim),
@@ -163,6 +176,7 @@ pub(super) fn frame(
     skip: usize,
     look: Skin,
     glass: Option<Flags>,
+    panel: Option<Material>,
     font: &UiText,
     view_px: (f32, f32),
 ) -> Frame {
@@ -173,7 +187,11 @@ pub(super) fn frame(
         w: w as f32,
         h: h as f32,
     };
-    compose(&view(rows, skip, look, glass, font, (w, h)), whole, font)
+    compose(
+        &view(rows, skip, look, glass, panel, font, (w, h)),
+        whole,
+        font,
+    )
 }
 
 /// The tab on a fresh pixmap with the CPU backend.
@@ -186,7 +204,7 @@ pub(super) fn paint(
     font: &mut UiText,
     view_px: (f32, f32),
 ) -> Pixmap {
-    let laid = frame(rows, skip, look, glass, font, view_px);
+    let laid = frame(rows, skip, look, glass, None, font, view_px);
     let (w, h) = size(view_px, look.scale);
     let mut out = Pixmap::clear(w, h);
     laid.scene.paint(&mut out, font);
@@ -354,11 +372,82 @@ mod tests {
             0,
             Skin::new(&chrome, 1.0),
             flags,
+            None,
             &font,
             (400.0, 400.0),
         )
         .scene
         .items
+    }
+
+    /// The scene with `panel` as the opted-in panel material, under `flags`.
+    fn panel_scene(flags: Option<Flags>, panel: Option<Material>) -> Vec<Item> {
+        let chrome = rusty_term::gui::Chrome::from_theme(&rusty_term::core::Theme::default());
+        let font = UiText::embedded().expect("fonts");
+        frame(
+            &rows(),
+            0,
+            Skin::new(&chrome, 1.0),
+            flags,
+            panel,
+            &font,
+            (400.0, 400.0),
+        )
+        .scene
+        .items
+    }
+
+    fn see_through() -> Option<Material> {
+        let chrome = rusty_term::gui::Chrome::from_theme(&rusty_term::core::Theme::default());
+        chrome.panel(Flags::default(), 0.8, true)
+    }
+
+    /// An opted-in panel is one more glass surface at the asked opacity and
+    /// the base fill is gone; a panel with no glass flags, or under reduced
+    /// transparency or contrast, is the plain tab however it was given.
+    #[test]
+    fn an_opted_in_panel_is_glass_and_the_flags_or_no_glass_keep_the_plain_tab() {
+        let on = Some(Flags::default());
+        let plain = panel_scene(on, None);
+        let got = panel_scene(on, see_through());
+        assert_eq!(glass_of(&got).len(), glass_of(&plain).len() + 1);
+        assert!(glass_of(&got).iter().any(|m| m.opacity == 0.8));
+        assert_eq!(panel_scene(None, see_through()), panel_scene(None, None));
+        for off in [
+            Flags {
+                reduce_transparency: true,
+                ..Flags::default()
+            },
+            Flags {
+                high_contrast: true,
+                ..Flags::default()
+            },
+        ] {
+            let any = Some(Material {
+                opacity: 0.5,
+                ..glass_of(&got)[0]
+            });
+            assert_eq!(panel_scene(Some(off), any), panel_scene(Some(off), None));
+        }
+    }
+
+    /// Every row is primary text on the panel: `muted`, `dim` and the accent
+    /// do not hold the floor over the worst backdrop. The plain tab uses them.
+    #[test]
+    fn text_on_an_opted_in_panel_is_primary_only() {
+        let chrome = rusty_term::gui::Chrome::from_theme(&rusty_term::core::Theme::default());
+        let off_text = |items: &[Item]| {
+            items
+                .iter()
+                .filter(|i| {
+                    matches!(i, Item::Text(t)
+                        if t.color == chrome.muted || t.color == chrome.dim || t.color == chrome.accent)
+                })
+                .count()
+        };
+        let on = Some(Flags::default());
+        assert_eq!(off_text(&panel_scene(on, see_through())), 0);
+        assert!(off_text(&panel_scene(on, None)) > 0);
     }
 
     fn glass_of(items: &[Item]) -> Vec<Material> {

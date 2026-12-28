@@ -1,6 +1,6 @@
 //! Standard Soccar arena constants, in Rocket League unreal units (uu).
 //!
-//! All decoded positions are already in uu (boxcars divides raw fixed-point by
+//! All decoded positions are already in uu (the decoder divides raw fixed-point by
 //! 100). These constants exist so reconstruction sanity-checks and downstream
 //! consumers share one source of truth instead of scattering magic numbers.
 

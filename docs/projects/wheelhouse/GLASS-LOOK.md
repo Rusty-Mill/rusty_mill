@@ -81,6 +81,13 @@ panel or another surface can be made see-through. Details below are proposed, no
   floor, stored in Wheelhouse's own settings and read by the painter that emits the panel. No new
   scene primitive: a panel with `opacity < 1.0` emits `Glass` (wgpu) or the translucent fill
   (CPU), the same two paths as chrome.
+- **The setting (slice 2, card #1846):** `panel_opacity = "0.9"` (a quoted number, 0 to 1) in the
+  `[wheelhouse]` section for every tab, or in `[board]` or `[portfolio]` for one tab; the
+  tab's own value wins and absent means opaque. The Let Em Loose tab ignores it and stays opaque:
+  its hybrid pixmap painter cannot hold 4.5:1 on a see-through panel (Q1062, open, non-blocking). It is the request: `Chrome::panel` clamps it to the
+  tested floor (0.75 on the GPU path, 0.9 on the CPU path), and the two accessibility flags force
+  opaque. A bad value is reported once and the panel stays opaque. Text on an opted-in panel is the
+  primary colour only, as on the chrome bars, because `muted` does not hold 4.5:1 over the worst backdrop.
 - **Where it can be set:** any app-tab panel (board cards, portfolio panels, the Markdown editor
   pane). One global default of "opaque", overridable per panel type, never per frame.
 - **Terminal cells stay opaque by default**, and the grid stays on `rusty_term::gui::gpu`. A
@@ -95,7 +102,10 @@ panel or another surface can be made see-through. Details below are proposed, no
   floor of the active backend is clamped to it (the setting shows the clamped value), so the
   contrast guarantee holds for every selectable value. There is no warning state.
 - **Cost:** every transparent panel is one more backdrop capture and blur. The quality step drops
-  opted-in content panels to opaque before it touches chrome.
+  opted-in content panels to opaque before it touches chrome: `Quality` is `Glass`, then
+  `ChromeOnly` (panels opaque, chrome still blurred), then `Fallback`; three slow frames in a row
+  step down one level, and it does not step back up by itself. Only a tab with an opted-in panel
+  times its GPU frames, so the default tabs behave as before.
 - **Fallback:** the CPU path draws a translucent fill over a solid tint with no blur, so text on
   it is the weakest case; for content panels the floor is higher there.
 

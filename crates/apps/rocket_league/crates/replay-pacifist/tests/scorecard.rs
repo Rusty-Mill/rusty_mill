@@ -5,7 +5,7 @@
 //! on synthetic timelines; this covers the seam).
 
 use replay_analyzer::analyze::build_canonical;
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_pacifist::bridge::timeline_from_canonical;
 use replay_pacifist::context::MatchContext;
@@ -18,7 +18,7 @@ fn timeline(name: &str) -> Timeline {
         .join("../../rleval/assets/replays")
         .join(name);
     let data = std::fs::read(&path).expect("read sample replay");
-    let decoded = BoxcarsParser::new().parse(&data).expect("decode");
+    let decoded = RlReplayParser::new().parse(&data).expect("decode");
     let canonical = build_canonical(&decoded, name.trim_end_matches(".replay"));
     timeline_from_canonical(&canonical)
 }

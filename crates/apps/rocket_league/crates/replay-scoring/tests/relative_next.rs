@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use replay_analyzer::decode::ReplayParser;
-use replay_analyzer::{analyze::build_canonical, decode::boxcars_adapter::BoxcarsParser};
+use replay_analyzer::{analyze::build_canonical, decode::rl_replay_adapter::RlReplayParser};
 use replay_scoring::config::Metric;
 use replay_scoring::relative::{NormSample, RankNorms};
 use replay_scoring::{attach_relative, score_all, ScoreConfig};
@@ -27,7 +27,7 @@ fn next_median_is_the_bracket_above_and_none_at_the_top() {
         env!("CARGO_MANIFEST_DIR")
     );
     let data = std::fs::read(path).expect("read 419a");
-    let m = build_canonical(&BoxcarsParser::new().parse(&data).expect("decode"), "419a");
+    let m = build_canonical(&RlReplayParser::new().parse(&data).expect("decode"), "419a");
     let cfg = ScoreConfig::default();
     let norms = RankNorms::build(
         "t",

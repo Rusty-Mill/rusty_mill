@@ -1,5 +1,7 @@
 # Decisions
 
+Frozen 2026-12-27 (card #1712, rusty-remind-me D248): no new rows. New mux decisions are logged in remind-me under project `rusty_term` and appear in [../rusty_term/handoff/DECISIONS.md](../rusty_term/handoff/DECISIONS.md).
+
 | Date | Decision | Why | Owner/CC |
 |---|---|---|---|
 | 2026-11-30 | C58 slice 1: `rusty-mux-ctl list --all-hosts` (card #687) (Proposed), inside term pack D416; no wire change, no new dependency. Every saved or declared host (hosts file and config, declared first) is asked `list` on a thread of its own with a 10 s deadline, so a down host never holds the others up. Text lines lead with the host; a host that does not answer is one `HOST  unreachable: REASON` line (`failed:` for other errors); `--json` prints one object per host with `status` (`ok`, `unreachable`, `failed`) and `entries` or `error`. Exit is the first host's non-zero code, else 0. `--host` or `--socket` with it is a usage error, and no hosts is a usage error. | The card's done-when asks for `list --all-hosts` that shows several servers and survives a down one; reusing `--host NAME list` keeps one path to every address kind (socket, ssh, TLS) and one rule for pins. The local default server is not added: it is a host only once saved. | Claude (thread), for Nano |

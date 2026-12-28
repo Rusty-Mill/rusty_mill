@@ -5,7 +5,36 @@ remind-me tag: let-em-loose (entity "Let Em Loose"; also project-handoff, projec
 Tags: [stated] [agreed] [default] [open]. Pack built with project-handoff v1.2.0; refreshed with project-expert v2.0.0 on 2026-11-10 @ d91956c.
 Owner: Nano (GitHub `baileyrd`): the person whose words count as `[stated]`.
 
-This pack is an index for the `let-em-loose-expert` subagent and for implementers. It does not restate the design. Full spec: [../SPEC.md](../SPEC.md). Decisions: [DECISIONS.md](DECISIONS.md) points to [../DECISIONS.md](../DECISIONS.md) (D1–D45, D46+). Concept: [../README.md](../README.md). Pre-answered questions: [../QUESTIONS.md](../QUESTIONS.md) (Q1–Q31) and [QA.md](QA.md) (build-time questions). Open: [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md).
+This pack is an index for the `let-em-loose-expert` subagent and for implementers. It does not restate the design. Full spec: [../SPEC.md](../SPEC.md). Decisions: [../DECISIONS.md](../DECISIONS.md), generated from the remind-me log (D1–D404 legacy, D1001+ global; full legacy text in [../DECISIONS-legacy.md](../DECISIONS-legacy.md)); tags, provenance and the Authority section are in [DECISIONS.md](DECISIONS.md). Concept: [../README.md](../README.md). Pre-answered questions: [../QUESTIONS.md](../QUESTIONS.md) (Q1–Q31) and [QA.md](QA.md) (build-time questions). Open: [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md), generated; answered pre-switch questions are frozen in [QUESTIONS-legacy.md](QUESTIONS-legacy.md). Recording: § Recording decisions and questions below.
+
+## Recording decisions and questions
+- The log is remind-me, project `let-em-loose` (AGENTS.md "Decisions and questions"; Mill Board #1712,
+  D1273, D1274). Decisions and questions are added there with `decision_ref: "next"` or
+  `question_ref: "next"`; the expert does it (`.claude/agents/let-em-loose-expert.md`). One project, one
+  log: no export filter.
+- Two files are generated on the remind-me host and never hand-edited: change the log, regenerate, and
+  commit the new file in a PR.
+  - `../DECISIONS.md`: `rusty-remind-me export --template decisions --project let-em-loose`.
+  - `OPEN_QUESTIONS.md`: `rusty-remind-me export --template questions --project let-em-loose`.
+    Open questions first, then answered, then abandoned.
+- Each ends with a seal over its bytes; check it with `sed '$d' FILE | sha256sum` against the hash on
+  the last line (CI: `.github/scripts/check_export_seals.sh`, rows in `docs/projects/packs.tsv`). The
+  log issues every number, so numbers can't collide; the old `D~<key>` stamp is retired.
+- Dates are when the decision was made. Where an earlier decision and a later one conflict, the later
+  one wins. Decisions are never edited: a change is a new decision that says `confirms D<n>` or
+  `supersedes D<n>`.
+- The detailed BBP rules are in the claims addendum,
+  `crates/libs/protocol/rusty_bbp/docs/spec/bbp-claims-addendum.md` (PR #1386).
+- Questions: a question isn't a reason to stop when it isn't blocking. It records its blocking
+  condition (`y`, `n`, or a condition such as `y for #600 slice 6, n for slice 4`, at the start of its
+  text), its recommendation and, if not blocking, the interim choice; work goes on. It is closed by the
+  deciding decision's `answers`, never by editing a file. The hand-written file used the format
+  `- [ ] Q<n> (<date>, blocking? y/n): <question> — interim choice: <what you did>`, with resolved
+  items checked and pointing at the D# or QA entry that answers them.
+- Numbers: D1001 and Q1001 up are global; lower numbers are this pack's legacy numbers, cited with the
+  project (`let-em-loose D43`). Superseded decisions are hidden by the export; the store keeps them and
+  the old wording (`original_*` metadata). The full legacy sections are in `../DECISIONS-legacy.md`, and
+  the answered pre-switch questions and run evidence in `QUESTIONS-legacy.md`.
 
 ## Intent
 Nano writes intent; critic lenses on different models post claims and evidence to one BBP board; the board computes confidence and converges. Nano is pulled in only for irreversible calls, taste, deadlocks and budget overruns. [agreed] D1–D5

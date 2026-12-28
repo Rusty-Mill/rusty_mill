@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use rb_capture_ingest::CaptureFileSource;
 use rb_domain::PhysicsStateSource;
 use replay_analyzer::analyze::build_canonical;
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_skills::{detect_all, SkillConfig};
 use replay_viewer::{build_physics_scene, build_scene, html, Scene};
@@ -102,7 +102,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
 
     let data = std::fs::read(&replay)?;
-    let decoded = BoxcarsParser::new().parse(&data)?;
+    let decoded = RlReplayParser::new().parse(&data)?;
     let canonical = build_canonical(&decoded, stem);
     if !replay_analyzer::field::is_standard_geometry(canonical.map.as_deref()) {
         eprintln!(

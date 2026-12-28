@@ -80,7 +80,7 @@ impl Gpu {
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
             .map_err(|e| Error::Device(e.to_string()))?;
         let mut gpu = Self::new(device, queue, wgpu::TextureFormat::Rgba8Unorm)?;
-        gpu.software = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+        gpu.set_adapter(&adapter.get_info());
         Ok(gpu)
     }
 
@@ -88,5 +88,17 @@ impl Gpu {
     /// CPU does the drawing: only [`Self::headless`] knows, else `false`.
     pub fn is_software(&self) -> bool {
         self.software
+    }
+
+    /// The adapter's name and backend, e.g. `AMD Radeon RX 7800 XT (Dx12)`,
+    /// for a log line; `unknown` until an adapter set it.
+    pub fn adapter_name(&self) -> &str {
+        &self.adapter
+    }
+
+    /// Records what `info` says: the name and backend, and whether it is software.
+    pub(crate) fn set_adapter(&mut self, info: &wgpu::AdapterInfo) {
+        self.software = info.device_type == wgpu::DeviceType::Cpu;
+        self.adapter = format!("{} ({:?})", info.name, info.backend);
     }
 }

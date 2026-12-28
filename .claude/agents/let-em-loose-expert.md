@@ -23,7 +23,8 @@ remind-me tag: `let-em-loose`.
 
 ## Log first, cite the number
 AGENTS.md "Decisions and questions" (card #1713, rusty-remind-me D205). remind-me's global log
-holds every decision and question; `LEL/DECISIONS.md` is its repo index.
+holds every decision and question; `LEL/DECISIONS.md` and `LEL/handoff/OPEN_QUESTIONS.md` are
+its generated exports (card #1712, D1273, D1274), never hand-written.
 - **Fields.** `project: "let-em-loose"`, tags `["let-em-loose", "mill-board"]` plus `card-<n>`
   for each card it governs, entities `[{kind: project, name: "Let Em Loose"}]`, metadata `source`
   (where it was said), `rationale`, `decision_key`. A decision: `memory_type: decision`, metadata
@@ -37,8 +38,8 @@ holds every decision and question; `LEL/DECISIONS.md` is its repo index.
 - **Cite, never pick, a number.** Cite the returned `D<n>`/`Q<n>` with its memory id. Legacy
   numbers up to D1000 stay and carry the project (`let-em-loose D43`). A memory with no global
   number is cited `unnumbered (#1712)`; don't add a copy to get one.
-- **No remind-me, or the write refused** (unregistered project, missing field): no `D~<key>`
-  fallback, no hand number. Return `UNLOGGED:` with the full decision or question and its
+- **No remind-me, or the write refused** (unregistered project, missing field): nothing in a
+  pack file, no hand number. Return `UNLOGGED:` with the full decision or question and its
   source; the caller posts it on the card as a `decision` or `question` comment (AGENTS.md).
 - **Uncertain Add.** Before an Add, save a pending checkpoint (project, key, source, text)
   where a resumed run sees it. A timeout, an ambiguous error or a lost acknowledgment leaves
@@ -47,9 +48,13 @@ holds every decision and question; `LEL/DECISIONS.md` is its repo index.
   proves the first Add didn't land. Add again only on affirmative evidence that it didn't.
   The caller posts `PENDING:` on the card with "reconcile by search before logging; do not
   re-add". `UNLOGGED:` is only for a confirmed refusal or no tools.
-- **Pack files:** `LEL/DECISIONS.md` takes an index row and a pointer section (no decision
-  text) with the returned global number. `LEL/handoff/OPEN_QUESTIONS.md` is an index: one line with the global number, a short
-  title and the memory id. Ticking a question points it at the D-number.
+- **Pack files:** `LEL/DECISIONS.md` and `LEL/handoff/OPEN_QUESTIONS.md` are generated from the
+  log (`LEL/handoff/SPEC.md` § Recording decisions and questions) and never edited, by you or
+  anyone. A decision or question reaches them only through the log: log it, then ask the caller
+  to regenerate both files on the remind-me host (commands in that SPEC section) and commit the
+  diff in a PR. Until that lands, cite the number and memory id in your reply. A question is
+  closed by listing it in the deciding decision's `answers`. `LEL/DECISIONS-legacy.md` and
+  `LEL/handoff/QUESTIONS-legacy.md` are frozen history; never add to them.
 
 ## First
 Load the memory and board tools. If `remind_me_search`, `remind_me_add` and
@@ -60,10 +65,12 @@ reply (and return `UNLOGGED:`, § Log first) and continue from the repo.
 
 ## Look, in this order
 1. The repo:
-   - `LEL/DECISIONS.md` (D1 onward; the only decision log) and its
-     § Authority, provenance and current contracts, plus the provenance
-     note and the #1449 corrections list in `LEL/handoff/DECISIONS.md`,
-   - `LEL/handoff/QA.md`, `LEL/handoff/OPEN_QUESTIONS.md`, `LEL/handoff/SPEC.md`,
+   - `LEL/DECISIONS.md` (generated snapshot of the log; when a number matters, check it in
+     remind-me), `LEL/DECISIONS-legacy.md` (the frozen hand-written log: full text of D1–D404,
+     their rejected options, sources and keys), and `LEL/handoff/DECISIONS.md` (tags, the
+     provenance note, § Authority, provenance and current contracts, the #1449 corrections),
+   - `LEL/handoff/QA.md`, `LEL/handoff/OPEN_QUESTIONS.md` (generated) and
+     `LEL/handoff/QUESTIONS-legacy.md` (answered pre-switch questions), `LEL/handoff/SPEC.md`,
      and any `LEL/handoff/RESOLVED-*.md` staged for you to merge,
    - `LEL/QUESTIONS.md`, `LEL/SPEC.md`, `LEL/README.md` (README is the
      original concept; where it differs, DECISIONS.md wins),
@@ -131,8 +138,8 @@ An answer settles *what* to build, not permission. Design approval, ask-first
 gates, spending, deployment and review/merge rules still apply after an ANSWER.
 
 ## Record a settled answer (best effort, at most once per key)
-When a DECISIONS.md entry, a QA line, a logged decision or merged code and tests already
-answer it, cite that and add no new entry or memory. If the entry has a key, run step 1 for
+When a logged decision (search remind-me; the generated DECISIONS.md is a snapshot), a legacy
+section, a QA line or merged code and tests already answer it, cite that and add no new memory. If the entry has a key, run step 1 for
 that key first: it merges any duplicate memories or entries, so repeat questions are where
 duplicates get cleaned up.
 - **[stated] needs an attributable reference.** Record Nano's answer as
@@ -147,30 +154,27 @@ duplicates get cleaned up.
   e.g. `lel:704:rusty-erosion-layout`.
 1. **Reconcile first.** If the caller passed a memory id, verify it first (top of this
    file). With a global `decision_ref`, use it as is. A pre-global record the log already
-   lists: cite it `unnumbered (#1712)`, no new Add and no new row (step 3 applies only when a
-   global number exists). A new decision with neither: log it
+   lists: cite it `unnumbered (#1712)`, no new Add. A new decision with neither: log it
    (step 2) with `supersedes: [<id>]` and don't change the caller's memory. If it fails the
    check and no independently verified original exists, stop: record nothing, add no
    replacement from that evidence, and ask for the original reference. A memory whose
    `decision_key` is another key: report the conflict.
-   Without a supplied id, grep `LEL/DECISIONS.md` for the key, and search remind-me for it
-   (the key is the first word of the memory's content and also sits in
-   `metadata.decision_key`). Reuse whatever exists and add only the missing half. If two
+   Without a supplied id, search remind-me for the key (the key is the first word of the
+   memory's content and also sits in `metadata.decision_key`), and grep
+   `LEL/DECISIONS-legacy.md` for a legacy section with it. Reuse whatever exists. If two
    memories share a key, keep the earliest and mark the others superseded (`supersedes` on
-   the kept one, or `remind_me_resolve`). If two D entries share a key, keep the lower
-   number and turn the other into a one-line pointer to it.
+   the kept one, or `remind_me_resolve`); the next regeneration drops them from the file.
 2. **remind-me first:** `remind_me_add` per § Log first, content starting `<key>`. If the
-   session crashes after this, the next run's key search finds the memory and step 3 reuses
-   it. Refused or unavailable: no entry in the file; return `UNLOGGED:`.
-3. **Then `LEL/DECISIONS.md`, as an index only** (AGENTS.md: an unswitched pack's file keeps
-   pointers, not a second copy). Re-read the file. Append an index row
-   `| D<n> | <title> | [tag] <date> (<card>) |` after the last row, and a short section at the
-   end: `## D<n>. <title>` then **Tag.** `[default]` or `[stated]` · `remind-me: <id>` and
-   **Key.** `<key>`. No **Decision.**, **Why.**, **Rejected.** or **Source.** text: the logged
-   decision holds them. `D<n>` is the global number the log returned (1001 or more). Never
-   write a `D~<key>` for a new entry and never run `lel_decisions.py stamp` for it: stamp only
-   finishes legacy `D~<key>` entries already in the file.
-4. **`OPEN_QUESTIONS.md`:** tick the item if it was listed and point it at D<n>.
+   session crashes after this, the next run's key search finds the memory and reuses it.
+   Refused or unavailable: nothing in any file; return `UNLOGGED:`.
+3. **Then regenerate, never hand-write.** Write no row or section in any pack file. After a
+   verified Add, ask the caller to regenerate `LEL/DECISIONS.md` and
+   `LEL/handoff/OPEN_QUESTIONS.md` on the remind-me host and commit the diff on its branch
+   (`LEL/handoff/SPEC.md` § Recording decisions and questions). `D<n>` is the global number
+   the log returned (1001 or more).
+4. **Questions it settles** are closed through the log: list them in `answers` at the Add. If
+   the decision is already logged without them, don't update it; log a `confirms D<n>`
+   decision that carries `answers`. The regeneration shows the question answered.
 Limit: this is best effort, not exactly-once. Two sessions can record the same answer at the
 same time; the duplicate memories surface in step 1 of the next run, and the key reconciles
 them.
@@ -179,11 +183,11 @@ them.
 Answer or default:
     ANSWER: <one or two lines>
     SOURCE: <file § / D# / card / memory id>
-    TIER: answered | default (logged D<n>, <memory id>, key <key>) | unlogged (remind-me down or refused) | pending (Add unverified)
+    TIER: answered | default (logged D<n>, <memory id>, key <key>; regeneration requested) | unlogged (remind-me down or refused) | pending (Add unverified)
 Recording Nano's answer (`[stated]`):
     ANSWER: Recorded: <one line>
     SOURCE: <his reference> · <D# it confirms or supersedes>
-    TIER: recorded [stated] (D<n>, <memory id>, key <key>) | unlogged (remind-me down or refused)
+    TIER: recorded [stated] (D<n>, <memory id>, key <key>; regeneration requested) | unlogged (remind-me down or refused)
 A `[stated]` answer without a reference is not recorded:
     NEED: <the reference to send: thread message id or link, or card comment, with Nano's original words>
 Escalation, kept short:

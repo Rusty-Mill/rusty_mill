@@ -13,10 +13,10 @@
 //!
 //! # Example
 //! ```no_run
-//! use replay_analyzer::{analyze::build_canonical, decode::{ReplayParser, boxcars_adapter::BoxcarsParser}};
+//! use replay_analyzer::{analyze::build_canonical, decode::{ReplayParser, rl_replay_adapter::RlReplayParser}};
 //! use replay_skills::{detect_all, SkillConfig, Skill};
 //! let data = std::fs::read("match.replay").unwrap();
-//! let decoded = BoxcarsParser::new().parse(&data).unwrap();
+//! let decoded = RlReplayParser::new().parse(&data).unwrap();
 //! let canonical = build_canonical(&decoded, "match");
 //! let report = detect_all(&canonical, &SkillConfig::default());
 //! assert!(report.performed(Skill::Aerial) || !report.performed(Skill::Aerial));

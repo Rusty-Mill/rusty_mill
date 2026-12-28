@@ -10,7 +10,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 
 use replay_analyzer::analyze::build_canonical;
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_scoring::xg::{sample, N};
 use replay_scoring::{extract, level_of, ScoreConfig, XgModel};
@@ -35,7 +35,7 @@ struct Entry {
 /// One replay's labelled shots, or why it was skipped.
 fn shots_of(path: &Path, level: f32, cfg: &ScoreConfig) -> Result<Vec<Sample>, Box<dyn Error>> {
     let data = std::fs::read(path)?;
-    let decoded = BoxcarsParser::new().parse(&data)?;
+    let decoded = RlReplayParser::new().parse(&data)?;
     let m = build_canonical(&decoded, "xg");
     Ok(extract(&m, cfg)
         .iter()

@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use replay_analyzer::analyze::build_canonical;
 use replay_analyzer::analyze::roster_match::{team_anchored_pairs, RosterSlot};
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_skills::calibrate::{pctl, refit_skill_config, spearman};
 use replay_skills::{candidate_metrics, detect_all, profiles, Skill, SkillConfig};
@@ -145,7 +145,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                             Ok(d) => d,
                             Err(_) => continue, // gitignored corpus absent → skip
                         };
-                        let decoded = match BoxcarsParser::new().parse(&data) {
+                        let decoded = match RlReplayParser::new().parse(&data) {
                             Ok(d) => d,
                             Err(err) => {
                                 eprintln!("decode {}: {err}", e.file);

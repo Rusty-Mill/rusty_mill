@@ -73,6 +73,14 @@ pub enum Item {
         width: f32,
         color: Color,
     },
+    /// The closed polylines `lines` filled with `color` (non-zero winding,
+    /// each subpath closed implicitly; already transformed), antialiased at
+    /// the edge. Coverage is [`crate::vector::fill_coverage`] on every
+    /// backend.
+    Fill {
+        lines: Arc<Vec<Vec<(f32, f32)>>>,
+        color: Color,
+    },
     /// Opaque `0xRRGGBB` pixels, `width` per row: drawn unscaled at `rect`'s
     /// origin and clipped to `rect`.
     Image {

@@ -2,7 +2,7 @@
 //! the coordinate convention the position metrics assume, and carry unique,
 //! stable platform ids.
 use replay_analyzer::analyze::coords::coordinate_report;
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 
 fn canonical(name: &str) -> replay_analyzer::CanonicalMatch {
@@ -11,7 +11,7 @@ fn canonical(name: &str) -> replay_analyzer::CanonicalMatch {
         env!("CARGO_MANIFEST_DIR")
     );
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
-    let decoded = BoxcarsParser::new()
+    let decoded = RlReplayParser::new()
         .parse(&bytes)
         .unwrap_or_else(|e| panic!("decode {name}: {e}"));
     replay_analyzer::build_canonical(&decoded, name)

@@ -133,3 +133,7 @@ Asked 2026-12-07. Sources only. Slices 1-3 merged (#2065, #2101, #2119). D511 is
 Source: D511; D227; D229; PAIRING.md P3, slice 3; CAPABILITIES.md C57, C59.
 
 Update 2026-12-07: the remote case was answered by Nano (D515, tap at 12:44:48Z): run `rusty-mux-ctl pair` on the server host over ssh/bridge (D229), no new wire message. Nano's "Go" at 12:41:02Z is D514. No Q was recorded for the escalation, so none to tick.
+
+## How is the mux decision log frozen at the end of card #1712?
+Asked 2026-12-27. **One header line under the title**, no other change to the rows: frozen, no new rows, new mux decisions logged in remind-me under `rusty_term` and shown in this pack's generated DECISIONS.md. It is not generated and not added to `docs/projects/packs.tsv` (no seal), and `rusty_mux` stays unregistered. A capability row's *Proposed* row (D37) is a `rusty_term` log entry from now on, as the last mux row already was (D1217). Tag: answered.
+Source: rusty-remind-me D248 (mem_83346da1e31f47df825868821fa009fa), `docs/design/pack-switch-plan.md` §3 step 6; SPEC.md § Recording decisions and questions.

@@ -13,7 +13,7 @@
 //! or wrong-lobby file doesn't kill the whole run.
 
 use replay_analyzer::analyze::build_canonical;
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_pacifist::bridge::{possession_spans, shots, timeline_from_canonical, touches};
 use replay_pacifist::context::MatchContext;
@@ -56,7 +56,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             .unwrap_or(path)
             .to_string();
         let data = std::fs::read(path)?;
-        let Ok(decoded) = BoxcarsParser::new().parse(&data) else {
+        let Ok(decoded) = RlReplayParser::new().parse(&data) else {
             eprintln!("skip {label}: could not decode");
             continue;
         };

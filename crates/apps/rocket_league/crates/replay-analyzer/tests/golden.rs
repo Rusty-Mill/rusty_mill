@@ -9,7 +9,7 @@
 //! `UPDATE_GOLDEN=1 cargo test --test golden`.
 
 use replay_analyzer::analyze::{self, reconstruct};
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_analyzer::field;
 use replay_analyzer::model::{CanonicalMatch, Event};
@@ -24,7 +24,7 @@ const SAMPLE: &str = "42f2";
 static MATCH: LazyLock<CanonicalMatch> = LazyLock::new(|| {
     let path = sample_path(SAMPLE);
     let data = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let decoded = BoxcarsParser::new()
+    let decoded = RlReplayParser::new()
         .parse(&data)
         .unwrap_or_else(|e| panic!("decode {SAMPLE}: {e}"));
     analyze::build_canonical(&decoded, SAMPLE)

@@ -71,6 +71,8 @@ pub struct Stats {
 pub struct Gpu {
     /// The adapter is a software rasteriser (lavapipe, WARP): the CPU draws.
     pub(crate) software: bool,
+    /// The adapter's name and backend, for a log line (`unknown` until set).
+    pub(crate) adapter: String,
     stats: Stats,
     allocs: u32,
     pub(crate) device: wgpu::Device,
@@ -447,6 +449,7 @@ impl Gpu {
         let instances = instance_buffer(&device, 64 * STRIDE);
         Ok(Self {
             software: false,
+            adapter: String::from("unknown"),
             device,
             queue,
             format,
@@ -494,11 +497,13 @@ impl Gpu {
     }
 
     /// Tell the renderer how long a frame took. After a run of slow frames
-    /// glass steps down to [`Quality::Fallback`]; it stays there until
+    /// glass steps down one level (panels first, then chrome: see
+    /// [`Quality`]), and the next step needs a new run; it stays down until
     /// [`Gpu::set_quality`].
     pub fn frame_took(&mut self, took: Duration) {
         if self.governor.frame(took) {
-            self.quality = Quality::Fallback;
+            self.quality = self.quality.lower();
+            self.governor.reset();
         }
     }
 
@@ -525,9 +530,13 @@ impl Gpu {
 
     /// The scene as instances, with its new glyphs uploaded. The atlas is
     /// emptied and the scene tried once more when it fills.
-    fn prepare(&mut self, scene: &Scene, text: &mut UiText) -> Result<Batch, Error> {
-        let glass = self.quality == Quality::Glass;
-        let extent = self.device.limits().max_texture_dimension_2d;
+    fn prepare(
+        &mut self,
+        scene: &Scene,
+        text: &mut UiText,
+        extent: (u32, u32),
+    ) -> Result<Batch, Error> {
+        let glass = self.quality.blurs();
         let batch = match batch::build_with(scene, text, &mut self.atlas, glass, extent) {
             Some(b) => b,
             None => {
@@ -925,7 +934,7 @@ impl Gpu {
         self.check()?;
         let allocs = self.allocs;
         let mut stats = Stats::default();
-        let batch = self.prepare(scene, text)?;
+        let batch = self.prepare(scene, text, size)?;
         stats.instance_bytes = batch.bytes.len() as u32;
         let keys = self.pictures(&batch)?;
         if batch.bytes.len() > self.instances.size() as usize {

@@ -187,6 +187,9 @@ pub struct Core<B = Simulation> {
     accept_failing: bool,
     /// A backend failure noticed while handling a client, to end the run with.
     fatal: Option<io::Error>,
+    /// How many anonymous clients (match runners, loggers) must have joined before the match
+    /// starts, on top of every expected agent.
+    observers: usize,
 }
 
 impl<B: MatchBackend> Core<B> {
@@ -211,7 +214,17 @@ impl<B: MatchBackend> Core<B> {
             accept_failing: false,
             held: false,
             fatal: None,
+            observers: 0,
         })
+    }
+
+    /// Holds the match until `count` anonymous clients (a match runner or logger that joins with
+    /// an empty agent id) have joined, as well as every expected agent. A caller that launches
+    /// the bots itself uses this so its observer sees the match from its first packet whatever
+    /// the order the processes start in.
+    pub fn wait_for_observers(mut self, count: usize) -> Core<B> {
+        self.observers = count;
+        self
     }
 
     /// The backend, for a caller that wants to look at the match afterwards.
@@ -405,11 +418,17 @@ impl<B: MatchBackend> Core<B> {
     }
 
     fn all_expected_ready(&self) -> bool {
-        self.backend.expected_agents().iter().all(|id| {
-            self.clients
-                .iter()
-                .any(|c| c.ready && c.agent_id.as_deref() == Some(id))
-        })
+        let observers = self
+            .clients
+            .iter()
+            .filter(|c| c.ready && c.agent_id.is_none())
+            .count();
+        observers >= self.observers
+            && self.backend.expected_agents().iter().all(|id| {
+                self.clients
+                    .iter()
+                    .any(|c| c.ready && c.agent_id.as_deref() == Some(id))
+            })
     }
 
     /// Reads and handles whatever every client has sent. `Some` once a stop command arrived.

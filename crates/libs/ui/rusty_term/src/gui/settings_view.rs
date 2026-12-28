@@ -8,9 +8,11 @@ use super::chrome::Chrome;
 use super::font::{GlyphSource, Style};
 use super::paint::{Pixmap, Rect, mix};
 use super::settings::{Field, FontStatus, Picker, Preview, Settings, Widget};
+use super::strip::{glass_material, wash_region};
 use super::text::{UiText, Weight};
 use super::widgets::{self, CONTROL_H, Look};
 use crate::core::Theme;
+use rusty_render::Flags;
 
 const SIDEBAR_W: f32 = 200.0;
 const SIDEBAR_ITEM_H: f32 = 36.0;
@@ -641,10 +643,13 @@ fn paint_fonts(
     max
 }
 
-/// Paints `st` into a `w` × `h` px page.
+/// Paints `st` into a `w` × `h` px page. With `glass` flags the title row,
+/// the category rail and the footer are glass (card #1949); cards, rows and
+/// widgets stay opaque. Ink on glass is `text` or `accent`, never `muted`.
 pub(crate) fn paint(
     st: &Settings,
     (c, s): (&Chrome, f32),
+    glass: Option<Flags>,
     (font, fallback, terminal): (&mut UiText, &mut dyn GlyphSource, &mut dyn GlyphSource),
     (w, h): (usize, usize),
 ) -> Painted {
@@ -671,11 +676,22 @@ pub(crate) fn paint(
         fonts_max: 0,
     };
     let foot_y = hf - FOOT_H * s;
+    let material = glass_material(c, glass);
+    let dim = if material.is_some() { c.text } else { c.muted };
 
     // A narrow window shrinks the sidebar and the card margins so no
     // control reaches over the sidebar.
     let side = (SIDEBAR_W * s).min(wf * 0.3);
     let margin = if wf < 600.0 * s { 16.0 * s } else { CARD_X * s };
+    if let Some(m) = &material {
+        let band = |y: f32, h: f32, x: f32, w: f32| Rect { x, y, w, h };
+        let title_h = (TOP + TITLE_H) * s;
+        wash_region(&mut out, c, m, band(0.0, title_h, 0.0, wf));
+        wash_region(&mut out, c, m, band(title_h, foot_y - title_h, 0.0, side));
+        wash_region(&mut out, c, m, band(foot_y, hf - foot_y, 0.0, wf));
+        out.fill(band(title_h - s, s, 0.0, wf), 0.0, m.rim);
+        out.fill(band(foot_y, s, 0.0, wf), 0.0, m.rim);
+    }
     // Sidebar: the active category on a raised band with the accent bar.
     out.fill(
         Rect {
@@ -713,7 +729,7 @@ pub(crate) fn paint(
         } else {
             (*label).to_string()
         };
-        let color = if active { c.text } else { c.muted };
+        let color = if active { c.text } else { dim };
         let weight = if active {
             Weight::Medium
         } else {
@@ -1130,15 +1146,11 @@ pub(crate) fn paint(
             SMALL_PX * s,
             x + kw + 6.0 * s,
             fbase,
-            c.muted,
+            dim,
         );
         x += kw + vw + 24.0 * s;
     }
-    let scolor = if st.dirty() && !setup {
-        c.text
-    } else {
-        c.muted
-    };
+    let scolor = if st.dirty() && !setup { c.text } else { dim };
     out.text(
         font,
         status,
@@ -1196,6 +1208,7 @@ mod tests {
         paint(
             &settings(),
             (&c, s),
+            None,
             (&mut font, &mut Solid(6), &mut Solid(6)),
             size,
         )
@@ -1214,6 +1227,7 @@ mod tests {
         let clean = paint(
             &st,
             (&c, 1.0),
+            None,
             (&mut font, &mut Solid(6), &mut Solid(6)),
             size,
         );
@@ -1224,6 +1238,7 @@ mod tests {
         let p = paint(
             &st,
             (&c, 1.0),
+            None,
             (&mut font, &mut Solid(6), &mut Solid(6)),
             size,
         );
@@ -1242,6 +1257,7 @@ mod tests {
         let p = paint(
             &st,
             (&c, 1.0),
+            None,
             (&mut font, &mut Solid(6), &mut Solid(6)),
             (360, 600),
         );
@@ -1249,6 +1265,7 @@ mod tests {
         let wide = paint(
             &st,
             (&c, 1.0),
+            None,
             (&mut font, &mut Solid(6), &mut Solid(6)),
             (900, 600),
         );
@@ -1271,6 +1288,7 @@ mod tests {
         let p = paint(
             &st,
             (&c, 1.0),
+            None,
             (&mut font, &mut Solid(6), &mut Solid(6)),
             (900, 900),
         );
@@ -1297,6 +1315,7 @@ mod tests {
         let p = paint(
             &st,
             (&c, 1.0),
+            None,
             (&mut font, &mut Solid(6), &mut Solid(6)),
             (900, 900),
         );
@@ -1317,6 +1336,7 @@ mod tests {
         let p = paint(
             &st,
             (&c, 1.0),
+            None,
             (&mut font, &mut Solid(6), &mut Solid(6)),
             (900, 900),
         );
@@ -1338,6 +1358,7 @@ mod tests {
         let p = paint(
             &st,
             (&c, 1.0),
+            None,
             (&mut font, &mut Solid(6), &mut Solid(6)),
             (900, 600),
         );
@@ -1351,6 +1372,7 @@ mod tests {
         let plain = paint(
             &settings(),
             (&c, 1.0),
+            None,
             (&mut font, &mut Solid(6), &mut Solid(6)),
             (900, 600),
         );
@@ -1369,6 +1391,7 @@ mod tests {
         let p = paint(
             &st,
             (&c, 1.0),
+            None,
             (&mut font, &mut Solid(6), &mut Solid(6)),
             (900, 300),
         );
@@ -1404,6 +1427,7 @@ mod tests {
         let cards = paint(
             &st,
             (&c, 1.0),
+            None,
             (&mut font, &mut Solid(6), &mut Solid(6)),
             (900, 600),
         );
@@ -1412,6 +1436,7 @@ mod tests {
         let list = paint(
             &st,
             (&c, 1.0),
+            None,
             (&mut font, &mut Solid(6), &mut Solid(6)),
             (900, 600),
         );
@@ -1421,6 +1446,7 @@ mod tests {
         let back = paint(
             &st,
             (&c, 1.0),
+            None,
             (&mut font, &mut Solid(6), &mut Solid(6)),
             (900, 600),
         );
@@ -1441,6 +1467,7 @@ mod tests {
             paint(
                 st,
                 (&c, 1.0),
+                None,
                 (font, &mut Solid(6), &mut Solid(6)),
                 (900, 400),
             )
@@ -1476,6 +1503,7 @@ mod tests {
             paint(
                 st,
                 (&c, 1.0),
+                None,
                 (font, &mut Solid(6), &mut Solid(6)),
                 (500, h),
             )
@@ -1679,6 +1707,86 @@ mod tests {
                 Some(Hit::Widget { row, back: true }),
                 "left arrow goes back at {s}x"
             );
+        }
+    }
+
+    /// The page painted with `glass` flags on theme `theme`.
+    fn glassy(theme: &Theme, glass: Option<Flags>) -> (Chrome, Painted) {
+        let c = Chrome::from_theme(theme);
+        let mut font = UiText::embedded().expect("embedded font");
+        let p = paint(
+            &settings(),
+            (&c, 1.0),
+            glass,
+            (&mut font, &mut Solid(6), &mut Solid(6)),
+            (900, 600),
+        );
+        (c, p)
+    }
+
+    #[test]
+    fn glass_changes_only_the_title_rail_and_footer() {
+        let (c, plain) = glassy(&Theme::default(), None);
+        let (_, glass) = glassy(&Theme::default(), Some(Flags::default()));
+        let (a, b) = (plain.pixmap.pixels(), glass.pixmap.pixels());
+        let at = |p: &[u32], x: usize, y: usize| p[y * 900 + x];
+        // Title row, rail and footer differ.
+        assert_ne!(at(a, 600, 20), at(b, 600, 20), "title row");
+        assert_ne!(at(a, 100, 560), at(b, 100, 560), "footer");
+        assert_ne!(at(a, 20, 400), at(b, 20, 400), "rail");
+        // The page body and its cards do not.
+        let body = (TOP + TITLE_H + 40.0) as usize;
+        for x in [300, 500, 700, 880] {
+            assert_eq!(at(a, x, body), at(b, x, body), "body at {x}");
+        }
+        assert_eq!(painted_search(&plain), painted_search(&glass));
+        let _ = c;
+    }
+
+    fn painted_search(p: &Painted) -> (f32, f32, f32, f32) {
+        (p.search.x, p.search.y, p.search.w, p.search.h)
+    }
+
+    #[test]
+    fn reduced_transparency_or_high_contrast_or_no_flags_keep_the_page_plain() {
+        let (_, plain) = glassy(&Theme::default(), None);
+        for flags in [
+            Flags {
+                reduce_transparency: true,
+                ..Flags::default()
+            },
+            Flags {
+                high_contrast: true,
+                ..Flags::default()
+            },
+        ] {
+            let (_, p) = glassy(&Theme::default(), Some(flags));
+            assert_eq!(plain.pixmap.pixels(), p.pixmap.pixels());
+        }
+    }
+
+    #[test]
+    fn glass_holds_on_a_light_theme_too() {
+        let light = crate::config::preset("solarized-light").expect("preset");
+        let (c, plain) = glassy(&light, None);
+        let (_, glass) = glassy(&light, Some(Flags::default()));
+        assert_ne!(plain.pixmap.pixels(), glass.pixmap.pixels());
+        let foot = 600 - FOOT_H as usize;
+        let px = glass.pixmap.pixels();
+        assert!(px[foot * 900 + 1..600 * 900].iter().all(|&p| p != c.muted));
+    }
+
+    #[test]
+    fn nothing_on_glass_is_muted_ink() {
+        // Footer hint verbs and the inactive rail labels use `text` on glass:
+        // no pixel of the footer or the rail is exactly the muted colour.
+        let (c, p) = glassy(&Theme::default(), Some(Flags::default()));
+        let px = p.pixmap.pixels();
+        let foot = 600 - FOOT_H as usize;
+        for y in foot + 1..600 {
+            for x in 0..900 {
+                assert_ne!(px[y * 900 + x], c.muted, "muted at {x},{y}");
+            }
         }
     }
 }

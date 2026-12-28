@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 
 use replay_analyzer::analyze::build_canonical;
 use replay_analyzer::analyze::validate::GroundTruth;
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_pacifist::bridge::{possession_spans, shots, timeline_from_canonical, touches};
 use replay_pacifist::context::MatchContext;
@@ -138,7 +138,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                             missing += 1;
                             continue;
                         };
-                        let Ok(decoded) = BoxcarsParser::new().parse(&data) else {
+                        let Ok(decoded) = RlReplayParser::new().parse(&data) else {
                             continue;
                         };
                         let stem = Path::new(&e.file)

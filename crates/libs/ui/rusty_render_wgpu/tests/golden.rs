@@ -231,6 +231,14 @@ fn no_adapter_is_an_error_to_fall_back_on() {
     assert!(matches!(r, Err(Error::NoAdapter)), "{:?}", r.err());
 }
 
+/// A headless adapter names itself, so a log line can say which GPU drew.
+#[test]
+fn an_adapter_names_itself() {
+    let Some(g) = gpu() else { return };
+    let name = g.adapter_name();
+    assert!(name.contains('(') && !name.starts_with("unknown"), "{name}");
+}
+
 /// Vertical 4-px stripes with a glass panel over them.
 fn striped(opacity: f32, blur: f32) -> Scene {
     use rusty_render::Material;
@@ -476,6 +484,51 @@ fn strokes_match_the_cpu() {
         .expect("paint");
     let drawn = gpu.pixels().iter().filter(|&&p| p != BG).count();
     assert!(drawn > 200, "only {drawn} pixels drawn");
+    let (worst, over) = compare(&cpu, &gpu);
+    assert!(worst <= 2, "off by {worst}, {over} over 1");
+}
+
+/// Filled shapes (a triangle, a self-overlapping star under non-zero winding,
+/// a bezier blob under a clip): the GPU draws the CPU's pixels.
+#[test]
+fn fills_match_the_cpu() {
+    use rusty_render::{Transform, vector};
+    let Some(mut g) = gpu() else { return };
+    let mut ui = UiText::embedded().expect("fonts");
+    let fill = |lines, color| Item::Fill {
+        lines: Arc::new(lines),
+        color,
+    };
+    let star: Vec<(f32, f32)> = (0..5)
+        .map(|i| {
+            let a = (i * 2) as f32 * std::f32::consts::TAU / 5.0 - 1.57;
+            (70.0 + 22.0 * a.cos(), 30.0 + 22.0 * a.sin())
+        })
+        .collect();
+    let scene = Scene {
+        items: vec![
+            fill(vec![vec![(4.0, 4.0), (50.5, 12.0), (30.0, 40.0)]], 0xE6E8EC),
+            fill(vec![star], 0x4F8CFF),
+            Item::Clip(Some(Rect {
+                x: 0.0,
+                y: 30.0,
+                w: 60.0,
+                h: 34.0,
+            })),
+            fill(
+                vector::path_lines("M2 20C10 2 22 38 30 20z", &Transform::translate(10.0, 36.0)),
+                0xE5484D,
+            ),
+            Item::Clip(None),
+        ],
+    };
+    let mut cpu = Pixmap::new(100, 64, BG);
+    scene.paint(&mut cpu, &mut ui);
+    let gpu = g
+        .paint(&scene, &mut ui, (100, 64), Some(BG))
+        .expect("paint");
+    let drawn = gpu.pixels().iter().filter(|&&p| p != BG).count();
+    assert!(drawn > 500, "only {drawn} pixels drawn");
     let (worst, over) = compare(&cpu, &gpu);
     assert!(worst <= 2, "off by {worst}, {over} over 1");
 }

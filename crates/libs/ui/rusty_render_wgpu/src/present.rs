@@ -74,7 +74,7 @@ impl Presenter {
             .map_err(|e| Error::Device(e.to_string()))?;
         let presenter = Self::new(surface, &adapter, &device, size)?;
         let mut gpu = Gpu::new(device, queue, presenter.format())?;
-        gpu.software = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+        gpu.set_adapter(&adapter.get_info());
         Ok((presenter, gpu))
     }
 

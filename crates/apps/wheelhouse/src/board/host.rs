@@ -118,6 +118,15 @@ impl BoardHost {
         })
     }
 
+    /// This tab asking `opacity` of its content panel (`panel_opacity` in the
+    /// config, D1142): 1.0 is the opaque default; below it the panel is glass,
+    /// clamped to the tested floor, unless reduced transparency or increased
+    /// contrast is on.
+    pub fn with_panel_opacity(mut self, opacity: f32) -> Self {
+        self.raster = self.raster.with_panel(opacity);
+        self
+    }
+
     /// Run `read` on a worker thread. With no board set the reply is that,
     /// at once, and whatever it asks next is handled the same way.
     fn send(&mut self, mut read: Option<Read>, poster: &Poster) {
@@ -147,6 +156,8 @@ impl BoardHost {
         };
         let (chrome, scale, w, h, skip, what) = look;
         let skin = Skin::new(chrome, *scale);
+        // The glass panel changes colours, not the layout, so the plain tree
+        // has the same hits as what was painted.
         let tree = view_with(what, *skip, skin, self.raster.glass(), &self.text, (*w, *h));
         let whole = Rect {
             x: 0.0,

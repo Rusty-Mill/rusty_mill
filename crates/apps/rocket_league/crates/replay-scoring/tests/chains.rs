@@ -2,7 +2,7 @@
 //! invariant that every real touch belongs to exactly one chain.
 
 use replay_analyzer::model::Event;
-use replay_analyzer::{analyze::build_canonical, decode::boxcars_adapter::BoxcarsParser};
+use replay_analyzer::{analyze::build_canonical, decode::rl_replay_adapter::RlReplayParser};
 use replay_analyzer::{decode::ReplayParser, CanonicalMatch};
 use replay_scoring::chains::CHAIN_GAP_S;
 use replay_scoring::{chains, ChainEnd, Episode};
@@ -13,7 +13,7 @@ fn canonical(name: &str) -> CanonicalMatch {
         env!("CARGO_MANIFEST_DIR")
     );
     let data = std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
-    build_canonical(&BoxcarsParser::new().parse(&data).expect("decode"), name)
+    build_canonical(&RlReplayParser::new().parse(&data).expect("decode"), name)
 }
 
 fn touch(t: f32, team: i32) -> Event {

@@ -13,13 +13,13 @@ use std::path::PathBuf;
 
 fn sample_doc() -> Value {
     use replay_analyzer::analyze::build_canonical;
-    use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+    use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
     use replay_analyzer::decode::ReplayParser;
 
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../rleval/assets/replays/419a.replay");
     let data = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let decoded = BoxcarsParser::new().parse(&data).expect("decode");
+    let decoded = RlReplayParser::new().parse(&data).expect("decode");
     let doc = ballchasing_document(&build_canonical(&decoded, "419a"));
     serde_json::to_value(doc).expect("serialize doc")
 }
@@ -84,13 +84,13 @@ fn document_has_ballchasing_shape() {
 #[test]
 fn html_dashboard_renders_self_contained() {
     use replay_analyzer::analyze::build_canonical;
-    use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+    use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
     use replay_analyzer::decode::ReplayParser;
 
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../rleval/assets/replays/419a.replay");
     let data = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let decoded = BoxcarsParser::new().parse(&data).expect("decode");
+    let decoded = RlReplayParser::new().parse(&data).expect("decode");
     let canonical = build_canonical(&decoded, "419a");
     let doc = ballchasing_document(&canonical);
     let page = bc_clone::html::render_html(&doc, &canonical);

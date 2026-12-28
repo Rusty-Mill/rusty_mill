@@ -8214,13 +8214,25 @@ dependencies = [
 name = "rb_rlbot_core"
 version = "0.1.0"
 dependencies = [
+ "platform",
+ "platform-linux",
  "rb_domain",
  "rb_env",
  "rb_physics_bullet",
  "rb_rlbot_bridge",
  "rb_rlbot_client",
+ "rb_rlbot_launch",
+ "rb_rlbot_match",
  "rb_rlbot_wire",
  "rb_scenario",
+]
+
+[[package]]
+name = "rb_rlbot_launch"
+version = "0.1.0"
+dependencies = [
+ "rb_rlbot_match",
+ "rusty_libc",
 ]
 
 [[package]]
@@ -8421,6 +8433,7 @@ name = "replay-analyzer"
 version = "0.2.0"
 dependencies = [
  "boxcars",
+ "rl_replay",
  "serde",
  "serde_json",
 ]
@@ -10700,6 +10713,7 @@ dependencies = [
 name = "rusty_render_host"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "rusty_board_ui",
  "rusty_render",
  "rusty_render_wgpu",

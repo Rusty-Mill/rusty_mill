@@ -137,7 +137,7 @@ fn html_for_player_scopes_to_one_card() {
 #[test]
 fn assembles_on_real_replay_if_present() {
     use replay_analyzer::analyze::build_canonical;
-    use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+    use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
     use replay_analyzer::decode::ReplayParser;
     use replay_scoring::config::ScoreConfig;
     use replay_scoring::heatmap::occupancy;
@@ -154,7 +154,7 @@ fn assembles_on_real_replay_if_present() {
     let file = replay_analyzer::corpus::real_replays(dir).remove(0);
 
     let data = std::fs::read(&file).unwrap();
-    let decoded = BoxcarsParser::new().parse(&data).unwrap();
+    let decoded = RlReplayParser::new().parse(&data).unwrap();
     let m = build_canonical(&decoded, "test");
     let cfg = ScoreConfig::default();
 

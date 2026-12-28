@@ -3,7 +3,7 @@
 //! report — mirrors `map_class.rs`'s non-standard-map test.
 
 use replay_analyzer::analyze::build_canonical;
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_analyzer::model::Vec3;
 use replay_scoring::{score_all, Confidence, ScoreConfig};
@@ -13,7 +13,7 @@ fn decode_sample() -> replay_analyzer::model::CanonicalMatch {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../rleval/assets/replays/42f2.replay");
     let data = std::fs::read(&path).unwrap_or_else(|e| panic!("read sample: {e}"));
-    let decoded = BoxcarsParser::new().parse(&data).expect("decode");
+    let decoded = RlReplayParser::new().parse(&data).expect("decode");
     build_canonical(&decoded, "42f2")
 }
 

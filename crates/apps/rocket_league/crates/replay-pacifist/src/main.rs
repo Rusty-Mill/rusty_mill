@@ -2,7 +2,7 @@
 //! each player's Pacifist Score with its per-dimension breakdown.
 
 use replay_analyzer::analyze::build_canonical;
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_pacifist::bridge::{possession_spans, shots, timeline_from_canonical, touches};
 use replay_pacifist::context::MatchContext;
@@ -28,7 +28,7 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Box<dyn Error>> {
     let path = std::env::args().nth(1).ok_or(USAGE)?;
     let data = std::fs::read(&path)?;
-    let decoded = BoxcarsParser::new().parse(&data)?;
+    let decoded = RlReplayParser::new().parse(&data)?;
     let replay_id = Path::new(&path)
         .file_stem()
         .and_then(|s| s.to_str())

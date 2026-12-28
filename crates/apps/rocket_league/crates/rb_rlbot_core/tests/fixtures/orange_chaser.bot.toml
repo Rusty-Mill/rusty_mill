@@ -1,0 +1,5 @@
+[settings]
+name = "orange_chaser"
+agent_id = "test/orange_chaser"
+# The test puts the folder holding the built bot on PATH (the shell resolves the name).
+run_command = "rb_chaser_bot"

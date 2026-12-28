@@ -2,7 +2,7 @@
 //! optionally write the report(s) as JSON.
 
 use replay_analyzer::analyze::build_canonical;
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_scoring::heatmap::{occupancy, render_svg, touch_points};
 use replay_scoring::lobby::assemble;
@@ -66,7 +66,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         None => {
             let replay = replay.as_deref().ok_or(USAGE)?;
             let data = std::fs::read(replay)?;
-            let decoded = BoxcarsParser::new().parse(&data)?;
+            let decoded = RlReplayParser::new().parse(&data)?;
             let replay_id = Path::new(replay)
                 .file_stem()
                 .and_then(|s| s.to_str())

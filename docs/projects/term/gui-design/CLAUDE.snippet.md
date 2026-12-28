@@ -9,5 +9,6 @@ Never ask the user first.
 - When the user answers, pass the answer to `rusty-term-design-expert` to
   record. Don't write DECISIONS.md or remind-me yourself; one writer keeps
   each answer recorded exactly once.
-- Non-blocking? Take the expert's recommendation, keep going, and add the
-  question to `docs/projects/term/gui-design/OPEN_QUESTIONS.md`.
+- Non-blocking? Take the expert's recommendation, keep going, and let the
+  expert log the question in remind-me. `OPEN_QUESTIONS.md` is generated from
+  that log; never edit it.

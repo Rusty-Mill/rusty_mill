@@ -197,20 +197,6 @@ jobs:
       # committed run reproducing the published tables.
       - run: python3 -I -m unittest discover -s crates/tools/rusty_erosion/calibrate -p 'test_*.py' -v
       - run: python3 -I -m unittest discover -s crates/tools/rusty_erosion/scb -p 'test_*.py' -v
-      # Let Em Loose decision ids: no duplicates; pending `D~key` ids are stamped before queueing.
-      - name: Decision ids (pull request)
-        if: github.event_name != 'merge_group'
-        run: python3 .github/scripts/lel_decisions.py check
-      # The queue entry must hold stamped ids that keep main's number-to-key assignments, so
-      # the base-aware check needs the log as it is on the queue's base commit.
-      - name: Decision ids (merge queue)
-        if: github.event_name == 'merge_group'
-        env:
-          BASE_SHA: ${{ github.event.merge_group.base_sha }}
-        run: |
-          set -euo pipefail
-          git fetch --depth=1 origin "$BASE_SHA"
-          python3 .github/scripts/lel_decisions.py check --final --base "$BASE_SHA"
       # Generated pack files end with a seal over their exact bytes (#1712, remind-me D249);
       # a hand edit breaks it. Store-free: no remind-me binary.
       - run: bash .github/scripts/check_export_seals.sh rusty_mill docs/projects/packs.tsv
@@ -1652,8 +1638,9 @@ jobs:
           mkdir "$out"
           cp crates/apps/rusty_board_web/www/* "$out"/
           cp target/wasm32-unknown-unknown/web/rusty_board_web.wasm "$out"/
-          cp crates/libs/ui/rusty_render/assets/fonts/*.ttf crates/libs/ui/rusty_render/assets/fonts/OFL.txt "$out"/
+          f=crates/libs/ui/rusty_render/assets/fonts; cp "$f"/InstrumentSans-Regular.ttf "$f"/InstrumentSans-Medium.ttf "$f"/OFL.txt "$out"/
           cp "$RUNNER_TEMP"/board-gpu/* "$out"/
+          node crates/apps/rusty_board_web/tests/package_check_test.mjs
           node crates/apps/rusty_board_web/tests/package_check.mjs "$out"
           # Bytes before the columns draw (gzip -9, the page's JavaScript and HTML aside): the CPU
           # rung loads the module and both fonts; the WebGPU rung its module and the same fonts.

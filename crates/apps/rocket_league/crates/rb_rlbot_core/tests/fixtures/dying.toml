@@ -1,0 +1,13 @@
+# A chaser and a bot that fails at once: core must stop the match and the chaser.
+[rlbot]
+launcher = "nolaunch"
+
+[[cars]]
+team = "Blue"
+type = "RLBot"
+config_file = "blue_chaser.bot.toml"
+
+[[cars]]
+team = "Orange"
+type = "RLBot"
+config_file = "dying.bot.toml"

@@ -37,6 +37,15 @@ foreach ($prefix in @('name ', 'life 12 ')) {
     Assert ((Scrub ($prefix + '"' + $name)) -ceq ($prefix + '"human"')) 'terminal unpaired backslash leaked'
   }
 }
+
+# Menu fractions: identity at 16:9; at 3440x1440 Create Match (left) ~0.208, Join Blue (centre) ~0.223.
+$ultra = 3440.0 / 1440.0
+Assert ((Convert-RlFraction 0.279 'Left' (16.0 / 9.0)) -eq 0.279) 'identity at 16:9'
+Assert ([Math]::Abs((Convert-RlFraction 0.279 'Left' $ultra) - 0.208) -lt 0.002) 'Create Match at 3440x1440'
+Assert ([Math]::Abs((Convert-RlFraction 0.1285 'Center' $ultra) - 0.223) -lt 0.002) 'Join Blue at 3440x1440'
+Assert ((Convert-RlFraction 0.5 'Center' $ultra) -eq 0.5) 'centre stays centred'
+Assert ((Convert-RlFraction 0.3 'Center' (4.0 / 3.0)) -eq 0.3) 'narrow window unscaled'
+Throws { Convert-RlFraction 0.3 'Right' $ultra }
 Assert ((Scrub 'name "Rusty_bullet/chaser_bot"') -ceq 'name "human"') 'case collision'
 
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('rl safe tests ' + [guid]::NewGuid())
@@ -61,15 +70,16 @@ try {
   $null = Add-RlOwnedProcess $owned $exited
   Stop-RlOwnedProcesses $owned
   Assert ($first.Kills -eq 1 -and $second.Kills -eq 1 -and $exited.Kills -eq 0 -and $unrelated.Kills -eq 0) 'owned-only cleanup'
-  # A verified direct child can be adopted; delegated Epic games cannot.
-  # Identity checks still reject each mismatch before adoption.
+  # A verified direct child can be adopted. A delegated Epic game needs correlation AND the
+  # operator's authorisation. Identity checks still reject each mismatch before adoption.
   $launchedAt = [datetime]'2026-10-25T12:00:00'
   $gamePath = 'C:\game\RocketLeague.exe'
   $command = '"C:\game\RocketLeague.exe" -AUTH_LOGIN=unused -AUTH_PASSWORD=synthetic -epicapp=Sugar'
+  function Get-RlNativeProbe([int]$ProcId) { 'win32 error 5' }
   function Reset-Bootstrap {
     $script:init = "[0005.12] Init: Command line: $command"
     $script:cimGame = [pscustomobject]@{ ProcessId = 88; ParentProcessId = 55; ExecutablePath = $gamePath; CreationDate = $launchedAt.AddSeconds(5); CommandLine = $command }
-    $script:cimEpic = [pscustomobject]@{ ProcessId = 77; Name = 'EpicGamesLauncher.exe'; CreationDate = $launchedAt.AddHours(-1) }
+    $script:cimEpic = [pscustomobject]@{ ProcessId = 77; Name = 'EpicGamesLauncher.exe'; ExecutablePath = 'C:\Epic\Launcher\EpicGamesLauncher.exe'; CreationDate = $launchedAt.AddHours(-1) }
     $script:cimGames = @($script:cimGame)
     $script:launcher = FakeProcess 55
     $script:launcher | Add-Member NoteProperty StartTime $launchedAt
@@ -107,10 +117,83 @@ try {
   $refusal = try { Reset-Bootstrap; $cimGame.CommandLine = 'x'; Get-RlOwnedBootstrap $launcher $gamePath $init } catch { "$_" }
   Assert ($refusal -notmatch 'AUTH|synthetic') 'refusal leaked the command line'
 
+  # Delegated Epic launch: refused without operator confirmation of the exact candidate;
+  # correlation only picks the candidate. Confirmation never rescues a failed correlation check.
+  $script:asked = @()
+  $yes = { param($ProcId, $Summary) $script:asked += ,@($ProcId, $Summary); $true }
+  $no = { param($ProcId, $Summary) $false }
+  function Reset-Delegated { Reset-Bootstrap; $cimGame.ParentProcessId = 66; $launcher.HasExited = $true }   # pid 66: the exited helper
+  Reset-Delegated
+  Throws { Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt }
+  Assert ($game.Kills -eq 0) 'unconfirmed delegated game was killed'
+  Reset-Delegated
+  Throws { Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $no }
+  Reset-Delegated
+  Assert ((Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $yes) -eq $game) 'confirmed orphan candidate rejected'
+  Assert ($asked.Count -eq 1 -and $asked[0][0] -eq 88 -and $asked[0][1] -match 'parent exited' -and $asked[0][1] -match 'image matches') 'candidate summary'
+  Assert ($asked[0][1] -notmatch 'AUTH|synthetic|epicapp') 'candidate summary leaked the command line'
+  # A live Epic launcher parent is accepted too; an unreadable image shows as such.
+  Reset-Delegated; $cimGame.ParentProcessId = 77; $cimGame.ExecutablePath = $null
+  Assert ((Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $yes) -eq $game) 'epic parent candidate rejected'
+  Assert ($asked[1][1] -match 'parent epic' -and $asked[1][1] -match 'image unreadable by CIM') 'unreadable image summary'
+  # An image CIM cannot read must be proven by the pinned handle: readable and equal, else refuse.
+  foreach ($pinned in @('C:\other\RocketLeague.exe', $null, '')) {
+    Reset-Delegated; $cimGame.ExecutablePath = $null; $game.Path = $pinned
+    Throws { Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $yes }
+  }
+  Assert ($game.Kills -eq 0) 'unproven delegated image was killed'
+  # Win32_Process may prefix the quoted image that Launch.log omits.
+  Reset-Delegated
+  $script:init = "[0005.12] Init: Command line: -AUTH_LOGIN=unused -AUTH_PASSWORD=synthetic -epicapp=Sugar"
+  Assert ((Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $yes) -eq $game) 'image prefix not tolerated'
+  $delegatedMismatches = @(
+    { $script:cimGames = @() },
+    { $script:cimGames = @($cimGame, $cimGame) },
+    { $cimGame.ParentProcessId = 77; $cimEpic.Name = 'explorer.exe' },                                    # unrelated live parent
+    { $cimGame.ParentProcessId = 77; $cimEpic.ExecutablePath = 'C:\other\EpicGamesLauncher.exe.bak' },
+    { $cimGame.ParentProcessId = 77; $cimEpic.CreationDate = $launchedAt.AddSeconds(6) },
+    { $cimGame.ExecutablePath = 'C:\other\RocketLeague.exe' },
+    { $cimGame.CreationDate = $launchedAt.AddSeconds(-1); $game.StartTime = $cimGame.CreationDate },    # an older, independent launch
+    { $cimGame.CreationDate = $launchedAt.AddSeconds(181); $game.StartTime = $cimGame.CreationDate },
+    { $cimGame.CommandLine = "$command -extra" },
+    { $cimGame.CommandLine = $command.ToLowerInvariant() },
+    { $cimGame.CommandLine = $null },
+    { $script:init = 'Init: Command line: '; $cimGame.CommandLine = '' },
+    { $game.HasExited = $true },
+    { $game.Path = 'C:\other\RocketLeague.exe' },
+    { $game.StartTime = $launchedAt.AddSeconds(6) }
+  )
+  foreach ($mutate in $delegatedMismatches) {
+    Reset-Delegated
+    & $mutate
+    Throws { Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $yes }
+    Assert ($game.Kills -eq 0 -and $unrelated.Kills -eq 0) "refused delegated bootstrap was killed: $mutate"
+  }
+  # Diagnostics for a delegated candidate carry facts, never the command line or login.
+  Reset-Delegated; $cimGame.ExecutablePath = $null
+  $diag = Get-RlCandidateDiag $cimGame $gamePath
+  Assert ($diag -match 'cim path empty' -and $diag -match 'get-process path equal' -and $diag -match 'open process win32 error 5' -and $diag -match 'pid 88') 'diag facts'
+  Assert ($diag -cnotmatch 'AUTH|synthetic|epicapp') 'diag leaked the command line'
+  $game.Path = $null
+  Assert ((Get-RlCandidateDiag $cimGame $gamePath) -match 'get-process path empty') 'diag empty path'
+  # The exact PID must be typed; anything else declines.
+  Assert (Confirm-RlPid 88 'x' { param($m) '88' }) 'exact pid rejected'
+  Assert (-not (Confirm-RlPid 88 'x' { param($m) '' })) 'empty answer accepted'
+  Assert (-not (Confirm-RlPid 88 'x' { param($m) 'y' })) 'yes accepted'
+  Assert (-not (Confirm-RlPid 88 'x' { param($m) '880' })) 'longer pid accepted'
+  Reset-Delegated; $cimGame.CommandLine = "$command -extra"
+  $refusal = try { Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $yes } catch { "$_" }
+  Assert ($refusal -match 'first difference at \d+' -and $refusal -cnotmatch 'AUTH_|synthetic') 'diagnostic must show shape, not content'
+
   # Execute only the production session function AST, with every external operation mocked.
   # An independent Epic launch appears during polling and satisfies all #1046 checks:
   # Epic parent older than game, expected image, recent creation, matching shared Init line.
   . ([scriptblock]::Create($session.Extent.Text))
+  # Also with the switch on: the operator declines the candidate, so nothing is adopted or killed.
+  function Get-Date { $script:launchedAt }
+  function Read-Host { '' }
+  foreach ($authorize in @($false, $true)) {
+  $script:AuthorizeEpicHandoff = $authorize
   foreach ($launchExited in @($false, $true)) {
     Reset-Bootstrap
     $cimGame.ParentProcessId = $cimEpic.ProcessId
@@ -136,12 +219,15 @@ try {
     Assert ($sessionOwned.Count -eq 2 -and -not $sessionOwned.Contains($game)) 'independent Epic game was adopted'
     Assert ($game.Kills -eq 0) 'independent Epic game was killed before cleanup'
     Assert ($refusal -like '*close the bootstrap game manually*') 'missing explicit operator cleanup instruction'
-    Assert ($refusal -notmatch 'AUTH|synthetic') 'session refusal leaked the command line'
+    Assert ($refusal -cnotmatch 'AUTH_|synthetic') 'session refusal leaked the command line'
     Assert ($polls -eq 1 -and $launches -eq 2) 'independent launch must appear during wait, without relaunch'
     Stop-RlOwnedProcesses $sessionOwned
     Assert ($game.Kills -eq 0 -and $unrelated.Kills -eq 0) 'independent Epic game was killed'
     Assert ($bridge.Kills -eq 1) 'owned bridge was not cleaned up after refusal'
   }
+  }
+  $script:AuthorizeEpicHandoff = $false
+  Remove-Item function:Get-Date, function:Read-Host
 
   $info = New-RlWatcherStartInfo (Join-Path $dir 'watch script.ps1') $dir
   Assert ($info.ArgumentList.Count -eq 4) 'watcher argument count'

@@ -1,7 +1,7 @@
 //! Attempts on the sample replays: a superset of the scoreboard shots, never fewer, and
 //! the scoreboard version stays available from `extract`.
 
-use replay_analyzer::{analyze::build_canonical, decode::boxcars_adapter::BoxcarsParser};
+use replay_analyzer::{analyze::build_canonical, decode::rl_replay_adapter::RlReplayParser};
 use replay_analyzer::{decode::ReplayParser, CanonicalMatch};
 use replay_scoring::attempts::{attempts, xg_total, AttemptConfig};
 use replay_scoring::{extract, Episode, ScoreConfig, XgModel};
@@ -12,7 +12,7 @@ fn canonical(name: &str) -> CanonicalMatch {
         env!("CARGO_MANIFEST_DIR")
     );
     let data = std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
-    build_canonical(&BoxcarsParser::new().parse(&data).expect("decode"), name)
+    build_canonical(&RlReplayParser::new().parse(&data).expect("decode"), name)
 }
 
 fn shot_times(eps: &[Episode]) -> Vec<f32> {

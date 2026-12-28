@@ -37,8 +37,10 @@ so scrub them before sharing.
 
 ## Limits
 
-- Menu coordinates are fractions of the game window, calibrated at 2560x1440 with the Season 24
-  UI. Another resolution or a UI change moves the buttons.
+- Menu coordinates are fractions of the game window, calibrated at 2560x1440 (16:9) with the
+  Season 24 UI and rescaled for wider windows (Create Match anchors left, Choose Team centre; both
+  checked only by arithmetic against 3440x1440 values measured on Beast, not on a live game; other
+  buttons are assumed centred). A UI change moves the buttons.
 - The desktop must be unlocked and awake; screen capture and input both fail otherwise.
 - Epic must be signed in. The author reported exits after a few seconds with an empty `Launch.log`.
   A stale launcher session was an untested hypothesis; signing in again is not a verified remedy.

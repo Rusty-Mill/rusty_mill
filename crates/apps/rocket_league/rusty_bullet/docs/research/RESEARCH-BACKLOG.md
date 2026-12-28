@@ -1228,8 +1228,53 @@ author-reported with no exact capture-build provenance established. This is not 
   state, hidden variable as in O011) before spending effort on `fuzz_508`, which
   may be the same family (first over 10 uu at tick 244, z 45, throttle, steer,
   boost and handbrake held). Not started.
+
+### RB-RESEARCH-O025 — The extra hit velocity's offset: a car position 0.12 tick ahead fits one human hit and breaks two gated goldens (board #1982)
+
+- **Evidence (2026-12-24, main at d69b4ae7)**: `goal-shot-net-entry` ball 25.43 / 113.93 uu
+  (mean / max). The one hit is at 0.433 s: ball at rest, car 1861 uu/s. One step from the
+  recorded frame the ball's velocity is rec (106.3, 2396.9, 743.4), port (106.6, 2398.2, 739.7)
+  (error 3.9 uu/s); the extra hit velocity is (70.1, 1029.8, 279.4) from ball (0, 0, 93.14) and car
+  (-8.25, -153.93, 17.01) at contact detection.
+- **Ruled out** (one-step ball velocity at that tick): the ball's velocity with or without this tick's
+  gravity (no change, 0.1 uu/s); computing the extra velocity after the move from the car's
+  post-move position (rec -> port (108.0, 2393.0, 757.6), worse), the ball's post-move position
+  ((103.7, 2399.9, 734.1), worse), both ((104.5, 2395.6, 749.4)), or the car's post-move velocity
+  (y 2292, far off). `--sweep-hit` does not discriminate here (every tuning ties: the window's hit
+  tick does not move with the grid).
+- **Fit**: moving the car's position used in `extra_ball_hit_velocity` ahead along its velocity
+  by 0.12 tick (about 1.9 uu) gives a one-step error of (0.8, 0.3, -0.4) uu/s, and the full
+  capture goes 25.43 / 113.93 -> 4.63 / 20.13 uu (before FR-164: 7.6 / 26.2). The full-capture
+  error is not linear in the shift:
+
+  | shift (tick) | `goal-shot-net-entry` ball mean / max (uu) | `golden_captures` | `human_captures` |
+  |---|---|---|---|
+  | 0 | 25.43 / 113.93 | pass | pass |
+  | 0.03 | 25.11 / 113.80 | pass | pass |
+  | 0.06 | 4.85 / 18.01 | pass | pass |
+  | 0.12 | 4.63 / 20.13 | fail | pass |
+
+  So 0.06 gives most of the gain and passes both gates.
+- **Rejected**: with that shift, `golden_captures` fails. The figures are measured ball error
+  (mean / max, uu) against the gate's bound (mean / max), not amounts over the bound.
+  `probe_hit_offset` measures 0.39 / 4.33 against 1.0 / 3.9: the mean is inside its bound and the
+  max exceeds it (4.33 > 3.9, by 0.43), so it fails on the max side only.
+  `probe_airhit_1400_off` measures 2.55 / 6.14 against 2.1 / 4.5: both sides exceed (mean by 0.45,
+  max by 1.64). The same with the ball shifted too. A constant fitted to one at-rest, ground hit does not hold on the
+  offset and airborne hits, so nothing is changed in the port. Smaller shifts (0.03, 0.06) pass the
+  loose bounds, but passing them is not "no golden worse", and the number has no mechanism.
+- **Next hypothesis**: the game's contact callback sees the car at a sub-tick pose (RocketSim's
+  car-to-ball contact is processed after the suspension and the wheel-ray step has moved the car's
+  transform), so the offset depends on the car's own tick motion and on the contact's lever, not on
+  a constant fraction. Needs a hit capture with the ball moving and the car at other speeds, with the
+  game's `ballHitInfo` relative position (BakkesMod on Beast). That capture needs BakkesMod safe
+  mode off, a separate owner-gated step: this note is not permission to disable safe mode or run the
+  game, and neither was done here. Not available in the cloud. Until then `goal-shot-net-entry` keeps its raised bound (31.8 / 142.5).
+- **Status**: Open. **Owner**: baileyrd.
+
 ## Change history
 
+- 2026-12-24: Added RB-RESEARCH-O025 (extra hit velocity offset, one fit rejected).
 - 2026-10-07: Added RB-RESEARCH-O022 (nose-down floor bounce under boost).
 - 2026-10-07: Added RB-RESEARCH-O021 (boost pads).
 - 2026-10-07: Added RB-RESEARCH-O020 (a resting ball hit from above).

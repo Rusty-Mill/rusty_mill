@@ -63,7 +63,10 @@ impl Gallery {
         if self.gpu.is_none() {
             match GpuPresenter::new(window.clone(), BG) {
                 Ok(g) if g.is_software() => eprintln!("gpu: software adapter, using the CPU"),
-                Ok(g) => self.gpu = Some(g),
+                Ok(g) => {
+                    eprintln!("gpu: {}", g.adapter_name());
+                    self.gpu = Some(g);
+                }
                 Err(e) => eprintln!("gpu: {e}, using the CPU"),
             }
             self.gpu_off = self.gpu.is_none();
@@ -217,6 +220,7 @@ fn main() {
         title: "gallery".into(),
         size: (480.0, 420.0),
         flags: Default::default(),
+        decorations: true,
     };
     if let Err(e) = run(config, Gallery::default()) {
         eprintln!("gallery: {e}");

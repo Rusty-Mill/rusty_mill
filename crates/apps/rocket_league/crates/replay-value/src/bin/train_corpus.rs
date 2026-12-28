@@ -11,7 +11,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 
 use replay_analyzer::analyze::build_canonical;
-use replay_analyzer::decode::boxcars_adapter::BoxcarsParser;
+use replay_analyzer::decode::rl_replay_adapter::RlReplayParser;
 use replay_analyzer::decode::ReplayParser;
 use replay_value::config::TrainConfig;
 use replay_value::dataset::{Dataset, Row};
@@ -155,7 +155,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         let Ok(data) = std::fs::read(dir.join(&e.file)) else {
                             continue;
                         };
-                        let Ok(decoded) = BoxcarsParser::new().parse(&data) else {
+                        let Ok(decoded) = RlReplayParser::new().parse(&data) else {
                             continue;
                         };
                         let m = build_canonical(&decoded, "x");
