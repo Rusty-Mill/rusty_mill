@@ -93,7 +93,9 @@ echo "=== 1. free dry run of the start (reads the board, writes nothing)"
 START_COMMON=(--card "$CARD" --board "$LEL_BOARD_URL" --project "$PROJECT" --token-file "$LEL_BOARD_TOKEN")
 "$BIN/rusty_orch" builder start "${START_COMMON[@]}" --dry-run | tee "$OUT/plan.json" | jq -e --arg t "$TASK" '.task == $t' >/dev/null \
   || die "the dry run did not plan task $TASK: card #$CARD must be Ready, unclaimed, design-approved, with no hold tag"
-echo "plan ok: task $TASK"
+# What the operator is shown and approves, kept in variables (never re-read from the file after the wait for RUN).
+read -r PLAN_ID PLAN_REV PLAN_SHA < <(plan_binding "$OUT/plan.json") || die "unusable dry-run plan"
+echo "plan ok: task $TASK, card id $PLAN_ID, revision $PLAN_REV, brief sha256 $PLAN_SHA"
 
 echo "=== 2. mux server ($UNIT)"
 ! systemctl --user show-environment | grep -q '^ANTHROPIC_' || die "the user manager has an ANTHROPIC_ variable: unset it first"
@@ -128,7 +130,7 @@ cat > "$T/profiles.json" <<'EOF2'
 EOF2
 role() { printf '{"id":"%s","turn_order":%s,"post":["Claim","Evidence"],"write":["Diff","Candidate","Source"],"read_artifacts":["Brief","Diff","Candidate","TestReport","Log","Source"],"read_messages":"All","verdict_at":[],"final_decision":false,"consultable":false}' "$1" "$2"; }
 printf '[%s,%s]\n' "$(role claude-builder 0)" "$(role architect 1)" > "$T/roster.json"
-read -r -p "Free checks passed. Type RUN to start ONE paid builder on card #$CARD (anything else stops here, nothing was written): " GO || GO=
+read -r -p "Free checks passed. Type RUN to start ONE paid builder on card #$CARD, id $PLAN_ID, revision $PLAN_REV, brief $PLAN_SHA (anything else stops here, nothing was written): " GO || GO=
 [ "$GO" = RUN ] || die "not confirmed: no Board or BBP write and no paid call happened (scratch files stay in $T)"
 # Everything may have changed during the wait for RUN: check again, right before the first Board write.
 GW1=$(gateway_id "$GATEWAY" "$GWCFG") || GW1=
@@ -136,10 +138,8 @@ final_gate "$LEL_REPO" "$LEL_COMMIT" "$LEL_PINS" "$LEL_PINS_SHA256" "$LEL_BOARD_
   || die "something changed while waiting for RUN: nothing was claimed or paid; scratch stays in $T"
 
 echo "=== 5. LIVE start, ONE paid builder, ${WALL}s wall, from $(date -u +%FT%TZ)"
-REV=$(jq -r '.rev' "$OUT/plan.json"); SHA=$(jq -r '.brief_sha256' "$OUT/plan.json")
-[[ $REV =~ ^[0-9]+$ && $SHA =~ ^[0-9a-f]{64}$ ]] || die "the dry-run plan names no revision and brief digest: is rusty_orch built from the reviewed commit?"
-# The live start re-reads the card and refuses, before the take, any revision or brief other than the one reviewed above.
-RUSTY_ORCH_LIVE_START=1 "$BIN/rusty_orch" builder start "$CFG" "${START_COMMON[@]}" --live --expect-rev "$REV" --expect-brief-sha256 "$SHA" \
+# The live start re-reads the card and refuses, before the take, any id, revision or brief other than the one shown above.
+RUSTY_ORCH_LIVE_START=1 "$BIN/rusty_orch" builder start "$CFG" "${START_COMMON[@]}" --live --expect-id "$PLAN_ID" --expect-rev "$PLAN_REV" --expect-brief-sha256 "$PLAN_SHA" \
   --roster "$T/roster.json" --profiles "$T/profiles.json" \
   --bbp "$BIN/bbp" --dir "$D" --state "$STATE" --repo "$LEL_REPO" --base "$BASE" --cgroup-parent "$CG/$SCOPE" --slots "$SLOTS" \
   --mux-ctl "$BIN/rusty-mux-ctl" --mux-socket "$SOCK" --jail "$BIN/lel-jail" "${READ[@]}" \

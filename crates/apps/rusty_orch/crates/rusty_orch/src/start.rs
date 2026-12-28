@@ -21,7 +21,7 @@ use crate::args::ArgsError;
 use crate::board_watch::{summary, Board, HttpBoard};
 use crate::builder;
 
-pub const USAGE: &str = "usage: rusty_orch builder start --card <n> --board <http://host:port> --project <name> [--token-file <path>] [--dry-run]\n       rusty_orch builder start <config.json> --card <n> --board <url> --project <name> [--token-file <path>] --live\n           --expect-rev <n> --expect-brief-sha256 <hex> --roster <roster.json> --profiles <profiles.json> <builder run flags, except --task and --claim>\n\nRead Ready card <n>, check it is still startable and plan its run. Refuses when the project is paused or\narchived, when the board answers for a different card, or for a card that is not Ready, is claimed, lacks the\n`design-approved` tag, carries `needs-nano`, `gate:owner`, `parked` or `blocked`, or has a dependency not Done\n(#1892).\n\nBy default (or with --dry-run) it prints the plan as one JSON line (the BBP task `card-<n>`, the card's revision `rev`, `brief_sha256`, the brief made from the card's text\nand the claim to post) and writes nothing. With --live, which needs the dry run's `rev` and `brief_sha256` as --expect-rev and --expect-brief-sha256 (a card edited since is refused before anything is taken), and RUSTY_ORCH_LIVE_START=1 in the environment: take that exact card on the\nboard (exclusive, at the revision read, Ready to Building), open BBP task `card-<n>` with --roster and --profiles, post the claim, then\nrun `builder run` on it with the remaining flags (see `builder run --help`): that makes real model calls. A failure that proves nothing\nbegan returns the card to Ready; otherwise it is left claimed with a note. The board token is read from --token-file and is not\npassed to bbp.";
+pub const USAGE: &str = "usage: rusty_orch builder start --card <n> --board <http://host:port> --project <name> [--token-file <path>] [--dry-run]\n       rusty_orch builder start <config.json> --card <n> --board <url> --project <name> [--token-file <path>] --live\n           --expect-id <id> --expect-rev <n> --expect-brief-sha256 <hex> --roster <roster.json> --profiles <profiles.json> <builder run flags, except --task and --claim>\n\nRead Ready card <n>, check it is still startable and plan its run. Refuses when the project is paused or\narchived, when the board answers for a different card, or for a card that is not Ready, is claimed, lacks the\n`design-approved` tag, carries `needs-nano`, `gate:owner`, `parked` or `blocked`, or has a dependency not Done\n(#1892).\n\nBy default (or with --dry-run) it prints the plan as one JSON line (the BBP task `card-<n>`, the card's board `id`, its revision `rev`, `brief_sha256`, the brief made from the card's text\nand the claim to post) and writes nothing. With --live, which needs the dry run's `id`, `rev` and `brief_sha256` as --expect-id, --expect-rev and --expect-brief-sha256 (a card edited since is refused before anything is taken), and RUSTY_ORCH_LIVE_START=1 in the environment: take that exact card on the\nboard (exclusive, at the revision read, Ready to Building), open BBP task `card-<n>` with --roster and --profiles, post the claim, then\nrun `builder run` on it with the remaining flags (see `builder run --help`): that makes real model calls. A failure that proves nothing\nbegan returns the card to Ready; otherwise it is left claimed with a note. The board token is read from --token-file and is not\npassed to bbp.";
 
 /// What `builder start` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,9 +46,11 @@ pub struct Live {
     pub expect: Expect,
 }
 
-/// The revision and brief digest of the dry-run plan a live start must still match.
+/// The identity, revision and brief digest of the dry-run plan a live start must still match.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Expect {
+    /// The card's board identity (its UUID): the same number and revision at another identity is refused.
+    pub id: String,
     pub rev: u64,
     pub brief_sha256: String,
 }
@@ -74,7 +76,7 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
     let (mut card, mut board, mut project, mut token_file) = (None, None, None, None);
     let (mut dry_run, mut live_flag) = (false, false);
     let (mut roster, mut profiles) = (None, None);
-    let (mut expect_rev, mut expect_brief) = (None, None);
+    let (mut expect_rev, mut expect_brief, mut expect_id) = (None, None, None);
     // Everything else is `builder run`'s: its config path and flags.
     let mut rest = Vec::new();
     while let Some(a) = it.next() {
@@ -108,6 +110,7 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
                     Some(n.map_err(|_| usage(format!("--expect-rev {v:?} is not a number")))?);
             }
             "--expect-brief-sha256" => expect_brief = Some(v),
+            "--expect-id" => expect_id = Some(v),
             _ => rest.extend([a, v]),
         }
     }
@@ -118,9 +121,9 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
     let live = match !live_flag {
         true => match rest.first() {
             Some(extra) => return Err(usage(format!("unknown argument {extra}"))),
-            None if expect_rev.is_some() || expect_brief.is_some() => {
+            None if expect_rev.is_some() || expect_brief.is_some() || expect_id.is_some() => {
                 return Err(usage(
-                    "--expect-rev and --expect-brief-sha256 are for --live".into(),
+                    "--expect-id, --expect-rev and --expect-brief-sha256 are for --live".into(),
                 ))
             }
             None => None,
@@ -150,11 +153,23 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
             }
             let rev =
                 expect_rev.ok_or_else(|| usage("--expect-rev is required with --live".into()))?;
+            let id = expect_id
+                .filter(|v| !v.is_empty() && !v.contains(char::is_whitespace))
+                .ok_or_else(|| {
+                    usage(
+                        "--expect-id is required with --live (the card's id from the dry run)"
+                            .into(),
+                    )
+                })?;
             Some(Live {
                 roster,
                 profiles,
                 builder,
-                expect: Expect { rev, brief_sha256 },
+                expect: Expect {
+                    id,
+                    rev,
+                    brief_sha256,
+                },
             })
         }
     };
@@ -249,6 +264,7 @@ impl Plan {
     fn json(&self) -> String {
         let mut v = Value::object();
         v.insert("task", self.task.as_str())
+            .insert("id", self.id.as_str())
             .insert("rev", self.rev)
             .insert("brief_sha256", self.brief_sha256())
             .insert("brief", self.brief.as_str())
@@ -322,6 +338,12 @@ pub fn prepare(
 ///
 /// A different revision or brief than the reviewed one.
 pub fn matches_review(plan: &Plan, expect: &Expect) -> Result<(), String> {
+    if plan.id != expect.id {
+        return Err(format!(
+            "card is a different board record than the dry run's: id {:?} now, reviewed {:?} (nothing was taken)",
+            plan.id, expect.id
+        ));
+    }
     if plan.rev != expect.rev {
         return Err(format!(
             "card changed since the dry run: revision {} now, reviewed {} (nothing was taken)",
@@ -972,6 +994,7 @@ mod tests {
 
     fn reviewed(p: &Plan) -> Expect {
         Expect {
+            id: p.id.clone(),
             rev: p.rev,
             brief_sha256: p.brief_sha256(),
         }
@@ -981,10 +1004,26 @@ mod tests {
     fn the_dry_run_plan_names_the_revision_and_brief_digest() {
         let p = go(card(7, "ready", "null", &OK)).unwrap();
         let json = p.json();
+        assert!(json.contains("\"id\":\"u7\""), "{json}");
         assert!(json.contains("\"rev\":1"), "{json}");
         assert!(
             json.contains(&format!("\"brief_sha256\":\"{}\"", p.brief_sha256())),
             "{json}"
+        );
+    }
+
+    /// Same number, revision and brief, but another board record (a deleted and recreated card).
+    #[test]
+    fn the_same_number_revision_and_brief_at_another_board_identity_is_refused() {
+        let p = go(card(7, "ready", "null", &OK)).unwrap();
+        let other = Plan {
+            id: "someone-else".into(),
+            ..p.clone()
+        };
+        let e = matches_review(&other, &reviewed(&p)).unwrap_err();
+        assert!(
+            e.contains("different board record") && e.contains("nothing was taken"),
+            "{e}"
         );
     }
 
@@ -1510,26 +1549,72 @@ mod tests {
                 "{flag}: {got}"
             );
         };
-        let ok = all(&["--expect-rev", "3", "--expect-brief-sha256", &hex]).unwrap();
+        let full = [
+            "--expect-id",
+            "u7",
+            "--expect-rev",
+            "3",
+            "--expect-brief-sha256",
+            &hex,
+        ];
+        let ok = all(&full).unwrap();
         assert_eq!(
             ok.live.unwrap().expect,
             Expect {
+                id: "u7".into(),
                 rev: 3,
                 brief_sha256: hex.clone()
             }
         );
-        need(all(&["--expect-rev", "3"]), "--expect-brief-sha256");
-        need(all(&["--expect-brief-sha256", &hex]), "--expect-rev");
         need(
-            all(&["--expect-rev", "x", "--expect-brief-sha256", &hex]),
+            all(&["--expect-id", "u7", "--expect-rev", "3"]),
+            "--expect-brief-sha256",
+        );
+        need(
+            all(&["--expect-id", "u7", "--expect-brief-sha256", &hex]),
+            "--expect-rev",
+        );
+        need(
+            all(&["--expect-rev", "3", "--expect-brief-sha256", &hex]),
+            "--expect-id",
+        );
+        need(
+            all(&[
+                "--expect-id",
+                "a b",
+                "--expect-rev",
+                "3",
+                "--expect-brief-sha256",
+                &hex,
+            ]),
+            "--expect-id",
+        );
+        need(
+            all(&[
+                "--expect-id",
+                "u7",
+                "--expect-rev",
+                "x",
+                "--expect-brief-sha256",
+                &hex,
+            ]),
             "not a number",
         );
         need(
-            all(&["--expect-rev", "3", "--expect-brief-sha256", "ABC"]),
+            all(&[
+                "--expect-id",
+                "u7",
+                "--expect-rev",
+                "3",
+                "--expect-brief-sha256",
+                "ABC",
+            ]),
             "64 lowercase hex",
         );
         need(
             all(&[
+                "--expect-id",
+                "u7",
                 "--expect-rev",
                 "3",
                 "--expect-brief-sha256",
@@ -1542,6 +1627,7 @@ mod tests {
         assert!(dry(&[]).unwrap().dry_run());
         assert!(matches!(dry(&["--bbp", "x"]), Err(ArgsError::Usage(_))));
         need(dry(&["--expect-rev", "3"]), "for --live");
+        need(dry(&["--expect-id", "u7"]), "for --live");
         // The two modes exclude each other.
         assert!(matches!(
             with(&["--dry-run"]),

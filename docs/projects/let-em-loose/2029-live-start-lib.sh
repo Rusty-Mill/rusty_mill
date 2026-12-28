@@ -79,3 +79,14 @@ final_gate() {
   token_ok "$token" || return 1
   [ -n "$before" ] && [ "$before" = "$now" ] || { echo "the gateway listener changed since pre-flight" >&2; return 1; }
 }
+
+# plan_binding PLAN_JSON: prints `id rev brief_sha256` of a dry-run plan, each checked for form. The caller keeps these in
+# shell variables right after the dry run, so rewriting the file later cannot change what the operator approved.
+plan_binding() {
+  local id rev sha
+  id=$(jq -er '.id' "${1:-}" 2>/dev/null) && rev=$(jq -er '.rev' "$1" 2>/dev/null) && sha=$(jq -er '.brief_sha256' "$1" 2>/dev/null) \
+    || { echo "the dry-run plan lacks an id, revision or brief digest" >&2; return 1; }
+  [[ $id =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ && $rev =~ ^[0-9]+$ && $sha =~ ^[0-9a-f]{64}$ ]] \
+    || { echo "the dry-run plan's id, revision or brief digest is malformed" >&2; return 1; }
+  printf '%s %s %s\n' "$id" "$rev" "$sha"
+}
