@@ -190,14 +190,6 @@ def _disagrees(read: Any, session: dict[str, Any], occurrence: str | None) -> st
     if now and occurrence and now != occurrence:
         return "discovery and direct read disagree on the event"
     return None
-    if not waiting(read):
-        return "direct read says the session is finished"
-    if step_digest(session["id"], _step(read)) != step_digest(session["id"], _step(session)):
-        return "discovery and direct read disagree on the step"
-    now = read.get("occurrence")
-    if now and occurrence and now != occurrence:
-        return "discovery and direct read disagree on the event"
-    return None
 
 
 def _close_reason(obs: tuple[str, str], read: dict[str, Any], card: dict[str, Any], session_id: str) -> str | None:
