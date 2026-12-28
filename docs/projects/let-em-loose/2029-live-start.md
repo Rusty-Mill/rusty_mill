@@ -30,15 +30,16 @@ for f in 2029-hive-live-start.sh 2029-live-start-lib.sh 1318-acp-handshake.py; d
   gh api -H "Accept: application/vnd.github.raw" "repos/Rusty-Mill/rusty_mill/contents/docs/projects/let-em-loose/$f?ref=$LEL_COMMIT" > $f; done
 chmod +x 2029-hive-live-start.sh; chown lel: . *   # needs your sudo; or copy them in as lel
 ```
-Then, in tmux, as lel:
+Check the script against the digest you took from the reviewed commit (`sha256sum 2029-hive-live-start.sh`), then, in tmux, as lel:
 ```bash
 sudo -u lel -H env XDG_RUNTIME_DIR=/run/user/1005 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1005/bus \
   LEL_BIN=/home/lel/lel-bin LEL_REPO=/home/lel/rusty_mill LEL_BOARD_URL=http://127.0.0.1:<port> \
   LEL_BOARD_TOKEN=/home/lel/.config/lel-orch/board-token \
-  LEL_COMMIT=<reviewed full sha> LEL_PINS=/home/lel/live-start.sha256 ./2029-hive-live-start.sh
+  LEL_COMMIT=<reviewed full sha> LEL_PINS=/home/lel/live-start.sha256 \
+  LEL_LIB_SHA256=<sha256 of 2029-live-start-lib.sh from the reviewed commit> ./2029-hive-live-start.sh
 ```
 Steps 0 to 4 are free (pre-flight, a dry-run plan from the board, mux server, a jailed handshake with no prompt). It stops
-with `STOP: ...` on any failed check, with no Board or BBP write and no model call. Steps 0 to 4 do write scratch files under `~/live-start-2029` and run a mux server in a systemd scope, which the script stops on exit; a cancelled run leaves only those files. It then asks you to type `RUN`. Step 5 takes the card,
+with `STOP: ...` on any failed check, with no Board or BBP write and no model call. Steps 0 to 4 do write scratch files under `~/live-start-2029` and run a mux server in a systemd scope, which the script stops on exit; a cancelled run leaves only those files. It then asks you to type `RUN`, and after you do it checks the commit, clean tree, pins, token file and gateway listener again before the first Board write; if anything changed while it waited it stops with nothing claimed or paid. Step 5 takes the card,
 opens BBP task `card-2029`, posts the claim and runs the one paid builder.
 
 ## After

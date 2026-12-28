@@ -10,6 +10,7 @@
 #   LEL_REPO         a clean git checkout of Rusty-Mill/rusty_mill at current main (the builder works from its HEAD)
 #   LEL_BOARD_URL    http://127.0.0.1:<port> (or localhost, [::1]) only: a protected tunnel to the main Mill Board
 #   LEL_BOARD_TOKEN  file holding a builder-role board token (never printed, never in any argv, never passed to bbp)
+#   LEL_LIB_SHA256   the reviewed sha256 of 2029-live-start-lib.sh, checked before it is sourced (see the runbook)
 #   LEL_COMMIT       the reviewed full 40-hex commit of rusty_mill; $LEL_REPO HEAD must equal it
 #   LEL_PINS         a sha256sum file listing the reviewed binaries and configs: bbp, rusty_orch, lel-jail,
 #                    rusty-mux-server, rusty-mux-ctl, the lens config, the gateway config and executable, and this directory's
@@ -22,6 +23,9 @@ need() { [ -n "${!1:-}" ] || die "set $1 (see the header of this script)"; }
 for v in LEL_BIN LEL_REPO LEL_BOARD_URL LEL_BOARD_TOKEN LEL_COMMIT LEL_PINS; do need "$v"; done
 
 HERE=$(cd "$(dirname "$0")" && pwd)
+# Bootstrap: the helper runs only if its digest matches the one given out of band (the runbook says how to start this script).
+[[ ${LEL_LIB_SHA256:-} =~ ^[0-9a-f]{64}$ ]] || die "set LEL_LIB_SHA256 to the reviewed sha256 of 2029-live-start-lib.sh"
+[ "$(sha256sum <"$HERE/2029-live-start-lib.sh" | cut -c1-64)" = "$LEL_LIB_SHA256" ] || die "2029-live-start-lib.sh is not the reviewed file"
 # shellcheck source=2029-live-start-lib.sh
 . "$HERE/2029-live-start-lib.sh"
 loopback_url "$LEL_BOARD_URL" || die "LEL_BOARD_URL"
@@ -58,14 +62,8 @@ ss -ltn | grep -q "$(printf '%s' "$GATEWAY" | sed 's/\./\\./g')" || die "nothing
 WATCHED=$(sed -n 's/^[[:space:]]*revoked:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' "$GWCFG" 2>/dev/null || true)
 [ -n "$WATCHED" ] && [ "$(readlink -f "$WATCHED")" = "$(readlink -f "$STATE/tokens/revoked.jsonl")" ] \
   || die "the gateway watches '${WATCHED:-nothing}' ($GWCFG), not $STATE/tokens/revoked.jsonl (set LEL_GWCFG if its config is elsewhere)"
-# Tie the listening gateway to that config: its process must name $GWCFG and have started after the file's last change.
-GWPID=$(ss -ltnpH "sport = :${GATEWAY##*:}" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2 || true)
-[ -n "$GWPID" ] && [ -r "/proc/$GWPID/cmdline" ] || die "cannot identify the gateway process listening on $GATEWAY (it must run as lel)"
-tr '\0' '\n' <"/proc/$GWPID/cmdline" | grep -qxF "$(readlink -f "$GWCFG")" || die "the gateway process $GWPID was not started with $GWCFG"
-# Real process start: /proc/PID/stat field 22 (clock ticks since boot; strip "pid (comm) " first) plus boot time.
-GWSTART=$(( $(awk '/^btime/{print $2}' /proc/stat) + $(sed 's/^.*) //' "/proc/$GWPID/stat" | awk '{print $20}') / $(getconf CLK_TCK) ))
-[ "$(stat -c %Y "$GWCFG")" -le "$GWSTART" ] || die "$GWCFG changed after the gateway started: restart it so it watches the revoked list"
-GWEXE=$(readlink -f "/proc/$GWPID/exe") || die "cannot read the gateway executable"
+GW0=$(gateway_id "${GATEWAY##*:}" "$GWCFG") || die "the gateway is not the one that watches $STATE/tokens/revoked.jsonl (set LEL_GWCFG if its config is elsewhere)"
+GWEXE=${GW0##*|}
 REQUIRED=("$BIN/bbp" "$BIN/rusty_orch" "$BIN/lel-jail" "$BIN/rusty-mux-server" "$BIN/rusty-mux-ctl" "$CFG" "$GWCFG" "$GWEXE" \
   "$HERE/1318-acp-handshake.py" "$HERE/2029-live-start-lib.sh" "$HERE/$(basename "$0")")
 verify_pins "$LEL_PINS" "${REQUIRED[@]}" || die "a binary, config or script differs from $LEL_PINS"
@@ -127,10 +125,12 @@ cat > "$T/profiles.json" <<'EOF2'
 EOF2
 role() { printf '{"id":"%s","turn_order":%s,"post":["Claim","Evidence"],"write":["Diff","Candidate","Source"],"read_artifacts":["Brief","Diff","Candidate","TestReport","Log","Source"],"read_messages":"All","verdict_at":[],"final_decision":false,"consultable":false}' "$1" "$2"; }
 printf '[%s,%s]\n' "$(role claude-builder 0)" "$(role architect 1)" > "$T/roster.json"
-[ "$(git -C "$LEL_REPO" rev-parse HEAD)" = "$LEL_COMMIT" ] && [ -z "$(git -C "$LEL_REPO" status --porcelain)" ] || die "$LEL_REPO changed since pre-flight"
-verify_pins "$LEL_PINS" "${REQUIRED[@]}" || die "a pinned file changed since pre-flight: nothing was written"
 read -r -p "Free checks passed. Type RUN to start ONE paid builder on card #$CARD (anything else stops here, nothing was written): " GO || GO=
 [ "$GO" = RUN ] || die "not confirmed: no Board or BBP write and no paid call happened (scratch files stay in $T)"
+# Everything may have changed during the wait for RUN: check again, right before the first Board write.
+GW1=$(gateway_id "${GATEWAY##*:}" "$GWCFG") || GW1=
+final_gate "$LEL_REPO" "$LEL_COMMIT" "$LEL_PINS" "$LEL_BOARD_TOKEN" "$GW0" "$GW1" "${REQUIRED[@]}" \
+  || die "something changed while waiting for RUN: nothing was claimed or paid; scratch stays in $T"
 
 echo "=== 5. LIVE start, ONE paid builder, ${WALL}s wall, from $(date -u +%FT%TZ)"
 RUSTY_ORCH_LIVE_START=1 "$BIN/rusty_orch" builder start "$CFG" "${START_COMMON[@]}" --live \

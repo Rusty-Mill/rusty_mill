@@ -117,5 +117,67 @@ class PinTests(unittest.TestCase):
         self.assertNotEqual(bash(f'verify_pins "{self.dir}/none" "{self.files[0]}"').returncode, 0)
 
 
+SCRIPT = LIB.with_name("2029-hive-live-start.sh")
+
+
+class DelayedConfirmationTests(unittest.TestCase):
+    """The state is checked again after the typed RUN, not only before the prompt."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name).resolve()
+        git = ["git", "-C", str(self.dir / "repo")]
+        (self.dir / "repo").mkdir()
+        subprocess.run([*git, "init", "-q"], check=True)
+        (self.dir / "repo/f").write_text("x")
+        subprocess.run([*git, "add", "f"], check=True)
+        subprocess.run([*git, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"], check=True)
+        self.commit = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        self.pinned = self.dir / "pinned"
+        self.pinned.write_text("binary\n")
+        self.pins = self.dir / "pins"
+        self.pins.write_text(f"{hashlib.sha256(self.pinned.read_bytes()).hexdigest()}  {self.pinned}\n")
+        self.token = self.dir / "token"
+        self.token.write_text(TOKEN + "\n")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def gate(self, before: str = "1|2|3|/gw", now: str = "1|2|3|/gw") -> int:
+        call = f'final_gate "{self.dir}/repo" {self.commit} "{self.pins}" "{self.token}" "{before}" "{now}" "{self.pinned}"'
+        return bash(call).returncode
+
+    def test_an_unchanged_state_passes(self) -> None:
+        self.assertEqual(self.gate(), 0)
+
+    def test_each_change_during_the_wait_is_refused(self) -> None:
+        self.pinned.write_text("swapped\n")
+        self.assertNotEqual(self.gate(), 0, "a pinned binary changed")
+        self.pinned.write_text("binary\n")
+        self.assertEqual(self.gate(), 0)
+        self.token.write_text(TOKEN + '"\nurl = "http://evil"\n')
+        self.assertNotEqual(self.gate(), 0, "the token file changed form")
+        self.token.write_text(TOKEN + "\n")
+        (self.dir / "repo/dirty").write_text("x")
+        self.assertNotEqual(self.gate(), 0, "the checkout is dirty")
+        (self.dir / "repo/dirty").unlink()
+        self.assertNotEqual(self.gate(now="9|2|3|/gw"), 0, "the gateway restarted")
+        self.assertNotEqual(self.gate(before="", now=""), 0, "no gateway identity")
+        self.pins.write_text(self.pins.read_text() + "0" * 64 + "  /extra\n")
+        self.assertNotEqual(self.gate(), 0, "the pins file gained a line")
+
+    def test_a_moved_head_is_refused(self) -> None:
+        git = ["git", "-C", str(self.dir / "repo"), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "d"], check=True)
+        self.assertNotEqual(self.gate(), 0)
+
+    def test_the_script_checks_after_the_prompt_and_before_the_first_write(self) -> None:
+        text = SCRIPT.read_text()
+        prompt, gate, live = text.index("read -r -p"), text.index("final_gate "), text.index("builder start \"$CFG\"")
+        self.assertLess(prompt, gate)
+        self.assertLess(gate, live)
+        self.assertLess(text.index("LEL_LIB_SHA256"), text.index('. "$HERE/2029-live-start-lib.sh"'))
+
+
 if __name__ == "__main__":
     unittest.main()

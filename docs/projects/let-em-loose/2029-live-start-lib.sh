@@ -36,3 +36,32 @@ verify_pins() {
   done
   [ "$(wc -l <"$m")" = "$lines" ] || { echo "$m lists files other than the $lines required" >&2; return 1; }
 }
+
+# gateway_id PORT CFG: prints `pid|start|cfg-mtime|exe` of the process listening on PORT, after checking that it was started
+# with CFG and that CFG has not changed since. The fields identify the same listener later (same pid, start time and file).
+gateway_id() {
+  local port=$1 cfg pid start cfgm exe
+  cfg=$(readlink -f "$2")
+  pid=$(ss -ltnpH "sport = :$port" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2 || true)
+  [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ] || { echo "cannot identify the gateway listening on port $port (it must run as lel)" >&2; return 1; }
+  tr '\0' '\n' <"/proc/$pid/cmdline" | grep -qxF "$cfg" || { echo "gateway process $pid was not started with $cfg" >&2; return 1; }
+  # Process start: /proc/PID/stat field 22 (ticks since boot, after stripping "pid (comm) ") plus the boot time.
+  start=$(( $(awk '/^btime/{print $2}' /proc/stat) + $(sed 's/^.*) //' "/proc/$pid/stat" | awk '{print $20}') / $(getconf CLK_TCK) ))
+  cfgm=$(stat -c %Y "$cfg")
+  [ "$cfgm" -le "$start" ] || { echo "$cfg changed after the gateway started: restart it" >&2; return 1; }
+  exe=$(readlink -f "/proc/$pid/exe") || { echo "cannot read the gateway executable" >&2; return 1; }
+  printf '%s|%s|%s|%s\n' "$pid" "$start" "$cfgm" "$exe"
+}
+
+# final_gate REPO COMMIT PINS TOKEN GW_BEFORE GW_NOW FILE...: run after the typed confirmation, immediately before the
+# first Board or BBP write. Refuses if the reviewed commit, the clean tree, any pinned file, the pins file's form, the
+# token file's form or the gateway listener differs from pre-flight. GW_BEFORE and GW_NOW come from `gateway_id`.
+final_gate() {
+  local repo=$1 commit=$2 pins=$3 token=$4 before=$5 now=$6
+  shift 6
+  [ "$(git -C "$repo" rev-parse HEAD 2>/dev/null)" = "$commit" ] || { echo "$repo is no longer at $commit" >&2; return 1; }
+  [ -z "$(git -C "$repo" status --porcelain 2>/dev/null)" ] || { echo "$repo is no longer clean" >&2; return 1; }
+  verify_pins "$pins" "$@" || return 1
+  token_ok "$token" || return 1
+  [ -n "$before" ] && [ "$before" = "$now" ] || { echo "the gateway listener changed since pre-flight" >&2; return 1; }
+}
