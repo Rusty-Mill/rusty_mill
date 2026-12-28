@@ -18,7 +18,9 @@ MAX_AGE = timedelta(days=45)
 STEP_MAX = 120
 NEEDS_NANO, NEEDS_HANDS = "needs-nano", "needs-hands-on"
 ARCHIVED = "SESSION_STATUS_ARCHIVED"
+BUCKET_BLOCKED = "SESSION_STATUS_BUCKET_BLOCKED"
 KNOWN_BUCKETS = frozenset(f"SESSION_STATUS_BUCKET_{b}" for b in ("BLOCKED", "COMPLETED", "REVIEW_READY"))
+MISSING = "evidence missing or contradictory"
 
 _PLACEHOLDER = re.compile(r"askuserquestion|^approve or deny\b", re.I)
 _HANDS_ON = re.compile(r"\b(run|merge|sign[ -]?in|log ?in|install|restart|deploy|execute|paste)\b|`", re.I)
@@ -144,14 +146,25 @@ def _owned_open(cards: list[dict[str, Any]], prefix: str) -> list[dict[str, Any]
     ]
 
 
-def _fresh(read: Any, session_id: str) -> bool:
-    """A direct read usable to close on: this session, and either positively archived or
-    carrying a recognised status bucket. A partial read (no bucket, an unknown bucket) is
-    never read as 'nothing waiting'."""
-    return (
-        isinstance(read, dict) and read.get("id") == session_id
-        and (read.get("session_status") == ARCHIVED or read.get("status_bucket") in KNOWN_BUCKETS)
-    )
+def observe(read: Any, session_id: str) -> tuple[str, str] | str:
+    """What a direct read positively shows: `("archived", "")`, `("blocked", step)` or
+    `("settled", step)`, with the step taken only from an explicit `post_turn_summary`; else
+    the reason it is not evidence. A missing, null or malformed summary is never an empty
+    step, so a partial read never closes a card."""
+    if not isinstance(read, dict) or read.get("id") != session_id:
+        return MISSING
+    if read.get("session_status") == ARCHIVED:
+        return ("archived", "")
+    bucket = read.get("status_bucket")
+    if bucket not in KNOWN_BUCKETS:
+        return MISSING
+    summary = read.get("post_turn_summary")
+    if not isinstance(summary, dict):
+        return "summary evidence missing"
+    action = summary.get("needs_action")
+    if action is not None and not isinstance(action, str):
+        return "summary evidence malformed"
+    return ("blocked" if bucket == BUCKET_BLOCKED else "settled", action or "")
 
 
 def _latest(sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -164,9 +177,19 @@ def _latest(sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _disagrees(read: Any, session: dict[str, Any], occurrence: str | None) -> str | None:
-    """Why a fresh direct read forbids filing the discovery snapshot, else None."""
-    if not _fresh(read, session["id"]):
+    """Why fresh direct evidence forbids filing the discovery snapshot, else None."""
+    obs = observe(read, session["id"])
+    if isinstance(obs, str):
         return None
+    kind, step = obs
+    if kind == "archived" or (kind == "settled" and not step):
+        return "direct read says the session is finished"
+    if step_digest(session["id"], step) != step_digest(session["id"], _step(session)):
+        return "discovery and direct read disagree on the step"
+    now = read.get("occurrence")
+    if now and occurrence and now != occurrence:
+        return "discovery and direct read disagree on the event"
+    return None
     if not waiting(read):
         return "direct read says the session is finished"
     if step_digest(session["id"], _step(read)) != step_digest(session["id"], _step(session)):
@@ -177,12 +200,16 @@ def _disagrees(read: Any, session: dict[str, Any], occurrence: str | None) -> st
     return None
 
 
-def _close_reason(read: dict[str, Any], card: dict[str, Any], session_id: str) -> str | None:
-    """Why a fresh direct read says the card is finished. A repeated question needs both
-    event ids known and different; an unknown id on either side never churns the card."""
-    if not waiting(read):
+def _close_reason(obs: tuple[str, str], read: dict[str, Any], card: dict[str, Any], session_id: str) -> str | None:
+    """Why a positive direct observation says the card is finished. A blocked session with no
+    step in its summary keeps the card. A repeated question needs both event ids known and
+    different; an unknown id on either side never churns the card."""
+    kind, step = obs
+    if kind == "archived" or (kind == "settled" and not step):
         return "session archived or no longer waiting"
-    if step_digest(session_id, _step(read)) != _card_digest(card):
+    if not step:
+        return None
+    if step_digest(session_id, step) != _card_digest(card):
         return "step changed"
     was, now = _card_occurrence(card), read.get("occurrence")
     if was and now and was != now:
@@ -220,13 +247,16 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
         if read is None:
             actions.append({"do": "skip", "card": card["id"], "reason": "session not read"})
             continue
-        if not _fresh(read, sid):
-            actions.append({"do": "skip", "card": card["id"], "reason": "evidence missing or contradictory"})
+        obs = observe(read, sid)
+        if isinstance(obs, str):
+            actions.append({"do": "skip", "card": card["id"], "reason": obs})
             continue
-        reason = _close_reason(read, card, sid)
+        reason = _close_reason(obs, read, card, sid)
         if reason:
             actions.append({"do": "close", "card": card["id"], "reason": reason})
             closed.add(card["id"])
+        elif obs[0] == "blocked" and not obs[1]:
+            actions.append({"do": "skip", "card": card["id"], "reason": "blocked with no step in the summary: card kept"})
 
     if not complete:
         actions.append({"do": "skip", "reason": "discovery incomplete: " + str(discovery.get("reason", "unknown"))})

@@ -215,6 +215,47 @@ class Reconciliation(unittest.TestCase):
         self.assertEqual(out[0]["title"], "new step")
 
 
+class SummaryEvidence(unittest.TestCase):
+    """A summary the connector did not positively give is never an empty step."""
+    STEP = "Choose test layout"
+
+    def direct_run(self, read, occurrence="E1"):
+        old = card("session_EXAMPLE1", self.STEP, occurrence=occurrence)
+        disc = session(1, step=self.STEP)
+        return run([disc], [old], {"session_EXAMPLE1": read}, occurrences={"session_EXAMPLE1": occurrence})
+
+    def test_blocked_read_without_a_summary_keeps_the_card_and_files_nothing(self):
+        read = {"id": "session_EXAMPLE1", "status_bucket": BLOCKED, "occurrence": "E1"}
+        self.assertEqual(kinds(self.direct_run(read)), [("skip", "summary evidence missing")])
+
+    def test_settled_read_without_a_summary_keeps_the_card(self):
+        read = {"id": "session_EXAMPLE1", "status_bucket": DONE}
+        self.assertEqual(kinds(self.direct_run(read)), [("skip", "summary evidence missing")])
+
+    def test_null_and_malformed_summaries_are_not_evidence(self):
+        for bucket in (BLOCKED, DONE):
+            for summary in (None, "text", ["x"]):
+                read = {"id": "session_EXAMPLE1", "status_bucket": bucket, "post_turn_summary": summary}
+                self.assertEqual(kinds(self.direct_run(read)), [("skip", "summary evidence missing")])
+
+    def test_non_string_needs_action_is_malformed(self):
+        for bucket in (BLOCKED, DONE):
+            read = {"id": "session_EXAMPLE1", "status_bucket": bucket, "post_turn_summary": {"needs_action": 5}}
+            self.assertEqual(kinds(self.direct_run(read)), [("skip", "summary evidence malformed")])
+
+    def test_blocked_with_an_explicit_empty_summary_keeps_the_card(self):
+        read = session(1, bucket=BLOCKED, occurrence="E1")
+        self.assertEqual(kinds(self.direct_run(read)), [("skip", "blocked with no step in the summary: card kept")])
+
+    def test_settled_with_an_explicit_empty_summary_closes(self):
+        out = self.direct_run(session(1, bucket=DONE))
+        self.assertEqual(kinds(out)[0], ("close", "session archived or no longer waiting"))
+
+    def test_changed_step_in_an_explicit_summary_still_closes(self):
+        out = self.direct_run(session(1, step="another step", occurrence="E1"))
+        self.assertEqual(kinds(out)[0], ("close", "step changed"))
+
+
 class Incomplete(unittest.TestCase):
     def test_incomplete_discovery_files_nothing_but_still_closes_from_direct_reads(self):
         c = card("session_EXAMPLE1", "pick a direction")

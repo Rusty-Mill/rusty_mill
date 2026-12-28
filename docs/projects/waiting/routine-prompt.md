@@ -27,7 +27,8 @@ add, update, move or comment. You may only read.
    each read the creator actor from the `created` event in `board_events` into `created_by`.
    For every card whose session id is in its body, read that session now with `get_session`
    **and** its latest turn-ending event id with `list_events`, and put the result in `direct`
-   as the session object plus `occurrence` (omit it if unreadable; use `null` if the session
+   as the session object exactly as `get_session` returned it (never add, default or normalize
+   `post_turn_summary`, `status_bucket` or `needs_action`) plus `occurrence` (omit it if unreadable; use `null` if the session
    read fails). These direct reads, never the list, are what the planner closes on.
 5. **Report-only cards.** `board_list` all projects for open cards tagged `needs-nano` and add
    them (id, project, tags, `state`) to `cards`, so the planner can report ones whose state
