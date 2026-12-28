@@ -4,7 +4,7 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 
 use rusty_mill_board::board::{Board, Roles, TakeFence};
-use rusty_mill_board::domain::{Actor, BoardError, Column, Edit, Plan};
+use rusty_mill_board::domain::{Actor, BoardError, Capability, Column, Edit, Plan};
 use rusty_mill_board::store::MemStore;
 
 const APPROVED: &str = "design-approved";
@@ -192,9 +192,7 @@ fn untake_returns_an_untouched_acquisition_to_the_queue_and_a_restart_works() {
     let c = ready(&b);
     let dev = who(&b, "claude", "builder");
     let t = go(&b, &dev, &c).expect("take");
-    let back = b
-        .untake_exact(c.id, &dev, t.rev, &Column::READY)
-        .expect("untake");
+    let back = b.untake_exact(c.id, &dev, t.rev).expect("untake");
     assert_eq!(
         (back.column.clone(), back.claim.clone()),
         (Column::READY, None)
@@ -210,18 +208,18 @@ fn untake_refuses_other_holders_stale_revs_and_unentered_cards() {
     let dev = who(&b, "claude", "builder");
     let other = who(&b, "codex", "builder");
     // Not taken: nothing to undo.
-    assert!(b.untake_exact(c.id, &dev, c.rev, &Column::READY).is_err());
+    assert!(b.untake_exact(c.id, &dev, c.rev).is_err());
     let t = go(&b, &dev, &c).expect("take");
     // Another actor cannot release it.
     assert!(matches!(
-        b.untake_exact(c.id, &other, t.rev, &Column::READY),
-        Err(BoardError::NotClaimant)
+        b.untake_exact(c.id, &other, t.rev),
+        Err(BoardError::Refused(_) | BoardError::NotClaimant)
     ));
     // Any write since the take (a comment) makes the start not "unstarted".
     let commented = b.comment(c.id, &dev, "note").expect("comment");
     assert!(matches!(
-        b.untake_exact(c.id, &dev, t.rev, &Column::READY),
-        Err(BoardError::StaleRev { .. })
+        b.untake_exact(c.id, &dev, t.rev),
+        Err(BoardError::Refused(_) | BoardError::StaleRev { .. })
     ));
     let held = b.get(c.id).expect("get");
     assert_eq!(
@@ -243,45 +241,92 @@ fn a_paused_project_hands_out_no_exact_take() {
 }
 
 #[test]
-fn an_untake_goes_back_to_the_queue_named_and_only_one_that_enters_the_column() {
+fn an_untake_goes_back_to_the_queue_the_take_left_not_one_the_caller_picks() {
     use rusty_mill_board::workflow::{ColumnDef, Kind, Transition, Workflow};
     let base = Workflow::default();
+    let rush = Column::new("rush").expect("id");
     let mut columns = base.columns().to_vec();
     columns.insert(
         2,
         ColumnDef {
-            id: Column::new("rush").expect("id"),
+            id: rush.clone(),
             label: "rush".into(),
             kind: Kind::Queue,
             takers: Default::default(),
         },
     );
     let mut transitions = base.transitions().to_vec();
-    transitions.push(Transition {
-        from: Column::BACKLOG,
-        to: Column::new("rush").expect("id"),
-        cap: rusty_mill_board::domain::Capability::Triage,
-        gate: false,
-    });
-    transitions.push(Transition {
-        from: Column::new("rush").expect("id"),
-        to: Column::BUILDING,
-        cap: rusty_mill_board::domain::Capability::Build,
-        gate: false,
-    });
-    let flow = Workflow::new(columns, transitions).expect("valid");
-    let b = board().with_workflow(flow);
+    for (from, to, cap) in [
+        (Column::BACKLOG, rush.clone(), Capability::Triage),
+        (rush.clone(), Column::BUILDING, Capability::Build),
+    ] {
+        transitions.push(Transition {
+            from,
+            to,
+            cap,
+            gate: false,
+        });
+    }
+    let b = board().with_workflow(Workflow::new(columns, transitions).expect("valid"));
     let h = who(&b, "nano", "human");
     let dev = who(&b, "claude", "builder");
-    let rush = Column::new("rush").expect("id");
-    // Put the card in the second queue, then take it from there.
     let c = b.add(&h, "a", "", vec![APPROVED.into()]).expect("add");
     let c = b.move_card(c.id, &rush, &h).expect("rush");
     let t = go(&b, &dev, &c).expect("take");
-    // Not a queue that enters Building, nor the other queue's name for it by mistake.
-    assert!(b.untake_exact(c.id, &dev, t.rev, &Column::BACKLOG).is_err());
-    let back = b.untake_exact(c.id, &dev, t.rev, &rush).expect("untake");
-    assert_eq!(back.column, rush, "back where it was taken from");
+    let back = b.untake_exact(c.id, &dev, t.rev).expect("untake");
+    assert_eq!(back.column, rush, "back where it was taken from, not Ready");
+}
+
+#[test]
+fn only_the_conditional_take_is_a_receipt() {
+    let b = board();
+    let h = who(&b, "nano", "human");
+    let dev = who(&b, "claude", "builder");
+    // A legacy take at its current rev cannot be undone.
+    let legacy = ready(&b);
+    let t = b.take(&dev, Some(legacy.id)).expect("take").expect("card");
+    assert!(matches!(
+        b.untake_exact(legacy.id, &dev, t.rev),
+        Err(BoardError::Refused(_))
+    ));
+    // Nor can a conditional one once anything was written, even at the newest rev.
+    let c = b.add(&h, "b", "", vec![APPROVED.into()]).expect("add");
+    let c = b.move_card(c.id, &Column::READY, &h).expect("ready");
+    let t = go(&b, &dev, &c).expect("take");
+    let noted = b.comment(c.id, &dev, "note").expect("comment");
+    assert!(matches!(
+        b.untake_exact(c.id, &dev, noted.rev),
+        Err(BoardError::Refused(_))
+    ));
+    assert_eq!(b.get(c.id).expect("get").claim.as_deref(), Some("claude"));
+    assert!(t.rev < noted.rev);
+}
+
+#[test]
+fn an_untake_works_once_from_the_durable_receipt_after_a_restart() {
+    use rusty_mill_board::sqlite::SqliteStore;
+    let dir = std::env::temp_dir().join(format!("mill_untake_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("board.db");
+    let (id, rev) = {
+        let b = Board::new(SqliteStore::open(&path).expect("open"), Roles::default());
+        let h = b.roles().actor("nano", "human").expect("role");
+        let dev = b.roles().actor("claude", "builder").expect("role");
+        let c = b.add(&h, "a", "", vec![APPROVED.into()]).expect("add");
+        let c = b.move_card(c.id, &Column::READY, &h).expect("ready");
+        let (req, forbid) = ([APPROVED.to_owned()], []);
+        let t = b
+            .take_exact(&dev, c.id, &fence(c.rev, &c.project, &req, &forbid))
+            .expect("take");
+        (c.id, t.rev)
+    };
+    let b = Board::new(SqliteStore::open(&path).expect("reopen"), Roles::default());
+    let dev = b.roles().actor("claude", "builder").expect("role");
+    let back = b.untake_exact(id, &dev, rev).expect("untake after restart");
+    assert_eq!(back.column, Column::READY);
+    assert!(b.untake_exact(id, &dev, back.rev).is_err(), "once only");
+    assert!(b.untake_exact(id, &dev, rev).is_err());
 }
 
 #[test]

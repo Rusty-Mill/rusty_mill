@@ -354,9 +354,6 @@ struct UntakeArgs {
     id: String,
     /// The `rev` `card_take` with `if_rev` returned.
     if_rev: u64,
-    /// The queue the card was in when you took it (a column of kind queue that enters the
-    /// card's current column).
-    to: Column,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1612,13 +1609,10 @@ pub fn ops() -> Vec<Op> {
         ),
         op(
             "card_untake",
-            "Undo a `card_take` made with `if_rev` for a start that never began: only the claim holder, only while the card is still at the `rev` that take returned (no write since), back into the queue `to` it was taken from. Refused with nothing written otherwise.",
+            "Undo a `card_take` made with `if_rev` for a start that never began: only the claim holder, only while the card is still at the `rev` that take returned (no write since), back into the queue it was taken from. The board checks its own record that this take is the card's newest event. Refused with nothing written otherwise.",
             |b, i, a: UntakeArgs| {
                 let who = acting(b, i, &a.who)?;
-                card(
-                    b,
-                    &b.untake_exact(card_ref(b, &a.id)?, &who, a.if_rev, &a.to)?,
-                )
+                card(b, &b.untake_exact(card_ref(b, &a.id)?, &who, a.if_rev)?)
             },
         ),
         op(

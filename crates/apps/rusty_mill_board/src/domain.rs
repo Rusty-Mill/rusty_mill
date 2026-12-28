@@ -1115,6 +1115,9 @@ pub enum EventKind {
     Created,
     /// Card moved column.
     Moved,
+    /// Taken exclusively and conditionally (`card_take` with `if_rev`): the receipt
+    /// `card_untake` needs. Only that take writes it.
+    Acquired,
     /// Claim taken.
     Claimed,
     /// Claim dropped.

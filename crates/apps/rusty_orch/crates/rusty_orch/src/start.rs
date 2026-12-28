@@ -507,9 +507,7 @@ impl Claims for HttpClaims {
 
     fn untake(&mut self, plan: &Plan, card: u64, rev: u64) -> Result<(), String> {
         let mut args = Value::object();
-        args.insert("id", plan.id.as_str())
-            .insert("if_rev", rev)
-            .insert("to", "ready");
+        args.insert("id", plan.id.as_str()).insert("if_rev", rev);
         let failed = match self.board.call("card_untake", &args) {
             Ok(reply)
                 if returned(
@@ -587,10 +585,15 @@ impl Bbp for BbpCli {
             .arg("--profiles")
             .arg(&self.profiles);
         // `bbp` never starting is the one failure that proves no task was made.
-        let out = match c.output() {
-            Ok(out) => out,
+        c.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let child = match c.spawn() {
+            Ok(child) => child,
             Err(e) => return Ok(Open::Failed(format!("bbp did not start: {e}"))),
         };
+        // Past the spawn, a failed wait or read proves nothing about the task.
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("bbp open started but its result is unknown: {e}"))?;
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
         let opened = match (out.status.success(), text.contains("ejected")) {

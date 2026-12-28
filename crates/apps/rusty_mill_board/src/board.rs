@@ -2533,7 +2533,7 @@ impl<S: Store> Board<S> {
             .statuses
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.apply_in(&flow, id, by, EventKind::Moved, |c, now| {
+        self.apply_in(&flow, id, by, EventKind::Acquired, |c, now| {
             if c.rev != fence.rev {
                 return Err(BoardError::StaleRev {
                     expected: fence.rev,
@@ -2568,25 +2568,21 @@ impl<S: Store> Board<S> {
         })
     }
 
-    /// Undo [`Board::take_exact`] for a start that never began: only the claim holder, only
-    /// while the card is still at the acquisition revision `if_rev` (so nothing was written
-    /// since: no comment, move or edit), and only back into `queue`, the queue the taker read
-    /// the card in, which must be one that enters the card's current column.
-    /// Not a release of someone else's claim and not a movement-policy bypass: it is the
-    /// reverse of the one move `take_exact` made.
+    /// Undo [`Board::take_exact`] for a start that never began. The board's own event log is
+    /// the receipt: the card's newest event must be that take's [`EventKind::Acquired`], by
+    /// `by`, at revision `if_rev` (so a legacy take, a comment, an edit or any later write
+    /// refuses), and the card goes back to the queue the event before it left it in: the
+    /// caller names none. The claim holder only, and the revision is fenced again inside the
+    /// write. It is not a release of anyone's claim and not a movement-policy bypass.
     ///
     /// # Errors
     /// [`BoardError::StaleRev`] when the card changed since, [`BoardError::NotClaimant`] when
-    /// `by` does not hold it, [`BoardError::Invalid`] when `queue` does not enter the card's column.
-    pub fn untake_exact(
-        &self,
-        id: Uuid,
-        by: &Actor,
-        if_rev: u64,
-        queue: &Column,
-    ) -> Result<Card, BoardError> {
+    /// `by` does not hold it, [`BoardError::Refused`] when no conditional take by `by` is the
+    /// card's newest event.
+    pub fn untake_exact(&self, id: Uuid, by: &Actor, if_rev: u64) -> Result<Card, BoardError> {
         let _links = self.links();
         let flow = self.flow();
+        let source = self.acquired_from(id, &by.name, if_rev)?;
         self.apply_in(&flow, id, by, EventKind::Released, |c, now| {
             if c.rev != if_rev {
                 return Err(BoardError::StaleRev {
@@ -2597,13 +2593,35 @@ impl<S: Store> Board<S> {
             if c.claim.as_deref() != Some(&by.name) {
                 return Err(BoardError::NotClaimant);
             }
-            if flow.entry_column(queue) != Some(&c.column) {
-                return Err(BoardError::Invalid(
-                    "that queue does not enter the card's column",
+            if flow.entry_column(&source) != Some(&c.column) {
+                return Err(BoardError::Refused(
+                    "the card's source queue no longer enters its column".into(),
                 ));
             }
-            Ok(c.arrive(queue, now))
+            Ok(c.arrive(&source, now))
         })
+    }
+
+    /// The column a conditional take by `actor` at `rev` left card `id` in, when that take
+    /// is the card's newest event; else a refusal.
+    fn acquired_from(&self, id: Uuid, actor: &str, rev: u64) -> Result<Column, BoardError> {
+        let mut mine: Vec<Event> = self
+            .store
+            .events_since(None, usize::MAX)?
+            .into_iter()
+            .filter(|e| e.card == id)
+            .collect();
+        let (Some(taken), Some(before)) = (mine.pop(), mine.pop()) else {
+            return Err(BoardError::Refused(
+                "no conditional take is on record".into(),
+            ));
+        };
+        if taken.kind != EventKind::Acquired || taken.actor != actor || taken.rev != rev {
+            return Err(BoardError::Refused(
+                "the card's newest event is not that conditional take".into(),
+            ));
+        }
+        Ok(before.column)
     }
 
     /// Refuse `card` while it is superseded or waits on a dependency. Checked on the card
