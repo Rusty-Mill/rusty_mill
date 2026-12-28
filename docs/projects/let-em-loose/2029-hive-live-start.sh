@@ -12,6 +12,7 @@
 #   LEL_BOARD_TOKEN  file holding a builder-role board token (never printed, never in any argv, never passed to bbp)
 #   LEL_LIB_SHA256   the reviewed sha256 of 2029-live-start-lib.sh, checked before it is sourced (see the runbook)
 #   LEL_COMMIT       the reviewed full 40-hex commit of rusty_mill; $LEL_REPO HEAD must equal it
+#   LEL_PINS_SHA256  the reviewed sha256 of the LEL_PINS file itself, given out of band; checked at bootstrap and after RUN
 #   LEL_PINS         a sha256sum file listing the reviewed binaries and configs: bbp, rusty_orch, lel-jail,
 #                    rusty-mux-server, rusty-mux-ctl, the lens config, the gateway config and executable, and this directory's
 #                    1318-acp-handshake.py, 2029-live-start-lib.sh and this script: exactly one `<sha256>  <canonical path>` line each.
@@ -26,6 +27,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 # Bootstrap: the helper runs only if its digest matches the one given out of band (the runbook says how to start this script).
 [[ ${LEL_LIB_SHA256:-} =~ ^[0-9a-f]{64}$ ]] || die "set LEL_LIB_SHA256 to the reviewed sha256 of 2029-live-start-lib.sh"
 [ "$(sha256sum <"$HERE/2029-live-start-lib.sh" | cut -c1-64)" = "$LEL_LIB_SHA256" ] || die "2029-live-start-lib.sh is not the reviewed file"
+[[ ${LEL_PINS_SHA256:-} =~ ^[0-9a-f]{64}$ ]] || die "set LEL_PINS_SHA256 to the reviewed sha256 of the pins file"
+[ -f "$LEL_PINS" ] && [ "$(sha256sum <"$LEL_PINS" | cut -c1-64)" = "$LEL_PINS_SHA256" ] || die "$LEL_PINS is not the reviewed pins file"
 # shellcheck source=2029-live-start-lib.sh
 . "$HERE/2029-live-start-lib.sh"
 loopback_url "$LEL_BOARD_URL" || die "LEL_BOARD_URL"
@@ -62,8 +65,8 @@ ss -ltn | grep -q "$(printf '%s' "$GATEWAY" | sed 's/\./\\./g')" || die "nothing
 WATCHED=$(sed -n 's/^[[:space:]]*revoked:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' "$GWCFG" 2>/dev/null || true)
 [ -n "$WATCHED" ] && [ "$(readlink -f "$WATCHED")" = "$(readlink -f "$STATE/tokens/revoked.jsonl")" ] \
   || die "the gateway watches '${WATCHED:-nothing}' ($GWCFG), not $STATE/tokens/revoked.jsonl (set LEL_GWCFG if its config is elsewhere)"
-GW0=$(gateway_id "${GATEWAY##*:}" "$GWCFG") || die "the gateway is not the one that watches $STATE/tokens/revoked.jsonl (set LEL_GWCFG if its config is elsewhere)"
-GWEXE=${GW0##*|}
+GW0=$(gateway_id "$GATEWAY" "$GWCFG") || die "the gateway is not the one that watches $STATE/tokens/revoked.jsonl (set LEL_GWCFG if its config is elsewhere)"
+GWEXE=${GW0##*|}   # addr|pid|start|cfg-mtime|exe: the exe path is last
 REQUIRED=("$BIN/bbp" "$BIN/rusty_orch" "$BIN/lel-jail" "$BIN/rusty-mux-server" "$BIN/rusty-mux-ctl" "$CFG" "$GWCFG" "$GWEXE" \
   "$HERE/1318-acp-handshake.py" "$HERE/2029-live-start-lib.sh" "$HERE/$(basename "$0")")
 verify_pins "$LEL_PINS" "${REQUIRED[@]}" || die "a binary, config or script differs from $LEL_PINS"
@@ -128,8 +131,8 @@ printf '[%s,%s]\n' "$(role claude-builder 0)" "$(role architect 1)" > "$T/roster
 read -r -p "Free checks passed. Type RUN to start ONE paid builder on card #$CARD (anything else stops here, nothing was written): " GO || GO=
 [ "$GO" = RUN ] || die "not confirmed: no Board or BBP write and no paid call happened (scratch files stay in $T)"
 # Everything may have changed during the wait for RUN: check again, right before the first Board write.
-GW1=$(gateway_id "${GATEWAY##*:}" "$GWCFG") || GW1=
-final_gate "$LEL_REPO" "$LEL_COMMIT" "$LEL_PINS" "$LEL_BOARD_TOKEN" "$GW0" "$GW1" "${REQUIRED[@]}" \
+GW1=$(gateway_id "$GATEWAY" "$GWCFG") || GW1=
+final_gate "$LEL_REPO" "$LEL_COMMIT" "$LEL_PINS" "$LEL_PINS_SHA256" "$LEL_BOARD_TOKEN" "$GW0" "$GW1" "${REQUIRED[@]}" \
   || die "something changed while waiting for RUN: nothing was claimed or paid; scratch stays in $T"
 
 echo "=== 5. LIVE start, ONE paid builder, ${WALL}s wall, from $(date -u +%FT%TZ)"

@@ -15,6 +15,15 @@ def bash(call: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["bash", "-c", f'. "{LIB}"; {call}'], capture_output=True, text=True, check=False)
 
 
+class GatewayAddressTests(unittest.TestCase):
+    def test_a_non_exact_address_is_refused_before_anything_is_read(self) -> None:
+        for bad in ("", "18412", "localhost:18412", "127.0.0.1", "0.0.0.0:18412 x"):
+            self.assertNotEqual(bash(f'gateway_id "{bad}" /nonexistent').returncode, 0, bad)
+
+    def test_no_listener_on_the_address_is_refused(self) -> None:
+        self.assertNotEqual(bash('gateway_id 127.0.0.1:1 /nonexistent').returncode, 0)
+
+
 class UrlTests(unittest.TestCase):
     def test_only_a_bare_loopback_host_and_port_pass(self) -> None:
         for url in ("http://127.0.0.1:8080", "http://localhost:1", "http://[::1]:65535"):
@@ -137,14 +146,15 @@ class DelayedConfirmationTests(unittest.TestCase):
         self.pinned.write_text("binary\n")
         self.pins = self.dir / "pins"
         self.pins.write_text(f"{hashlib.sha256(self.pinned.read_bytes()).hexdigest()}  {self.pinned}\n")
+        self.pins_sha = hashlib.sha256(self.pins.read_bytes()).hexdigest()
         self.token = self.dir / "token"
         self.token.write_text(TOKEN + "\n")
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def gate(self, before: str = "1|2|3|/gw", now: str = "1|2|3|/gw") -> int:
-        call = f'final_gate "{self.dir}/repo" {self.commit} "{self.pins}" "{self.token}" "{before}" "{now}" "{self.pinned}"'
+    def gate(self, before: str = "a|1|2|3|/gw", now: str = "a|1|2|3|/gw", pins_sha: str = "") -> int:
+        call = f'final_gate "{self.dir}/repo" {self.commit} "{self.pins}" {pins_sha or self.pins_sha} "{self.token}" "{before}" "{now}" "{self.pinned}"'
         return bash(call).returncode
 
     def test_an_unchanged_state_passes(self) -> None:
@@ -161,10 +171,20 @@ class DelayedConfirmationTests(unittest.TestCase):
         (self.dir / "repo/dirty").write_text("x")
         self.assertNotEqual(self.gate(), 0, "the checkout is dirty")
         (self.dir / "repo/dirty").unlink()
-        self.assertNotEqual(self.gate(now="9|2|3|/gw"), 0, "the gateway restarted")
+        self.assertNotEqual(self.gate(now="a|9|2|3|/gw"), 0, "the gateway restarted")
         self.assertNotEqual(self.gate(before="", now=""), 0, "no gateway identity")
         self.pins.write_text(self.pins.read_text() + "0" * 64 + "  /extra\n")
         self.assertNotEqual(self.gate(), 0, "the pins file gained a line")
+
+    def test_a_swapped_binary_with_its_manifest_row_rewritten_is_refused(self) -> None:
+        self.pinned.write_text("malicious\n")
+        self.pins.write_text(f"{hashlib.sha256(self.pinned.read_bytes()).hexdigest()}  {self.pinned}\n")
+        self.assertEqual(bash(f'verify_pins "{self.pins}" "{self.pinned}"').returncode, 0, "the rewritten manifest is self-consistent")
+        self.assertNotEqual(self.gate(), 0, "but it is not the manifest reviewed out of band")
+
+    def test_the_reviewed_manifest_digest_must_be_well_formed(self) -> None:
+        for bad in ("", "abc", "G" * 64):
+            self.assertNotEqual(bash(f'pins_digest_ok "{self.pins}" "{bad}"').returncode, 0, bad)
 
     def test_a_moved_head_is_refused(self) -> None:
         git = ["git", "-C", str(self.dir / "repo"), "-c", "user.name=t", "-c", "user.email=t@t"]
@@ -177,6 +197,7 @@ class DelayedConfirmationTests(unittest.TestCase):
         self.assertLess(prompt, gate)
         self.assertLess(gate, live)
         self.assertLess(text.index("LEL_LIB_SHA256"), text.index('. "$HERE/2029-live-start-lib.sh"'))
+        self.assertLess(text.index("LEL_PINS_SHA256"), text.index('. "$HERE/2029-live-start-lib.sh"'))
 
 
 if __name__ == "__main__":
