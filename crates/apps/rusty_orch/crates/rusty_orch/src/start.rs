@@ -254,57 +254,168 @@ pub fn prepare(
     Ok(plan(&text))
 }
 
-/// The board writes `start` makes: all through the board's own atomic
-/// operations, as the orchestrator's credential.
+/// What `card_take` did, as far as `start` can prove.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Take {
+    Taken,
+    /// The card was read again and is still Ready and unclaimed: nothing was
+    /// acquired.
+    NotTaken(String),
+    /// The write's outcome is unknown (a lost reply, say) and the card is no
+    /// longer Ready and unclaimed: it may be held by this start.
+    Unknown(String),
+}
+
+/// The board writes `start` makes, as the orchestrator's credential.
 pub trait Claims {
-    /// Claim the card and move it Ready to Building (`card_take`); refused
-    /// when anyone has claimed it or it is no longer Ready.
-    fn take(&mut self, card: u64) -> Result<(), String>;
+    /// Claim the card and move it Ready to Building (`card_take`).
+    fn take(&mut self, card: u64) -> Take;
+    /// The card as the board states it now (`card_get`).
+    fn read(&mut self, card: u64) -> Result<Value, String>;
+    /// Move the held card back to Ready; the board needs the claim for it.
+    fn requeue(&mut self, card: u64) -> Result<(), String>;
     /// Give the claim back (`card_release`).
     fn release(&mut self, card: u64) -> Result<(), String>;
     /// Leave a note on the card.
     fn note(&mut self, card: u64, text: &str) -> Result<(), String>;
 }
 
+/// How opening a card's BBP task went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Open {
+    Opened,
+    Exists,
+}
+
 /// The BBP task a card becomes.
 pub trait Bbp {
-    /// Open task `plan.task` with the plan's brief and assign the roles;
-    /// refused when the task exists.
-    fn open(&mut self, plan: &Plan) -> Result<(), String>;
+    /// Open task `plan.task` with the plan's brief and assign the roles.
+    /// [`Open::Exists`] when the task already exists: another start owns it.
+    fn open(&mut self, plan: &Plan) -> Result<Open, String>;
     /// Post the plan's claim; its message id.
     fn post_claim(&mut self, plan: &Plan) -> Result<u64, String>;
 }
 
-/// Take the card, open its task and post its claim. The card is taken first,
-/// so two starters cannot both go on; any failure after that is noted on the
-/// card and the card released, so it can start again once the cause is gone
-/// (an existing task is the cause that needs a person: `bbp open` refuses it).
+/// Note a failed start on the card, put it back in Ready and release it, so
+/// it can start again once the cause is gone. Each step is reported; none
+/// stops the next.
+fn abandon(claims: &mut dyn Claims, card: u64, why: &str) -> String {
+    let ok = |r: Result<(), String>| r.map_or_else(|e| e, |()| "ok".into());
+    let noted = ok(claims.note(card, &format!("Orch could not start this card: {why}")));
+    let requeued = ok(claims.requeue(card));
+    let released = ok(claims.release(card));
+    format!("{why} (note: {noted}; back to Ready: {requeued}; release: {released})")
+}
+
+/// Whether the card, read again after the take, is still the one `plan` was
+/// made from: same project, still approved and free of holds, and the same
+/// text. The take cannot be conditional on this (it takes no revision), so
+/// it is checked once the claim is held.
+fn fence(plan: &Plan, project: &str, card: &Value) -> Result<(), String> {
+    let s = crate::board_watch::summary(card).ok_or("the card is unreadable after the take")?;
+    let text = CardText::read(card).ok_or("the card has no title or number after the take")?;
+    let approved = s.tags.iter().any(|t| t == crate::board_watch::APPROVED);
+    let held = s
+        .tags
+        .iter()
+        .any(|t| crate::board_watch::HOLDS.contains(&t.as_str()));
+    match (
+        s.project == project,
+        approved,
+        held,
+        self::plan(&text) == *plan,
+    ) {
+        (true, true, false, true) => Ok(()),
+        _ => {
+            Err("the card changed after it was read (project, approval, hold tags or text)".into())
+        }
+    }
+}
+
+/// Take the card, check it is still what `plan` was made from, open its task
+/// and post its claim. Any failure once the card is held is noted on it and
+/// the card put back in Ready and released. A take whose outcome is unknown
+/// is left alone: the card may be held, and only a person can tell.
 ///
 /// # Errors
 ///
 /// The step that failed, with what the cleanup did.
 pub fn begin(
     plan: &Plan,
+    project: &str,
     card: u64,
     claims: &mut dyn Claims,
     bbp: &mut dyn Bbp,
 ) -> Result<u64, String> {
-    claims.take(card)?;
-    let made = bbp.open(plan).and_then(|()| bbp.post_claim(plan));
-    let Err(why) = made else {
-        let id = made.unwrap_or_default();
-        let note = format!("Orch started task {} with claim {id}.", plan.task);
-        // The claim exists and the run can go on; a lost note is not a reason to stop.
-        let _ = claims.note(card, &note);
-        return Ok(id);
+    match claims.take(card) {
+        Take::Taken => {}
+        Take::NotTaken(why) => return Err(why),
+        Take::Unknown(why) => {
+            return Err(format!(
+                "card_take's outcome is unknown ({why}); card #{card} may be held: check the board, nothing was cleaned up"
+            ))
+        }
+    }
+    let opened = claims
+        .read(card)
+        .and_then(|c| fence(plan, project, &c))
+        .and_then(|()| bbp.open(plan));
+    let made = match opened {
+        // Another start made the task first and owns the card: leave both.
+        Ok(Open::Exists) => {
+            let why = format!(
+                "task {} already exists: another start owns this card",
+                plan.task
+            );
+            let _ = claims.note(card, &format!("Orch did not start this card: {why}."));
+            return Err(why);
+        }
+        Ok(Open::Opened) => bbp.post_claim(plan),
+        Err(e) => Err(e),
     };
-    let noted = claims.note(card, &format!("Orch could not start this card: {why}"));
-    let released = claims.release(card);
-    Err(format!(
-        "{why} (note: {}; release: {})",
-        noted.map_or_else(|e| e, |()| "ok".into()),
-        released.map_or_else(|e| e, |()| "ok".into())
-    ))
+    match made {
+        Ok(id) => {
+            // A lost note is not a reason to stop.
+            let _ = claims.note(
+                card,
+                &format!(
+                    "Orch opened task {} and posted claim {id}; starting the builder.",
+                    plan.task
+                ),
+            );
+            Ok(id)
+        }
+        Err(why) => Err(abandon(claims, card, &why)),
+    }
+}
+
+/// `builder run`'s result for a started card. A failure before any session
+/// was stored means the builder never launched, so the card is abandoned like
+/// any failed start; with a session, or when that cannot be checked, the
+/// launch may be live and the card is left claimed with a note.
+fn after_run(
+    result: Result<String, String>,
+    session_stored: Result<bool, String>,
+    card: u64,
+    claims: &mut dyn Claims,
+) -> Result<String, String> {
+    let Err(why) = result else {
+        return result;
+    };
+    match session_stored {
+        Ok(false) => Err(abandon(claims, card, &why)),
+        other => {
+            let seen = other.map_or_else(
+                |e| format!("not checked: {e}"),
+                |_| "a session exists".into(),
+            );
+            let _ = claims.note(
+                card,
+                &format!("builder run failed ({seen}); the card is left claimed: {why}"),
+            );
+            Err(why)
+        }
+    }
 }
 
 /// `card_take`, `card_release` and `card_comment` over Millboard's HTTP API.
@@ -324,16 +435,41 @@ impl HttpClaims {
 }
 
 impl Claims for HttpClaims {
-    fn take(&mut self, card: u64) -> Result<(), String> {
-        let reply = self.call("card_take", card, &[])?;
-        let got = reply
-            .get("card")
-            .and_then(|c| c.get("number"))
-            .and_then(Value::as_u64);
-        match got == Some(card) {
-            true => Ok(()),
-            false => Err(format!("card_take did not give card #{card}")),
+    fn take(&mut self, card: u64) -> Take {
+        let failed = match self.call("card_take", card, &[]) {
+            Ok(reply) => {
+                let got = reply
+                    .get("card")
+                    .and_then(|c| c.get("number"))
+                    .and_then(Value::as_u64);
+                if got == Some(card) {
+                    return Take::Taken;
+                }
+                format!("card_take did not give card #{card}")
+            }
+            Err(e) => e,
+        };
+        // Whatever went wrong, only the card itself says whether it was taken.
+        let free = self.read(card).ok().and_then(|c| {
+            let s = crate::board_watch::summary(&c)?;
+            (s.column == "ready" && !s.claimed).then_some(())
+        });
+        match free {
+            Some(()) => Take::NotTaken(failed),
+            None => Take::Unknown(failed),
         }
+    }
+
+    fn read(&mut self, card: u64) -> Result<Value, String> {
+        let reply = self.call("card_get", card, &[])?;
+        reply
+            .get("card")
+            .cloned()
+            .ok_or_else(|| "card_get: no card in the reply".into())
+    }
+
+    fn requeue(&mut self, card: u64) -> Result<(), String> {
+        self.call("card_move", card, &[("to", "ready")]).map(drop)
     }
 
     fn release(&mut self, card: u64) -> Result<(), String> {
@@ -378,7 +514,7 @@ impl BbpCli {
 }
 
 impl Bbp for BbpCli {
-    fn open(&mut self, plan: &Plan) -> Result<(), String> {
+    fn open(&mut self, plan: &Plan) -> Result<Open, String> {
         let brief = self.scratch.join(format!("{}.brief.md", plan.task));
         std::fs::write(&brief, &plan.brief)
             .map_err(|e| format!("brief {}: {e}", brief.display()))?;
@@ -393,9 +529,21 @@ impl Bbp for BbpCli {
             .arg(&self.roster)
             .arg("--profiles")
             .arg(&self.profiles);
-        let opened = self.run(c)?;
-        if opened.contains("ejected") {
-            return Err(format!("bbp open was refused: {}", opened.trim()));
+        let opened = self.run(c).and_then(|out| match out.contains("ejected") {
+            true => Err(format!("bbp open was refused: {}", out.trim())),
+            false => Ok(out),
+        });
+        if let Err(why) = opened {
+            // A task that can be read already exists, whatever else went wrong.
+            let mut probe = self.command();
+            probe
+                .args(["card", "--dir"])
+                .arg(&self.dir)
+                .args(["--task", &plan.task]);
+            return match self.run(probe) {
+                Ok(_) => Ok(Open::Exists),
+                Err(_) => Err(why),
+            };
         }
         for (role, vendor) in [("claude-builder", "claude"), ("architect", "fixture")] {
             let mut c = self.command();
@@ -409,9 +557,12 @@ impl Bbp for BbpCli {
                 "--vendor",
                 vendor,
             ]);
-            self.run(c)?;
+            let assigned = self.run(c)?;
+            if let Some(why) = rejected(&assigned) {
+                return Err(format!("bbp assign {role} was refused: {why}"));
+            }
         }
-        Ok(())
+        Ok(Open::Opened)
     }
 
     fn post_claim(&mut self, plan: &Plan) -> Result<u64, String> {
@@ -443,6 +594,14 @@ impl Bbp for BbpCli {
             .map_err(|e| format!("bbp mcp: {e}"))?;
         posted(&String::from_utf8_lossy(&out.stdout))
     }
+}
+
+/// Why `bbp` refused, when its output says so: it exits successfully for a
+/// serialized `Rejected` response, so the output has to be read.
+fn rejected(output: &str) -> Option<String> {
+    output
+        .contains("Rejected")
+        .then(|| output.trim().to_owned())
 }
 
 /// The JSON-RPC lines that post `plan`'s claim on `brief`, as the toy run
@@ -551,11 +710,23 @@ pub fn run(o: &Options) -> Result<String, String> {
         roster: live.roster.clone(),
         profiles: live.profiles.clone(),
     };
-    let claim = begin(&plan, o.card, &mut claims, &mut bbp)?;
+    let claim = begin(&plan, &o.project, o.card, &mut claims, &mut bbp)?;
     let mut opts = b.clone();
     opts.task = plan.task.clone();
     opts.claim = rusty_bbp::MsgId(claim);
-    builder::run(&opts)
+    let result = builder::run(&opts);
+    let stored = || {
+        builder::sessions(&builder::SessionsOptions {
+            config: b.config.clone(),
+            dir: b.dir.clone(),
+            task: plan.task.clone(),
+            state: b.state.clone(),
+            claim: Some(opts.claim),
+        })
+        .map(|rows| !rows.trim().is_empty())
+    };
+    let stored = if result.is_err() { stored() } else { Ok(true) };
+    after_run(result, stored, o.card, &mut claims)
 }
 
 #[cfg(test)]
@@ -789,13 +960,24 @@ mod tests {
 
     struct FakeClaims<'a> {
         log: &'a std::cell::RefCell<Log>,
-        refuse: bool,
+        take: Take,
+        /// What `read` returns after the take.
+        card: Value,
+        fail_requeue: bool,
     }
     impl Claims for FakeClaims<'_> {
-        fn take(&mut self, card: u64) -> Result<(), String> {
+        fn take(&mut self, card: u64) -> Take {
             self.log.borrow_mut().0.push(format!("take {card}"));
-            match self.refuse {
-                true => Err("already claimed".into()),
+            self.take.clone()
+        }
+        fn read(&mut self, card: u64) -> Result<Value, String> {
+            self.log.borrow_mut().0.push(format!("read {card}"));
+            Ok(self.card.get("card").cloned().unwrap())
+        }
+        fn requeue(&mut self, card: u64) -> Result<(), String> {
+            self.log.borrow_mut().0.push(format!("requeue {card}"));
+            match self.fail_requeue {
+                true => Err("move refused".into()),
                 false => Ok(()),
             }
         }
@@ -813,13 +995,15 @@ mod tests {
         log: &'a std::cell::RefCell<Log>,
         fail_open: bool,
         fail_post: bool,
+        exists: bool,
     }
     impl Bbp for FakeBbp<'_> {
-        fn open(&mut self, plan: &Plan) -> Result<(), String> {
+        fn open(&mut self, plan: &Plan) -> Result<Open, String> {
             self.log.borrow_mut().0.push(format!("open {}", plan.task));
-            match self.fail_open {
-                true => Err("task exists".into()),
-                false => Ok(()),
+            match (self.exists, self.fail_open) {
+                (true, _) => Ok(Open::Exists),
+                (_, true) => Err("task exists".into()),
+                _ => Ok(Open::Opened),
             }
         }
         fn post_claim(&mut self, plan: &Plan) -> Result<u64, String> {
@@ -831,52 +1015,195 @@ mod tests {
         }
     }
 
-    fn begun(refuse: bool, fail_open: bool, fail_post: bool) -> (Result<u64, String>, Vec<String>) {
+    struct Setup {
+        take: Take,
+        /// The card as read after the take.
+        after: Option<Value>,
+        fail_open: bool,
+        fail_post: bool,
+        exists: bool,
+    }
+
+    impl Default for Setup {
+        fn default() -> Self {
+            Self {
+                take: Take::Taken,
+                after: None,
+                fail_open: false,
+                fail_post: false,
+                exists: false,
+            }
+        }
+    }
+
+    fn begun(setup: Setup) -> (Result<u64, String>, Vec<String>) {
         let log = std::cell::RefCell::new(Log::default());
-        let plan = go(card(7, "ready", "null", &OK)).unwrap();
+        let ready = card(7, "ready", "null", &OK);
+        let plan = go(ready.clone()).unwrap();
+        let after = setup
+            .after
+            .unwrap_or_else(|| card(7, "building", r#""me""#, &OK));
         let r = begin(
             &plan,
+            "p",
             7,
-            &mut FakeClaims { log: &log, refuse },
+            &mut FakeClaims {
+                log: &log,
+                take: setup.take,
+                card: after,
+                fail_requeue: false,
+            },
             &mut FakeBbp {
                 log: &log,
-                fail_open,
-                fail_post,
+                fail_open: setup.fail_open,
+                fail_post: setup.fail_post,
+                exists: setup.exists,
             },
         );
         (r, log.into_inner().0)
     }
 
     #[test]
-    fn begin_takes_the_card_then_opens_then_posts() {
-        let (r, log) = begun(false, false, false);
+    fn begin_takes_checks_opens_then_posts() {
+        let (r, log) = begun(Setup::default());
         assert_eq!(r, Ok(41));
-        assert_eq!(&log[..3], ["take 7", "open card-7", "post card-7"]);
-        assert!(log[3].starts_with("note 7: Orch started task card-7 with claim 41"));
-        assert_eq!(log.len(), 4);
+        assert_eq!(
+            &log[..4],
+            ["take 7", "read 7", "open card-7", "post card-7"]
+        );
+        assert!(log[4].starts_with("note 7: Orch opened task card-7 and posted claim 41"));
+        assert_eq!(log.len(), 5);
     }
 
     #[test]
     fn a_refused_take_touches_nothing_else() {
-        let (r, log) = begun(true, false, false);
+        let (r, log) = begun(Setup {
+            take: Take::NotTaken("already claimed".into()),
+            ..Setup::default()
+        });
         assert!(r.unwrap_err().contains("already claimed"));
         assert_eq!(log, ["take 7"]);
     }
 
     #[test]
-    fn a_failure_after_the_take_notes_and_releases_the_card() {
+    fn an_unknown_take_is_left_alone_and_said_so() {
+        let (r, log) = begun(Setup {
+            take: Take::Unknown("timed out".into()),
+            ..Setup::default()
+        });
+        let e = r.unwrap_err();
+        assert!(e.contains("unknown") && e.contains("may be held") && e.contains("timed out"));
+        assert_eq!(log, ["take 7"]);
+    }
+
+    #[test]
+    fn a_failure_after_the_take_notes_requeues_then_releases() {
         for (fail_open, fail_post, why) in
             [(true, false, "task exists"), (false, true, "claim refused")]
         {
-            let (r, log) = begun(false, fail_open, fail_post);
+            let (r, log) = begun(Setup {
+                fail_open,
+                fail_post,
+                ..Setup::default()
+            });
             assert!(r.unwrap_err().contains(why));
             assert_eq!(log.first().map(String::as_str), Some("take 7"));
             let n = log.len();
-            assert!(log[n - 2].starts_with("note 7: Orch could not start this card"));
-            assert_eq!(log[n - 1], "release 7");
+            assert!(log[n - 3].starts_with("note 7: Orch could not start this card"));
+            assert_eq!(&log[n - 2..], ["requeue 7", "release 7"]);
             // A failed open never posts.
             assert_eq!(log.iter().any(|l| l.starts_with("post")), !fail_open);
         }
+    }
+
+    #[test]
+    fn an_existing_task_leaves_the_card_with_its_owner() {
+        let (r, log) = begun(Setup {
+            exists: true,
+            ..Setup::default()
+        });
+        assert!(r.unwrap_err().contains("another start owns this card"));
+        // Noted, but neither moved back nor released: that would strand the other start.
+        assert!(!log.iter().any(|l| l.starts_with("requeue")
+            || l.starts_with("release")
+            || l.starts_with("post")));
+        assert!(log
+            .last()
+            .unwrap()
+            .starts_with("note 7: Orch did not start this card"));
+    }
+
+    #[test]
+    fn a_card_that_changed_after_the_read_is_abandoned_before_bbp() {
+        let ok = ["design-approved"];
+        let edited = {
+            let mut c = card(7, "building", r#""me""#, &ok);
+            c.get_mut("card")
+                .unwrap()
+                .insert("body", "a different brief");
+            c
+        };
+        for changed in [
+            card(7, "building", r#""me""#, &[]),
+            card(7, "building", r#""me""#, &["design-approved", "needs-nano"]),
+            card(7, "building", r#""me""#, &["design-approved", "blocked"]),
+            edited,
+            Value::parse(
+                &card(7, "building", r#""me""#, &ok)
+                    .to_json_string()
+                    .replace(r#""project":"p""#, r#""project":"q""#),
+            )
+            .unwrap(),
+        ] {
+            let (r, log) = begun(Setup {
+                after: Some(changed),
+                ..Setup::default()
+            });
+            assert!(r.unwrap_err().contains("changed after it was read"));
+            assert!(!log
+                .iter()
+                .any(|l| l.starts_with("open") || l.starts_with("post")));
+            assert_eq!(&log[log.len() - 2..], ["requeue 7", "release 7"]);
+        }
+    }
+
+    fn after(
+        result: Result<String, String>,
+        stored: Result<bool, String>,
+    ) -> (Result<String, String>, Vec<String>) {
+        let log = std::cell::RefCell::new(Log::default());
+        let mut claims = FakeClaims {
+            log: &log,
+            take: Take::Taken,
+            card: card(7, "building", "null", &OK),
+            fail_requeue: false,
+        };
+        let r = after_run(result, stored, 7, &mut claims);
+        (r, log.into_inner().0)
+    }
+
+    #[test]
+    fn a_run_that_never_stored_a_session_is_abandoned() {
+        let (r, log) = after(Err("bad config".into()), Ok(false));
+        assert!(r.unwrap_err().contains("bad config"));
+        assert_eq!(&log[log.len() - 2..], ["requeue 7", "release 7"]);
+        // A run that went on, or whose sessions could not be read, stays claimed.
+        for stored in [Ok(true), Err("store locked".to_owned())] {
+            let (r, log) = after(Err("died".into()), stored);
+            assert_eq!(r, Err("died".into()));
+            assert_eq!(log.len(), 1);
+            assert!(log[0].contains("left claimed"));
+        }
+        let (r, log) = after(Ok("row".into()), Ok(true));
+        assert_eq!((r, log.len()), (Ok("row".into()), 0));
+    }
+
+    #[test]
+    fn a_rejected_bbp_response_is_refused() {
+        assert!(rejected("\"Ok\"").is_none());
+        assert!(rejected(r#"{"Rejected":"UnknownRole"}"#)
+            .unwrap()
+            .contains("UnknownRole"));
     }
 
     #[test]
