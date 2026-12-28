@@ -62,6 +62,12 @@ public static class RlProbe {
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
   [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, uint f, StringBuilder s, ref uint n);
   public static int Err;
+  public static string ImageOfHandle(IntPtr h) {
+    Err = 0;
+    var sb = new StringBuilder(1024); uint n = 1024;
+    if (!QueryFullProcessImageName(h, 0, sb, ref n)) { Err = -Marshal.GetLastWin32Error(); return null; }
+    return sb.ToString();
+  }
   public static string Image(uint pid) {
     Err = 0;
     IntPtr h = OpenProcess(0x1000, false, pid);
@@ -75,10 +81,11 @@ public static class RlProbe {
 }
 '@
 }
-function Get-RlNativeImage([int]$ProcId) {
-  # Image path through a query-only handle opened here (works when CIM and Get-Process.Path are
-  # empty). Used only for comparison; never printed. $null when it cannot be read.
-  try { Initialize-RlProbe; $image = [RlProbe]::Image([uint32]$ProcId); if ([RlProbe]::Err -eq 0 -and $image) { $image } else { $null } } catch { $null }
+function Get-RlNativeImage($Handle) {
+  # Image path through QueryFullProcessImageName on the retained, pinned process handle (works
+  # when CIM and Get-Process.Path are empty). Never a fresh PID lookup, so a reused PID cannot
+  # vouch for the old process. Used only for comparison; never printed. $null when unreadable.
+  try { Initialize-RlProbe; $image = [RlProbe]::ImageOfHandle([IntPtr]$Handle); if ([RlProbe]::Err -eq 0 -and $image) { $image } else { $null } } catch { $null }
 }
 function Get-RlNativeProbe([int]$ProcId, [string]$GamePath) {
   # OpenProcess / QueryFullProcessImageName outcomes for the diagnostic line: 'ok' / Win32 error
@@ -154,7 +161,7 @@ function Get-RlOwnedBootstrap($Launcher, [string]$GamePath, [string]$InitLine, [
   # so equal means within a millisecond.
   # The pinned handle must prove the image itself, even when CIM could not read it.
   $pinnedPath = try { $game.Path } catch { $null }
-  if (-not $pinnedPath) { $pinnedPath = Get-RlNativeImage $cim.ProcessId }
+  if (-not $pinnedPath) { $pinnedPath = Get-RlNativeImage $game.Handle }
   if ($game.HasExited -or ($direct -and $Launcher.HasExited) -or -not $pinnedPath -or $pinnedPath -ne $GamePath -or [Math]::Abs(($game.StartTime - $cim.CreationDate).TotalMilliseconds) -ge 1) {
     throw 'Epic launch identity changed; no game process will be stopped'
   }

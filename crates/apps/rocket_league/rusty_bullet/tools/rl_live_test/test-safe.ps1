@@ -76,7 +76,7 @@ try {
   $gamePath = 'C:\game\RocketLeague.exe'
   $command = '"C:\game\RocketLeague.exe" -AUTH_LOGIN=unused -AUTH_PASSWORD=synthetic -epicapp=Sugar'
   function Get-RlNativeProbe([int]$ProcId, [string]$GamePath) { 'open win32 error 5' }
-  function Get-RlNativeImage([int]$ProcId) { $script:nativeImage }
+  function Get-RlNativeImage($Handle) { $script:nativeHandles += ,$Handle; $script:nativeImage }
   function Reset-Bootstrap {
     $script:nativeImage = $gamePath
     $script:init = "[0005.12] Init: Command line: $command"
@@ -144,8 +144,11 @@ try {
     Reset-Delegated; $cimGame.ExecutablePath = $null; $game.Path = $case[0]; $script:nativeImage = $case[1]
     Throws { Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $yes }
   }
+  # The fallback must query the retained handle, never look the process up again by PID.
+  $script:nativeHandles = @()
   Reset-Delegated; $cimGame.ExecutablePath = $null; $game.Path = $null; $script:nativeImage = $gamePath
   Assert ((Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $yes) -eq $game) 'native image proof rejected'
+  Assert ($nativeHandles.Count -eq 1 -and $nativeHandles[0] -eq $game.Handle) 'native image proof must use the pinned handle'
   # A delegated game whose command line CIM hides is still a candidate; a readable one must match,
   # and a direct child's must always be readable.
   Reset-Delegated; $cimGame.CommandLine = $null
