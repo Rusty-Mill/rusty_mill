@@ -36,3 +36,46 @@ verify_pins() {
   done
   [ "$(wc -l <"$m")" = "$lines" ] || { echo "$m lists files other than the $lines required" >&2; return 1; }
 }
+
+# gateway_id ADDR CFG: ADDR is the exact reviewed listening address (host:port). Prints `addr|pid|start|cfg-mtime|exe` of the
+# one process listening on exactly ADDR, after checking that it was started with CFG and that CFG has not changed since.
+# Any other listener on the port, or more than one process on ADDR, is refused. The fields identify the same listener later.
+gateway_id() {
+  local addr=$1 cfg pid start cfgm exe rows
+  cfg=$(readlink -f "$2")
+  [[ $addr =~ ^[0-9.]+:[0-9]+$ ]] || { echo "gateway address must be exactly host:port" >&2; return 1; }
+  rows=$(ss -ltnpH "sport = :${addr##*:}" 2>/dev/null || true)
+  [ "$(printf '%s\n' "$rows" | grep -c .)" = 1 ] && [ "$(printf '%s\n' "$rows" | awk '{print $4}')" = "$addr" ] \
+    || { echo "exactly one listener on exactly $addr is required" >&2; return 1; }
+  [ "$(printf '%s\n' "$rows" | grep -o 'pid=[0-9]*' | sort -u | wc -l)" = 1 ] || { echo "more than one process on $addr" >&2; return 1; }
+  pid=$(printf '%s\n' "$rows" | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
+  [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ] || { echo "cannot identify the gateway listening on $addr (it must run as lel)" >&2; return 1; }
+  tr '\0' '\n' <"/proc/$pid/cmdline" | grep -qxF "$cfg" || { echo "gateway process $pid was not started with $cfg" >&2; return 1; }
+  # Process start: /proc/PID/stat field 22 (ticks since boot, after stripping "pid (comm) ") plus the boot time.
+  start=$(( $(awk '/^btime/{print $2}' /proc/stat) + $(sed 's/^.*) //' "/proc/$pid/stat" | awk '{print $20}') / $(getconf CLK_TCK) ))
+  cfgm=$(stat -c %Y "$cfg")
+  [ "$cfgm" -le "$start" ] || { echo "$cfg changed after the gateway started: restart it" >&2; return 1; }
+  exe=$(readlink -f "/proc/$pid/exe") || { echo "cannot read the gateway executable" >&2; return 1; }
+  printf '%s|%s|%s|%s|%s\n' "$addr" "$pid" "$start" "$cfgm" "$exe"
+}
+
+# pins_digest_ok PINS SHA256: the manifest itself is the one reviewed out of band, so a swapped binary cannot be
+# legitimised by rewriting its manifest row.
+pins_digest_ok() {
+  [[ ${2:-} =~ ^[0-9a-f]{64}$ ]] && [ -f "${1:-}" ] && [ "$(sha256sum <"$1" | cut -c1-64)" = "$2" ] \
+    || { echo "the pins file is not the reviewed one (digest differs from LEL_PINS_SHA256)" >&2; return 1; }
+}
+
+# final_gate REPO COMMIT PINS PINS_SHA256 TOKEN GW_BEFORE GW_NOW FILE...: run after the typed confirmation, immediately before the
+# first Board or BBP write. Refuses if the reviewed commit, the clean tree, any pinned file, the pins file's form, the
+# token file's form or the gateway listener differs, or if the manifest's own digest differs from the reviewed one; from pre-flight. GW_BEFORE and GW_NOW come from `gateway_id`.
+final_gate() {
+  local repo=$1 commit=$2 pins=$3 pins_sha=$4 token=$5 before=$6 now=$7
+  shift 7
+  [ "$(git -C "$repo" rev-parse HEAD 2>/dev/null)" = "$commit" ] || { echo "$repo is no longer at $commit" >&2; return 1; }
+  [ -z "$(git -C "$repo" status --porcelain 2>/dev/null)" ] || { echo "$repo is no longer clean" >&2; return 1; }
+  pins_digest_ok "$pins" "$pins_sha" || return 1
+  verify_pins "$pins" "$@" || return 1
+  token_ok "$token" || return 1
+  [ -n "$before" ] && [ "$before" = "$now" ] || { echo "the gateway listener changed since pre-flight" >&2; return 1; }
+}
