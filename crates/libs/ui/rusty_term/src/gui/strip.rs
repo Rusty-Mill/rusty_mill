@@ -694,7 +694,7 @@ pub(super) const PIXMAP_GLASS_OPACITY: f32 = 0.7;
 /// The brightest the pixels behind a glass bar get: the wash at `share` of
 /// its peak over `base`, under the `PIXMAP_GLASS_OPACITY` tint of the same
 /// colour. Inks are held against this, so they hold everywhere on the bar.
-fn worst_backdrop(c: &Chrome, base: u32, share: f32) -> u32 {
+pub(super) fn worst_backdrop(c: &Chrome, base: u32, share: f32) -> u32 {
     let glow = mix(c.accent, 0xFFFFFF, WASH_LIFT);
     mix(
         mix(base, glow, share * WASH_PEAK),

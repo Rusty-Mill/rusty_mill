@@ -15,3 +15,4 @@ lifted 80% toward `text`, so the real-pixel contrast tests (4.5:1) still hold.
 - **Known limitations:** the wash is a gradient on a flat window, not a real backdrop, so
   this is a stronger tint, not blur. Portfolio and LEL bars (wheelhouse `glass.rs`) are not
   changed here. Real glass needs something varied behind the window.
+- **Fixed:** the branch, spinner and check glyphs on a glass block header are held at 3:1 against the brightest part of the wash, without changing the wash colour.
