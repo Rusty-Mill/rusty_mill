@@ -75,8 +75,10 @@ try {
   $launchedAt = [datetime]'2026-10-25T12:00:00'
   $gamePath = 'C:\game\RocketLeague.exe'
   $command = '"C:\game\RocketLeague.exe" -AUTH_LOGIN=unused -AUTH_PASSWORD=synthetic -epicapp=Sugar'
-  function Get-RlNativeProbe([int]$ProcId) { 'win32 error 5' }
+  function Get-RlNativeProbe([int]$ProcId, [string]$GamePath) { 'open win32 error 5' }
+  function Get-RlNativeImage($Handle) { $script:nativeHandles += ,$Handle; $script:nativeImage }
   function Reset-Bootstrap {
+    $script:nativeImage = $gamePath
     $script:init = "[0005.12] Init: Command line: $command"
     $script:cimGame = [pscustomobject]@{ ProcessId = 88; ParentProcessId = 55; ExecutablePath = $gamePath; CreationDate = $launchedAt.AddSeconds(5); CommandLine = $command }
     $script:cimEpic = [pscustomobject]@{ ProcessId = 77; Name = 'EpicGamesLauncher.exe'; ExecutablePath = 'C:\Epic\Launcher\EpicGamesLauncher.exe'; CreationDate = $launchedAt.AddHours(-1) }
@@ -136,11 +138,26 @@ try {
   Reset-Delegated; $cimGame.ParentProcessId = 77; $cimGame.ExecutablePath = $null
   Assert ((Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $yes) -eq $game) 'epic parent candidate rejected'
   Assert ($asked[1][1] -match 'parent epic' -and $asked[1][1] -match 'image unreadable by CIM') 'unreadable image summary'
-  # An image CIM cannot read must be proven by the pinned handle: readable and equal, else refuse.
-  foreach ($pinned in @('C:\other\RocketLeague.exe', $null, '')) {
-    Reset-Delegated; $cimGame.ExecutablePath = $null; $game.Path = $pinned
+  # An image CIM cannot read must be proven by the pinned handle (Get-Process.Path, else the
+  # native query handle): readable and equal, else refuse. A readable wrong path always wins.
+  foreach ($case in @(@('C:\other\RocketLeague.exe', $gamePath), @($null, $null), @('', 'C:\other\RocketLeague.exe'), @('C:\other\RocketLeague.exe', $null))) {
+    Reset-Delegated; $cimGame.ExecutablePath = $null; $game.Path = $case[0]; $script:nativeImage = $case[1]
     Throws { Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $yes }
   }
+  # The fallback must query the retained handle, never look the process up again by PID.
+  $script:nativeHandles = @()
+  Reset-Delegated; $cimGame.ExecutablePath = $null; $game.Path = $null; $script:nativeImage = $gamePath
+  Assert ((Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $yes) -eq $game) 'native image proof rejected'
+  Assert ($nativeHandles.Count -eq 1 -and $nativeHandles[0] -eq $game.Handle) 'native image proof must use the pinned handle'
+  # A delegated game whose command line CIM hides is still a candidate; a readable one must match,
+  # and a direct child's must always be readable.
+  Reset-Delegated; $cimGame.CommandLine = $null
+  Assert ((Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $yes) -eq $game) 'unreadable command line rejected'
+  Assert ($asked[-1][1] -match 'command line unreadable') 'summary must flag the unreadable command line'
+  Reset-Delegated; $cimGame.CommandLine = $null
+  Throws { Get-RlOwnedBootstrap $launcher $gamePath $init $launchedAt $no }
+  Reset-Bootstrap; $cimGame.CommandLine = $null
+  Throws { Get-RlOwnedBootstrap $launcher $gamePath $init }
   Assert ($game.Kills -eq 0) 'unproven delegated image was killed'
   # Win32_Process may prefix the quoted image that Launch.log omits.
   Reset-Delegated
@@ -157,8 +174,8 @@ try {
     { $cimGame.CreationDate = $launchedAt.AddSeconds(181); $game.StartTime = $cimGame.CreationDate },
     { $cimGame.CommandLine = "$command -extra" },
     { $cimGame.CommandLine = $command.ToLowerInvariant() },
-    { $cimGame.CommandLine = $null },
     { $script:init = 'Init: Command line: '; $cimGame.CommandLine = '' },
+    { $script:init = 'Init: Command line: '; $cimGame.CommandLine = $null },
     { $game.HasExited = $true },
     { $game.Path = 'C:\other\RocketLeague.exe' },
     { $game.StartTime = $launchedAt.AddSeconds(6) }
@@ -172,7 +189,7 @@ try {
   # Diagnostics for a delegated candidate carry facts, never the command line or login.
   Reset-Delegated; $cimGame.ExecutablePath = $null
   $diag = Get-RlCandidateDiag $cimGame $gamePath
-  Assert ($diag -match 'cim path empty' -and $diag -match 'get-process path equal' -and $diag -match 'open process win32 error 5' -and $diag -match 'pid 88') 'diag facts'
+  Assert ($diag -match 'cim path empty' -and $diag -match 'get-process path equal' -and $diag -match 'native open win32 error 5' -and $diag -match 'pid 88') 'diag facts'
   Assert ($diag -cnotmatch 'AUTH|synthetic|epicapp') 'diag leaked the command line'
   $game.Path = $null
   Assert ((Get-RlCandidateDiag $cimGame $gamePath) -match 'get-process path empty') 'diag empty path'

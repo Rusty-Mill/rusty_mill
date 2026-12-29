@@ -53,15 +53,51 @@ function Get-RlParentState($Cim) {
   if (($p.Name -ieq 'EpicGamesLauncher.exe') -and ("$($p.ExecutablePath)" -like '*\EpicGamesLauncher.exe') -and ($p.CreationDate -le $Cim.CreationDate)) { return 'epic' }
   return $null
 }
-function Get-RlNativeProbe([int]$ProcId) {
-  # OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) outcome: 'ok' or the Win32 error code.
-  # Diagnostic only; never throws.
+function Initialize-RlProbe {
+  if ('RlProbe' -as [type]) { return }
+  Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class RlProbe {
+  [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint a, bool i, uint p);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, uint f, StringBuilder s, ref uint n);
+  public static int Err;
+  public static string ImageOfHandle(IntPtr h) {
+    Err = 0;
+    var sb = new StringBuilder(1024); uint n = 1024;
+    if (!QueryFullProcessImageName(h, 0, sb, ref n)) { Err = -Marshal.GetLastWin32Error(); return null; }
+    return sb.ToString();
+  }
+  public static string Image(uint pid) {
+    Err = 0;
+    IntPtr h = OpenProcess(0x1000, false, pid);
+    if (h == IntPtr.Zero) { Err = Marshal.GetLastWin32Error(); return null; }
+    try {
+      var sb = new StringBuilder(1024); uint n = 1024;
+      if (!QueryFullProcessImageName(h, 0, sb, ref n)) { Err = -Marshal.GetLastWin32Error(); return null; }
+      return sb.ToString();
+    } finally { CloseHandle(h); }
+  }
+}
+'@
+}
+function Get-RlNativeImage($Handle) {
+  # Image path through QueryFullProcessImageName on the retained, pinned process handle (works
+  # when CIM and Get-Process.Path are empty). Never a fresh PID lookup, so a reused PID cannot
+  # vouch for the old process. Used only for comparison; never printed. $null when unreadable.
+  try { Initialize-RlProbe; $image = [RlProbe]::ImageOfHandle([IntPtr]$Handle); if ([RlProbe]::Err -eq 0 -and $image) { $image } else { $null } } catch { $null }
+}
+function Get-RlNativeProbe([int]$ProcId, [string]$GamePath) {
+  # OpenProcess / QueryFullProcessImageName outcomes for the diagnostic line: 'ok' / Win32 error
+  # codes and whether the image equals $GamePath. Never the path itself. Never throws.
   try {
-    if (-not ('RlProbe' -as [type])) {
-      Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class RlProbe { [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint a, bool i, uint p); [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h); public static int Open(uint pid) { IntPtr h = OpenProcess(0x1000, false, pid); if (h == IntPtr.Zero) return Marshal.GetLastWin32Error(); CloseHandle(h); return 0; } }'
-    }
-    $code = [RlProbe]::Open([uint32]$ProcId)
-    if ($code -eq 0) { 'ok' } else { "win32 error $code" }
+    Initialize-RlProbe
+    $image = [RlProbe]::Image([uint32]$ProcId)
+    $err = [RlProbe]::Err
+    if ($err -gt 0) { return "open win32 error $err" }
+    if ($err -lt 0) { return "open ok; query image win32 error $(-$err)" }
+    if (-not $image) { return 'open ok; query image empty' }
+    "open ok; query image $(if ($image -ieq $GamePath) { 'equal' } else { 'different' })"
   } catch { 'probe unavailable' }
 }
 function Get-RlCandidateDiag($Cim, [string]$GamePath) {
@@ -72,7 +108,7 @@ function Get-RlCandidateDiag($Cim, [string]$GamePath) {
     $facts += "get-process path $(try { if ($p.Path) { if ($p.Path -eq $GamePath) { 'equal' } else { 'different' } } else { 'empty' } } catch { 'error ' + $_.Exception.GetType().Name })"
     $facts += "has exited $(try { $p.HasExited } catch { 'error ' + $_.Exception.GetType().Name })"
   }
-  $facts += "open process $(Get-RlNativeProbe $Cim.ProcessId)"
+  $facts += "native $(Get-RlNativeProbe $Cim.ProcessId $GamePath)"
   $admin = try { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { 'unknown' }
   $facts += "caller elevated $admin"
   'DIAG delegated candidate: ' + ($facts -join '; ')
@@ -108,18 +144,24 @@ function Get-RlOwnedBootstrap($Launcher, [string]$GamePath, [string]$InitLine, [
   if ($cim.CreationDate -lt $since) { throw "$refuse (started before this launch)" }
   $expected = Remove-RlExeToken $command
   $actual = Remove-RlExeToken "$($cim.CommandLine)"
-  if (-not $expected -or $actual -cne $expected) { throw "$refuse (command line differs from the new Init line: $(Get-RlCommandLineShape $expected $actual))" }
+  if (-not $expected) { throw "$refuse (no command line in the new Init line)" }
+  # Windows may hide a delegated game's command line (empty from CIM). Only then is the Init-line
+  # match skipped; the operator-confirmed candidate still needs every other check. A readable
+  # command line must match, and a direct child's must always be readable.
+  $cmdUnreadable = (-not $direct) -and (-not "$($cim.CommandLine)".Trim())
+  if (-not $cmdUnreadable -and $actual -cne $expected) { throw "$refuse (command line differs from the new Init line: $(Get-RlCommandLineShape $expected $actual))" }
   # Pin the native handle first, so the operator confirms the process we hold.
   $game = Get-Process -Id $cim.ProcessId -ErrorAction Stop
   $null = $game.Handle
   if (-not $direct) {
-    $summary = "pid $($cim.ProcessId), started $($cim.CreationDate.ToString('o')), image $(if ($pathKnown) { 'matches' } else { 'unreadable by CIM' }), parent $parentState"
+    $summary = "pid $($cim.ProcessId), started $($cim.CreationDate.ToString('o')), image $(if ($pathKnown) { 'matches' } else { 'unreadable by CIM' }), command line $(if ($cmdUnreadable) { 'unreadable' } else { 'matches' }), parent $parentState"
     if (-not (& $Confirm $cim.ProcessId $summary)) { throw "$refuse (operator declined the candidate)" }
   }
   # Revalidate after confirmation. CIM times carry microseconds and StartTime 100 ns ticks,
   # so equal means within a millisecond.
   # The pinned handle must prove the image itself, even when CIM could not read it.
   $pinnedPath = try { $game.Path } catch { $null }
+  if (-not $pinnedPath) { $pinnedPath = Get-RlNativeImage $game.Handle }
   if ($game.HasExited -or ($direct -and $Launcher.HasExited) -or -not $pinnedPath -or $pinnedPath -ne $GamePath -or [Math]::Abs(($game.StartTime - $cim.CreationDate).TotalMilliseconds) -ge 1) {
     throw 'Epic launch identity changed; no game process will be stopped'
   }
