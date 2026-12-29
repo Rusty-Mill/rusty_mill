@@ -89,7 +89,13 @@ pub(super) fn view(
                 .child(title.grow(1.0));
             padded(
                 m,
-                c.on_glass(bar, Some(c.glass(f)), 8.0 * s, (inner, HEAD_H * s), None),
+                c.on_glass(
+                    bar,
+                    Some(crate::glass::bar_material(c, f)),
+                    8.0 * s,
+                    (inner, HEAD_H * s),
+                    None,
+                ),
             )
         }
         None => padded(m, title),
@@ -448,6 +454,53 @@ mod tests {
         let on = Some(Flags::default());
         assert_eq!(off_text(&panel_scene(on, see_through())), 0);
         assert!(off_text(&panel_scene(on, None)) > 0);
+    }
+
+    /// The title keeps 4.5:1 over what is really composed behind it, the bar
+    /// over its panel or wash, at both scales: opaque panel, admitted
+    /// see-through panel, and the opaque accessibility flags.
+    #[test]
+    fn the_title_holds_the_floor_over_its_composed_backdrop() {
+        let chrome = rusty_term::gui::Chrome::from_theme(&rusty_term::core::Theme::default());
+        let mut font = UiText::embedded().expect("fonts");
+        let reduced = Flags {
+            reduce_transparency: true,
+            ..Flags::default()
+        };
+        let contrast = Flags {
+            high_contrast: true,
+            ..Flags::default()
+        };
+        for flags in [Flags::default(), reduced, contrast] {
+            for panel in [None, see_through()] {
+                for s in [1.0_f32, 2.0] {
+                    let view_px = (400.0 * s, 400.0 * s);
+                    let look = Skin::new(&chrome, s);
+                    let mut laid =
+                        frame(&rows(), 0, look, Some(flags), panel, &font, view_px).scene;
+                    let ink = laid.items.iter().find_map(|i| match i {
+                        Item::Text(t) if t.color == chrome.text => Some(t.color),
+                        _ => None,
+                    });
+                    let ink = ink.expect("the title is drawn in primary text");
+                    laid.items.retain(|i| !matches!(i, Item::Text(_)));
+                    let (w, h) = size(view_px, s);
+                    let mut behind = Pixmap::clear(w, h);
+                    laid.paint(&mut behind, &mut font);
+                    // The title bar's box, clear of its rounded ends.
+                    let (left, right) = (
+                        ((MARGIN + 12.0) * s) as usize,
+                        w - ((MARGIN + 12.0) * s) as usize,
+                    );
+                    let worst = (((MARGIN + 4.0) * s) as usize
+                        ..((MARGIN + HEAD_H - 4.0) * s) as usize)
+                        .flat_map(|y| behind.pixels()[y * w + left..y * w + right].iter())
+                        .map(|&p| rusty_term::core::contrast_ratio(ink, p & 0xFF_FFFF))
+                        .fold(f32::MAX, f32::min);
+                    assert!(worst >= 4.5, "{flags:?} {panel:?} at {s}x: {worst}");
+                }
+            }
+        }
     }
 
     fn glass_of(items: &[Item]) -> Vec<Material> {

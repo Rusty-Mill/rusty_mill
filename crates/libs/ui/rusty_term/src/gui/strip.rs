@@ -12,6 +12,7 @@ use super::layout::Dir;
 use super::paint::{Pixmap, Rect, icons};
 use super::source::{Session, Tree, WindowTab};
 use super::text::{UiText, Weight};
+use crate::core::ensure_contrast;
 use rusty_render::paint::mix;
 use rusty_render::{Flags, Material};
 
@@ -208,6 +209,17 @@ pub(crate) fn paint(
     width: usize,
     font: &mut UiText,
 ) -> Strip {
+    // Labels on a glass band take the lifted muted ink (see `on_glass`).
+    let lifted;
+    let look = if glass_material(&look.chrome, look.glass).is_some() {
+        lifted = Look {
+            chrome: on_glass(&look.chrome, look.chrome.frame, 1.0),
+            ..look.clone()
+        };
+        &lifted
+    } else {
+        look
+    };
     let s = look.scale;
     let c = &look.chrome;
     let mut p = Pixmap::new(width, height(s), c.frame);
@@ -665,10 +677,46 @@ fn hosted_tab(
 
 /// How many strips make the wash, and how much accent the brightest holds.
 pub(super) const WASH_STRIPS: usize = 64;
-pub(super) const WASH_PEAK: f32 = 0.55;
+pub(super) const WASH_PEAK: f32 = 0.8;
 /// How far the wash colour is lifted from the accent toward white, so a
 /// near-neutral accent still reads as a glow (Nano, 2026-12-21: "brighter").
 pub(super) const WASH_LIFT: f32 = 0.6;
+
+/// How far glass labels lift from `muted` toward `text`. The wash is bright
+/// enough to read as glass (Nano, 2026-12-26: it "never looked like anything"),
+/// which a dim label cannot hold 4.5:1 over, so labels on glass bars carry
+/// this lifted colour and stay dimmer than `text`.
+const GLASS_MUTED_LIFT: f32 = 0.8;
+
+/// How much of the wash the tint hides on a pixmap-painted bar.
+pub(super) const PIXMAP_GLASS_OPACITY: f32 = 0.7;
+
+/// The brightest the pixels behind a glass bar get: the wash at `share` of
+/// its peak over `base`, under the `PIXMAP_GLASS_OPACITY` tint of the same
+/// colour. Inks are held against this, so they hold everywhere on the bar.
+pub(super) fn worst_backdrop(c: &Chrome, base: u32, share: f32) -> u32 {
+    let glow = mix(c.accent, 0xFFFFFF, WASH_LIFT);
+    mix(
+        mix(base, glow, share * WASH_PEAK),
+        base,
+        PIXMAP_GLASS_OPACITY,
+    )
+}
+
+/// `c` with the inks a glass bar draws held against its brightest backdrop:
+/// `muted` lifted toward `text`, then `failure` and `control` pushed to their
+/// floors (4.5:1 text, 3:1 control). `base` is the bar's tint and `share` how
+/// much of the wash it takes (1.0 for the strip, `HEADER_WASH` for a header).
+pub(super) fn on_glass(c: &Chrome, base: u32, share: f32) -> Chrome {
+    let backdrop = worst_backdrop(c, base, share);
+    let hold = |ink: u32, floor: f32| ensure_contrast(ink, backdrop, floor);
+    Chrome {
+        muted: hold(mix(c.muted, c.text, GLASS_MUTED_LIFT), 4.5),
+        failure: hold(c.failure, 4.5),
+        control: hold(c.control, 3.0),
+        ..*c
+    }
+}
 
 /// The glass material of chrome `c` under `flags`, `None` when it stays
 /// opaque: no flags, or flags that make glass opaque (reduced transparency,
@@ -678,7 +726,13 @@ pub(super) fn glass_material(c: &Chrome, flags: Option<Flags>) -> Option<Materia
         tint: c.frame,
         ..c.glass(flags?)
     };
-    (m.opacity < 1.0).then_some(m)
+    // A pixmap's backdrop is the wash, not the desktop, so its fill can be
+    // thinner than `Chrome::glass`'s, which holds 4.5:1 over pure white. The
+    // tests below check the real pixels.
+    (m.opacity < 1.0).then_some(Material {
+        opacity: m.opacity.min(PIXMAP_GLASS_OPACITY),
+        ..m
+    })
 }
 
 /// Paint `r` of `p` as glass: a soft accent wash, brightest a quarter across
@@ -1234,7 +1288,7 @@ mod tests {
 
     #[test]
     fn the_glass_band_keeps_text_readable_on_every_tab_state() {
-        let c = look(1.0).chrome;
+        let c = super::on_glass(&look(1.0).chrome, look(1.0).chrome.frame, 1.0);
         let row = top_row(Some(Flags::default()));
         let lum = |p: u32| {
             let ch = |s: u32| {
@@ -1256,6 +1310,18 @@ mod tests {
             .map(|&p| ratio(c.muted, p))
             .fold(f32::MAX, f32::min);
         assert!(worst >= 4.5, "muted on the band: {worst}");
+        // The unhovered new-window control and the error ink hold their floors
+        // over the brightest part of the wash too.
+        let worst = row
+            .iter()
+            .map(|&p| ratio(c.control, p))
+            .fold(f32::MAX, f32::min);
+        assert!(worst >= 3.0, "control on the band: {worst}");
+        let worst = row
+            .iter()
+            .map(|&p| ratio(c.failure, p))
+            .fold(f32::MAX, f32::min);
+        assert!(worst >= 4.5, "failure on the band: {worst}");
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! on the plain pixmap painter, opaque. A bar has no text of its own, so one
 //! rendering serves every bar of its size until the chrome or scale changes.
 
-use crate::glass::Raster;
+use crate::glass::{Raster, bar_material};
 use rusty_term::gui::{Chrome, Node, Pixmap, Rect, UiText, compose};
 
 /// The corner of a bar, in px at scale 1.
@@ -96,7 +96,7 @@ impl Bars {
         let (wf, hf) = (w as f32, h as f32);
         let radius = (RADIUS * s).min(hf / 2.0);
         let bar = Node::row().width(wf).height(hf);
-        let node = c.on_glass(bar, Some(c.glass(flags)), radius, (wf, hf), None);
+        let node = c.on_glass(bar, Some(bar_material(c, flags)), radius, (wf, hf), None);
         let bounds = Rect {
             x: 0.0,
             y: 0.0,
@@ -188,6 +188,38 @@ mod tests {
         .bar((&c, 1.0), (160, 28), &mut font)
         .clone();
         assert_ne!(glass.pixels(), opaque.pixels());
+    }
+
+    /// Text drawn on a bar holds 4.5:1 over every pixel of it, thin fill
+    /// included, at both scales and under the opaque accessibility flags.
+    #[test]
+    fn text_on_a_bar_holds_the_floor_over_every_pixel() {
+        let mut font = UiText::embedded().expect("fonts");
+        let c = chrome();
+        let reduced = Flags {
+            reduce_transparency: true,
+            ..Flags::default()
+        };
+        let contrast = Flags {
+            high_contrast: true,
+            ..Flags::default()
+        };
+        for flags in [Flags::default(), reduced, contrast] {
+            for scale in [1.0, 2.0] {
+                let bar = cpu(flags)
+                    .bar((&c, scale), (400, (28.0 * scale) as usize), &mut font)
+                    .clone();
+                // The middle row, clear of the rounded ends: where text sits.
+                let mid = bar.height / 2;
+                let edge = (12.0 * scale) as usize;
+                let row = &bar.pixels()[mid * bar.width + edge..(mid + 1) * bar.width - edge];
+                let worst = row
+                    .iter()
+                    .map(|&p| rusty_term::core::contrast_ratio(c.text, p & 0xFF_FFFF))
+                    .fold(f32::MAX, f32::min);
+                assert!(worst >= 4.5, "{flags:?} at {scale}x: {worst}");
+            }
+        }
     }
 
     #[test]

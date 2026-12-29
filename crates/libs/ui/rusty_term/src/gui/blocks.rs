@@ -25,9 +25,11 @@ use super::paint::{Pixmap, Rect, icons};
 use super::render::blend;
 use super::ribbon::{self, Cap, Ribbon, keycap, keycap_width};
 use super::source::{BlockInfo, Gate, Link, Refusal, State, Take, Wait};
-use super::strip::{WASH_LIFT, WASH_PEAK, WASH_STRIPS};
+use super::strip::{
+    PIXMAP_GLASS_OPACITY, WASH_LIFT, WASH_PEAK, WASH_STRIPS, on_glass, worst_backdrop,
+};
 use super::text::{UiText, Weight};
-use crate::core::contrast_ratio;
+use crate::core::{contrast_ratio, ensure_contrast};
 use rusty_render::paint::mix;
 use rusty_render::{Flags, Material};
 
@@ -898,12 +900,35 @@ fn paint_block(
         false => (c.line, border),
     };
     out.border(r, radius, width, edge);
-    paint_header(out, spots, head, block, look, font);
+    // Inks on a glass header are held against it; the wash and the focus
+    // border above keep the unlifted colours.
+    if header_material(look).is_some() {
+        let lifted = Look {
+            chrome: header_inks(&look.chrome),
+            ..*look
+        };
+        paint_header(out, spots, head, block, &lifted, font);
+    } else {
+        paint_header(out, spots, head, block, look, font);
+    }
 }
 
 /// How much of the strip's wash a header takes: enough to read as glass, not
 /// so much that its muted text falls under 4.5:1 (D27).
-const HEADER_WASH: f32 = 0.5;
+const HEADER_WASH: f32 = 0.75;
+
+/// `c` with the inks a glass header draws held against its brightest
+/// backdrop: `strip::on_glass`'s, and the state glyphs (branch, spinner,
+/// check) at the 3:1 graphics floor. The strip keeps its accent, which also
+/// colours its wash.
+fn header_inks(c: &Chrome) -> Chrome {
+    let backdrop = worst_backdrop(c, c.base, HEADER_WASH);
+    Chrome {
+        accent: ensure_contrast(c.accent, backdrop, 3.0),
+        success: ensure_contrast(c.success, backdrop, 3.0),
+        ..on_glass(c, c.base, HEADER_WASH)
+    }
+}
 
 /// The glass material of a block header under `look`, `None` when it stays
 /// opaque: no flags, or flags that make glass opaque (reduced transparency,
@@ -914,7 +939,10 @@ fn header_material(look: &Look) -> Option<Material> {
         tint: c.base,
         ..c.glass(look.glass?)
     };
-    (m.opacity < 1.0).then_some(m)
+    (m.opacity < 1.0).then_some(Material {
+        opacity: m.opacity.min(PIXMAP_GLASS_OPACITY),
+        ..m
+    })
 }
 
 /// The header as glass: the translucent `base` tint over a soft accent wash,
@@ -1800,6 +1828,50 @@ mod tests {
     /// Rows `0..FRAME` hold the header (its top border, 38 px and the hairline).
     const FRAME: usize = (BORDER + HEADER) as usize + 1;
 
+    /// The state glyphs hold 3:1 over every pixel of the glass header, with
+    /// a mid-grey cursor that only just clears it on opaque chrome, and are
+    /// drawn in that ink at both scales.
+    #[test]
+    fn glass_header_state_glyphs_hold_the_graphics_floor() {
+        let theme = crate::core::Theme {
+            cursor: 0x808080,
+            ..Default::default()
+        };
+        let chrome = Chrome::from_theme(&theme);
+        let inks = header_inks(&chrome);
+        for scale in [1.0, 2.0] {
+            let mut font = UiText::embedded().expect("the embedded faces parse");
+            let look = Look {
+                chrome,
+                scale,
+                glass: Some(Flags::default()),
+                ..look()
+            };
+            let mut shown = block(7, Cells::new(0, 0, 600, 200));
+            shown.header.parts = vec![
+                Part::Icon(Glyph::Branch, Ink::Accent),
+                Part::Icon(Glyph::Spinner, Ink::Accent),
+                Part::Icon(Glyph::Check, Ink::Success),
+            ];
+            shown.focused = false;
+            let painted = paint(620, 250, &scene(vec![shown]), &look, &mut font).pixmap;
+            let head = &painted.pixels()[..(HEADER * scale) as usize * painted.width];
+            for ink in [inks.accent, inks.success] {
+                assert!(head.contains(&ink), "{ink:06x} not drawn at {scale}x");
+            }
+            // A row above the glyphs, across the wash.
+            let y = (3.0 * scale) as usize * painted.width;
+            let row = &painted.pixels()[y + 20..y + 580];
+            for ink in [inks.accent, inks.success] {
+                let worst = row
+                    .iter()
+                    .map(|&p| contrast_ratio(ink, p & 0xFF_FFFF))
+                    .fold(f32::MAX, f32::min);
+                assert!(worst >= 3.0, "{ink:06x} at {scale}x: {worst}");
+            }
+        }
+    }
+
     #[test]
     fn glass_changes_the_header_and_nothing_below_it() {
         let (plain, glass) = (painted_with(None), painted_with(Some(Flags::default())));
@@ -1836,7 +1908,7 @@ mod tests {
     /// Text on the glass header keeps the 4.5:1 floor over the whole wash.
     #[test]
     fn the_glass_header_keeps_text_readable() {
-        let c = look().chrome;
+        let c = on_glass(&look().chrome, look().chrome.base, HEADER_WASH);
         let glass = painted_with(Some(Flags::default()));
         // A row inside the header, above any text, across the block.
         let row = &glass.pixels()[2 * glass.width + 20..2 * glass.width + 590];
@@ -1845,6 +1917,11 @@ mod tests {
             .map(|&p| contrast_ratio(c.muted, p & 0xFF_FFFF))
             .fold(f32::MAX, f32::min);
         assert!(worst >= 4.5, "muted on the glass header: {worst}");
+        let worst = row
+            .iter()
+            .map(|&p| contrast_ratio(c.failure, p & 0xFF_FFFF))
+            .fold(f32::MAX, f32::min);
+        assert!(worst >= 4.5, "failure on the glass header: {worst}");
         let worst = row
             .iter()
             .map(|&p| contrast_ratio(c.text, p & 0xFF_FFFF))

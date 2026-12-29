@@ -16,6 +16,26 @@ const GLASS: &str = "WHEELHOUSE_GLASS";
 /// of what the config and the OS ask for (`rusty_term::gui::glass_flags`).
 const REDUCE_TRANSPARENCY: &str = "WHEELHOUSE_REDUCE_TRANSPARENCY";
 
+/// How much of the wash the fill of a glass bar hides. `Chrome::glass` holds
+/// 4.5:1 over pure white, which these bars never sit on (their backdrop is the
+/// wash), so their fill is thinner and the wash shows (Nano, 2026-12-26: glass
+/// "has never looked like anything"). Text on them is `text` ink.
+const BAR_OPACITY: f32 = 0.7;
+
+/// The material of a glass bar of `chrome` under `flags`: `Chrome::glass`
+/// with a thinner fill, and still opaque where the flags ask for it.
+pub(crate) fn bar_material(chrome: &Chrome, flags: Flags) -> Material {
+    let m = chrome.glass(flags);
+    // Opaque (reduced transparency, high contrast) stays opaque.
+    if m.opacity >= 1.0 {
+        return m;
+    }
+    Material {
+        opacity: m.opacity.min(BAR_OPACITY),
+        ..m
+    }
+}
+
 /// The glass chrome flags for a tab, or `None` for the plain opaque tab:
 /// `base` (from the config and the OS) plus what the environment asks for.
 /// Glass is the tabs' look (D1131) unless switched off.
