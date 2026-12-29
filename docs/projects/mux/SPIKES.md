@@ -1,6 +1,6 @@
 # Spikes
 
-Report-only. Results go into [RISKS.md](RISKS.md) and [DECISIONS.md](DECISIONS.md).
+Report-only. Results go into [RISKS.md](RISKS.md) and, for decisions, the rusty_term log ([../rusty_term/handoff/DECISIONS.md](../rusty_term/handoff/DECISIONS.md)); [DECISIONS.md](DECISIONS.md) here is frozen.
 
 | # | Question | Status | Owner | Notes |
 |---|---|---|---|---|

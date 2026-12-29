@@ -10,6 +10,8 @@
   path, -NoBakkesMod skips that), then runs preflight.ps1, which rebuilds the
   plugin when BakkesMod or its SDK changed (-NoPreflight skips that). Writes replays\batch_<timestamp>\ with the
   captures and results.md.
+  -NoPlugin runs without BakkesMod at all: it neither starts BakkesMod nor runs preflight,
+  and rb_run_tapes builds each capture from the game packets RLBot core sends (--no-bakkesmod).
   Use -ScoreOnly <dir> to re-score an existing batch directory.
 #>
 param(
@@ -18,7 +20,8 @@ param(
     [string]$ScoreOnly = "",
     [string]$BakkesMod = "C:\Program Files\BakkesMod\BakkesMod.exe",
     [switch]$NoBakkesMod,
-    [switch]$NoPreflight
+    [switch]$NoPreflight,
+    [switch]$NoPlugin
 )
 
 $ErrorActionPreference = "Stop"
@@ -68,18 +71,18 @@ function Invoke-TapeRun([string]$exe, [string[]]$arguments, [string]$log) {
 if ($ScoreOnly) {
     $out = (Resolve-Path $ScoreOnly).Path
 } else {
-    if (-not $NoBakkesMod) { Start-BakkesModIfNeeded $BakkesMod }
+    if (-not $NoBakkesMod -and -not $NoPlugin) { Start-BakkesModIfNeeded $BakkesMod }
     # After BakkesMod is up (it updates itself on start) and before the game launches:
     # a plugin DLL built for an older BakkesMod can crash the game.
     # -CloseGame: core kills and relaunches the game for the batch anyway.
-    if (-not $NoPreflight) { & (Join-Path $bot "preflight.ps1") -CloseGame }
+    if (-not $NoPreflight -and -not $NoPlugin) { & (Join-Path $bot "preflight.ps1") -CloseGame }
     Push-Location $bot
     try {
         cargo build --release --color never
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
         $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
         $out = Join-Path $root "replays\batch_$stamp"
-        $exit = Invoke-TapeRun (Join-Path $bot "target\release\rb_run_tapes.exe") (@("--out", $out, "--repeat", $Repeat) + $Scenarios) (Join-Path ([IO.Path]::GetTempPath()) "rb_run_tapes_$stamp.log")
+        $exit = Invoke-TapeRun (Join-Path $bot "target\release\rb_run_tapes.exe") (@("--out", $out, "--repeat", $Repeat) + $(if ($NoPlugin) { @("--no-bakkesmod") } else { @() }) + $Scenarios) (Join-Path ([IO.Path]::GetTempPath()) "rb_run_tapes_$stamp.log")
         if ($exit -ne 0) { throw "rb_run_tapes failed (exit $exit); captures so far are in $out" }
     } finally {
         Pop-Location
@@ -138,6 +141,9 @@ function Get-RunScore([string]$scenario, [string]$capture) {
     }
     $ball = [regex]::Match($text, 'ball error: mean ([0-9.]+) uu, max ([0-9.]+) uu')
     $stats = Get-CaptureStats $capture
+    $gapped = [regex]::Match($text, 'coverage: INCOMPLETE, (\d+) ticks missing')
+    $coverage = if ($gapped.Success) { "INCOMPLETE ($($gapped.Groups[1].Value) missing)" }
+        elseif ($text -match 'coverage: complete') { "complete" } else { "unknown" }
     if (-not $err.Success) {
         return [pscustomobject]@{ Ok = $false; Note = ($text -split "`n" | Select-Object -First 3) -join " | " }
     }
@@ -146,7 +152,7 @@ function Get-RunScore([string]$scenario, [string]$capture) {
         Over10 = $err.Groups[3].Value -replace '^tick ', ''; Over100 = $err.Groups[4].Value -replace '^tick ', ''
         BallMean = if ($ball.Success) { [double]$ball.Groups[1].Value } else { 0.0 }
         BallMax = if ($ball.Success) { [double]$ball.Groups[2].Value } else { 0.0 }
-        Start = $tick0; Frames = $stats.Frames; Gap = $stats.Gap
+        Start = $tick0; Frames = $stats.Frames; Gap = $stats.Gap; Coverage = $coverage
     }
 }
 
@@ -163,7 +169,7 @@ foreach ($name in $names) {
         $runs += Get-RunScore $(if (Test-Path (Join-Path $scenarioDir "$name.json")) { Join-Path $scenarioDir "$name.json" } else { Join-Path $experimentDir "$name.json" }) $capture.FullName
     }
     $good = @($runs | Where-Object { $_.Ok })
-    if ($good.Count -eq 0) { $rows += "| $name | scoring failed: $($runs[0].Note) ||||||||"; continue }
+    if ($good.Count -eq 0) { $rows += "| $name | scoring failed: $($runs[0].Note) |||||||||"; continue }
     $join = { param($f) ($good | ForEach-Object { $_.$f }) -join "; " }
     $repeatable = "n/a (1 run)"
     if ($good.Count -ge 2) {
@@ -176,8 +182,10 @@ foreach ($name in $names) {
         $verdict = if ($dMean -le 5 -and $dMax -le 20) { "yes" } else { "NO" }
         $repeatable = "{0} (spread of {1} runs: mean {2:N1}, max {3:N1})" -f $verdict, $good.Count, $dMean, $dMax
     }
+    # A verdict over runs that lack ticks (or don't say) is labelled, never a plain pass.
+    if (@($good | Where-Object { $_.Coverage -ne "complete" }).Count) { $repeatable += " [incomplete capture]" }
     $gap = "{0:N3}" -f (($good | Measure-Object Gap -Maximum).Maximum)
-    $rows += "| $name | $(& $join 'Lag') | $(($good | ForEach-Object { '{0:N1} / {1:N1}' -f $_.Mean, $_.Max }) -join '; ') | $(($good | ForEach-Object { '{0:N1} / {1:N1}' -f $_.BallMean, $_.BallMax }) -join '; ') | $(($good | ForEach-Object { '{0} / {1}' -f $_.Over10, $_.Over100 }) -join '; ') | $(& $join 'Frames') | $gap | $(& $join 'Start') | $repeatable |"
+    $rows += "| $name | $(& $join 'Lag') | $(($good | ForEach-Object { '{0:N1} / {1:N1}' -f $_.Mean, $_.Max }) -join '; ') | $(($good | ForEach-Object { '{0:N1} / {1:N1}' -f $_.BallMean, $_.BallMax }) -join '; ') | $(($good | ForEach-Object { '{0} / {1}' -f $_.Over10, $_.Over100 }) -join '; ') | $(& $join 'Frames') | $gap | $(& $join 'Start') | $repeatable | $(& $join 'Coverage') |"
 }
 
 $md = @(
@@ -185,11 +193,11 @@ $md = @(
     "",
     "Port (``rb-verify --scenario ... --against``) against each capture. Per-run values are separated by `;`, run 1 first; mean / max pairs use `/`.",
     "",
-    "| Scenario | Lag (ticks) | Car error mean / max (uu) per run | Ball error mean / max (uu) | First tick over 10 / 100 uu | Frames | Largest gap (s) | Start-frame error (uu) | Repeatable |",
-    "|---|---|---|---|---|---|---|---|---|"
+    "| Scenario | Lag (ticks) | Car error mean / max (uu) per run | Ball error mean / max (uu) | First tick over 10 / 100 uu | Frames | Largest gap (s) | Start-frame error (uu) | Repeatable | Coverage |",
+    "|---|---|---|---|---|---|---|---|---|---|"
 ) + $rows + @(
     "",
-    "Start-frame error is the distance of the capture's first aligned frame from the scenario's start location (acceptance: under 5 uu). ``Repeatable`` compares the two runs' error against the port, a proxy for run-to-run noise (session 1 floor: 2.8 uu mean, 13.8 uu max). Every capture is known to have one 5-tick hole (about 0.042 s, RB-RESEARCH-O009); it shows in the largest gap, it is not hidden."
+    "Start-frame error is the distance of the capture's first aligned frame from the scenario's start location (acceptance: under 5 uu). ``Repeatable`` compares the two runs' error against the port, a proxy for run-to-run noise (session 1 floor: 2.8 uu mean, 13.8 uu max). Every capture is known to have one 5-tick hole (about 0.042 s, RB-RESEARCH-O009); it shows in the largest gap, it is not hidden. ``INCOMPLETE`` under Coverage means scenario ticks are missing from the capture, so its errors and verdict (marked ``[incomplete capture]``) cover only the recorded ticks."
 )
 $md | Set-Content -Encoding utf8 (Join-Path $out "results.md")
 Write-Host "wrote $(Join-Path $out 'results.md')"

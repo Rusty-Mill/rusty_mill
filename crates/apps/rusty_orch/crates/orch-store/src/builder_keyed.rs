@@ -1,5 +1,5 @@
 //! Which of a board's builder launches were made with a mux launch key
-//! (#1635, D~lel:1635:builder-launch-keyed-flag): the `builder_keyed` table,
+//! (#1635, let-em-loose D404): the `builder_keyed` table,
 //! one record per board listing each keyed `(claim, n)`.
 //!
 //! A sidecar to the `builder_launch` table, whose v1 layout it leaves

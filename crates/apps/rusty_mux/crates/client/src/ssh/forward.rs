@@ -90,7 +90,7 @@ impl Forward {
         let dir = private_dir().map_err(|e| format!("making the forward's directory: {e}"))?;
         let socket = dir.join("s");
         let spawned = args(host, &socket, remote, login).and_then(|args| {
-            Command::new(program)
+            crate::child_env::scrub(&mut Command::new(program))
                 .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -219,7 +219,7 @@ fn guard(shell: &Path, ssh: u32) -> Result<Option<Child>, String> {
 
 /// Starts the [`WATCHDOG`] in `shell` for `ssh`, the pid of the forward's ssh.
 fn spawn_watchdog(shell: &Path, ssh: u32) -> io::Result<Child> {
-    Command::new(shell)
+    crate::child_env::scrub(&mut Command::new(shell))
         .args(["-c", WATCHDOG, "sh"])
         .arg(ssh.to_string())
         .stdin(Stdio::piped())

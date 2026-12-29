@@ -197,20 +197,8 @@ jobs:
       # committed run reproducing the published tables.
       - run: python3 -I -m unittest discover -s crates/tools/rusty_erosion/calibrate -p 'test_*.py' -v
       - run: python3 -I -m unittest discover -s crates/tools/rusty_erosion/scb -p 'test_*.py' -v
-      # Let Em Loose decision ids: no duplicates; pending `D~key` ids are stamped before queueing.
-      - name: Decision ids (pull request)
-        if: github.event_name != 'merge_group'
-        run: python3 .github/scripts/lel_decisions.py check
-      # The queue entry must hold stamped ids that keep main's number-to-key assignments, so
-      # the base-aware check needs the log as it is on the queue's base commit.
-      - name: Decision ids (merge queue)
-        if: github.event_name == 'merge_group'
-        env:
-          BASE_SHA: ${{ github.event.merge_group.base_sha }}
-        run: |
-          set -euo pipefail
-          git fetch --depth=1 origin "$BASE_SHA"
-          python3 .github/scripts/lel_decisions.py check --final --base "$BASE_SHA"
+      # The waiting-on-you sweep planner (#1870 slice 1): pure, synthetic fixtures.
+      - run: python3 -I -m unittest discover -s docs/projects/waiting -p 'test_*.py' -v
       # Generated pack files end with a seal over their exact bytes (#1712, remind-me D249);
       # a hand edit breaks it. Store-free: no remind-me binary.
       - run: bash .github/scripts/check_export_seals.sh rusty_mill docs/projects/packs.tsv
@@ -341,7 +329,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-deny
       # The RUSTSEC-2026-0620 ignore is per advisory: allow only curve25519-dalek 4.1.3
@@ -368,7 +356,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-shear
       - run: cargo shear
@@ -730,7 +718,7 @@ jobs:
 
       - name: Install cargo-nextest
         if: steps.scope.outputs.args != ''
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: nextest
 
@@ -2069,7 +2057,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.FUZZ_TOOLCHAIN }}
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-fuzz@0.13.2
       - name: fuzz smoke (30 s per target)
@@ -2112,7 +2100,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.FUZZ_TOOLCHAIN }}
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-fuzz@0.13.2
       - name: fuzz smoke (30 s per target)

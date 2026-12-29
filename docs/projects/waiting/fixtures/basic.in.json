@@ -1,0 +1,72 @@
+{
+  "cards": [
+    {
+      "body": "key: 3bd4a5a7431e0510b3aefcd432c6e9a4a0a63b4f603579e0f05cc193ccfa1ffc\ndigest: d18fb35ba88751a31f9f74052b172b0e325d1eb046cb704dbb196eac4dc5aab7\noccurrence: unknown\nsession: session_EXAMPLE3\nlink: x",
+      "created_by": "waiting-sweep/run1",
+      "created_ms": 1,
+      "done": false,
+      "id": "card-3",
+      "project": "waiting",
+      "tags": [
+        "needs-nano"
+      ]
+    }
+  ],
+  "direct": {
+    "session_EXAMPLE3": {
+      "id": "session_EXAMPLE3",
+      "post_turn_summary": {},
+      "session_status": "SESSION_STATUS_ARCHIVED",
+      "status_bucket": "SESSION_STATUS_BUCKET_COMPLETED",
+      "title": "Example session 3",
+      "updated_at": "2026-12-27T00:00:00Z"
+    }
+  },
+  "discovery": {
+    "complete": true,
+    "sessions": [
+      {
+        "id": "session_EXAMPLE1",
+        "post_turn_summary": {
+          "needs_action": "Approve or deny AskUserQuestion"
+        },
+        "session_status": "SESSION_STATUS_IDLE",
+        "status_bucket": "SESSION_STATUS_BUCKET_BLOCKED",
+        "title": "Example session 1",
+        "updated_at": "2026-12-27T00:00:00Z"
+      },
+      {
+        "id": "session_EXAMPLE2",
+        "post_turn_summary": {
+          "needs_action": "run the synthetic script"
+        },
+        "session_status": "SESSION_STATUS_IDLE",
+        "status_bucket": "SESSION_STATUS_BUCKET_BLOCKED",
+        "title": "Example session 2",
+        "updated_at": "2026-12-27T00:00:00Z"
+      },
+      {
+        "id": "session_EXAMPLE4",
+        "post_turn_summary": {},
+        "session_status": "SESSION_STATUS_IDLE",
+        "status_bucket": "SESSION_STATUS_BUCKET_COMPLETED",
+        "title": "Example session 4",
+        "updated_at": "2026-12-27T00:00:00Z"
+      }
+    ]
+  },
+  "inventory": {
+    "others": {
+      "complete": true
+    },
+    "waiting": {
+      "complete": true
+    }
+  },
+  "now": "2026-12-28T12:00:00Z",
+  "occurrences": {
+    "session_EXAMPLE1": "evt-1",
+    "session_EXAMPLE2": "evt-2"
+  },
+  "owner_prefix": "waiting-sweep"
+}

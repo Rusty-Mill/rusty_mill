@@ -90,13 +90,20 @@ fn collect(r: impl Read + Send + 'static, cap: usize) -> mpsc::Receiver<(Vec<u8>
     rx
 }
 
+/// The CLI's process: piped, and without the board token, which no query needs.
+fn command(program: &Path, args: &[OsString]) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    rusty_term::child_env::scrub(&mut cmd);
+    cmd
+}
+
 impl Runner for Process {
     fn run(&self, program: &Path, args: &[OsString]) -> Result<Output, String> {
-        let mut child = Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+        let mut child = command(program, args)
             .spawn()
             .map_err(|e| format!("cannot run portfolio-cli: {}", e.kind()))?;
         let (out, err) = match (child.stdout.take(), child.stderr.take()) {

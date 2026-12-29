@@ -3,23 +3,28 @@
 //! RLBot core's socket, waits for the tape to finish by counting physics
 //! frames, stops the capture and the match. Writes `<out>/<scenario>_run<k>.jsonl`.
 //!
-//! Needs BakkesMod running with the capture plugin (1.4+) set to load at game
-//! start, and RLBot core installed. See tools/rb_tape_bot/README.md.
+//! Needs RLBot core installed and, unless `--no-bakkesmod`, BakkesMod running with the capture
+//! plugin (1.4+) set to load at game start. See tools/rb_tape_bot/README.md.
 //!
-//! Usage: `rb_run_tapes [--out DIR] [--repeat N] [scenario names...]`
+//! With `--no-bakkesmod` the capture is built from the game packets core sends instead (no
+//! BakkesMod, no plugin); see `PacketCapture`.
+//!
+//! Usage: `rb_run_tapes [--out DIR] [--repeat N] [--no-bakkesmod] [scenario names...]`
 //! (no names: every file in `scenarios/`).
 
 use std::{
     error::Error,
     fmt::Write as _,
     fs::{self, File},
-    io::Write as _,
+    io::{ErrorKind, Write as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread::sleep,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use rb_capture_ingest::write_frames;
+use rb_rl_game_bridge::{CaptureFile, Clump, Recorder};
 use rb_rlbot_client::{Connection, CoreMessage};
 use rb_rlbot_wire::{
     ConnectionSettings, CustomBot, DebugRendering, EnvironmentVariable, ExistingMatchBehavior,
@@ -51,7 +56,17 @@ const JOB_ACK_TIMEOUT: Duration = Duration::from_secs(15);
 struct Args {
     out: PathBuf,
     repeat: u32,
+    /// Build the capture from core's game packets instead of asking the BakkesMod plugin.
+    no_bakkesmod: bool,
     names: Vec<String>,
+}
+
+/// How a run gets its capture.
+enum Capture {
+    /// The BakkesMod plugin writes it; `.0` is its job directory.
+    Plugin(PathBuf),
+    /// This process writes it from the game packets core sends (no BakkesMod).
+    Packets,
 }
 
 /// The bot package directory (`tools/rb_tape_bot`), fixed at compile time.
@@ -109,6 +124,7 @@ fn parse_args() -> Result<Args> {
             .join("replays")
             .join(format!("batch_{}", timestamp()?)),
         repeat: 1,
+        no_bakkesmod: false,
         names: Vec::new(),
     };
     let mut it = std::env::args().skip(1);
@@ -118,6 +134,7 @@ fn parse_args() -> Result<Args> {
             "--repeat" => {
                 args.repeat = it.next().ok_or("--repeat needs a number")?.parse()?;
             }
+            "--no-bakkesmod" => args.no_bakkesmod = true,
             name => args.names.push(name.to_owned()),
         }
     }
@@ -432,6 +449,50 @@ fn pads_line(packet: &GamePacket, changed: &[usize]) -> String {
     line
 }
 
+/// A capture file built from core's game packets, for a run without the BakkesMod plugin.
+///
+/// Frames come from [`Recorder`] (the #1990 recorder): one per physics tick, quaternion
+/// rotations, timestamps from 0 and strictly increasing. Core does not tell us any car's input,
+/// so every car is written with unrecovered input (`pitch`/`yaw`/`roll` unset). The frames go to
+/// `<capture>.partial` until the run completes and [`CaptureFile::commit`] renames it.
+struct PacketCapture<W = File> {
+    out: CaptureFile<W>,
+    recorder: Recorder,
+    frames: u64,
+}
+
+impl PacketCapture {
+    /// Replaces whatever an earlier run left under either name.
+    fn create(path: &Path) -> Result<Self> {
+        for old in [path.to_path_buf(), path.with_extension("jsonl.partial")] {
+            match fs::remove_file(old) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        Ok(Self {
+            out: CaptureFile::create(path)?,
+            recorder: Recorder::new(),
+            frames: 0,
+        })
+    }
+}
+
+impl<W: std::io::Write> PacketCapture<W> {
+    /// Writes the frame for `packet`, if it began a new tick with a ball in play.
+    fn packet(&mut self, packet: &GamePacket) -> Result<()> {
+        let clump = Clump {
+            packet: packet.clone(),
+            map_just_loaded: false,
+        };
+        if let Some(frame) = self.recorder.on_clump(&clump) {
+            write_frames(&[frame], &mut self.out)?;
+            self.frames += 1;
+        }
+        Ok(())
+    }
+}
+
 /// Starts the game with the scenario's match when no plugin heartbeat shows
 /// (the plugin loads with the game, so a capture can only be requested once
 /// the game is up).
@@ -473,39 +534,53 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 /// One capture of one scenario into `capture`.
-fn run_one(dir: &Path, name: &str, path: &Path, capture: &Path) -> Result<()> {
-    let result = run_one_inner(dir, name, path, capture);
+fn run_one(mode: &Capture, name: &str, path: &Path, capture: &Path) -> Result<()> {
+    let result = run_one_inner(mode, name, path, capture);
     if result.is_err() {
         // Do not leave a capture recording or a match running after a failure.
-        if let Err(e) = abort_run(dir) {
+        if let Err(e) = abort_run(mode) {
             eprintln!("  cleanup after the failure also failed: {e}");
         }
     }
     result
 }
 
-fn abort_run(dir: &Path) -> Result<()> {
-    send_job(dir, r#"{"stop": true}"#)?;
+fn abort_run(mode: &Capture) -> Result<()> {
+    if let Capture::Plugin(dir) = mode {
+        send_job(dir, r#"{"stop": true}"#)?;
+    }
     connect()?.send(StopCommand {
         shutdown_server: false,
     })?;
     Ok(())
 }
 
-fn run_one_inner(dir: &Path, name: &str, path: &Path, capture: &Path) -> Result<()> {
+fn run_one_inner(mode: &Capture, name: &str, path: &Path, capture: &Path) -> Result<()> {
     let scenario = Scenario::from_json(&fs::read_to_string(path)?)?;
     let start = scenario
         .car
         .location
         .ok_or_else(|| format!("{name} has no car.location to detect the start by"))?;
     let config = match_configuration(name, path, &scenario.teams())?;
-    ensure_game_up(dir, &config)?;
-
-    send_job(dir, &format!(r#"{{"start": "{}"}}"#, json_escape(capture)?))?;
-    sleep(Duration::from_millis(1_200));
-    if !capturing(dir) {
-        return Err(format!("plugin could not open {} for writing", capture.display()).into());
+    let mut packets = None;
+    match mode {
+        Capture::Plugin(dir) => {
+            ensure_game_up(dir, &config)?;
+            send_job(dir, &format!(r#"{{"start": "{}"}}"#, json_escape(capture)?))?;
+            sleep(Duration::from_millis(1_200));
+            if !capturing(dir) {
+                return Err(
+                    format!("plugin could not open {} for writing", capture.display()).into(),
+                );
+            }
+        }
+        Capture::Packets => packets = Some(PacketCapture::create(capture)?),
     }
+    // Without the plugin there is no warm-up: core launches the game for this match.
+    let start_timeout = match mode {
+        Capture::Plugin(_) => MATCH_START_TIMEOUT,
+        Capture::Packets => GAME_LAUNCH_TIMEOUT + MATCH_START_TIMEOUT,
+    };
 
     let mut pads = PadLog::create(&pad_log_path(capture))?;
     let mut conn = connect()?;
@@ -513,14 +588,16 @@ fn run_one_inner(dir: &Path, name: &str, path: &Path, capture: &Path) -> Result<
     let mut first_frame = 0u32;
     pump(
         &mut conn,
-        MATCH_START_TIMEOUT,
+        start_timeout,
         "waiting for the bot to set the start state",
-        |m| {
-            if let CoreMessage::FieldInfo(info) = m {
+        |m| match m {
+            CoreMessage::FieldInfo(info) => {
                 if let Err(e) = pads.field(info) {
                     eprintln!("  pad log: {e}");
                 }
             }
+            CoreMessage::GamePacket(p) => record_packet(&mut packets, p),
+            _ => {}
         },
         |p| {
             // The bot sets the state within the first few frames of a match; a
@@ -550,9 +627,12 @@ fn run_one_inner(dir: &Path, name: &str, path: &Path, capture: &Path) -> Result<
                     eprintln!("  pad log: {e}");
                 }
             }
-            CoreMessage::GamePacket(p) if p.match_info.frame_num >= first_frame => {
-                if let Err(e) = pads.packet(p) {
-                    eprintln!("  pad log: {e}");
+            CoreMessage::GamePacket(p) => {
+                record_packet(&mut packets, p);
+                if p.match_info.frame_num >= first_frame {
+                    if let Err(e) = pads.packet(p) {
+                        eprintln!("  pad log: {e}");
+                    }
                 }
             }
             _ => {}
@@ -560,19 +640,49 @@ fn run_one_inner(dir: &Path, name: &str, path: &Path, capture: &Path) -> Result<
         |p| p.match_info.frame_num >= end_frame,
     )?;
 
-    send_job(dir, r#"{"stop": true}"#)?;
+    match mode {
+        Capture::Plugin(dir) => send_job(dir, r#"{"stop": true}"#)?,
+        Capture::Packets => {
+            let frames = packets.as_ref().map_or(0, |p| p.frames);
+            if frames == 0 {
+                return Err("core sent no frame with a ball in play".into());
+            }
+            println!("  {frames} frames from core's packets");
+        }
+    }
     conn.send(StopCommand {
         shutdown_server: false,
     })?;
+    // Every wait above succeeded: only now does the capture take its final name.
+    if let Some(capture) = packets {
+        capture.out.commit()?;
+    }
     Ok(())
+}
+
+/// Feeds one core packet to the packet capture, if this run has one. A write error is reported
+/// and the capture is dropped (left partial), so the run fails at its end with "no frame".
+fn record_packet<W: std::io::Write>(packets: &mut Option<PacketCapture<W>>, packet: &GamePacket) {
+    let Some(capture) = packets.as_mut() else {
+        return;
+    };
+    if let Err(e) = capture.packet(packet) {
+        eprintln!("  capture: {e}; dropping the capture");
+        *packets = None;
+    }
 }
 
 fn run() -> Result<()> {
     let args = parse_args()?;
     let scenarios = list_scenarios(&args.names)?;
     fs::create_dir_all(&args.out)?;
-    let dir = job_dir()?;
-    fs::create_dir_all(&dir)?;
+    let mode = if args.no_bakkesmod {
+        Capture::Packets
+    } else {
+        let dir = job_dir()?;
+        fs::create_dir_all(&dir)?;
+        Capture::Plugin(dir)
+    };
     ensure_core(&args.out)?;
     println!(
         "{} scenario(s) x {} repeat(s) -> {}",
@@ -584,7 +694,7 @@ fn run() -> Result<()> {
         for (name, path) in &scenarios {
             let capture = args.out.join(format!("{name}_run{repeat}.jsonl"));
             println!("{name} (run {repeat})");
-            run_one(&dir, name, path, &capture)
+            run_one(&mode, name, path, &capture)
                 .map_err(|e| format!("{name} run {repeat} failed: {e}"))?;
             if !capture.exists() {
                 return Err(
@@ -712,6 +822,66 @@ mod tests {
                 r#"{"field":[{"x":5,"y":2,"z":3,"big":true}]}"#,
             ]
         );
+    }
+
+    fn packet_with_ball(frame: u32, seconds: f32) -> GamePacket {
+        let mut packet = packet_with_pads(frame, &[]);
+        packet.match_info.seconds_elapsed = seconds;
+        packet.balls.push(rb_rlbot_wire::BallInfo {
+            physics: Default::default(),
+        });
+        packet
+    }
+
+    #[test]
+    fn packet_capture_writes_one_parsable_line_per_new_tick() {
+        let path = std::env::temp_dir().join(format!("rb_packets_{}.jsonl", std::process::id()));
+        let mut capture = PacketCapture::create(&path).expect("create");
+        capture.packet(&packet_with_ball(1, 5.0)).expect("first");
+        capture.packet(&packet_with_ball(1, 5.0)).expect("repeat");
+        capture.packet(&packet_with_pads(2, &[])).expect("no ball");
+        capture.packet(&packet_with_ball(2, 5.01)).expect("second");
+        assert_eq!(capture.frames, 2);
+        assert!(!path.exists(), "not under its final name before commit");
+        capture.out.commit().expect("commit");
+        let lines = read_lines(&path);
+        let _ = fs::remove_file(&path);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains(r#""timestamp_secs":0.0"#), "{}", lines[0]);
+    }
+
+    /// Reports a full disk on every write.
+    struct Full;
+
+    impl std::io::Write for Full {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(ErrorKind::StorageFull.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_truncated_or_failed_packet_capture_never_takes_the_final_name() {
+        let path = std::env::temp_dir().join(format!("rb_cut_{}.jsonl", std::process::id()));
+        let partial = path.with_extension("jsonl.partial");
+        // Truncated: frames arrived, but the run failed before committing.
+        let mut capture = PacketCapture::create(&path).expect("create");
+        capture.packet(&packet_with_ball(1, 5.0)).expect("frame");
+        drop(capture);
+        assert!(!path.exists() && partial.exists());
+
+        fs::remove_file(&partial).expect("remove");
+        let mut packets = Some(PacketCapture {
+            out: CaptureFile::create_with(&path, |_| Full).expect("create"),
+            recorder: Recorder::new(),
+            frames: 0,
+        });
+        record_packet(&mut packets, &packet_with_ball(1, 5.0));
+        assert!(packets.is_none() && !path.exists());
+        fs::remove_file(&partial).expect("remove");
     }
 
     #[test]

@@ -12,3 +12,5 @@ rusty_mill	docs/projects/rusty_term/handoff/DECISIONS.md	rusty_term	decisions	--
 rusty_mill	docs/projects/rusty_term/handoff/OPEN_QUESTIONS.md	rusty_term	questions	--except ref:gui-design
 rusty_mill	docs/projects/term/gui-design/DECISIONS.md	rusty_term	decisions	--only ref:gui-design
 rusty_mill	docs/projects/term/gui-design/OPEN_QUESTIONS.md	rusty_term	questions	--only ref:gui-design
+rusty_mill	docs/projects/let-em-loose/DECISIONS.md	let-em-loose	decisions
+rusty_mill	docs/projects/let-em-loose/handoff/OPEN_QUESTIONS.md	let-em-loose	questions

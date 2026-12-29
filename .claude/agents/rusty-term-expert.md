@@ -141,9 +141,10 @@ DECISIONS.md is a snapshot). Otherwise:
   ask for it. Never change a logged decision; log a new one that supersedes it.
 - Write no pack row. After a verified Add, ask the caller to regenerate and commit the
   generated files (§ Log first).
-- mux `DECISIONS.md`, `NOTES.md` and `design.md` stay source logs until #1712, not pack
-  files: you don't write them. A new row there (D37's *Proposed* row, written by whoever
-  writes the code) cites the global D-number.
+- mux `DECISIONS.md` is frozen (rusty-remind-me D248): no new rows. New mux decisions,
+  D37's *Proposed* rows included, are logged under `rusty_term` only. mux `NOTES.md` and
+  `design.md` are not pack files and you don't write them; a new row there cites the
+  global D-number.
 - A question it settles is closed through the log: list it in `answers` at the Add. If the
   decision is already logged without it, don't update it; log a `confirms D<n>` decision
   that carries `answers`.

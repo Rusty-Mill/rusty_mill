@@ -26,6 +26,7 @@
 //! covered and what it did not.
 
 mod capture;
+mod capture_file;
 mod census;
 mod game_wire;
 mod launch;
@@ -37,6 +38,7 @@ mod sim_link;
 mod tick;
 
 pub use capture::Recorder;
+pub use capture_file::CaptureFile;
 pub use census::{Census, CONTROLLER_COMMANDS, GAME_MESSAGES};
 pub use game_wire::{
     carries_state, decode_controller_packet, decode_game_packet, decode_game_packet_strict,

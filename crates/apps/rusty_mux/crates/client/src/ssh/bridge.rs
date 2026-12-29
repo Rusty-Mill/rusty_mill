@@ -118,7 +118,7 @@ impl Bridge {
         // A pipe closed at once, not `Stdio::null()`: Win32-OpenSSH reading
         // NUL never sends the end of input, so the remote bridge would run
         // on and the login never end (seen on Beast, 2026-11-12).
-        let login = Command::new(program)
+        let login = crate::child_env::scrub(&mut Command::new(program))
             .args(first)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -257,7 +257,7 @@ impl Run {
     /// Starts `ssh` for `stream` and copies both ways on threads of their
     /// own until each side ends, then reaps it.
     fn join(&self, stream: Stream) -> Result<(), String> {
-        let mut child = Command::new(&self.program)
+        let mut child = crate::child_env::scrub(&mut Command::new(&self.program))
             .args(&self.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

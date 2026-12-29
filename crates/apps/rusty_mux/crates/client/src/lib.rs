@@ -19,6 +19,7 @@
 pub mod attach;
 #[cfg(any(target_os = "linux", windows))]
 pub mod autostart;
+mod child_env;
 pub mod clipboard;
 pub mod conn;
 pub mod dial;
