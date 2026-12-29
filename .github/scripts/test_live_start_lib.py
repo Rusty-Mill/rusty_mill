@@ -15,6 +15,41 @@ def bash(call: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["bash", "-c", f'. "{LIB}"; {call}'], capture_output=True, text=True, check=False)
 
 
+class PlanBindingTests(unittest.TestCase):
+    ID = "123e4567-e89b-12d3-a456-426614174000"
+    SHA = "a" * 64
+
+    def binding(self, plan: dict) -> subprocess.CompletedProcess[str]:
+        import json
+
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d, "plan.json")
+            f.write_text(json.dumps(plan))
+            return bash(f'plan_binding "{f}"')
+
+    def test_a_well_formed_plan_gives_id_revision_and_digest(self) -> None:
+        r = self.binding({"id": self.ID, "rev": 4, "brief_sha256": self.SHA})
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, f"{self.ID} 4 {self.SHA}"))
+
+    def test_a_missing_or_malformed_field_is_refused(self) -> None:
+        good = {"id": self.ID, "rev": 4, "brief_sha256": self.SHA}
+        for field, bad in (("id", "u7"), ("id", None), ("rev", -1), ("rev", "x"), ("brief_sha256", "ABC"), ("brief_sha256", None)):
+            plan = {**good, field: bad}
+            self.assertNotEqual(self.binding(plan).returncode, 0, (field, bad))
+        for field in good:
+            self.assertNotEqual(self.binding({k: v for k, v in good.items() if k != field}).returncode, 0, field)
+
+    def test_substituting_the_file_after_capture_cannot_change_the_captured_values(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d, "plan.json")
+            f.write_text(json.dumps({"id": self.ID, "rev": 4, "brief_sha256": self.SHA}))
+            swap = json.dumps({"id": "00000000-0000-0000-0000-000000000000", "rev": 5, "brief_sha256": "b" * 64})
+            r = bash(f'read -r I R S < <(plan_binding "{f}"); printf %s \'{swap}\' > "{f}"; echo "$I $R $S"')
+            self.assertEqual(r.stdout.strip(), f"{self.ID} 4 {self.SHA}")
+
+
 class GatewayAddressTests(unittest.TestCase):
     def test_a_non_exact_address_is_refused_before_anything_is_read(self) -> None:
         for bad in ("", "18412", "localhost:18412", "127.0.0.1", "0.0.0.0:18412 x"):
@@ -196,6 +231,10 @@ class DelayedConfirmationTests(unittest.TestCase):
         prompt, gate, live = text.index("read -r -p"), text.index("final_gate "), text.index("builder start \"$CFG\"")
         self.assertLess(prompt, gate)
         self.assertLess(gate, live)
+        self.assertIn('--expect-id "$PLAN_ID" --expect-rev "$PLAN_REV" --expect-brief-sha256 "$PLAN_SHA"', text)
+        # The plan is captured into variables before the prompt and never read from the file again afterwards.
+        self.assertLess(text.index("plan_binding"), prompt)
+        self.assertNotIn("plan.json", text[prompt:])
         self.assertLess(text.index("LEL_LIB_SHA256"), text.index('. "$HERE/2029-live-start-lib.sh"'))
         self.assertLess(text.index("LEL_PINS_SHA256"), text.index('. "$HERE/2029-live-start-lib.sh"'))
 
