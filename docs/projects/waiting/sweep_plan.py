@@ -365,7 +365,7 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
         else:
             seen[key] = card
 
-    closed = {a["card"] for a in actions}
+    closed = {a["card"] for a in actions if a["do"] == "close"}  # a skipped close leaves the card open
     for card in owned:
         if card["id"] in closed:
             continue

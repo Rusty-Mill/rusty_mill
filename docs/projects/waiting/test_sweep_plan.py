@@ -570,6 +570,18 @@ class Apply(unittest.TestCase):
         acts = run([], [old, new])
         self.assertIn(("close", "new", 4), [(a["do"], a["card"], a.get("rev")) for a in acts])
 
+    def test_a_skipped_duplicate_close_still_blocks_a_successor_filing(self):
+        """Two owned duplicates; the newest has no revision so its close is skipped. A changed step
+        closes the oldest, but the newest stays open, so nothing may be filed beside it."""
+        old = card("session_EXAMPLE1", "old step", cid="old", created=1, rev=3)
+        new = card("session_EXAMPLE1", "old step", cid="new", created=2, rev=None)
+        s1 = session(1, step="a new step")
+        direct = {"session_EXAMPLE1": {**s1}}
+        acts = run([s1], [old, new], direct=direct, occurrences={"session_EXAMPLE1": None})
+        self.assertEqual(["old"], [a["card"] for a in acts if a["do"] == "close"])
+        self.assertNotIn("file", [a["do"] for a in acts])
+        self.assertTrue(any(a["do"] == "skip" and a.get("card") == "new" for a in acts))
+
     def test_no_known_revision_means_no_close(self):
         for rev in (None, 0, -1, "7", True, 7.5):
             with self.subTest(rev=rev):
