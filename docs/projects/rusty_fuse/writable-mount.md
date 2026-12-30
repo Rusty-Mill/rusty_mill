@@ -126,7 +126,7 @@ Every difference from NTFS is in [divergences.md](divergences.md) with its test.
 
 ## Getting notes in and out
 
-`vmd_transfer` (example of `rusty_vmd_sqlite`) imports a folder of `.md` files into the store and
+`rusty_wiki import` / `export` (`crates/apps/rusty_wiki`) imports a folder of `.md` files into the store and
 exports it back as plain files, with `rusty_vmd`'s transfer rule: an exported file that differs is
 never overwritten, and nothing is deleted. A changed file on re-import becomes a new revision, so
 the replaced version stays in history. Usage and limits:
