@@ -42,6 +42,19 @@ a remind-me seal matching its bytes, or an index that does not name exactly the 
 once, or names none.
 `export` does not write ADRs out.
 
+## The window
+
+```bash
+cargo build --release -p rusty_wiki --features ui,winfsp
+rusty_wiki ui
+```
+
+Mounts and unmounts without the command line. Drop a `.db` store and the ADR fetch program on the
+window, copy a project name and press **Paste**, pick the drive, press **Mount**. It runs `mount`
+as a child and shows its output; closing the window unmounts. Settings are kept in
+`%APPDATA%\rusty_wiki\ui.json`. There is no typing into the window yet, and it shows one ADR
+project at a time.
+
 ## Windows
 
 Mounting needs [WinFsp](https://github.com/winfsp/winfsp) (`winget install WinFsp.WinFsp`) and the

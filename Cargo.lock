@@ -11090,12 +11090,16 @@ dependencies = [
  "rusty_fuse_vmd",
  "rusty_fuse_winfsp",
  "rusty_json",
+ "rusty_render",
+ "rusty_render_host",
  "rusty_sha2",
+ "rusty_ui",
  "rusty_vmd",
  "rusty_vmd_files",
  "rusty_vmd_remind_me",
  "rusty_vmd_sqlite",
  "tempfile",
+ "winit",
 ]
 
 [[package]]
