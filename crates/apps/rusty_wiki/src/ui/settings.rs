@@ -15,8 +15,12 @@ pub struct Settings {
     pub project: String,
     /// What fetches the ADRs: `wiki-adr.cmd` or `rusty-remind-me`.
     pub program: Option<PathBuf>,
+    /// Editing, and replaying held drafts, are chosen for each mount: neither is
+    /// saved, and both reset when a store is chosen or a mount ends.
     pub write: bool,
     pub replay: bool,
+    /// The drive of a mount not yet known to have unmounted cleanly.
+    pub unconfirmed: Option<char>,
 }
 
 impl Default for Settings {
@@ -28,6 +32,7 @@ impl Default for Settings {
             program: None,
             write: false,
             replay: false,
+            unconfirmed: None,
         }
     }
 }
@@ -62,7 +67,10 @@ impl Settings {
     pub fn drop_file(&mut self, path: PathBuf) -> Result<(), String> {
         let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         match extension.to_ascii_lowercase().as_str() {
-            "db" | "sqlite" => self.store = Some(path),
+            "db" | "sqlite" => {
+                self.store = Some(path);
+                self.read_only();
+            }
             "cmd" | "bat" | "exe" => self.program = Some(path),
             _ => {
                 return Err(format!(
@@ -72,6 +80,18 @@ impl Settings {
             }
         }
         Ok(())
+    }
+
+    /// Back to the safe default: no editing, held drafts stay held.
+    pub fn read_only(&mut self) {
+        self.write = false;
+        self.replay = false;
+    }
+
+    pub fn toggle_write(&mut self) {
+        let write = !self.write;
+        self.read_only();
+        self.write = write;
     }
 
     /// Takes pasted text as the project name.
@@ -100,8 +120,8 @@ impl Settings {
         all.insert("drive", self.drive.to_string().as_str());
         all.insert("project", self.project.as_str());
         all.insert("program", text(&self.program));
-        all.insert("write", Value::from(self.write));
-        all.insert("replay", Value::from(self.replay));
+        let unconfirmed = self.unconfirmed.map(String::from).unwrap_or_default();
+        all.insert("unconfirmed", unconfirmed.as_str());
         all.to_json_string()
     }
 
@@ -114,15 +134,12 @@ impl Settings {
         };
         let text = |key| all.get(key).and_then(Value::as_str).unwrap_or("");
         let path = |key| Some(PathBuf::from(text(key))).filter(|p| !p.as_os_str().is_empty());
-        let on = |key| all.get(key).and_then(Value::as_bool).unwrap_or(false);
+        let letter = |key| text(key).chars().next().filter(|c| matches!(c, 'D'..='Z'));
         settings.store = path("store");
         settings.program = path("program");
-        if let Some(drive @ 'D'..='Z') = text("drive").chars().next() {
-            settings.drive = drive;
-        }
+        settings.drive = letter("drive").unwrap_or(settings.drive);
+        settings.unconfirmed = letter("unconfirmed");
         settings.project = cli::plain(text("project")).unwrap_or("").to_owned();
-        settings.write = on("write");
-        settings.replay = on("replay");
         settings
     }
 }
@@ -148,6 +165,7 @@ mod tests {
             program: Some("wiki-adr.cmd".into()),
             write: true,
             replay: true,
+            unconfirmed: Some('R'),
         }
     }
 
@@ -207,6 +225,19 @@ mod tests {
     }
 
     #[test]
+    fn editing_and_replay_are_chosen_again_for_each_store() {
+        let mut settings = full();
+        settings.drop_file("other.db".into()).expect("store");
+        assert!(!settings.write && !settings.replay);
+        let mut settings = full();
+        settings.drop_file("fetch.cmd".into()).expect("program");
+        assert!(settings.replay, "a new fetch program is not a new store");
+        settings.toggle_write();
+        settings.toggle_write();
+        assert!(settings.write && !settings.replay);
+    }
+
+    #[test]
     fn drive_letters_cycle() {
         let mut settings = Settings::default();
         let seen: String = (0..4)
@@ -220,7 +251,11 @@ mod tests {
 
     #[test]
     fn survives_a_round_trip_and_a_damaged_file() {
-        assert_eq!(Settings::from_json(&full().to_json()), full());
+        let mut restored = full();
+        restored.read_only();
+        assert_eq!(Settings::from_json(&full().to_json()), restored);
+        let old = r#"{"write":true,"replay":true}"#;
+        assert_eq!(Settings::from_json(old), Settings::default());
         assert_eq!(Settings::from_json("not json"), Settings::default());
         let odd = r#"{"drive":"7","project":"a b","write":"yes","store":""}"#;
         assert_eq!(Settings::from_json(odd), Settings::default());

@@ -16,6 +16,8 @@ use super::view::{self, Model, State};
 
 /// How often a running mount's output is read.
 const POLL: Duration = Duration::from_millis(200);
+/// How long a closing window waits for the unmount to be confirmed.
+const UNMOUNT_WAIT: Duration = Duration::from_secs(10);
 /// The log keeps this many lines.
 const LOG_LINES: usize = 200;
 
@@ -65,6 +67,8 @@ impl Control {
                 self.mounted = false;
                 self.log.clear();
                 self.notice = "Mounting…".to_owned();
+                self.settings.unconfirmed = Some(self.settings.drive);
+                self.save();
             }
             Err(e) => self.notice = format!("Could not start: {e}"),
         }
@@ -85,11 +89,14 @@ impl Control {
         let over = self.log.len().saturating_sub(LOG_LINES);
         self.log.drain(..over);
         let Some(status) = ended else { return };
-        self.notice = match status.success() {
-            true => "Unmounted".to_owned(),
-            false => "The mount failed: see below".to_owned(),
-        };
+        let (notice, confirmed) = outcome(self.mounted, status.success());
+        self.notice = notice.to_owned();
+        if confirmed {
+            self.settings.unconfirmed = None;
+        }
         self.session = None;
+        self.settings.read_only();
+        self.save();
     }
 
     fn click(&mut self, id: rusty_render::Id, pasted: Option<String>) {
@@ -114,11 +121,36 @@ impl Control {
             }
             view::CLEAR_PROJECT => self.settings.project.clear(),
             view::CLEAR_PROGRAM => self.settings.program = None,
-            view::WRITE => self.settings.write = !self.settings.write,
+            view::WRITE => self.settings.toggle_write(),
             view::REPLAY => self.settings.replay = !self.settings.replay,
             _ => return,
         }
         self.save();
+    }
+}
+
+/// What to say when the child ends, and whether the drive is known to be free:
+/// it is if nothing was ever mounted, or the unmount succeeded.
+fn outcome(mounted: bool, success: bool) -> (&'static str, bool) {
+    match (mounted, success) {
+        (_, true) => ("Unmounted", true),
+        (false, false) => ("The mount failed: see below", true),
+        (true, false) => ("Ended with an error: check the drive and see below", false),
+    }
+}
+
+impl Drop for Control {
+    fn drop(&mut self) {
+        let Some(mut session) = self.session.take() else {
+            return;
+        };
+        if session.finish(UNMOUNT_WAIT) {
+            self.settings.unconfirmed = None;
+            self.save();
+        } else {
+            let drive = self.settings.drive;
+            eprintln!("rusty_wiki: unmounting {drive}: is not confirmed; check the drive");
+        }
     }
 }
 
@@ -188,12 +220,16 @@ pub fn run() -> Result<(), String> {
     let saved = file
         .as_deref()
         .and_then(|f| std::fs::read_to_string(f).ok());
+    let settings = saved.map_or_else(Settings::default, |json| Settings::from_json(&json));
+    let notice = settings.unconfirmed.map_or_else(String::new, |drive| {
+        format!("Last mount on {drive}: was not confirmed unmounted")
+    });
     let control = Control {
-        settings: saved.map_or_else(Settings::default, |json| Settings::from_json(&json)),
+        settings,
         file,
         session: None,
         mounted: false,
-        notice: String::new(),
+        notice,
         log: Vec::new(),
         chrome: Chrome::from_theme(&Theme::default()),
         font,
@@ -211,6 +247,14 @@ pub fn run() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_clean_or_never_started_mount_frees_the_drive() {
+        assert!(outcome(true, true).1);
+        assert!(outcome(false, true).1);
+        assert!(outcome(false, false).1);
+        assert!(!outcome(true, false).1);
+    }
 
     #[test]
     fn terminal_advice_is_left_out_of_the_log() {
