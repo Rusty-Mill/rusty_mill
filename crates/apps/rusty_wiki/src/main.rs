@@ -5,11 +5,14 @@
 //! rusty_wiki mount  <store.db> <mount point> [--write [--recovery <folder>] [--replay-drafts]]
 //!                   [--adr <project> --remind-me <program> [--adr-every <seconds>]]
 //! rusty_wiki export <store.db> <folder>
+//! rusty_wiki ui
 //! ```
 
 mod cli;
 mod mount;
 mod transfer;
+#[cfg(feature = "ui")]
+mod ui;
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -25,6 +28,7 @@ fn run(command: &Command<'_>) -> Result<(), String> {
             mount::about();
             return Ok(());
         }
+        Command::Ui => return window(),
         Command::Mount {
             db,
             point,
@@ -35,6 +39,16 @@ fn run(command: &Command<'_>) -> Result<(), String> {
         Command::Export { db, folder } => transfer::export(db, folder, out)?,
     };
     finish(&summary, out)
+}
+
+#[cfg(feature = "ui")]
+fn window() -> Result<(), String> {
+    ui::run()
+}
+
+#[cfg(not(feature = "ui"))]
+fn window() -> Result<(), String> {
+    Err("this build has no window; build with `--features ui`".to_owned())
 }
 
 /// A transfer succeeds only if its report reached the output and nothing was refused.

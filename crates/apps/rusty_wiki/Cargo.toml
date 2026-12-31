@@ -21,6 +21,13 @@ rusty_vmd = { path = "../../libs/storage/rusty_vmd" }
 rusty_vmd_remind_me = { path = "../../libs/storage/rusty_vmd_remind_me" }
 rusty_json = { workspace = true }
 rusty_sha2 = { workspace = true }
+rusty_render = { workspace = true, optional = true }
+rusty_render_host = { path = "../../libs/ui/rusty_render_host", optional = true, features = [
+    "softbuffer",
+    "clipboard",
+] }
+rusty_ui = { workspace = true, optional = true }
+winit = { version = "0.30", optional = true }
 rusty_vmd_files = { path = "../../libs/storage/rusty_vmd_files" }
 rusty_vmd_sqlite = { path = "../../libs/storage/rusty_vmd_sqlite" }
 
@@ -31,5 +38,12 @@ rusty_fuse_winfsp = { path = "../../libs/storage/rusty_fuse/crates/rusty_fuse_wi
 tempfile = { workspace = true }
 
 [features]
+# `rusty_wiki ui`: the mount window.
+ui = [
+    "dep:rusty_render",
+    "dep:rusty_render_host",
+    "dep:rusty_ui",
+    "dep:winit",
+]
 # Off by default (D1169, D1176): a default build binds no third-party kernel driver.
 winfsp = ["dep:rusty_fuse_winfsp", "rusty_fuse_winfsp/winfsp"]

@@ -7,12 +7,15 @@ const USAGE: &str = "usage:
   rusty_wiki mount <store.db> <mount point> [--write [--recovery <folder>] [--replay-drafts]]
                    [--adr <project> --remind-me <program> [--adr-every <seconds>]]
   rusty_wiki export <store.db> <folder>
+  rusty_wiki ui
   rusty_wiki --version";
 
 /// What the command line asked for.
 #[derive(Debug, PartialEq)]
 pub enum Command<'a> {
     About,
+    /// The mount window.
+    Ui,
     Import {
         folder: &'a Path,
         db: &'a Path,
@@ -58,6 +61,7 @@ pub fn parse(args: &[String]) -> Result<Command<'_>, String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match *args.as_slice() {
         ["--version" | "--about"] => Ok(Command::About),
+        ["ui"] => Ok(Command::Ui),
         ["import", folder, db] => Ok(Command::Import {
             folder: Path::new(folder),
             db: Path::new(db),
@@ -117,7 +121,7 @@ fn seconds(text: &str) -> Option<u64> {
 
 /// A project name is a folder here and may reach a shell on the far side of
 /// `--remind-me`, so only plain ones pass.
-fn plain(project: &str) -> Option<&str> {
+pub(crate) fn plain(project: &str) -> Option<&str> {
     let ok = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
     let start = project.starts_with(|c: char| c.is_ascii_alphanumeric());
     (start && project.chars().all(ok)).then_some(project)
