@@ -122,6 +122,7 @@ members = [
     "crates/apps/rusty_mux/crates/ctl",
     "crates/apps/rusty_mux/crates/mcp",
     "crates/apps/rusty_mux/crates/proto",
+    "crates/apps/rusty_mux/crates/pythrust",
     "crates/apps/rusty_mux/crates/script",
     "crates/apps/rusty_mux/crates/server",
     "crates/apps/rusty_mux/crates/status",

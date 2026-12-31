@@ -10464,6 +10464,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_mux_pythrust"
+version = "0.1.0"
+dependencies = [
+ "rusty_mux_client",
+ "rusty_mux_core",
+ "rusty_mux_proto",
+ "rusty_term_core",
+ "rusty_uuid",
+]
+
+[[package]]
 name = "rusty_mux_script"
 version = "0.1.0"
 dependencies = [
