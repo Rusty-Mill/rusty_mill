@@ -20,6 +20,7 @@ pub mod model;
 pub mod output;
 pub mod quant;
 pub mod server;
+pub mod stt_client;
 pub mod tensor;
 pub mod timing;
 pub mod tokenizer;

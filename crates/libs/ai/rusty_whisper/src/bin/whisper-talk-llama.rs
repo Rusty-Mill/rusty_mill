@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusty_whisper::llm_client::{ChatClient, ChatOptions, Message};
+use rusty_whisper::stt_client::SttClient;
 use rusty_whisper::{json, mic, model, transcribe};
 
 /// whisper.cpp's default persona template (`examples/talk-llama/talk-llama.cpp`,
@@ -46,6 +47,9 @@ struct Params {
     llama_host: String,
     llama_port: u16,
     llama_model: String,
+    stt_host: Option<String>,
+    stt_port: u16,
+    stt_path: String,
     person: String,
     bot_name: String,
     prompt_file: Option<String>,
@@ -77,6 +81,9 @@ impl Default for Params {
             llama_host: "127.0.0.1".to_string(),
             llama_port: 8080,
             llama_model: String::new(),
+            stt_host: None,
+            stt_port: 8081,
+            stt_path: "/v1/audio/transcriptions".to_string(),
             // whisper.cpp defaults these to "Georgi"/"LLaMA" (its author's
             // name and the model family it happened to demo with); this
             // crate isn't tied to either, so a generic default reads better.
@@ -121,6 +128,11 @@ fn print_help() {
     eprintln!("  --prompt-file PATH      override the built-in persona template (same {{0}}../{{4}} placeholders)");
     eprintln!("  --session PATH          persist/resume conversation history (JSON) across runs");
     eprintln!("  --wake-command STRING   require this phrase (fuzzy-matched) at the start of every utterance");
+    eprintln!("  --stt-host HOST         transcribe on a server instead of locally (then --model is not needed)");
+    eprintln!("  --stt-port N            that server's port (default 8081)");
+    eprintln!(
+        "  --stt-path PATH         its transcription path (default /v1/audio/transcriptions)"
+    );
     eprintln!("  --heard-ok STRING       spoken (if --speak set) once the wake check passes, before the LLM call");
     eprintln!("  --speak COMMAND         TTS command to run per reply (default: none, text-only)");
     eprintln!("  --speak-file PATH       file the reply text is written to before --speak runs (default ./to_speak.txt)");
@@ -175,6 +187,9 @@ fn parse_args() -> Result<Params, ()> {
             "--llama-host" => p.llama_host = next_string!("--llama-host"),
             "--llama-port" => p.llama_port = next_parse!("--llama-port"),
             "--llama-model" => p.llama_model = next_string!("--llama-model"),
+            "--stt-host" => p.stt_host = Some(next_string!("--stt-host")),
+            "--stt-port" => p.stt_port = next_parse!("--stt-port"),
+            "--stt-path" => p.stt_path = next_string!("--stt-path"),
             "--person" => p.person = next_string!("--person"),
             "--bot-name" => p.bot_name = next_string!("--bot-name"),
             "--prompt-file" => p.prompt_file = args.next(),
@@ -382,6 +397,33 @@ fn speak(speak_cmd: &str, speak_file: &Path, voice_id: &str, text: &str) {
     }
 }
 
+/// Where speech becomes text: this process, or a server with a GPU.
+enum Transcriber<'a> {
+    Local {
+        model: &'a model::Model,
+        opts: &'a transcribe::Options,
+    },
+    Remote(SttClient),
+}
+
+impl Transcriber<'_> {
+    fn transcribe(&self, samples: &[f32]) -> Result<String, String> {
+        match self {
+            Transcriber::Local { model, opts } => Ok(join_segments(
+                transcribe::transcribe(model, samples, opts)
+                    .segments
+                    .iter()
+                    .map(|s| s.text.as_str()),
+            )),
+            Transcriber::Remote(client) => client.transcribe(samples, mic::SAMPLE_RATE),
+        }
+    }
+}
+
+fn join_segments<'a>(texts: impl Iterator<Item = &'a str>) -> String {
+    texts.map(str::trim).collect::<Vec<_>>().join(" ")
+}
+
 /// One line per turn saying where the time went, so a slow conversation
 /// can be blamed on the right stage.
 fn turn_timing(stt: Duration, llm: Duration, speak: Duration) -> String {
@@ -406,18 +448,21 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
 
-    let Some(model_path) = &p.model_path else {
-        eprintln!("--model is required (see --help)");
-        return std::process::ExitCode::FAILURE;
-    };
-    let whisper_model = match std::fs::File::open(model_path)
-        .and_then(|f| model::load_model(&mut std::io::BufReader::new(f)))
-    {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("failed to load whisper model {model_path}: {e}");
+    let whisper_model = match (&p.stt_host, &p.model_path) {
+        (Some(_), _) => None,
+        (None, None) => {
+            eprintln!("--model or --stt-host is required (see --help)");
             return std::process::ExitCode::FAILURE;
         }
+        (None, Some(model_path)) => match std::fs::File::open(model_path)
+            .and_then(|f| model::load_model(&mut std::io::BufReader::new(f)))
+        {
+            Ok(m) => Some(m),
+            Err(e) => {
+                eprintln!("failed to load whisper model {model_path}: {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        },
     };
 
     let device_name: Option<String> = if p.capture_id >= 0 {
@@ -495,6 +540,17 @@ fn main() -> std::process::ExitCode {
         ..transcribe::Options::default()
     };
 
+    let transcriber = match (&p.stt_host, &whisper_model) {
+        (Some(host), _) => {
+            Transcriber::Remote(SttClient::new(host.clone(), p.stt_port, p.stt_path.clone()))
+        }
+        (None, Some(model)) => Transcriber::Local {
+            model,
+            opts: &whisper_opts,
+        },
+        (None, None) => return std::process::ExitCode::FAILURE, // ruled out above
+    };
+
     let llm = ChatClient::new(p.llama_host.clone(), p.llama_port, p.llama_model.clone());
     let chat_opts = ChatOptions {
         temperature: Some(p.temperature),
@@ -543,14 +599,14 @@ fn main() -> std::process::ExitCode {
         t_last = Instant::now();
 
         let t_stt = Instant::now();
-        let transcript = transcribe::transcribe(&whisper_model, &window, &whisper_opts);
+        let heard = match transcriber.transcribe(&window) {
+            Ok(heard) => heard,
+            Err(e) => {
+                eprintln!("transcription failed: {e}");
+                continue;
+            }
+        };
         let stt = t_stt.elapsed();
-        let heard: String = transcript
-            .segments
-            .iter()
-            .map(|s| s.text.trim())
-            .collect::<Vec<_>>()
-            .join(" ");
         if heard.is_empty() {
             continue;
         }
@@ -615,6 +671,12 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn join_segments_trims_each_and_joins_with_one_space() {
+        assert_eq!(join_segments([" hi ", "there\n"].into_iter()), "hi there");
+        assert_eq!(join_segments(std::iter::empty()), "");
+    }
 
     #[test]
     fn turn_timing_reports_each_stage_in_milliseconds() {

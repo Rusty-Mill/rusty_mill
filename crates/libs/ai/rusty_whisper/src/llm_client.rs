@@ -150,7 +150,7 @@ const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 /// Reads an HTTP/1.1 response's status line, headers (for
 /// `Content-Length`), then exactly that many body bytes.
-fn read_response(stream: &mut TcpStream) -> std::io::Result<(u16, String)> {
+pub(crate) fn read_response(stream: &mut TcpStream) -> std::io::Result<(u16, String)> {
     let mut reader = BufReader::new(stream);
     let mut status_line = String::new();
     reader.read_line(&mut status_line)?;
@@ -200,7 +200,7 @@ fn extract_reply(body: &str) -> Result<String, String> {
         .ok_or_else(|| format!("unexpected response shape: {body}"))
 }
 
-fn extract_error(body: &str) -> String {
+pub(crate) fn extract_error(body: &str) -> String {
     crate::json::parse(body)
         .ok()
         .and_then(|v| v.get("error").and_then(|e| e.get("message")).cloned())

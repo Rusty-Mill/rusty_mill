@@ -176,6 +176,7 @@ cargo run --release --features mic --bin whisper-talk-llama -- \
 | `--prompt-file PATH` | override the built-in persona template (same `{0}`../`{4}` placeholders) |
 | `--session PATH` | persist/resume conversation history (JSON) across runs |
 | `--wake-command STRING` | require this phrase (fuzzy-matched) at the start of every utterance |
+| `--stt-host`/`--stt-port`/`--stt-path` | transcribe on a server instead of in this process: posts each utterance as a WAV to an OpenAI-compatible endpoint (defaults: port `8081`, path `/v1/audio/transcriptions`), e.g. whisper.cpp's `whisper-server` on a GPU. `--model` is then not needed |
 | `--speak COMMAND` | TTS command to run per reply, called as `COMMAND <voice-id> <file>` (default: none, text-only). `examples/talk/speak.ps1` is one for Windows' built-in voices |
 | `-t`/`--top-k`/`--top-p`/`--min-p`/`--seed` | LLM sampling params, forwarded to the server's chat-completions request |
 | `--max-tokens N` | caps the LLM reply length — repurposed from whisper.cpp's `-mt` (which caps transcription; this crate has no analogous knob there) |
@@ -246,6 +247,7 @@ arrive, `finish()` at end of input) — the CLI's stdin mode is built on it.
 | `src/mic.rs` | native microphone capture via `cpal` (feature `mic`) |
 | `src/json.rs` | minimal JSON value parser + string escaper (zero-dependency) |
 | `src/llm_client.rs` | HTTP client for OpenAI-compatible chat-completions endpoints (`whisper-talk-llama`) |
+| `src/stt_client.rs` | HTTP client for an OpenAI-compatible transcription endpoint (`whisper-talk-llama --stt-host`) |
 
 ## Validation
 
