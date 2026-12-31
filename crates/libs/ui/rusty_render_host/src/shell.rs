@@ -73,10 +73,11 @@ pub trait App {
     /// A file was dropped on the window (one call per file). The shell draws
     /// again afterwards. Ignored by default.
     fn file_dropped(&mut self, _path: PathBuf, _cx: &mut Cx) {}
-    /// Whether the app is editing text now. While it is, keys are offered to
-    /// [`typed`](Self::typed) and the OS input method is on. No by default.
-    fn takes_text(&self) -> bool {
-        false
+    /// The editor taking text now, if one is. While one is, keys are offered to
+    /// [`typed`](Self::typed) and the OS input method is on. A composition
+    /// begun in one editor is never delivered to another. None by default.
+    fn text_target(&self) -> Option<Id> {
+        None
     }
     /// Something typed, offered before it is routed. True when the app used it;
     /// otherwise Tab, Enter and Space route as usual.
@@ -152,8 +153,7 @@ pub fn run(config: Config, app: impl App) -> Result<(), Error> {
             commands: Commands::default(),
         },
         closing: false,
-        text_input: false,
-        composing: false,
+        composition: Composition::default(),
     };
     event_loop.run_app(&mut shell).map_err(Error::Loop)?;
     shell.failed.map_or(Ok(()), |e| Err(Error::Window(e)))
@@ -177,10 +177,18 @@ struct Shell<A: App> {
     io: Io,
     /// The app asked to close the window; the loop ends at the next event.
     closing: bool,
-    /// Whether the OS input method is on.
-    text_input: bool,
-    /// An input method is composing: it owns the keys.
-    composing: bool,
+    composition: Composition,
+}
+
+/// Where the input method stands.
+#[derive(Clone, Copy, Debug, Default)]
+struct Composition {
+    /// The editor the input method was last turned on for.
+    enabled_for: Option<Id>,
+    /// The editor the composition in progress began in.
+    owner: Option<Id>,
+    /// Uncommitted text is showing: its owner's keys belong to the method.
+    pending: bool,
 }
 
 impl<A: App> Shell<A> {
@@ -214,6 +222,25 @@ impl<A: App> Shell<A> {
                 Command::Close => self.closing = true,
             }
         }
+        self.follow_text_target();
+    }
+
+    /// Turns the input method on or off as the app's editor changes. Off and on
+    /// again between two editors, which drops what was being composed.
+    fn follow_text_target(&mut self) {
+        let target = self.app.text_target();
+        if target == self.composition.enabled_for {
+            return;
+        }
+        if let Some(window) = &self.window {
+            if self.composition.enabled_for.is_some() {
+                window.set_ime_allowed(false);
+            }
+            if target.is_some() {
+                window.set_ime_allowed(true);
+            }
+        }
+        self.composition.enabled_for = target;
     }
 
     /// The resize edge at the cursor, or none: edges only exist on an
@@ -263,13 +290,25 @@ impl<A: App> Shell<A> {
 
     /// Offers `typed` to an app that is editing text. True when it was used.
     fn offer(&mut self, typed: Typed) -> bool {
-        self.app.takes_text() && self.tell(|app, cx| app.typed(&typed, cx))
+        self.app.text_target().is_some() && self.tell(|app, cx| app.typed(&typed, cx))
     }
 
-    fn key(&mut self, key: &Key, text: Option<&str>) {
-        if self.composing {
+    /// A key press. A synthetic one, which winit reports for keys already held
+    /// when the window gains focus, was not typed here and does nothing.
+    fn key(&mut self, key: &Key, text: Option<&str>, synthetic: bool) {
+        if synthetic {
             return;
         }
+        let Composition { owner, pending, .. } = self.composition;
+        if pending && owner == self.app.text_target() {
+            return;
+        }
+        // A key that reaches us means any earlier composition is over.
+        self.composition = Composition {
+            owner: None,
+            pending: false,
+            ..self.composition
+        };
         if typed_key(key, text, self.mods).is_some_and(|typed| self.offer(typed)) {
             return;
         }
@@ -278,14 +317,29 @@ impl<A: App> Shell<A> {
 
     fn input_method(&mut self, ime: Ime) {
         match ime {
-            Ime::Preedit(text, _) => self.composing = !text.is_empty(),
+            Ime::Preedit(text, _) => {
+                self.composition.pending = !text.is_empty();
+                // winit empties the preedit just before committing, so only
+                // text starts an ownership and emptying never ends one.
+                if self.composition.pending && self.composition.owner.is_none() {
+                    self.composition.owner = self.app.text_target();
+                }
+            }
             Ime::Commit(text) => {
-                self.composing = false;
-                self.offer(Typed::Text(text));
+                self.composition.pending = false;
+                let began_in = self.composition.owner.take();
+                if began_in.is_none_or(|owner| self.app.text_target() == Some(owner)) {
+                    self.offer(Typed::Text(text));
+                }
             }
             Ime::Enabled => {}
-            Ime::Disabled => self.composing = false,
+            Ime::Disabled => self.end_composition(),
         }
+    }
+
+    fn end_composition(&mut self) {
+        self.composition.owner = None;
+        self.composition.pending = false;
     }
 
     fn drop_file(&mut self, path: PathBuf) {
@@ -304,6 +358,7 @@ impl<A: App> Shell<A> {
                 }
             }
             WindowEvent::Ime(ime) => self.input_method(ime),
+            WindowEvent::Focused(false) => self.end_composition(),
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::Resized(PhysicalSize { width, height }) => {
                 self.send(HostEvent::Resize {
@@ -343,8 +398,12 @@ impl<A: App> Shell<A> {
                     dy: wheel_dy(delta),
                 });
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                self.key(&event.logical_key, event.text.as_deref());
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } if event.state == ElementState::Pressed => {
+                self.key(&event.logical_key, event.text.as_deref(), is_synthetic);
             }
             _ => {}
         }
@@ -357,12 +416,6 @@ impl<A: App> Shell<A> {
         let now = self.start.elapsed();
         self.frame = render(&mut self.host, &mut self.app, &mut self.io, &self.font, now);
         self.app.present(&window, &self.frame, &mut self.font);
-        let wanted = self.app.takes_text();
-        if wanted != self.text_input {
-            window.set_ime_allowed(wanted);
-            self.text_input = wanted;
-            self.composing = false;
-        }
         self.host.frames.drawn(now);
         self.run_commands();
     }
@@ -756,8 +809,7 @@ mod tests {
             failed: None,
             io: Io::default(),
             closing: false,
-            text_input: false,
-            composing: false,
+            composition: Composition::default(),
         };
         shell.host.frames.drawn(Duration::ZERO);
         assert_ne!(shell.host.frames.next(Duration::ZERO), Next::Now);
@@ -777,30 +829,44 @@ mod tests {
         assert_eq!(io.commands.take(), [Command::Drag, Command::Close]);
     }
 
-    /// An app that records what it is typed, and can refuse to close.
+    /// An app that records what it is typed and what is routed to it, and can
+    /// refuse to close. Its view has one button, id 1.
     #[derive(Default)]
     struct Editor {
-        editing: bool,
+        target: Option<Id>,
         uses: bool,
         dirty: bool,
-        heard: Vec<Typed>,
+        heard: Vec<(Id, Typed)>,
+        routed: Vec<Id>,
     }
 
     impl App for Editor {
         fn view(&mut self, _: &mut Cx) -> Node {
-            Node::column()
+            Node::column().child(Node::row().id(1).focusable().height(30.0))
         }
-        fn update(&mut self, _: Msg, _: &mut Cx) {}
+        fn update(&mut self, msg: Msg, _: &mut Cx) {
+            self.routed.push(msg.id);
+        }
         fn present(&mut self, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
-        fn takes_text(&self) -> bool {
-            self.editing
+        fn text_target(&self) -> Option<Id> {
+            self.target
         }
         fn typed(&mut self, typed: &Typed, _: &mut Cx) -> bool {
-            self.heard.push(typed.clone());
+            if let Some(target) = self.target {
+                self.heard.push((target, typed.clone()));
+            }
             self.uses
         }
         fn close_requested(&mut self, _: &mut Cx) -> bool {
             !self.dirty
+        }
+    }
+
+    fn editing(uses: bool) -> Editor {
+        Editor {
+            target: Some(7),
+            uses,
+            ..Editor::default()
         }
     }
 
@@ -824,11 +890,32 @@ mod tests {
             failed: None,
             io: Io::default(),
             closing: false,
-            text_input: false,
-            composing: false,
+            composition: Composition::default(),
         };
+        shell.frame = render(
+            &mut shell.host,
+            &mut shell.app,
+            &mut shell.io,
+            &shell.font,
+            Duration::ZERO,
+        );
         shell.host.frames.drawn(Duration::ZERO);
         shell
+    }
+
+    /// Focus the button, then press Enter and Space.
+    fn activate(shell: &mut Shell<Editor>) {
+        shell.key(&Key::Named(NamedKey::Tab), None, false);
+        shell.key(&Key::Named(NamedKey::Enter), Some("\r"), false);
+        shell.key(&Key::Named(NamedKey::Space), Some(" "), false);
+    }
+
+    fn preedit(text: &str) -> Ime {
+        Ime::Preedit(text.into(), None)
+    }
+
+    fn text(t: &str) -> Typed {
+        Typed::Text(t.into())
     }
 
     fn character(c: &str) -> Key {
@@ -874,28 +961,88 @@ mod tests {
     }
 
     #[test]
-    fn an_app_that_takes_no_text_is_not_offered_any() {
+    fn an_app_that_takes_no_text_is_offered_none_and_keys_route() {
         let mut shell = shell(Editor::default());
-        shell.key(&character("a"), Some("a"));
         shell.input_method(Ime::Commit("b".into()));
+        activate(&mut shell);
+        assert_eq!(shell.app.heard, []);
+        assert_eq!(shell.app.routed, [1, 1]);
+    }
+
+    #[test]
+    fn a_used_key_is_not_also_routed_and_an_unused_one_is() {
+        let mut used = shell(editing(true));
+        activate(&mut used);
+        assert_eq!(used.app.heard.len(), 3);
+        assert_eq!(used.app.routed, []);
+
+        let mut unused = shell(editing(false));
+        activate(&mut unused);
+        assert_eq!(unused.app.heard.len(), 3);
+        assert_eq!(unused.app.routed, [1, 1]);
+    }
+
+    #[test]
+    fn a_synthetic_press_neither_types_nor_routes() {
+        let mut shell = shell(editing(false));
+        shell.mods = ModifiersState::CONTROL;
+        shell.key(&character("s"), None, true);
+        shell.mods = ModifiersState::empty();
+        shell.key(&character("a"), Some("a"), true);
+        shell.key(&Key::Named(NamedKey::Tab), None, true);
+        shell.key(&Key::Named(NamedKey::Enter), None, true);
+        assert_eq!(shell.app.heard, []);
+        assert_eq!(shell.app.routed, []);
+        assert_eq!(shell.host.focus.owner(), None);
+    }
+
+    #[test]
+    fn composing_owns_the_keys_and_commits_once() {
+        let mut shell = shell(editing(true));
+        shell.input_method(preedit("に"));
+        shell.key(&character("n"), Some("n"), false);
+        shell.input_method(preedit(""));
+        shell.input_method(Ime::Commit("日".into()));
+        shell.key(&character("b"), Some("b"), false);
+        assert_eq!(shell.app.heard, [(7, text("日")), (7, text("b"))]);
+    }
+
+    #[test]
+    fn leaving_the_editor_drops_the_composition_and_frees_the_keys() {
+        let mut shell = shell(editing(true));
+        shell.input_method(preedit("に"));
+        shell.app.target = None;
+        shell.follow_text_target();
+        activate(&mut shell);
+        assert_eq!(shell.app.routed, [1, 1]);
+        shell.input_method(preedit(""));
+        shell.input_method(Ime::Commit("日".into()));
         assert_eq!(shell.app.heard, []);
     }
 
     #[test]
-    fn used_text_is_not_also_routed_and_composing_owns_the_keys() {
-        let mut shell = shell(Editor {
-            editing: true,
-            uses: true,
-            ..Editor::default()
-        });
-        shell.key(&character("a"), Some("a"));
-        shell.input_method(Ime::Preedit("に".into(), None));
-        shell.key(&character("n"), Some("n"));
+    fn a_queued_commit_never_reaches_another_editor() {
+        let mut shell = shell(editing(true));
+        shell.input_method(preedit("に"));
+        shell.app.target = Some(8);
+        shell.follow_text_target();
+        // Still queued from the first editor's composition.
+        shell.input_method(preedit("にほ"));
+        shell.input_method(preedit(""));
         shell.input_method(Ime::Commit("日".into()));
-        shell.key(&character("b"), Some("b"));
-        let text = |t: &str| Typed::Text(t.into());
-        assert_eq!(shell.app.heard, [text("a"), text("日"), text("b")]);
-        assert_eq!(shell.host.frames.next(Duration::ZERO), Next::Now);
+        assert_eq!(shell.app.heard, []);
+        shell.input_method(preedit("ご"));
+        shell.input_method(Ime::Commit("語".into()));
+        assert_eq!(shell.app.heard, [(8, text("語"))]);
+    }
+
+    #[test]
+    fn losing_focus_ends_a_composition() {
+        let mut shell = shell(editing(true));
+        shell.input_method(preedit("に"));
+        shell.end_composition();
+        shell.key(&character("b"), Some("b"), false);
+        assert_eq!(shell.app.heard, [(7, text("b"))]);
     }
 
     #[test]
