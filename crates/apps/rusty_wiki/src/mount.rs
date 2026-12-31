@@ -49,6 +49,14 @@ fn inside(folder: &Path, point: &str) -> Result<bool, String> {
     Ok(lower(resolved(folder)?).starts_with(lower(resolved(Path::new(&root))?)))
 }
 
+/// FNV-1a: names on disk must not change between builds, as `std`'s hasher may.
+#[cfg_attr(not(all(windows, feature = "winfsp")), allow(dead_code))]
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 /// Where a writable mount puts what the store cannot hold: `named`, or
 /// `<store>.recovery`. Refused on the mount itself, where saving there would
 /// wait on the save that needs it. The draft journal sits beside it, so it is

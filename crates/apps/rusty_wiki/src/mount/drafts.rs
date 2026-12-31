@@ -11,6 +11,8 @@ use std::time::UNIX_EPOCH;
 use rusty_vmd::{Ts, Vmd};
 use rusty_vmd_sqlite::{SqliteReports, SqliteStore};
 
+use super::fnv1a;
+
 use rusty_fuse_vmd::{Kept, VmdFs, WritableVmdFs};
 
 use super::outcome;
@@ -108,13 +110,6 @@ fn count(dir: &Path) -> usize {
 fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> {
     let listed = std::fs::read_dir(dir).into_iter().flatten();
     listed.filter_map(Result::ok).map(|e| e.path())
-}
-
-/// FNV-1a: the folder name must not change between builds, as `std`'s hasher may.
-fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &b| {
-        (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
 }
 
 #[cfg(test)]

@@ -36,7 +36,9 @@ mount opens and every 60 seconds.
 
 `<program>` is run as `<program> export --template adr --project <p> --out <dir>`:
 `rusty-remind-me` if its database is on this machine, or a script that fetches from the one that
-holds it. The last good copy is kept in `<store.db>.reports.db` and shows when a fetch fails.
+holds it. Each project's last good copy is kept in its own `<store.db>.adr-<project>-<hash>.db`, so a mount
+shows only the project it asked for. It shows when a fetch fails or looks incomplete: a file without
+its seal line, or an index that does not name exactly the other files, or names none.
 `export` does not write ADRs out.
 
 ## Windows
