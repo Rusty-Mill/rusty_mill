@@ -1,17 +1,12 @@
-//! Getting a folder of markdown notes into the SQLite document store that
-//! `rusty_fuse_winfsp --example mount_vmd` serves, and back out as plain files.
-//!
-//! ```text
-//! cargo run -p rusty_vmd_sqlite --example vmd_transfer -- import <folder> <documents.db>
-//! cargo run -p rusty_vmd_sqlite --example vmd_transfer -- export <documents.db> <folder>
-//! ```
+//! Getting a folder of markdown notes into the SQLite document store, and back
+//! out as plain files.
 //!
 //! **import** reads every `.md` file under `<folder>` (nested folders too) into the
 //! store, creating `<documents.db>` if it is missing. A file that is not a store is
 //! refused and left alone; a store in the older format is upgraded after a copy
 //! to `<documents.db>.v1.bak`, as when it is mounted for writing. Run it again and
 //! only files that changed are stored, one new revision each; the folder wins, and
-//! the version it replaces stays in the history (`vmd_history`). Documents that are
+//! the version it replaces stays in the history (the `vmd_history` example of `rusty_vmd_sqlite`). Documents that are
 //! not in the folder are left alone. The folder is only read.
 //!
 //! **export** writes the newest version of every document to `<folder>` (made if it
@@ -32,43 +27,17 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusty_vmd::{DocPath, DocStore, Error, PathAliases, Ts, REPORTS_PREFIX};
 use rusty_vmd_files::FileStore;
 use rusty_vmd_sqlite::SqliteStore;
 
-const USAGE: &str = "usage:
-  vmd_transfer import <folder> <documents.db>
-  vmd_transfer export <documents.db> <folder>";
-
 /// Largest file taken in: the mount's own limit for one document (writable-mount.md).
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Deepest folder nesting read, the same bound the file adapter uses.
 const MAX_DEPTH: usize = 32;
-
-#[derive(Debug, PartialEq)]
-enum Command<'a> {
-    Import { folder: &'a Path, db: &'a Path },
-    Export { db: &'a Path, folder: &'a Path },
-}
-
-fn parse(args: &[String]) -> Result<Command<'_>, String> {
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match *args.as_slice() {
-        ["import", folder, db] => Ok(Command::Import {
-            folder: Path::new(folder),
-            db: Path::new(db),
-        }),
-        ["export", db, folder] => Ok(Command::Export {
-            db: Path::new(db),
-            folder: Path::new(folder),
-        }),
-        _ => Err(USAGE.to_owned()),
-    }
-}
 
 /// What a name found in the folder is, before its content is looked at.
 #[derive(Debug, PartialEq)]
@@ -98,7 +67,7 @@ fn classify(rel: &str) -> Class {
 
 /// How many of each, and the exit status they imply.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Summary {
+pub struct Summary {
     added: usize,
     changed: usize,
     unchanged: usize,
@@ -108,8 +77,11 @@ struct Summary {
 
 impl Summary {
     /// Refusing anything is a failure, so a script notices a partial run.
-    fn failed(&self) -> bool {
-        self.refused > 0
+    pub fn check(&self) -> Result<(), String> {
+        if self.refused == 0 {
+            return Ok(());
+        }
+        Err("Some files were not transferred; see the lines marked NOT above.".to_owned())
     }
 
     fn line(&self, verb: &str) -> String {
@@ -347,7 +319,8 @@ fn keep_apart(folder: &Path, db: &Path, files: &[PathBuf]) -> Result<PathBuf, St
     Ok(target)
 }
 
-fn import(folder: &Path, db: &Path, out: &mut impl Write) -> Result<Summary, String> {
+/// Takes every markdown file under `folder` into the store at `db`.
+pub fn import(folder: &Path, db: &Path, out: &mut impl Write) -> Result<Summary, String> {
     if !folder.is_dir() {
         return Err(format!("{}: not a folder", folder.display()));
     }
@@ -410,9 +383,9 @@ fn parent_keys<'a>(
     })
 }
 
-/// Export streams note bodies, keeping one source body and (when comparing)
+/// Writes the newest version of every document under `folder`. Streams note bodies, keeping one source body and (when comparing)
 /// one destination body at a time. The name inventory holds no note content.
-fn export(db: &Path, folder: &Path, out: &mut impl Write) -> Result<Summary, String> {
+pub fn export(db: &Path, folder: &Path, out: &mut impl Write) -> Result<Summary, String> {
     let checked_db = keep_apart(folder, db, &[])?;
     // Refuses anything that is not already a store, and changes nothing.
     let store =
@@ -477,38 +450,22 @@ fn export(db: &Path, folder: &Path, out: &mut impl Write) -> Result<Summary, Str
     Ok(sum)
 }
 
-fn run(command: &Command<'_>, out: &mut impl Write) -> Result<Summary, String> {
-    let summary = match *command {
-        Command::Import { folder, db } => import(folder, db, out)?,
-        Command::Export { db, folder } => export(db, folder, out)?,
-    };
-    out.flush().map_err(io)?;
-    Ok(summary)
-}
-
-fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let done = parse(&args).and_then(|c| run(&c, &mut std::io::stdout().lock()));
-    match done {
-        Ok(summary) if summary.failed() => {
-            eprintln!("Some files were not transferred; see the lines marked NOT above.");
-            ExitCode::FAILURE
-        }
-        Ok(_) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("{message}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::Command;
     use std::path::PathBuf;
 
     fn dp(s: &str) -> DocPath {
         DocPath::parse(s).expect("path")
+    }
+
+    fn run(command: &Command<'_>, out: &mut Vec<u8>) -> Result<Summary, String> {
+        match *command {
+            Command::Import { folder, db } => import(folder, db, out),
+            Command::Export { db, folder } => export(db, folder, out),
+            _ => unreachable!("not a transfer"),
+        }
     }
 
     fn go(command: &Command<'_>) -> (Summary, String) {
@@ -536,30 +493,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_the_commands() {
-        let args = |all: &[&str]| all.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
-        let a = args(&["import", "notes", "d.db"]);
-        assert_eq!(
-            parse(&a),
-            Ok(Command::Import {
-                folder: Path::new("notes"),
-                db: Path::new("d.db")
-            })
-        );
-        let a = args(&["export", "d.db", "out"]);
-        assert_eq!(
-            parse(&a),
-            Ok(Command::Export {
-                db: Path::new("d.db"),
-                folder: Path::new("out")
-            })
-        );
-        assert!(parse(&args(&["import", "notes"])).is_err());
-        assert!(parse(&args(&["sync", "a", "b"])).is_err());
-        assert!(parse(&[]).is_err());
-    }
-
-    #[test]
     fn classifies_names() {
         assert_eq!(classify("a/b.MD"), Class::Document(dp("a/b.MD")));
         assert!(matches!(classify("a.txt"), Class::Skip(_)));
@@ -582,12 +515,13 @@ mod tests {
             sum.line("imported"),
             "Done: 3 imported (2 new, 1 changed), 3 unchanged, 4 skipped, 0 refused."
         );
-        assert!(!sum.failed());
+        assert!(sum.check().is_ok());
         assert!(Summary {
             refused: 1,
             ..Summary::default()
         }
-        .failed());
+        .check()
+        .is_err());
     }
 
     #[test]
@@ -684,7 +618,7 @@ mod tests {
         put(&src, "bad.md", &[0xff, 0xfe, 0x00]);
         let (sum, text) = go(&import_cmd(&src, &db));
         assert_eq!((sum.added, sum.skipped, sum.refused), (1, 2, 1));
-        assert!(sum.failed());
+        assert!(sum.check().is_err());
         assert!(
             text.contains("Skipped pic.png: not a markdown file"),
             "{text}"
@@ -768,7 +702,7 @@ mod tests {
             folder: &out_dir,
         });
         assert_eq!((sum.added, sum.unchanged, sum.refused), (1, 1, 1));
-        assert!(sum.failed());
+        assert!(sum.check().is_err());
         assert!(
             text.contains("NOT exported b.md: a file with other content is already there"),
             "{text}"

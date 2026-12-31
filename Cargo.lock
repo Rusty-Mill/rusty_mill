@@ -11061,7 +11061,6 @@ dependencies = [
  "rusty_sqlite",
  "rusty_time",
  "rusty_vmd",
- "rusty_vmd_files",
  "tempfile",
 ]
 
@@ -11082,6 +11081,18 @@ name = "rusty_vulkan"
 version = "0.1.0"
 dependencies = [
  "rusty_win32",
+]
+
+[[package]]
+name = "rusty_wiki"
+version = "0.1.0"
+dependencies = [
+ "rusty_fuse_vmd",
+ "rusty_fuse_winfsp",
+ "rusty_vmd",
+ "rusty_vmd_files",
+ "rusty_vmd_sqlite",
+ "tempfile",
 ]
 
 [[package]]

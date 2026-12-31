@@ -61,12 +61,12 @@ Differences from NTFS and from the port are listed in
 
 ### Getting your notes in and out
 
-The `vmd_transfer` example of `rusty_vmd_sqlite` copies a folder of `.md` files into the store, and
-back out as plain files. Close the mount first.
+The [`rusty_wiki`](../../../../../apps/rusty_wiki/README.md) app copies a folder of `.md` files into
+the store, and back out as plain files. Close the mount first.
 
 ```
-cargo run -p rusty_vmd_sqlite --example vmd_transfer -- import <folder> <documents.db>
-cargo run -p rusty_vmd_sqlite --example vmd_transfer -- export <documents.db> <folder>
+cargo run -p rusty_wiki -- import <folder> <documents.db>
+cargo run -p rusty_wiki -- export <documents.db> <folder>
 ```
 
 - **import** creates `documents.db` if it is missing and refuses a file that is not a store. Run it
