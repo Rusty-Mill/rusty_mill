@@ -12,15 +12,15 @@ use std::time::Duration;
 
 use rusty_fuse_vmd::{spawn_adr_sync, VmdAccess};
 use rusty_json::Value;
+use rusty_sha2::{Hash, Sha256};
 use rusty_vmd::{Error, Subscription, Ts};
 use rusty_vmd_sqlite::{SqliteReports, SqliteStore};
 
 use super::fnv1a;
 use crate::cli::Adr;
 
-/// The export's index file, and what the last line of every export file starts with.
+/// The export's index file.
 const INDEX: &str = "README.md";
-const SEAL: &str = "<!-- remind-me sha256:";
 
 /// Where `adr`'s snapshots are kept: one file per store and project, so a mount
 /// shows only the project it asked for. Nowhere without `--adr`.
@@ -66,7 +66,8 @@ where
 
 /// Refuses an export that may be partial. The sync removes what an export no
 /// longer lists, so only a whole one may replace the last copy: every file
-/// sealed, and the index naming exactly the other files, at least one.
+/// matching its seal, and the index naming exactly the other files, each once,
+/// at least one.
 fn whole(export: String) -> Result<String, Error> {
     match problem(&export) {
         None => Ok(export),
@@ -79,14 +80,18 @@ fn problem(export: &str) -> Option<String> {
         return Some("not a list of {name, text}".into());
     };
     if let Some((name, _)) = files.iter().find(|(_, text)| !sealed(text)) {
-        return Some(format!("{name} has no seal line"));
+        return Some(format!("{name} does not match its seal"));
     }
     let Some(at) = files.iter().position(|(name, _)| name == INDEX) else {
         return Some(format!("no {INDEX} index"));
     };
     let (_, index) = files.swap_remove(at);
-    let listed: BTreeSet<&str> = index.lines().filter_map(linked).collect();
+    let rows: Vec<&str> = index.lines().filter_map(linked).collect();
+    let listed: BTreeSet<&str> = rows.iter().copied().collect();
     let present: BTreeSet<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+    if listed.len() != rows.len() || present.len() != files.len() {
+        return Some("an ADR is named twice".into());
+    }
     if listed.is_empty() {
         return Some("the index lists no ADRs".into());
     }
@@ -105,8 +110,22 @@ fn files(export: &str) -> Option<Vec<(String, String)>> {
     list.as_array()?.iter().map(file).collect()
 }
 
+/// remind-me's seal: the last line, byte for byte, holds the SHA-256 of every
+/// byte before it (`export_seal` of `remind_me_core`).
 fn sealed(text: &str) -> bool {
-    text.lines().last().is_some_and(|l| l.starts_with(SEAL))
+    let Some(rest) = text.strip_suffix('\n') else {
+        return false;
+    };
+    let (body, last) = text.split_at(rest.rfind('\n').map_or(0, |at| at + 1));
+    last == seal_line(body)
+}
+
+fn seal_line(body: &str) -> String {
+    let hash: String = Sha256::digest(body.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("<!-- remind-me sha256:{hash}; verify: sed '$d' FILE | sha256sum -->\n")
 }
 
 /// The file an index row links: `| [ADR-0001](0001-slug.md) | ...`.
@@ -130,34 +149,59 @@ mod tests {
         list.to_json_string()
     }
 
+    fn seal(body: &str) -> String {
+        format!("{body}{}", seal_line(body))
+    }
+
+    /// The hash was taken with `sha256sum`, not with the code under test.
+    const KNOWN: &str = "# a\n<!-- remind-me sha256:fd99dedae7c3f7532f8a65d60f811a05dc9dc3e1c5936b0c554c98aafdad8c10; \
+                         verify: sed '$d' FILE | sha256sum -->\n";
+
+    #[test]
+    fn a_seal_is_checked_byte_for_byte() {
+        assert!(sealed(KNOWN));
+        for (why, bad) in [
+            ("altered body", KNOWN.replace("# a", "# b")),
+            ("CRLF", KNOWN.replace('\n', "\r\n")),
+            ("no final newline", KNOWN.trim_end().to_owned()),
+            ("cut seal", KNOWN[..KNOWN.len() - 20].to_owned()),
+            ("short hash", KNOWN.replacen("; verify", "0; verify", 1)),
+            ("other tail", KNOWN.replace("sha256sum", "md5sum")),
+            ("text after", format!("{KNOWN}x\n")),
+            ("no seal", "# a\n".to_owned()),
+        ] {
+            assert!(!sealed(&bad), "{why}");
+        }
+    }
+
     #[test]
     fn only_a_whole_export_may_replace_the_last_copy() {
-        let adr = ("0001-a.md", "# a\n<!-- remind-me sha256:0 -->\n");
-        let row = "| [ADR-0001](0001-a.md) | t |\n<!-- remind-me sha256:0 -->\n";
-        let index = (INDEX, row);
+        let row = "| [ADR-0001](0001-a.md) | t |\n";
+        let (adr, index) = (seal("# a\n"), seal(row));
+        let (adr, index) = (("0001-a.md", adr.as_str()), (INDEX, index.as_str()));
         let whole_one = export(&[adr, index]);
         assert_eq!(whole(whole_one.clone()), Ok(whole_one));
-        let none = (INDEX, "| ADR |\n<!-- remind-me sha256:0 -->\n");
+        let (none, twice) = (seal("| ADR |\n"), seal(&row.repeat(2)));
         let other = ("0002-b.md", adr.1);
         for (why, bad) in [
             ("nothing", export(&[])),
             ("no index", export(&[adr])),
-            ("no rows", export(&[none])),
+            ("no rows", export(&[(INDEX, &none)])),
             ("a file missing", export(&[index])),
             ("a file unlisted", export(&[adr, other, index])),
-            ("a cut file", export(&[("0001-a.md", "# a"), index])),
-            (
-                "a cut index",
-                export(&[adr, (INDEX, "| [ADR-0001](0001-a.md) |")]),
-            ),
+            ("a file twice", export(&[adr, adr, index])),
+            ("a row twice", export(&[adr, (INDEX, &twice)])),
+            ("two indexes", export(&[adr, index, index])),
+            ("an unsealed file", export(&[("0001-a.md", "# a\n"), index])),
+            ("an unsealed index", export(&[adr, (INDEX, row)])),
             ("not a list", "not json".to_owned()),
         ] {
             assert!(whole(bad).is_err(), "{why}");
         }
     }
 
-    /// The fake program is a shell script.
-    #[cfg(unix)]
+    /// The fake program is a shell script, and seals with GNU `sha256sum`.
+    #[cfg(target_os = "linux")]
     mod with_a_program {
         use rusty_fuse_vmd::VmdFs;
         use rusty_vmd::Vmd;
@@ -198,7 +242,9 @@ mod tests {
             let tmp = tempfile::tempdir().expect("tmp");
             let db = tmp.path().join("d.db");
             assert_eq!(synced(&db, "demo", Path::new(FAKE)), both("demo"));
-            for way in ["nothing", "no-rows", "short", "extra", "cut"] {
+            for way in [
+                "nothing", "no-rows", "short", "extra", "twice", "altered", "cut",
+            ] {
                 // Linked, not copied: a file just written may not be run yet.
                 let program = tmp.path().join(way);
                 std::os::unix::fs::symlink(FAKE, &program).expect("link");

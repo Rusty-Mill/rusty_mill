@@ -11090,6 +11090,7 @@ dependencies = [
  "rusty_fuse_vmd",
  "rusty_fuse_winfsp",
  "rusty_json",
+ "rusty_sha2",
  "rusty_vmd",
  "rusty_vmd_files",
  "rusty_vmd_remind_me",

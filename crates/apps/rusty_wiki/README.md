@@ -38,7 +38,8 @@ mount opens and every 60 seconds.
 `rusty-remind-me` if its database is on this machine, or a script that fetches from the one that
 holds it. Each project's last good copy is kept in its own `<store.db>.adr-<project>-<hash>.db`, so a mount
 shows only the project it asked for. It shows when a fetch fails or looks incomplete: a file without
-its seal line, or an index that does not name exactly the other files, or names none.
+a remind-me seal matching its bytes, or an index that does not name exactly the other files, each
+once, or names none.
 `export` does not write ADRs out.
 
 ## Windows
