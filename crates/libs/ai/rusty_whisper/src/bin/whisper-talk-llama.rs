@@ -382,6 +382,17 @@ fn speak(speak_cmd: &str, speak_file: &Path, voice_id: &str, text: &str) {
     }
 }
 
+/// One line per turn saying where the time went, so a slow conversation
+/// can be blamed on the right stage.
+fn turn_timing(stt: Duration, llm: Duration, speak: Duration) -> String {
+    format!(
+        "[timing] stt={}ms llm={}ms speak={}ms",
+        stt.as_millis(),
+        llm.as_millis(),
+        speak.as_millis()
+    )
+}
+
 fn main() -> std::process::ExitCode {
     let p = match parse_args() {
         Ok(p) => p,
@@ -531,7 +542,9 @@ fn main() -> std::process::ExitCode {
         capture.clear();
         t_last = Instant::now();
 
+        let t_stt = Instant::now();
         let transcript = transcribe::transcribe(&whisper_model, &window, &whisper_opts);
+        let stt = t_stt.elapsed();
         let heard: String = transcript
             .segments
             .iter()
@@ -552,6 +565,7 @@ fn main() -> std::process::ExitCode {
             if let Some(ack) = &p.heard_ok {
                 if let Some(cmd) = &p.speak_cmd {
                     speak(cmd, &p.speak_file, &p.speak_voice_id, ack);
+                    capture.clear();
                 }
             }
         }
@@ -565,7 +579,10 @@ fn main() -> std::process::ExitCode {
         let mut request_messages = vec![system_message.clone()];
         request_messages.extend(history.iter().cloned());
 
-        match llm.chat(&request_messages, &chat_opts) {
+        let t_llm = Instant::now();
+        let chat_result = llm.chat(&request_messages, &chat_opts);
+        let llm_took = t_llm.elapsed();
+        match chat_result {
             Ok(reply) => {
                 let reply = reply.trim().to_string();
                 println!("{}: {reply}", p.bot_name);
@@ -576,9 +593,16 @@ fn main() -> std::process::ExitCode {
                 if let Some(path) = &session_path {
                     save_session(path, &history);
                 }
+                let t_speak = Instant::now();
                 if let Some(cmd) = &p.speak_cmd {
                     speak(cmd, &p.speak_file, &p.speak_voice_id, &reply);
+                    // The mic kept recording while the reply played; drop
+                    // that audio so the bot does not answer its own voice
+                    // (whisper.cpp's talk-llama clears here too).
+                    capture.clear();
+                    t_last = Instant::now();
                 }
+                eprintln!("{}", turn_timing(stt, llm_took, t_speak.elapsed()));
             }
             Err(e) => {
                 eprintln!("LLM request failed: {e}");
@@ -591,6 +615,16 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turn_timing_reports_each_stage_in_milliseconds() {
+        let line = turn_timing(
+            Duration::from_millis(1200),
+            Duration::from_millis(850),
+            Duration::ZERO,
+        );
+        assert_eq!(line, "[timing] stt=1200ms llm=850ms speak=0ms");
+    }
 
     #[test]
     fn similarity_identical_strings_is_one() {

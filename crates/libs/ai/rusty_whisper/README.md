@@ -176,7 +176,7 @@ cargo run --release --features mic --bin whisper-talk-llama -- \
 | `--prompt-file PATH` | override the built-in persona template (same `{0}`../`{4}` placeholders) |
 | `--session PATH` | persist/resume conversation history (JSON) across runs |
 | `--wake-command STRING` | require this phrase (fuzzy-matched) at the start of every utterance |
-| `--speak COMMAND` | TTS command to run per reply (default: none, text-only — no TTS script ships with this crate, unlike whisper.cpp's own repo) |
+| `--speak COMMAND` | TTS command to run per reply, called as `COMMAND <voice-id> <file>` (default: none, text-only). `examples/talk/speak.ps1` is one for Windows' built-in voices |
 | `-t`/`--top-k`/`--top-p`/`--min-p`/`--seed` | LLM sampling params, forwarded to the server's chat-completions request |
 | `--max-tokens N` | caps the LLM reply length — repurposed from whisper.cpp's `-mt` (which caps transcription; this crate has no analogous knob there) |
 
@@ -185,6 +185,32 @@ persona + accumulated user/assistant turns) rather than upstream's raw
 growing-text-buffer-plus-antiprompt-match scheme; the server's own
 chat-template/EOS handling replaces the antiprompt match for knowing when
 a reply is done.
+
+Audio recorded while a reply is being spoken is dropped, so the bot does
+not answer its own voice. Each turn prints one line to stderr saying where
+the time went: `[timing] stt=1200ms llm=850ms speak=3100ms`.
+
+### Windows voice loop with switchable models (experiment)
+
+Uses [`rusty_provider`](../../../apps/rusty_provider) as the model side, so
+the model is whatever `--llama-model` names in its config.
+
+1. In `crates/apps/rusty_provider`, copy `config.example.toml` to
+   `config.toml`, set `allow_unauthenticated = true` (the server stays on
+   `127.0.0.1`; this client sends no key), set the provider's key in its
+   env var, and run `cargo run -p rp-server`.
+2. From this directory:
+
+```powershell
+cargo run --release --features mic --bin whisper-talk-llama -- `
+  --model ggml-tiny.en-q5_1.bin --llama-port 8080 `
+  --llama-model <a model name from config.toml> --max-tokens 200 `
+  --speak "powershell -NoProfile -ExecutionPolicy Bypass -File examples/talk/speak.ps1" `
+  --speak-voice-id 0
+```
+
+Known limits: the reply is spoken only after the whole answer arrives, you
+cannot interrupt it, and an utterance is detected by polling a fixed window.
 
 ## Library
 
