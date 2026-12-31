@@ -12,7 +12,7 @@ use rusty_render::{Flags, Frame, Id, Node, Rect, UiText, compose};
 use rusty_ui::Msg;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
@@ -20,7 +20,7 @@ use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
 use crate::clipboard::{Clipboard, Memory};
 use crate::commands::{Command, Commands};
 use crate::edges::{Edge, edge_at};
-use crate::{Frames, Host, HostEvent, HostKey, Next};
+use crate::{EditKey, Frames, Host, HostEvent, HostKey, Mods, Next, Typed};
 
 /// Device px one wheel notch scrolls.
 const LINE_PX: f32 = 40.0;
@@ -73,6 +73,24 @@ pub trait App {
     /// A file was dropped on the window (one call per file). The shell draws
     /// again afterwards. Ignored by default.
     fn file_dropped(&mut self, _path: PathBuf, _cx: &mut Cx) {}
+    /// Whether the app is editing text now. While it is, keys are offered to
+    /// [`typed`](Self::typed) and the OS input method is on. No by default.
+    fn takes_text(&self) -> bool {
+        false
+    }
+    /// Something typed, offered before it is routed. True when the app used it;
+    /// otherwise Tab, Enter and Space route as usual.
+    fn typed(&mut self, _typed: &Typed, _cx: &mut Cx) -> bool {
+        false
+    }
+    /// The primary button went down at `at`, in the frame's pixels: called
+    /// before the message the press routes to, for an app that needs the place.
+    fn pressed(&mut self, _at: (f32, f32), _cx: &mut Cx) {}
+    /// The user asked to close the window. False keeps it open, for unsaved
+    /// work; the app's own `Cx::window.close()` is not asked. Yes by default.
+    fn close_requested(&mut self, _cx: &mut Cx) -> bool {
+        true
+    }
 }
 
 /// Logical px from the window's border that start a resize, when undecorated.
@@ -134,6 +152,8 @@ pub fn run(config: Config, app: impl App) -> Result<(), Error> {
             commands: Commands::default(),
         },
         closing: false,
+        text_input: false,
+        composing: false,
     };
     event_loop.run_app(&mut shell).map_err(Error::Loop)?;
     shell.failed.map_or(Ok(()), |e| Err(Error::Window(e)))
@@ -157,6 +177,10 @@ struct Shell<A: App> {
     io: Io,
     /// The app asked to close the window; the loop ends at the next event.
     closing: bool,
+    /// Whether the OS input method is on.
+    text_input: bool,
+    /// An input method is composing: it owns the keys.
+    composing: bool,
 }
 
 impl<A: App> Shell<A> {
@@ -227,6 +251,43 @@ impl<A: App> Shell<A> {
         true
     }
 
+    /// Calls the app, then draws again and runs what it queued.
+    fn tell<T>(&mut self, call: impl FnOnce(&mut A, &mut Cx) -> T) -> T {
+        let now = self.now();
+        let mut cx = cx(&mut self.host, &mut self.io, now);
+        let answer = call(&mut self.app, &mut cx);
+        self.host.frames.request();
+        self.run_commands();
+        answer
+    }
+
+    /// Offers `typed` to an app that is editing text. True when it was used.
+    fn offer(&mut self, typed: Typed) -> bool {
+        self.app.takes_text() && self.tell(|app, cx| app.typed(&typed, cx))
+    }
+
+    fn key(&mut self, key: &Key, text: Option<&str>) {
+        if self.composing {
+            return;
+        }
+        if typed_key(key, text, self.mods).is_some_and(|typed| self.offer(typed)) {
+            return;
+        }
+        self.send(HostEvent::Key(host_key(key, self.mods.shift_key())));
+    }
+
+    fn input_method(&mut self, ime: Ime) {
+        match ime {
+            Ime::Preedit(text, _) => self.composing = !text.is_empty(),
+            Ime::Commit(text) => {
+                self.composing = false;
+                self.offer(Typed::Text(text));
+            }
+            Ime::Enabled => {}
+            Ime::Disabled => self.composing = false,
+        }
+    }
+
     fn drop_file(&mut self, path: PathBuf) {
         let now = self.now();
         let mut cx = cx(&mut self.host, &mut self.io, now);
@@ -237,7 +298,12 @@ impl<A: App> Shell<A> {
 
     fn handle_window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                if self.tell(|app, cx| app.close_requested(cx)) {
+                    event_loop.exit();
+                }
+            }
+            WindowEvent::Ime(ime) => self.input_method(ime),
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::Resized(PhysicalSize { width, height }) => {
                 self.send(HostEvent::Resize {
@@ -266,6 +332,7 @@ impl<A: App> Shell<A> {
                     return;
                 }
                 let (x, y) = self.cursor;
+                self.tell(|app, cx| app.pressed((x, y), cx));
                 self.send(HostEvent::Click { x, y });
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -277,10 +344,7 @@ impl<A: App> Shell<A> {
                 });
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                self.send(HostEvent::Key(host_key(
-                    &event.logical_key,
-                    self.mods.shift_key(),
-                )));
+                self.key(&event.logical_key, event.text.as_deref());
             }
             _ => {}
         }
@@ -293,6 +357,12 @@ impl<A: App> Shell<A> {
         let now = self.start.elapsed();
         self.frame = render(&mut self.host, &mut self.app, &mut self.io, &self.font, now);
         self.app.present(&window, &self.frame, &mut self.font);
+        let wanted = self.app.takes_text();
+        if wanted != self.text_input {
+            window.set_ime_allowed(wanted);
+            self.text_input = wanted;
+            self.composing = false;
+        }
         self.host.frames.drawn(now);
         self.run_commands();
     }
@@ -423,6 +493,43 @@ pub fn host_key(key: &Key, shift: bool) -> HostKey {
         Key::Character(c) if c.as_str() == " " => HostKey::Space,
         _ => HostKey::Other,
     }
+}
+
+/// What a pressed key types: an editing key, a command shortcut, or the text
+/// winit says it produces. `None` for a modifier or a key with no meaning here.
+pub fn typed_key(key: &Key, text: Option<&str>, mods: ModifiersState) -> Option<Typed> {
+    // AltGr arrives as Ctrl+Alt and types characters.
+    let command = (mods.control_key() && !mods.alt_key()) || mods.super_key();
+    let held = Mods {
+        shift: mods.shift_key(),
+        command,
+    };
+    let edit = match key {
+        Key::Named(NamedKey::ArrowLeft) => Some(EditKey::Left),
+        Key::Named(NamedKey::ArrowRight) => Some(EditKey::Right),
+        Key::Named(NamedKey::ArrowUp) => Some(EditKey::Up),
+        Key::Named(NamedKey::ArrowDown) => Some(EditKey::Down),
+        Key::Named(NamedKey::Home) => Some(EditKey::Home),
+        Key::Named(NamedKey::End) => Some(EditKey::End),
+        Key::Named(NamedKey::PageUp) => Some(EditKey::PageUp),
+        Key::Named(NamedKey::PageDown) => Some(EditKey::PageDown),
+        Key::Named(NamedKey::Backspace) => Some(EditKey::Backspace),
+        Key::Named(NamedKey::Delete) => Some(EditKey::Delete),
+        Key::Named(NamedKey::Enter) => Some(EditKey::Enter),
+        Key::Named(NamedKey::Tab) => Some(EditKey::Tab),
+        Key::Named(NamedKey::Escape) => Some(EditKey::Escape),
+        _ => None,
+    };
+    if let Some(edit) = edit {
+        return Some(Typed::Key(edit, held));
+    }
+    if command {
+        let Key::Character(c) = key else { return None };
+        let c = c.chars().next()?.to_ascii_lowercase();
+        return Some(Typed::Command(c, held));
+    }
+    text.filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
+        .map(|t| Typed::Text(t.to_owned()))
 }
 
 /// A wheel turn as px of scroll: positive scrolls content up (the wheel
@@ -649,6 +756,8 @@ mod tests {
             failed: None,
             io: Io::default(),
             closing: false,
+            text_input: false,
+            composing: false,
         };
         shell.host.frames.drawn(Duration::ZERO);
         assert_ne!(shell.host.frames.next(Duration::ZERO), Next::Now);
@@ -666,5 +775,137 @@ mod tests {
         c.window.drag();
         c.window.close();
         assert_eq!(io.commands.take(), [Command::Drag, Command::Close]);
+    }
+
+    /// An app that records what it is typed, and can refuse to close.
+    #[derive(Default)]
+    struct Editor {
+        editing: bool,
+        uses: bool,
+        dirty: bool,
+        heard: Vec<Typed>,
+    }
+
+    impl App for Editor {
+        fn view(&mut self, _: &mut Cx) -> Node {
+            Node::column()
+        }
+        fn update(&mut self, _: Msg, _: &mut Cx) {}
+        fn present(&mut self, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
+        fn takes_text(&self) -> bool {
+            self.editing
+        }
+        fn typed(&mut self, typed: &Typed, _: &mut Cx) -> bool {
+            self.heard.push(typed.clone());
+            self.uses
+        }
+        fn close_requested(&mut self, _: &mut Cx) -> bool {
+            !self.dirty
+        }
+    }
+
+    fn shell(app: Editor) -> Shell<Editor> {
+        let mut shell = Shell {
+            config: Config {
+                title: String::new(),
+                size: (50.0, 50.0),
+                flags: Flags::default(),
+                decorations: true,
+            },
+            app,
+            font: UiText::embedded().expect("fonts"),
+            start: Instant::now(),
+            window: None,
+            host: Host::new((50.0, 50.0), 1.0, Flags::default()),
+            frame: Frame::default(),
+            cursor: (0.0, 0.0),
+            edge: None,
+            mods: ModifiersState::empty(),
+            failed: None,
+            io: Io::default(),
+            closing: false,
+            text_input: false,
+            composing: false,
+        };
+        shell.host.frames.drawn(Duration::ZERO);
+        shell
+    }
+
+    fn character(c: &str) -> Key {
+        Key::Character(c.into())
+    }
+
+    #[test]
+    fn keys_type_text_editing_keys_or_commands() {
+        let none = ModifiersState::empty();
+        let text = |t: &str| Some(Typed::Text(t.into()));
+        assert_eq!(typed_key(&character("é"), Some("é"), none), text("é"));
+        let space = Key::Named(NamedKey::Space);
+        assert_eq!(typed_key(&space, Some(" "), none), text(" "));
+        let shift = ModifiersState::SHIFT;
+        let held = Mods {
+            shift: true,
+            command: false,
+        };
+        assert_eq!(
+            typed_key(&Key::Named(NamedKey::ArrowLeft), None, shift),
+            Some(Typed::Key(EditKey::Left, held))
+        );
+        // A control character in the text is not text to insert.
+        let enter = Key::Named(NamedKey::Enter);
+        assert_eq!(
+            typed_key(&enter, Some("\r"), none),
+            Some(Typed::Key(EditKey::Enter, Mods::default()))
+        );
+        let command = Mods {
+            shift: false,
+            command: true,
+        };
+        let save = Some(Typed::Command('s', command));
+        let control = ModifiersState::CONTROL;
+        assert_eq!(typed_key(&character("S"), Some("\u{13}"), control), save);
+        assert_eq!(
+            typed_key(&character("s"), None, ModifiersState::SUPER),
+            save
+        );
+        let alt_gr = control | ModifiersState::ALT;
+        assert_eq!(typed_key(&character("@"), Some("@"), alt_gr), text("@"));
+        assert_eq!(typed_key(&Key::Named(NamedKey::Shift), None, shift), None);
+    }
+
+    #[test]
+    fn an_app_that_takes_no_text_is_not_offered_any() {
+        let mut shell = shell(Editor::default());
+        shell.key(&character("a"), Some("a"));
+        shell.input_method(Ime::Commit("b".into()));
+        assert_eq!(shell.app.heard, []);
+    }
+
+    #[test]
+    fn used_text_is_not_also_routed_and_composing_owns_the_keys() {
+        let mut shell = shell(Editor {
+            editing: true,
+            uses: true,
+            ..Editor::default()
+        });
+        shell.key(&character("a"), Some("a"));
+        shell.input_method(Ime::Preedit("に".into(), None));
+        shell.key(&character("n"), Some("n"));
+        shell.input_method(Ime::Commit("日".into()));
+        shell.key(&character("b"), Some("b"));
+        let text = |t: &str| Typed::Text(t.into());
+        assert_eq!(shell.app.heard, [text("a"), text("日"), text("b")]);
+        assert_eq!(shell.host.frames.next(Duration::ZERO), Next::Now);
+    }
+
+    #[test]
+    fn the_app_decides_whether_the_window_closes() {
+        let mut shell = shell(Editor {
+            dirty: true,
+            ..Editor::default()
+        });
+        assert!(!shell.tell(|app, cx| app.close_requested(cx)));
+        shell.app.dirty = false;
+        assert!(shell.tell(|app, cx| app.close_requested(cx)));
     }
 }
