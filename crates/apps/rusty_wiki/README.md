@@ -12,16 +12,16 @@ The store must not be inside the folder. Skipped and refused files are listed.
 
 ## Editing
 
-`mount <store.db> <point> --write [--recovery <folder>]` saves each edit as a new revision.
-Unmount with Enter: ending the process another way loses what programs still have open (drafts
-already journaled are saved by the next `--write` mount of the same store).
+`mount <store.db> <point> --write [--recovery <folder>] [--replay-drafts]` saves each edit as a new revision.
+Unmount with Enter: ending the process another way leaves unsaved edits in a draft journal.
 
 * A save that meets a change made elsewhere appears beside the page as `name (conflict, time).md`.
 * Content the store cannot hold goes to the recovery folder, `<store.db>.recovery` by default.
   Conflict copies and recovery files are listed at unmount.
-* Drafts are journaled per store, in `<recovery>.journal`. A store that is moved, renamed or
-  replaced does not replay its earlier drafts: they stay there, and the next mount says so. A
-  store deleted and recreated under the same name within seconds may not be told apart.
+* Drafts an earlier mount left are never saved unasked: the next mount says where they are, and
+  `--write --replay-drafts` saves them (as a conflict copy if the page changed meanwhile). Ask
+  only if it is the store they were typed into: a file restored or recreated in place looks the
+  same here. A moved or renamed store is not offered its old drafts.
 * A store in the older format is upgraded when mounted for writing, with a copy written beside it.
 * **`import` lets the folder win.** After editing through the mount, `export` before importing
   an older folder again, or its pages replace yours (the replaced versions stay in the history).

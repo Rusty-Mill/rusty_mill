@@ -4,7 +4,7 @@ use std::path::Path;
 
 const USAGE: &str = "usage:
   rusty_wiki import <folder> <store.db>
-  rusty_wiki mount <store.db> <mount point> [--write [--recovery <folder>]]
+  rusty_wiki mount <store.db> <mount point> [--write [--recovery <folder>] [--replay-drafts]]
   rusty_wiki export <store.db> <folder>
   rusty_wiki --version";
 
@@ -31,9 +31,11 @@ pub enum Command<'a> {
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Write<'a> {
     No,
-    /// `recovery` is where saves the store cannot hold go, if named.
+    /// `recovery` is where saves the store cannot hold go, if named. `replay`
+    /// saves the drafts an earlier mount left, which is never assumed.
     Yes {
         recovery: Option<&'a Path>,
+        replay: bool,
     },
 }
 
@@ -60,13 +62,19 @@ pub fn parse(args: &[String]) -> Result<Command<'_>, String> {
 }
 
 fn write_flags<'a>(flags: &[&'a str]) -> Option<Write<'a>> {
-    match *flags {
-        [] => Some(Write::No),
-        ["--write"] => Some(Write::Yes { recovery: None }),
-        ["--write", "--recovery", folder] | ["--recovery", folder, "--write"] => Some(Write::Yes {
-            recovery: Some(Path::new(folder)),
-        }),
-        _ => None,
+    let (mut write, mut replay, mut recovery) = (false, false, None);
+    let mut flags = flags.iter();
+    while let Some(&flag) = flags.next() {
+        match flag {
+            "--write" if !write => write = true,
+            "--replay-drafts" if !replay => replay = true,
+            "--recovery" if recovery.is_none() => recovery = Some(Path::new(*flags.next()?)),
+            _ => return None,
+        }
+    }
+    match write {
+        true => Some(Write::Yes { recovery, replay }),
+        false => (!replay && recovery.is_none()).then_some(Write::No),
     }
 }
 
@@ -115,13 +123,21 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         };
-        let named = Write::Yes {
-            recovery: Some(Path::new("r")),
+        let yes = |recovery: Option<&'static str>, replay| {
+            let recovery = recovery.map(Path::new);
+            format!("{:?}", Write::Yes { recovery, replay })
         };
         assert_eq!(write(&[]), "No");
-        assert_eq!(write(&["--write"]), "Yes { recovery: None }");
-        assert_eq!(write(&["--write", "--recovery", "r"]), format!("{named:?}"));
-        assert_eq!(write(&["--recovery", "r", "--write"]), format!("{named:?}"));
+        assert_eq!(write(&["--write"]), yes(None, false));
+        assert_eq!(write(&["--replay-drafts", "--write"]), yes(None, true));
+        assert_eq!(
+            write(&["--write", "--recovery", "r"]),
+            yes(Some("r"), false)
+        );
+        assert_eq!(
+            write(&["--recovery", "r", "--write"]),
+            yes(Some("r"), false)
+        );
     }
 
     #[test]
@@ -131,6 +147,7 @@ mod tests {
             &["import", "notes"],
             &["mount", "d.db"],
             &["mount", "d.db", "X:", "--recovery", "r"],
+            &["mount", "d.db", "X:", "--replay-drafts"],
             &["mount", "d.db", "X:", "--write", "--recovery"],
             &["sync", "a", "b"],
         ] {

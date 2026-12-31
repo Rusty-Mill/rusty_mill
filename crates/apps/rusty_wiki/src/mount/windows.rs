@@ -9,7 +9,8 @@ use rusty_fuse_winfsp::{mount_ro, mount_rw, Mount};
 use rusty_vmd::{MemStore, Ts, Vmd};
 use rusty_vmd_sqlite::SqliteStore;
 
-use super::{about, drafts, outcome};
+use super::drafts::{self, Earlier};
+use super::{about, outcome};
 
 /// Serves `store` without taking edits.
 pub fn read_only(store: SqliteStore, point: &str) -> Result<(), String> {
@@ -24,7 +25,7 @@ pub fn read_only(store: SqliteStore, point: &str) -> Result<(), String> {
 }
 
 /// Serves the store at `db`, saving each edit as a new revision.
-pub fn writable(db: &Path, point: &str, recovery: &Path) -> Result<(), String> {
+pub fn writable(db: &Path, point: &str, recovery: &Path, replay: bool) -> Result<(), String> {
     std::fs::create_dir_all(recovery).map_err(|e| format!("{}: {e}", recovery.display()))?;
     let fs = Arc::new(drafts::writable(db, recovery, now)?);
     let journal = drafts::folder(db, recovery)?;
@@ -36,11 +37,14 @@ pub fn writable(db: &Path, point: &str, recovery: &Path) -> Result<(), String> {
             rusty_fuse_vmd::journal_beside(recovery).display()
         );
     }
-    let recovered = fs
-        .recover_drafts()
-        .map_err(|e| format!("the draft journal could not be read: {e}"))?;
-    if recovered > 0 {
-        println!("saved {recovered} unsaved draft(s) left by an earlier mount");
+    match drafts::earlier(&fs, &journal, replay)? {
+        Earlier::Replayed(0) | Earlier::Held(0) => {}
+        Earlier::Replayed(n) => println!("saved {n} unsaved draft(s) left by an earlier mount"),
+        Earlier::Held(n) => println!(
+            "not replayed: {n} unsaved draft(s) from an earlier mount are kept in {}. If this \
+             is the store they were typed into, unmount and add --replay-drafts",
+            journal.display()
+        ),
     }
     let mounted = mount_rw(fs.clone(), point).map_err(|e| e.to_string())?;
     about();

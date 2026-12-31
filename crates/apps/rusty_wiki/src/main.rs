@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! rusty_wiki import <folder> <store.db>
-//! rusty_wiki mount  <store.db> <mount point> [--write [--recovery <folder>]]
+//! rusty_wiki mount  <store.db> <mount point> [--write [--recovery <folder>] [--replay-drafts]]
 //! rusty_wiki export <store.db> <folder>
 //! ```
 

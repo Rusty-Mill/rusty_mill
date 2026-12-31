@@ -1,10 +1,9 @@
 //! Where one store's unsaved drafts are journaled.
 //!
-//! A journal records document paths, not the store they came from, so each store
-//! journals in its own folder and never reads another's. A store is known by its
-//! file's resolved path and creation time: moved, renamed or replaced, it leaves
-//! its old drafts where they are. Windows can give a file recreated under the
-//! same name within seconds the old creation time, which this cannot tell apart.
+//! A journal records document paths, not the store they came from. Each store
+//! journals in its own folder, named from its file's resolved path and creation
+//! time. That does not prove it is the same store: a file restored or recreated
+//! in place can match. So drafts are never replayed unless asked for.
 
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -23,6 +22,30 @@ pub fn writable(
     let store = SqliteStore::open(db).map_err(|e| format!("{}: {e}", db.display()))?;
     let journal = folder(db, recovery)?;
     Ok(VmdFs::writable(Vmd::new(store, MemStore::new()), now, recovery).with_journal(journal))
+}
+
+/// What became of the drafts an earlier mount left in this store's folder.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Earlier {
+    /// Saved into the store, this many, because it was asked for.
+    Replayed(usize),
+    /// Left as they are.
+    Held(usize),
+}
+
+/// Replays the drafts in `journal` if `replay` was asked for, else counts them.
+pub fn earlier(
+    fs: &WritableVmdFs<SqliteStore, MemStore>,
+    journal: &Path,
+    replay: bool,
+) -> Result<Earlier, String> {
+    if !replay {
+        return Ok(Earlier::Held(count(journal)));
+    }
+    let replayed = fs.recover_drafts();
+    replayed
+        .map(Earlier::Replayed)
+        .map_err(|e| format!("the draft journal could not be read: {e}"))
 }
 
 /// The journal folder of the store at `db`, under the one beside `recovery`.
@@ -44,7 +67,12 @@ pub fn left_elsewhere(recovery: &Path, own: &Path) -> usize {
     let others = entries(&root).filter(|p| p.is_dir() && p != own);
     std::iter::once(root.clone())
         .chain(others)
-        .flat_map(|dir| entries(&dir))
+        .map(|dir| count(&dir))
+        .sum()
+}
+
+fn count(dir: &Path) -> usize {
+    entries(dir)
         .filter(|p| p.extension().is_some_and(|x| x == "draft"))
         .count()
 }
@@ -80,9 +108,10 @@ mod tests {
         bytes
     }
 
-    fn recover(db: &Path, recovery: &Path) -> usize {
+    fn recover(db: &Path, recovery: &Path, replay: bool) -> Earlier {
         let fs = writable(db, recovery, || 2).expect("filesystem");
-        fs.recover_drafts().expect("recover")
+        let journal = folder(db, recovery).expect("folder");
+        earlier(&fs, &journal, replay).expect("earlier")
     }
 
     fn read(db: &Path) -> Option<String> {
@@ -105,16 +134,44 @@ mod tests {
         let file = journal.join("a.draft");
         std::fs::write(&file, draft("typed")).expect("draft");
 
-        assert_eq!(recover(&two, &recovery), 0);
+        assert_eq!(recover(&two, &recovery, true), Earlier::Replayed(0));
         assert_eq!(read(&two), None);
         assert_eq!(std::fs::read(&file).expect("kept"), draft("typed"));
         let other = folder(&two, &recovery).expect("folder");
         assert_eq!(left_elsewhere(&recovery, &other), 1);
 
         assert_eq!(left_elsewhere(&recovery, &journal), 0);
-        assert_eq!(recover(&one, &recovery), 1);
+        assert_eq!(recover(&one, &recovery, true), Earlier::Replayed(1));
         assert_eq!(read(&one).as_deref(), Some("typed"));
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_restored_store_is_not_written_to_unasked() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let (db, backup) = (tmp.path().join("d.db"), tmp.path().join("backup.db"));
+        drop(SqliteStore::open(&db).expect("store"));
+        std::fs::copy(&db, &backup).expect("back up");
+        let mut store = SqliteStore::open(&db).expect("open");
+        let path = DocPath::parse("later.md").expect("path");
+        store
+            .write(&path, "gone after the restore", None, 1)
+            .expect("write");
+        drop(store);
+        std::fs::copy(&backup, &db).expect("restore in place");
+
+        // Where a draft from before the restore would be, if the folder matched.
+        let recovery = tmp.path().join("kept");
+        let journal = folder(&db, &recovery).expect("folder");
+        std::fs::create_dir_all(&journal).expect("mkdir");
+        let file = journal.join("a.draft");
+        std::fs::write(&file, draft("typed")).expect("draft");
+
+        assert_eq!(recover(&db, &recovery, false), Earlier::Held(1));
+        assert_eq!(read(&db), None);
+        assert_eq!(std::fs::read(&file).expect("kept"), draft("typed"));
+        assert_eq!(recover(&db, &recovery, true), Earlier::Replayed(1));
+        assert_eq!(read(&db).as_deref(), Some("typed"));
     }
 
     #[test]

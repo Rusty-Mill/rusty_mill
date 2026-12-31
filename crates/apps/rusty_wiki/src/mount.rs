@@ -92,10 +92,10 @@ pub fn run(db: &Path, point: &str, write: Write<'_>) -> Result<(), String> {
     let store = open(db)?;
     match write {
         Write::No => windows::read_only(store, point),
-        Write::Yes { recovery } => {
+        Write::Yes { recovery, replay } => {
             let recovery = recovery_folder(db, point, recovery)?;
             drop(store);
-            windows::writable(db, point, &recovery)
+            windows::writable(db, point, &recovery, replay)
         }
     }
 }
@@ -104,7 +104,7 @@ pub fn run(db: &Path, point: &str, write: Write<'_>) -> Result<(), String> {
 #[cfg(not(all(windows, feature = "winfsp")))]
 pub fn run(db: &Path, point: &str, write: Write<'_>) -> Result<(), String> {
     drop(open(db)?);
-    if let Write::Yes { recovery } = write {
+    if let Write::Yes { recovery, .. } = write {
         recovery_folder(db, point, recovery)?;
     }
     Err("mounting needs Windows and a build with `--features winfsp`".to_owned())
@@ -121,7 +121,10 @@ mod windows;
 mod tests {
     use super::*;
 
-    const WRITE: Write<'static> = Write::Yes { recovery: None };
+    const WRITE: Write<'static> = Write::Yes {
+        recovery: None,
+        replay: false,
+    };
 
     #[test]
     fn a_missing_or_foreign_store_is_refused_and_left_alone() {
