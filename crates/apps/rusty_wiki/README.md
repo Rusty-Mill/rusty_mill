@@ -4,12 +4,29 @@ A folder of markdown notes as a versioned store that can be mounted. The name is
 
 ```
 rusty_wiki import <folder> <store.db>      # load or update the store; the folder is only read
-rusty_wiki mount  <store.db> <mount point> # browse it read-only until Enter
+rusty_wiki mount  <store.db> <mount point> # browse it until Enter; read-only without --write
 rusty_wiki export <store.db> <folder>      # plain files back; nothing is overwritten
 ```
 
-To change a page, edit the folder and `import` again with the mount closed. The store must not
-be inside the folder. Skipped and refused files are listed.
+The store must not be inside the folder. Skipped and refused files are listed.
+
+## Editing
+
+`mount <store.db> <point> --write [--recovery <folder>] [--replay-drafts]` saves each edit as a new revision.
+Unmount with Enter: ending the process another way leaves unsaved edits in a draft journal.
+
+* A save that meets a change made elsewhere appears beside the page as `name (conflict, time).md`.
+* Content the store cannot hold goes to the recovery folder, `<store.db>.recovery` by default.
+  Conflict copies and recovery files are listed at unmount.
+* Replaying is a step of its own, before mounting: what it saves stays even if the mount then
+  fails, and what it could not save under its own name is still listed.
+* Drafts an earlier mount left are never saved unasked: the next mount says where they are, and
+  `--write --replay-drafts` saves them (as a conflict copy if the page changed meanwhile). Ask
+  only if it is the store they were typed into: a file restored or recreated in place looks the
+  same here. A moved or renamed store is not offered its old drafts.
+* A store in the older format is upgraded when mounted for writing, with a copy written beside it.
+* **`import` lets the folder win.** After editing through the mount, `export` before importing
+  an older folder again, or its pages replace yours (the replaced versions stay in the history).
 
 ## Windows
 

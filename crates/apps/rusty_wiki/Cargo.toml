@@ -16,12 +16,12 @@ layer = "apps"
 workspace = true
 
 [dependencies]
+rusty_fuse_vmd = { path = "../../libs/storage/rusty_fuse/crates/rusty_fuse_vmd" }
 rusty_vmd = { path = "../../libs/storage/rusty_vmd" }
 rusty_vmd_files = { path = "../../libs/storage/rusty_vmd_files" }
 rusty_vmd_sqlite = { path = "../../libs/storage/rusty_vmd_sqlite" }
 
 [target.'cfg(windows)'.dependencies]
-rusty_fuse_vmd = { path = "../../libs/storage/rusty_fuse/crates/rusty_fuse_vmd", optional = true }
 rusty_fuse_winfsp = { path = "../../libs/storage/rusty_fuse/crates/rusty_fuse_winfsp", optional = true }
 
 [dev-dependencies]
@@ -29,4 +29,4 @@ tempfile = { workspace = true }
 
 [features]
 # Off by default (D1169, D1176): a default build binds no third-party kernel driver.
-winfsp = ["dep:rusty_fuse_vmd", "dep:rusty_fuse_winfsp", "rusty_fuse_winfsp/winfsp"]
+winfsp = ["dep:rusty_fuse_winfsp", "rusty_fuse_winfsp/winfsp"]
