@@ -4,12 +4,24 @@ A folder of markdown notes as a versioned store that can be mounted. The name is
 
 ```
 rusty_wiki import <folder> <store.db>      # load or update the store; the folder is only read
-rusty_wiki mount  <store.db> <mount point> # browse it read-only until Enter
+rusty_wiki mount  <store.db> <mount point> # browse it until Enter; read-only without --write
 rusty_wiki export <store.db> <folder>      # plain files back; nothing is overwritten
 ```
 
-To change a page, edit the folder and `import` again with the mount closed. The store must not
-be inside the folder. Skipped and refused files are listed.
+The store must not be inside the folder. Skipped and refused files are listed.
+
+## Editing
+
+`mount <store.db> <point> --write [--recovery <folder>]` saves each edit as a new revision.
+Unmount with Enter: ending the process another way loses what programs still have open (drafts
+already journaled are saved by the next `--write` mount).
+
+* A save that meets a change made elsewhere appears beside the page as `name (conflict, time).md`.
+* Content the store cannot hold goes to the recovery folder, `<store.db>.recovery` by default.
+* A store in the older format is upgraded before mounting, with a copy written beside it.
+  Both are listed at unmount.
+* **`import` lets the folder win.** After editing through the mount, `export` before importing
+  an older folder again, or its pages replace yours (the replaced versions stay in the history).
 
 ## Windows
 
