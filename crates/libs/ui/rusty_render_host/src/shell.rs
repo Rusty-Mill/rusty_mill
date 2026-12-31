@@ -74,8 +74,8 @@ pub trait App {
     /// again afterwards. Ignored by default.
     fn file_dropped(&mut self, _path: PathBuf, _cx: &mut Cx) {}
     /// The editor taking text now, if one is. While one is, keys are offered to
-    /// [`typed`](Self::typed) and the OS input method is on. A composition
-    /// begun in one editor is never delivered to another. None by default.
+    /// [`typed`](Self::typed) and the OS input method is on. Changing it, or
+    /// losing window focus, abandons what was being composed. None by default.
     fn text_target(&self) -> Option<Id> {
         None
     }
@@ -181,14 +181,20 @@ struct Shell<A: App> {
 }
 
 /// Where the input method stands.
+///
+/// Its events do not say which composition they belong to. So once one is
+/// abandoned, nothing is taken until the method reports that it ended or began
+/// anew (`Ime::Disabled` or `Ime::Enabled`). This relies on winit delivering
+/// what the old composition queued before either: on Windows each composition
+/// is bracketed by the two, and elsewhere restarting the method sends them.
 #[derive(Clone, Copy, Debug, Default)]
 struct Composition {
     /// The editor the input method was last turned on for.
     enabled_for: Option<Id>,
-    /// The editor the composition in progress began in.
-    owner: Option<Id>,
-    /// Uncommitted text is showing: its owner's keys belong to the method.
+    /// Uncommitted text is showing: the keys belong to the method.
     pending: bool,
+    /// A composition was abandoned and may still have events queued.
+    stale: bool,
 }
 
 impl<A: App> Shell<A> {
@@ -225,13 +231,17 @@ impl<A: App> Shell<A> {
         self.follow_text_target();
     }
 
-    /// Turns the input method on or off as the app's editor changes. Off and on
-    /// again between two editors, which drops what was being composed.
+    /// Follows the app's editor: a change abandons the composition.
     fn follow_text_target(&mut self) {
         let target = self.app.text_target();
-        if target == self.composition.enabled_for {
-            return;
+        if target != self.composition.enabled_for {
+            self.abandon_composition(target);
         }
+    }
+
+    /// Drops what was being composed and restarts the input method for
+    /// `target`, leaving it off when there is none.
+    fn abandon_composition(&mut self, target: Option<Id>) {
         if let Some(window) = &self.window {
             if self.composition.enabled_for.is_some() {
                 window.set_ime_allowed(false);
@@ -240,7 +250,11 @@ impl<A: App> Shell<A> {
                 window.set_ime_allowed(true);
             }
         }
-        self.composition.enabled_for = target;
+        self.composition = Composition {
+            enabled_for: target,
+            pending: false,
+            stale: true,
+        };
     }
 
     /// The resize edge at the cursor, or none: edges only exist on an
@@ -299,16 +313,9 @@ impl<A: App> Shell<A> {
         if synthetic {
             return;
         }
-        let Composition { owner, pending, .. } = self.composition;
-        if pending && owner == self.app.text_target() {
+        if self.composition.pending {
             return;
         }
-        // A key that reaches us means any earlier composition is over.
-        self.composition = Composition {
-            owner: None,
-            pending: false,
-            ..self.composition
-        };
         if typed_key(key, text, self.mods).is_some_and(|typed| self.offer(typed)) {
             return;
         }
@@ -318,28 +325,19 @@ impl<A: App> Shell<A> {
     fn input_method(&mut self, ime: Ime) {
         match ime {
             Ime::Preedit(text, _) => {
-                self.composition.pending = !text.is_empty();
-                // winit empties the preedit just before committing, so only
-                // text starts an ownership and emptying never ends one.
-                if self.composition.pending && self.composition.owner.is_none() {
-                    self.composition.owner = self.app.text_target();
-                }
+                self.composition.pending = !self.composition.stale && !text.is_empty();
             }
             Ime::Commit(text) => {
                 self.composition.pending = false;
-                let began_in = self.composition.owner.take();
-                if began_in.is_none_or(|owner| self.app.text_target() == Some(owner)) {
+                if !self.composition.stale {
                     self.offer(Typed::Text(text));
                 }
             }
-            Ime::Enabled => {}
-            Ime::Disabled => self.end_composition(),
+            Ime::Enabled | Ime::Disabled => {
+                self.composition.pending = false;
+                self.composition.stale = false;
+            }
         }
-    }
-
-    fn end_composition(&mut self) {
-        self.composition.owner = None;
-        self.composition.pending = false;
     }
 
     fn drop_file(&mut self, path: PathBuf) {
@@ -358,7 +356,7 @@ impl<A: App> Shell<A> {
                 }
             }
             WindowEvent::Ime(ime) => self.input_method(ime),
-            WindowEvent::Focused(false) => self.end_composition(),
+            WindowEvent::Focused(false) => self.abandon_composition(self.composition.enabled_for),
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::Resized(PhysicalSize { width, height }) => {
                 self.send(HostEvent::Resize {
@@ -1007,42 +1005,71 @@ mod tests {
         assert_eq!(shell.app.heard, [(7, text("日")), (7, text("b"))]);
     }
 
-    #[test]
-    fn leaving_the_editor_drops_the_composition_and_frees_the_keys() {
+    /// An editor whose composition is in progress.
+    fn composing() -> Shell<Editor> {
         let mut shell = shell(editing(true));
-        shell.input_method(preedit("に"));
-        shell.app.target = None;
         shell.follow_text_target();
-        activate(&mut shell);
-        assert_eq!(shell.app.routed, [1, 1]);
-        shell.input_method(preedit(""));
-        shell.input_method(Ime::Commit("日".into()));
-        assert_eq!(shell.app.heard, []);
+        shell.input_method(Ime::Enabled);
+        shell.input_method(preedit("に"));
+        shell
     }
 
-    #[test]
-    fn a_queued_commit_never_reaches_another_editor() {
-        let mut shell = shell(editing(true));
-        shell.input_method(preedit("に"));
-        shell.app.target = Some(8);
+    fn switch(shell: &mut Shell<Editor>, target: Option<Id>) {
+        shell.app.target = target;
         shell.follow_text_target();
-        // Still queued from the first editor's composition.
+    }
+
+    /// What an abandoned composition may still have queued.
+    fn late(shell: &mut Shell<Editor>) {
         shell.input_method(preedit("にほ"));
         shell.input_method(preedit(""));
         shell.input_method(Ime::Commit("日".into()));
-        assert_eq!(shell.app.heard, []);
-        shell.input_method(preedit("ご"));
-        shell.input_method(Ime::Commit("語".into()));
-        assert_eq!(shell.app.heard, [(8, text("語"))]);
     }
 
     #[test]
-    fn losing_focus_ends_a_composition() {
-        let mut shell = shell(editing(true));
-        shell.input_method(preedit("に"));
-        shell.end_composition();
+    fn leaving_the_editor_drops_the_composition_and_frees_the_keys() {
+        let mut shell = composing();
+        switch(&mut shell, None);
+        activate(&mut shell);
+        late(&mut shell);
+        assert_eq!(shell.app.routed, [1, 1]);
+        assert_eq!(shell.app.heard, []);
+    }
+
+    #[test]
+    fn a_late_commit_reaches_no_editor_even_after_a_key() {
+        for back in [false, true] {
+            let mut shell = composing();
+            switch(&mut shell, Some(8));
+            if back {
+                switch(&mut shell, Some(7));
+            }
+            let now = if back { 7 } else { 8 };
+            shell.key(&character("a"), Some("a"), false);
+            late(&mut shell);
+            assert_eq!(shell.app.heard, [(now, text("a"))], "back: {back}");
+
+            // The method reports the end, and a new composition is taken.
+            shell.input_method(Ime::Disabled);
+            shell.input_method(Ime::Enabled);
+            shell.input_method(preedit("ご"));
+            shell.input_method(Ime::Commit("語".into()));
+            assert_eq!(shell.app.heard[1], (now, text("語")));
+            assert_eq!(shell.app.heard.len(), 2);
+        }
+    }
+
+    #[test]
+    fn a_commit_after_focus_loss_is_dropped_while_keys_still_type() {
+        let mut shell = composing();
+        shell.abandon_composition(Some(7));
+        late(&mut shell);
         shell.key(&character("b"), Some("b"), false);
+        late(&mut shell);
         assert_eq!(shell.app.heard, [(7, text("b"))]);
+        shell.input_method(Ime::Enabled);
+        shell.input_method(Ime::Commit("直".into()));
+        assert_eq!(shell.app.heard[1], (7, text("直")), "a direct commit");
     }
 
     #[test]
