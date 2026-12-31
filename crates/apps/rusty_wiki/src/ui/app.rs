@@ -80,7 +80,7 @@ impl Control {
                 self.mounted = true;
                 self.notice = format!("Mounted on {}:", self.settings.drive);
             }
-            self.log.push(line);
+            self.log.push(in_window(&line));
         }
         let over = self.log.len().saturating_sub(LOG_LINES);
         self.log.drain(..over);
@@ -120,6 +120,12 @@ impl Control {
         }
         self.save();
     }
+}
+
+/// `mount`'s line without the advice that only applies to a terminal.
+fn in_window(line: &str) -> String {
+    let end = line.find("; press Enter").unwrap_or(line.len());
+    line[..end].to_owned()
 }
 
 impl App for Control {
@@ -200,4 +206,16 @@ pub fn run() -> Result<(), String> {
         decorations: true,
     };
     shell::run(config, control).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_advice_is_left_out_of_the_log() {
+        let said = "mounted read-only on X:; press Enter to unmount";
+        assert_eq!(in_window(said), "mounted read-only on X:");
+        assert_eq!(in_window("io: no such file"), "io: no such file");
+    }
 }

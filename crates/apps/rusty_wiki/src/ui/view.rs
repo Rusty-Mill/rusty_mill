@@ -94,9 +94,11 @@ impl Draw<'_> {
     fn button(&self, id: Id, label: &str, primary: bool, live: bool) -> Node {
         match live {
             true => button(self.skin, self.font, id, label, primary),
-            false => self.text(label, self.skin.chrome.muted).width(
-                self.font.width(label, Weight::Regular, self.skin.px(TEXT)) + self.skin.px(24.0),
-            ),
+            false => {
+                let width = self.font.width(label, Weight::Regular, self.skin.px(TEXT));
+                self.level(self.text(label, self.skin.chrome.muted))
+                    .width(width + self.skin.px(24.0))
+            }
         }
     }
 
