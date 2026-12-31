@@ -4,13 +4,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusty_fuse_vmd::{Kept, VmdFs};
+use rusty_fuse_vmd::VmdFs;
 use rusty_fuse_winfsp::{mount_ro, mount_rw, Mount};
 use rusty_vmd::{MemStore, Ts, Vmd};
 use rusty_vmd_sqlite::SqliteStore;
 
+use super::about;
 use super::drafts::{self, Earlier};
-use super::{about, outcome};
 
 /// Serves `store` without taking edits.
 pub fn read_only(store: SqliteStore, point: &str) -> Result<(), String> {
@@ -39,33 +39,26 @@ pub fn writable(db: &Path, point: &str, recovery: &Path, replay: bool) -> Result
     }
     match drafts::earlier(&fs, &journal, replay)? {
         Earlier::Replayed(0) | Earlier::Held(0) => {}
-        Earlier::Replayed(n) => println!("saved {n} unsaved draft(s) left by an earlier mount"),
+        Earlier::Replayed(n) => println!(
+            "replayed {n} draft journal(s) before mounting; what that saved stays even if the \
+             mount fails. Any not saved under its own name is listed at the end; an emptied \
+             file that was never finished is dropped"
+        ),
         Earlier::Held(n) => println!(
             "not replayed: {n} unsaved draft(s) from an earlier mount are kept in {}. If this \
              is the store they were typed into, unmount and add --replay-drafts",
             journal.display()
         ),
     }
-    let mounted = mount_rw(fs.clone(), point).map_err(|e| e.to_string())?;
-    about();
-    println!("mounted WRITABLE on {point}; press Enter to unmount");
-    let waited = wait(&mounted);
-    drop(mounted);
-    fs.save_leftovers();
+    let serve = || {
+        let mounted = mount_rw(fs.clone(), point).map_err(|e| e.to_string())?;
+        about();
+        println!("mounted WRITABLE on {point}; press Enter to unmount");
+        wait(&mounted)
+    };
+    let ended = drafts::session(&fs, serve, |line| println!("{line}"));
     report_left_out(fs.unnameable(), fs.failures());
-    let mut lost = Vec::new();
-    for rejected in fs.rejected() {
-        let path = rejected.path;
-        match rejected.kept {
-            Kept::Copy(copy) => println!("conflict: {path:?} was also saved as {copy:?}"),
-            Kept::File(file) => println!("not stored: {path:?} is in {}", file.display()),
-            Kept::Memory(_) => {
-                println!("LOST: {path:?} could not be written anywhere");
-                lost.push(path);
-            }
-        }
-    }
-    outcome(waited, &lost)
+    ended
 }
 
 /// Waits for Enter, then names what Windows could not list.

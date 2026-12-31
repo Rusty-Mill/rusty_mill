@@ -18,6 +18,8 @@ Unmount with Enter: ending the process another way leaves unsaved edits in a dra
 * A save that meets a change made elsewhere appears beside the page as `name (conflict, time).md`.
 * Content the store cannot hold goes to the recovery folder, `<store.db>.recovery` by default.
   Conflict copies and recovery files are listed at unmount.
+* Replaying is a step of its own, before mounting: what it saves stays even if the mount then
+  fails, and what it could not save under its own name is still listed.
 * Drafts an earlier mount left are never saved unasked: the next mount says where they are, and
   `--write --replay-drafts` saves them (as a conflict copy if the page changed meanwhile). Ask
   only if it is the store they were typed into: a file restored or recreated in place looks the

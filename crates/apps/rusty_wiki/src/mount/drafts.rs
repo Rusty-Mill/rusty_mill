@@ -11,7 +11,9 @@ use std::time::UNIX_EPOCH;
 use rusty_vmd::{MemStore, Ts, Vmd};
 use rusty_vmd_sqlite::SqliteStore;
 
-use rusty_fuse_vmd::{VmdFs, WritableVmdFs};
+use rusty_fuse_vmd::{Kept, VmdFs, WritableVmdFs};
+
+use super::outcome;
 
 /// The writable filesystem over the store at `db`, journaling to that store's folder.
 pub fn writable(
@@ -24,10 +26,36 @@ pub fn writable(
     Ok(VmdFs::writable(Vmd::new(store, MemStore::new()), now, recovery).with_journal(journal))
 }
 
+/// Runs `serve`, then reports through `say` every save the store did not take
+/// under its own name. Also when `serve` fails: replayed drafts are already
+/// saved by then, and their outcomes must not be dropped with the mount.
+pub fn session(
+    fs: &WritableVmdFs<SqliteStore, MemStore>,
+    serve: impl FnOnce() -> Result<(), String>,
+    mut say: impl FnMut(String),
+) -> Result<(), String> {
+    let served = serve();
+    fs.save_leftovers();
+    let mut lost = Vec::new();
+    for rejected in fs.rejected() {
+        let path = rejected.path;
+        match rejected.kept {
+            Kept::Copy(copy) => say(format!("conflict: {path:?} was also saved as {copy:?}")),
+            Kept::File(file) => say(format!("not stored: {path:?} is in {}", file.display())),
+            Kept::Memory(_) => {
+                say(format!("LOST: {path:?} could not be written anywhere"));
+                lost.push(path);
+            }
+        }
+    }
+    outcome(served, &lost)
+}
+
 /// What became of the drafts an earlier mount left in this store's folder.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Earlier {
-    /// Saved into the store, this many, because it was asked for.
+    /// Journals dealt with because it was asked for. Not all of them are saves:
+    /// see [`session`] for those kept aside.
     Replayed(usize),
     /// Left as they are.
     Held(usize),
@@ -97,10 +125,15 @@ mod tests {
 
     /// A journal as a killed mount leaves it: a new document `n.md` holding `body`.
     fn draft(body: &str) -> Vec<u8> {
+        journal_of("n.md", None, body)
+    }
+
+    fn journal_of(path: &str, base: Option<u64>, body: &str) -> Vec<u8> {
         let mut bytes = b"VMDJRN01\x01".to_vec();
-        bytes.extend(4u32.to_le_bytes());
-        bytes.extend(b"n.md\x00");
-        bytes.extend(0u64.to_le_bytes());
+        bytes.extend(u32::try_from(path.len()).expect("short").to_le_bytes());
+        bytes.extend(path.as_bytes());
+        bytes.push(u8::from(base.is_some()));
+        bytes.extend(base.unwrap_or(0).to_le_bytes());
         bytes.push(2);
         bytes.extend(0u64.to_le_bytes());
         bytes.extend(u32::try_from(body.len()).expect("short").to_le_bytes());
@@ -172,6 +205,50 @@ mod tests {
         assert_eq!(std::fs::read(&file).expect("kept"), draft("typed"));
         assert_eq!(recover(&db, &recovery, true), Earlier::Replayed(1));
         assert_eq!(read(&db).as_deref(), Some("typed"));
+    }
+
+    #[test]
+    fn a_failed_mount_still_reports_what_replay_did() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let db = tmp.path().join("d.db");
+        let mut store = SqliteStore::open(&db).expect("store");
+        let kept = DocPath::parse("kept.md").expect("path");
+        let rev = store.write(&kept, "as saved", None, 1).expect("seed");
+        drop(store);
+        let recovery = tmp.path().join("kept");
+        std::fs::create_dir_all(&recovery).expect("mkdir");
+        let journal = folder(&db, &recovery).expect("folder");
+        std::fs::create_dir_all(&journal).expect("mkdir");
+        // An ordinary draft, one emptied but never finished, and one too large.
+        let mut too_large = journal_of("big.md", None, "partial");
+        too_large.push(4);
+        too_large.extend([0; 12]);
+        let drafts = [
+            draft("typed"),
+            journal_of("kept.md", Some(rev.id.0), ""),
+            too_large,
+        ];
+        for (n, bytes) in drafts.iter().enumerate() {
+            std::fs::write(journal.join(format!("{n}.draft")), bytes).expect("draft");
+        }
+
+        let fs = writable(&db, &recovery, || 2).expect("filesystem");
+        assert_eq!(earlier(&fs, &journal, true), Ok(Earlier::Replayed(3)));
+        let mut said = Vec::new();
+        let failed = session(&fs, || Err("no drive".to_owned()), |line| said.push(line));
+        drop(fs);
+
+        assert_eq!(failed, Err("no drive".to_owned()));
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("not stored: \"big.md\""), "{said:?}");
+        assert_eq!(read(&db).as_deref(), Some("typed"));
+        let store = SqliteStore::open(&db).expect("open");
+        assert_eq!(store.read(&kept, None).expect("kept").body, "as saved");
+        assert!(store
+            .read(&DocPath::parse("big.md").expect("path"), None)
+            .is_err());
+        assert_eq!(std::fs::read_dir(&recovery).expect("recovery").count(), 1);
+        assert_eq!(count(&journal), 0);
     }
 
     #[test]
