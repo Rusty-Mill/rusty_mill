@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use rusty_vmd_sqlite::SqliteStore;
 
-use crate::cli::Write;
+use crate::cli::{Adr, Write};
 
 /// Opens the store read-only, before anything is mounted: a file that is missing
 /// or not already a store is refused and left alone.
@@ -87,28 +87,31 @@ fn outcome(waited: Result<(), String>, lost: &[String]) -> Result<(), String> {
 /// Serves `db` at `point` (a free drive letter, or a folder that does not exist
 /// yet) until Enter is pressed.
 #[cfg(all(windows, feature = "winfsp"))]
-pub fn run(db: &Path, point: &str, write: Write<'_>) -> Result<(), String> {
+pub fn run(db: &Path, point: &str, write: Write<'_>, adr: Option<&Adr<'_>>) -> Result<(), String> {
     // Read-only first: the writable open below would create a missing store.
     let store = open(db)?;
     match write {
-        Write::No => windows::read_only(store, point),
+        Write::No => windows::read_only(store, db, point, adr),
         Write::Yes { recovery, replay } => {
             let recovery = recovery_folder(db, point, recovery)?;
             drop(store);
-            windows::writable(db, point, &recovery, replay)
+            windows::writable(db, point, &recovery, replay, adr)
         }
     }
 }
 
 /// Refuses, after the same checks as a build that can mount. Changes nothing.
 #[cfg(not(all(windows, feature = "winfsp")))]
-pub fn run(db: &Path, point: &str, write: Write<'_>) -> Result<(), String> {
+pub fn run(db: &Path, point: &str, write: Write<'_>, _: Option<&Adr<'_>>) -> Result<(), String> {
     drop(open(db)?);
     if let Write::Yes { recovery, .. } = write {
         recovery_folder(db, point, recovery)?;
     }
     Err("mounting needs Windows and a build with `--features winfsp`".to_owned())
 }
+
+#[cfg_attr(not(all(windows, feature = "winfsp")), allow(dead_code))]
+mod adr;
 
 /// Portable, so its rules are tested where nothing can be mounted.
 #[cfg_attr(not(all(windows, feature = "winfsp")), allow(dead_code))]
@@ -133,7 +136,7 @@ mod tests {
         std::fs::write(&foreign, b"not a database").expect("write");
         for bad in [&missing, &foreign] {
             for write in [Write::No, WRITE] {
-                assert!(run(bad, "X:", write).is_err(), "{bad:?}");
+                assert!(run(bad, "X:", write, None).is_err(), "{bad:?}");
             }
         }
         assert!(!missing.exists());

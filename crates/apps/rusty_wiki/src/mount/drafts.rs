@@ -8,29 +8,33 @@
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use rusty_vmd::{MemStore, Ts, Vmd};
-use rusty_vmd_sqlite::SqliteStore;
+use rusty_vmd::{Ts, Vmd};
+use rusty_vmd_sqlite::{SqliteReports, SqliteStore};
 
 use rusty_fuse_vmd::{Kept, VmdFs, WritableVmdFs};
 
 use super::outcome;
 
+/// The writable filesystem this app serves.
+pub type Fs = WritableVmdFs<SqliteStore, SqliteReports>;
+
 /// The writable filesystem over the store at `db`, journaling to that store's folder.
 pub fn writable(
     db: &Path,
     recovery: &Path,
+    reports: SqliteReports,
     now: fn() -> Ts,
-) -> Result<WritableVmdFs<SqliteStore, MemStore>, String> {
+) -> Result<Fs, String> {
     let store = SqliteStore::open(db).map_err(|e| format!("{}: {e}", db.display()))?;
     let journal = folder(db, recovery)?;
-    Ok(VmdFs::writable(Vmd::new(store, MemStore::new()), now, recovery).with_journal(journal))
+    Ok(VmdFs::writable(Vmd::new(store, reports), now, recovery).with_journal(journal))
 }
 
 /// Runs `serve`, then reports through `say` every save the store did not take
 /// under its own name. Also when `serve` fails: replayed drafts are already
 /// saved by then, and their outcomes must not be dropped with the mount.
 pub fn session(
-    fs: &WritableVmdFs<SqliteStore, MemStore>,
+    fs: &Fs,
     serve: impl FnOnce() -> Result<(), String>,
     mut say: impl FnMut(String),
 ) -> Result<(), String> {
@@ -62,11 +66,7 @@ pub enum Earlier {
 }
 
 /// Replays the drafts in `journal` if `replay` was asked for, else counts them.
-pub fn earlier(
-    fs: &WritableVmdFs<SqliteStore, MemStore>,
-    journal: &Path,
-    replay: bool,
-) -> Result<Earlier, String> {
+pub fn earlier(fs: &Fs, journal: &Path, replay: bool) -> Result<Earlier, String> {
     if !replay {
         return Ok(Earlier::Held(count(journal)));
     }
@@ -142,7 +142,13 @@ mod tests {
     }
 
     fn recover(db: &Path, recovery: &Path, replay: bool) -> Earlier {
-        let fs = writable(db, recovery, || 2).expect("filesystem");
+        let fs = writable(
+            db,
+            recovery,
+            SqliteReports::open_in_memory().expect("reports"),
+            || 2,
+        )
+        .expect("filesystem");
         let journal = folder(db, recovery).expect("folder");
         earlier(&fs, &journal, replay).expect("earlier")
     }
@@ -232,7 +238,13 @@ mod tests {
             std::fs::write(journal.join(format!("{n}.draft")), bytes).expect("draft");
         }
 
-        let fs = writable(&db, &recovery, || 2).expect("filesystem");
+        let fs = writable(
+            &db,
+            &recovery,
+            SqliteReports::open_in_memory().expect("reports"),
+            || 2,
+        )
+        .expect("filesystem");
         assert_eq!(earlier(&fs, &journal, true), Ok(Earlier::Replayed(3)));
         let mut said = Vec::new();
         let failed = session(&fs, || Err("no drive".to_owned()), |line| said.push(line));

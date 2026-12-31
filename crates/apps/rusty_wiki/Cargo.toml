@@ -18,6 +18,7 @@ workspace = true
 [dependencies]
 rusty_fuse_vmd = { path = "../../libs/storage/rusty_fuse/crates/rusty_fuse_vmd" }
 rusty_vmd = { path = "../../libs/storage/rusty_vmd" }
+rusty_vmd_remind_me = { path = "../../libs/storage/rusty_vmd_remind_me" }
 rusty_vmd_files = { path = "../../libs/storage/rusty_vmd_files" }
 rusty_vmd_sqlite = { path = "../../libs/storage/rusty_vmd_sqlite" }
 

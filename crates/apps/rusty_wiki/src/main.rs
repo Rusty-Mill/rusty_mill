@@ -3,6 +3,7 @@
 //! ```text
 //! rusty_wiki import <folder> <store.db>
 //! rusty_wiki mount  <store.db> <mount point> [--write [--recovery <folder>] [--replay-drafts]]
+//!                   [--adr <project> --remind-me <program> [--adr-every <seconds>]]
 //! rusty_wiki export <store.db> <folder>
 //! ```
 
@@ -24,7 +25,12 @@ fn run(command: &Command<'_>) -> Result<(), String> {
             mount::about();
             return Ok(());
         }
-        Command::Mount { db, point, write } => return mount::run(db, point, write),
+        Command::Mount {
+            db,
+            point,
+            write,
+            adr,
+        } => return mount::run(db, point, write, adr.as_ref()),
         Command::Import { folder, db } => transfer::import(folder, db, out)?,
         Command::Export { db, folder } => transfer::export(db, folder, out)?,
     };
