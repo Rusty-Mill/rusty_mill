@@ -6,28 +6,47 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusty_fuse_vmd::VmdFs;
 use rusty_fuse_winfsp::{mount_ro, mount_rw, Mount};
-use rusty_vmd::{MemStore, Ts, Vmd};
+use rusty_vmd::{Ts, Vmd};
 use rusty_vmd_sqlite::SqliteStore;
 
-use super::about;
 use super::drafts::{self, Earlier};
+use super::{about, adr};
+use crate::cli::Adr;
 
 /// Serves `store` without taking edits.
-pub fn read_only(store: SqliteStore, point: &str) -> Result<(), String> {
-    let fs = Arc::new(VmdFs::new(Vmd::new(store, MemStore::new())));
+pub fn read_only(
+    store: SqliteStore,
+    db: &Path,
+    point: &str,
+    adrs: Option<&Adr<'_>>,
+) -> Result<(), String> {
+    let fs = Arc::new(VmdFs::new(Vmd::new(store, adr::reports(db, adrs)?)));
+    let sync = adr::start(&fs, adrs, now)?;
     let mounted = mount_ro(fs.clone(), point).map_err(|e| e.to_string())?;
     about();
     println!("mounted read-only on {point}; press Enter to unmount");
     let waited = wait(&mounted);
     drop(mounted);
+    drop(sync);
     report_left_out(fs.unnameable(), fs.failures());
     waited
 }
 
 /// Serves the store at `db`, saving each edit as a new revision.
-pub fn writable(db: &Path, point: &str, recovery: &Path, replay: bool) -> Result<(), String> {
+pub fn writable(
+    db: &Path,
+    point: &str,
+    recovery: &Path,
+    replay: bool,
+    adrs: Option<&Adr<'_>>,
+) -> Result<(), String> {
     std::fs::create_dir_all(recovery).map_err(|e| format!("{}: {e}", recovery.display()))?;
-    let fs = Arc::new(drafts::writable(db, recovery, now)?);
+    let fs = Arc::new(drafts::writable(
+        db,
+        recovery,
+        adr::reports(db, adrs)?,
+        now,
+    )?);
     let journal = drafts::folder(db, recovery)?;
     let elsewhere = drafts::left_elsewhere(recovery, &journal);
     if elsewhere > 0 {
@@ -51,6 +70,7 @@ pub fn writable(db: &Path, point: &str, recovery: &Path, replay: bool) -> Result
         ),
     }
     let serve = || {
+        let _sync = adr::start(&fs, adrs, now)?;
         let mounted = mount_rw(fs.clone(), point).map_err(|e| e.to_string())?;
         about();
         println!("mounted WRITABLE on {point}; press Enter to unmount");

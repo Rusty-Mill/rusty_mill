@@ -28,6 +28,20 @@ Unmount with Enter: ending the process another way leaves unsaved edits in a dra
 * **`import` lets the folder win.** After editing through the mount, `export` before importing
   an older folder again, or its pages replace yours (the replaced versions stay in the history).
 
+## ADRs
+
+`--adr <project> --remind-me <program> [--adr-every <seconds>]` shows the project's
+remind-me ADRs, read-only, under `reports/adr/<project>/`, fetched when the
+mount opens and every 60 seconds.
+
+`<program>` is run as `<program> export --template adr --project <p> --out <dir>`:
+`rusty-remind-me` if its database is on this machine, or a script that fetches from the one that
+holds it. Each project's last good copy is kept in its own `<store.db>.adr-<project>-<hash>.db`, so a mount
+shows only the project it asked for. It shows when a fetch fails or looks incomplete: a file without
+a remind-me seal matching its bytes, or an index that does not name exactly the other files, each
+once, or names none.
+`export` does not write ADRs out.
+
 ## Windows
 
 Mounting needs [WinFsp](https://github.com/winfsp/winfsp) (`winget install WinFsp.WinFsp`) and the
