@@ -10,7 +10,7 @@ use rusty_render_host::shell::{self, App, Config, Cx};
 use rusty_ui::Msg;
 use winit::window::Window;
 
-use super::marker::Marker;
+use super::marker::{self, Attempt, Marker, Refused};
 use super::session::Session;
 use super::settings::{self, Settings};
 use super::view::{self, Model, State};
@@ -31,6 +31,9 @@ struct Control {
     program: PathBuf,
     /// The unresolved-mount record; without a config folder nothing is mounted.
     marker: Option<Marker>,
+    /// Held while this window's mount is live.
+    attempt: Option<Attempt>,
+    /// The abandoned record this window is showing.
     unresolved: Option<String>,
     /// How long closing waits for the unmount to be confirmed.
     wait: Duration,
@@ -75,20 +78,21 @@ impl Control {
             return self.fail("No config folder to record the mount in".to_owned());
         };
         // Recorded first, so a mount is never running unrecorded.
-        if let Err(e) = marker.claim(self.settings.drive) {
-            self.unresolved = marker.read();
-            return self.fail(format!("Could not record the mount: {e}"));
-        }
+        let attempt = match marker.claim(self.settings.drive) {
+            Ok(attempt) => attempt,
+            Err(why) => return self.refused(why),
+        };
         match Session::start(&self.program, &args) {
             Ok(session) => {
                 self.session = Some(session);
+                self.attempt = Some(attempt);
                 self.mounted = false;
                 self.log.clear();
                 self.notice = "Mounting…".to_owned();
             }
             Err(e) => {
-                self.release();
                 self.fail(format!("Could not start: {e}"));
+                self.confirm(attempt);
             }
         }
     }
@@ -99,13 +103,43 @@ impl Control {
         self.notice = why;
     }
 
-    /// Removes the record; if that fails the mount stays unresolved.
-    fn release(&mut self) {
-        let Some(marker) = &self.marker else { return };
-        if let Err(e) = marker.clear() {
-            self.notice = format!("Could not clear the mount record: {e}");
+    fn refused(&mut self, why: Refused) {
+        match why {
+            Refused::Live => self.fail("Another window has a mount running".to_owned()),
+            Refused::Unresolved(record) => {
+                self.unresolved = Some(record);
+                self.fail("An earlier mount is not confirmed unmounted".to_owned());
+            }
+            Refused::Io(e) => self.fail(format!("Could not record the mount: {e}")),
         }
-        self.unresolved = marker.read();
+    }
+
+    /// Removes this window's record; if that fails it stays unresolved.
+    fn confirm(&mut self, attempt: Attempt) {
+        if let Err(e) = attempt.confirm() {
+            self.notice = format!("Could not clear the mount record: {e}");
+            self.reload();
+        }
+    }
+
+    /// The operator's word on the record this window is showing, only.
+    fn dismiss(&mut self) {
+        let (Some(marker), Some(seen)) = (&self.marker, &self.unresolved) else {
+            return;
+        };
+        match marker.dismiss(seen) {
+            Ok(()) => self.unresolved = None,
+            Err(why) => self.refused(why),
+        }
+    }
+
+    /// Shows the record no window owns, if there is one.
+    fn reload(&mut self) {
+        let Some(marker) = &self.marker else { return };
+        match marker.abandoned() {
+            Ok(record) => self.unresolved = record,
+            Err(why) => self.refused(why),
+        }
     }
 
     fn read_session(&mut self) {
@@ -125,14 +159,18 @@ impl Control {
         let Some(status) = ended else { return };
         self.session = None;
         self.settings.read_only();
+        let attempt = self.attempt.take();
         // Only a successful exit is proof: a failed one may have mounted
         // without its status line arriving.
         if status.success() {
             self.notice = "Unmounted".to_owned();
-            self.release();
+            if let Some(attempt) = attempt {
+                self.confirm(attempt);
+            }
         } else {
             self.notice = "The mount ended with an error: see below".to_owned();
-            self.unresolved = self.marker.as_ref().and_then(Marker::read);
+            drop(attempt);
+            self.reload();
         }
     }
 
@@ -149,7 +187,7 @@ impl Control {
         }
         self.notice.clear();
         match id {
-            view::ACKNOWLEDGE => self.release(),
+            view::ACKNOWLEDGE => self.dismiss(),
             view::DRIVE => self.settings.next_drive(),
             view::PASTE => {
                 let pasted = pasted.unwrap_or_default();
@@ -172,8 +210,11 @@ impl Drop for Control {
         let Some(mut session) = self.session.take() else {
             return;
         };
+        let attempt = self.attempt.take();
         if session.finish(self.wait) {
-            self.release();
+            if let Some(attempt) = attempt {
+                self.confirm(attempt);
+            }
         } else {
             let drive = self.settings.drive;
             eprintln!("rusty_wiki: unmounting {drive}: is not confirmed; check the drive");
@@ -198,7 +239,7 @@ impl App for Control {
             state: self.state(),
             notice: &self.notice,
             log: &self.log,
-            unresolved: self.unresolved.as_deref(),
+            unresolved: self.unresolved.as_deref().map(marker::drive),
         };
         view::view(&model, &self.chrome, &self.font, cx.scale, cx.size)
     }
@@ -248,9 +289,10 @@ impl Control {
             .as_deref()
             .and_then(|f| std::fs::read_to_string(f).ok());
         let marker = file.as_deref().map(Marker::beside);
-        Self {
+        let mut control = Self {
             settings: saved.map_or_else(Settings::default, |json| Settings::from_json(&json)),
-            unresolved: marker.as_ref().and_then(Marker::read),
+            unresolved: None,
+            attempt: None,
             marker,
             file,
             program,
@@ -262,7 +304,9 @@ impl Control {
             chrome: Chrome::from_theme(&Theme::default()),
             font,
             presenter: None,
-        }
+        };
+        control.reload();
+        control
     }
 }
 
@@ -334,13 +378,22 @@ mod tests {
         }
     }
 
+    fn shown(control: &Control) -> Option<&str> {
+        control.unresolved.as_deref().map(marker::drive)
+    }
+
+    fn failed(folder: &Folder) {
+        let mut control = folder.window("fail.db");
+        control.click(view::MOUNT, None);
+        until(&mut control, |c| c.session.is_none());
+    }
+
     #[test]
     fn a_clean_exit_clears_the_record() {
         let folder = Folder::new("clean");
         let mut control = folder.window("ok.db");
         control.settings.write = true;
         control.click(view::MOUNT, None);
-        assert_eq!(folder.window("ok.db").unresolved.as_deref(), Some("X"));
         until(&mut control, |c| c.mounted);
         control.click(view::MOUNT, None);
         until(&mut control, |c| c.session.is_none());
@@ -356,10 +409,10 @@ mod tests {
         control.click(view::MOUNT, None);
         until(&mut control, |c| c.session.is_none());
         assert!(!control.mounted);
-        assert_eq!(control.unresolved.as_deref(), Some("X"));
+        assert_eq!(shown(&control), Some("X"));
 
         let mut reopened = folder.window("ok.db");
-        assert_eq!(reopened.unresolved.as_deref(), Some("X"));
+        assert_eq!(shown(&reopened), Some("X"));
         reopened.click(view::MOUNT, None);
         assert!(reopened.session.is_none(), "no second attempt over it");
         reopened.click(view::ACKNOWLEDGE, None);
@@ -376,7 +429,35 @@ mod tests {
         second.settings.write = true;
         second.click(view::MOUNT, None);
         assert!(second.session.is_none());
+        assert_eq!(second.unresolved, None, "live, not abandoned");
         assert!(!second.settings.write, "the attempt used up the choice");
+    }
+
+    #[test]
+    fn a_stale_window_cannot_dismiss_a_newer_attempt() {
+        let folder = Folder::new("stale");
+        failed(&folder);
+        let mut stale = folder.window("ok.db");
+        let mut other = folder.window("ok.db");
+        other.click(view::ACKNOWLEDGE, None);
+
+        // A newer attempt on the same drive, still starting.
+        let mut newer = folder.window("ok.db");
+        newer.click(view::MOUNT, None);
+        stale.click(view::ACKNOWLEDGE, None);
+        assert!(stale.notice.contains("Another window"), "{}", stale.notice);
+        drop(newer);
+        assert_eq!(folder.window("ok.db").unresolved, None);
+
+        // A newer attempt that was abandoned in its turn.
+        failed(&folder);
+        stale.click(view::ACKNOWLEDGE, None);
+        assert!(
+            folder.window("ok.db").unresolved.is_some(),
+            "not the one shown"
+        );
+        stale.click(view::ACKNOWLEDGE, None);
+        assert_eq!(folder.window("ok.db").unresolved, None, "now it was shown");
     }
 
     #[test]
@@ -386,7 +467,11 @@ mod tests {
         control.wait = Duration::from_millis(100);
         control.click(view::MOUNT, None);
         drop(control);
-        assert_eq!(folder.window("ok.db").unresolved.as_deref(), Some("X"));
+        let mut reopened = folder.window("ok.db");
+        assert_eq!(shown(&reopened), Some("X"));
+        reopened.click(view::ACKNOWLEDGE, None);
+        reopened.click(view::MOUNT, None);
+        assert!(reopened.session.is_some(), "{}", reopened.notice);
     }
 
     #[test]
