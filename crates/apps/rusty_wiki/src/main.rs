@@ -10,9 +10,11 @@ mod cli;
 mod mount;
 mod transfer;
 
+use std::io::Write;
 use std::process::ExitCode;
 
 use cli::Command;
+use transfer::Summary;
 
 fn run(command: &Command<'_>) -> Result<(), String> {
     let out = &mut std::io::stdout().lock();
@@ -26,6 +28,13 @@ fn run(command: &Command<'_>) -> Result<(), String> {
         Command::Import { folder, db } => transfer::import(folder, db, out)?,
         Command::Export { db, folder } => transfer::export(db, folder, out)?,
     };
+    finish(&summary, out)
+}
+
+/// A transfer succeeds only if its report reached the output and nothing was refused.
+fn finish(summary: &Summary, out: &mut impl Write) -> Result<(), String> {
+    out.flush()
+        .map_err(|e| format!("could not write the report: {e}"))?;
     summary.check()
 }
 
@@ -37,5 +46,30 @@ fn main() -> ExitCode {
             eprintln!("{message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Takes every byte and fails to flush, like a full disk behind a redirect.
+    struct Unflushable;
+
+    impl Write for Unflushable {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::other("disk full"))
+        }
+    }
+
+    #[test]
+    fn a_report_that_cannot_be_flushed_is_a_failure() {
+        let failed = finish(&Summary::default(), &mut Unflushable).expect_err("flush fails");
+        assert!(failed.contains("disk full"), "{failed}");
+        assert_eq!(finish(&Summary::default(), &mut Vec::new()), Ok(()));
     }
 }
