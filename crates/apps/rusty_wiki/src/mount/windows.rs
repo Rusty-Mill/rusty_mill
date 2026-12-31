@@ -9,7 +9,7 @@ use rusty_fuse_winfsp::{mount_ro, mount_rw, Mount};
 use rusty_vmd::{MemStore, Ts, Vmd};
 use rusty_vmd_sqlite::SqliteStore;
 
-use super::{about, outcome};
+use super::{about, drafts, outcome};
 
 /// Serves `store` without taking edits.
 pub fn read_only(store: SqliteStore, point: &str) -> Result<(), String> {
@@ -26,10 +26,16 @@ pub fn read_only(store: SqliteStore, point: &str) -> Result<(), String> {
 /// Serves the store at `db`, saving each edit as a new revision.
 pub fn writable(db: &Path, point: &str, recovery: &Path) -> Result<(), String> {
     std::fs::create_dir_all(recovery).map_err(|e| format!("{}: {e}", recovery.display()))?;
-    let store = SqliteStore::open(db).map_err(|e| format!("{}: {e}", db.display()))?;
-    let fs = VmdFs::writable(Vmd::new(store, MemStore::new()), now, recovery)
-        .with_journal_beside_recovery();
-    let fs = Arc::new(fs);
+    let fs = Arc::new(drafts::writable(db, recovery, now)?);
+    let journal = drafts::folder(db, recovery)?;
+    let elsewhere = drafts::left_elsewhere(recovery, &journal);
+    if elsewhere > 0 {
+        println!(
+            "not replayed: {elsewhere} unsaved draft(s) of another store, or of this one \
+             before it moved, are kept under {}",
+            rusty_fuse_vmd::journal_beside(recovery).display()
+        );
+    }
     let recovered = fs
         .recover_drafts()
         .map_err(|e| format!("the draft journal could not be read: {e}"))?;

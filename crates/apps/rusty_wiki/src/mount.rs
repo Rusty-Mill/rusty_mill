@@ -110,6 +110,10 @@ pub fn run(db: &Path, point: &str, write: Write<'_>) -> Result<(), String> {
     Err("mounting needs Windows and a build with `--features winfsp`".to_owned())
 }
 
+/// Portable, so its rules are tested where nothing can be mounted.
+#[cfg_attr(not(all(windows, feature = "winfsp")), allow(dead_code))]
+mod drafts;
+
 #[cfg(all(windows, feature = "winfsp"))]
 mod windows;
 
