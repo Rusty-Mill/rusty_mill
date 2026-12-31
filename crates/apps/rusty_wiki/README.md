@@ -51,8 +51,9 @@ rusty_wiki ui
 
 Mounts and unmounts without the command line. Drop a `.db` store and the ADR fetch program on the
 window, copy a project name and press **Paste**, pick the drive, press **Mount**. It runs `mount`
-as a child and shows its output; closing the window unmounts, and if that is not confirmed the next
-window says so. Settings are kept in `%APPDATA%\rusty_wiki\ui.json`; editing and draft replay are
+as a child and shows its output; closing the window unmounts. Until a mount is confirmed unmounted
+(it exited successfully), no window starts another: check the drive and press **I checked: not
+mounted**. Settings are kept in `%APPDATA%\rusty_wiki\ui.json`; editing and draft replay are
 not among them, so each mount starts read-only with drafts held. There is no typing into the window yet, and it shows one ADR
 project at a time.
 

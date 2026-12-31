@@ -19,8 +19,6 @@ pub struct Settings {
     /// saved, and both reset when a store is chosen or a mount ends.
     pub write: bool,
     pub replay: bool,
-    /// The drive of a mount not yet known to have unmounted cleanly.
-    pub unconfirmed: Option<char>,
 }
 
 impl Default for Settings {
@@ -32,7 +30,6 @@ impl Default for Settings {
             program: None,
             write: false,
             replay: false,
-            unconfirmed: None,
         }
     }
 }
@@ -120,8 +117,6 @@ impl Settings {
         all.insert("drive", self.drive.to_string().as_str());
         all.insert("project", self.project.as_str());
         all.insert("program", text(&self.program));
-        let unconfirmed = self.unconfirmed.map(String::from).unwrap_or_default();
-        all.insert("unconfirmed", unconfirmed.as_str());
         all.to_json_string()
     }
 
@@ -134,11 +129,11 @@ impl Settings {
         };
         let text = |key| all.get(key).and_then(Value::as_str).unwrap_or("");
         let path = |key| Some(PathBuf::from(text(key))).filter(|p| !p.as_os_str().is_empty());
-        let letter = |key| text(key).chars().next().filter(|c| matches!(c, 'D'..='Z'));
         settings.store = path("store");
         settings.program = path("program");
-        settings.drive = letter("drive").unwrap_or(settings.drive);
-        settings.unconfirmed = letter("unconfirmed");
+        if let Some(drive @ 'D'..='Z') = text("drive").chars().next() {
+            settings.drive = drive;
+        }
         settings.project = cli::plain(text("project")).unwrap_or("").to_owned();
         settings
     }
@@ -165,7 +160,6 @@ mod tests {
             program: Some("wiki-adr.cmd".into()),
             write: true,
             replay: true,
-            unconfirmed: Some('R'),
         }
     }
 

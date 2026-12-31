@@ -10,6 +10,7 @@ use rusty_render_host::shell::{self, App, Config, Cx};
 use rusty_ui::Msg;
 use winit::window::Window;
 
+use super::marker::Marker;
 use super::session::Session;
 use super::settings::{self, Settings};
 use super::view::{self, Model, State};
@@ -26,6 +27,13 @@ struct Control {
     /// Where `settings` are kept, if this user has a config folder.
     file: Option<PathBuf>,
     session: Option<Session>,
+    /// What `mount` is run with: this program.
+    program: PathBuf,
+    /// The unresolved-mount record; without a config folder nothing is mounted.
+    marker: Option<Marker>,
+    unresolved: Option<String>,
+    /// How long closing waits for the unmount to be confirmed.
+    wait: Duration,
     mounted: bool,
     notice: String,
     log: Vec<String>,
@@ -56,22 +64,48 @@ impl Control {
     }
 
     fn mount(&mut self) {
+        if self.unresolved.is_some() {
+            return;
+        }
         let args = match self.settings.mount_args() {
             Ok(args) => args,
             Err(missing) => return self.notice = missing.to_owned(),
         };
-        let started = std::env::current_exe().and_then(|exe| Session::start(&exe, &args));
-        match started {
+        let Some(marker) = &self.marker else {
+            return self.fail("No config folder to record the mount in".to_owned());
+        };
+        // Recorded first, so a mount is never running unrecorded.
+        if let Err(e) = marker.claim(self.settings.drive) {
+            self.unresolved = marker.read();
+            return self.fail(format!("Could not record the mount: {e}"));
+        }
+        match Session::start(&self.program, &args) {
             Ok(session) => {
                 self.session = Some(session);
                 self.mounted = false;
                 self.log.clear();
                 self.notice = "Mounting…".to_owned();
-                self.settings.unconfirmed = Some(self.settings.drive);
-                self.save();
             }
-            Err(e) => self.notice = format!("Could not start: {e}"),
+            Err(e) => {
+                self.release();
+                self.fail(format!("Could not start: {e}"));
+            }
         }
+    }
+
+    /// An attempt that did not start still uses up its per-mount choices.
+    fn fail(&mut self, why: String) {
+        self.settings.read_only();
+        self.notice = why;
+    }
+
+    /// Removes the record; if that fails the mount stays unresolved.
+    fn release(&mut self) {
+        let Some(marker) = &self.marker else { return };
+        if let Err(e) = marker.clear() {
+            self.notice = format!("Could not clear the mount record: {e}");
+        }
+        self.unresolved = marker.read();
     }
 
     fn read_session(&mut self) {
@@ -89,14 +123,17 @@ impl Control {
         let over = self.log.len().saturating_sub(LOG_LINES);
         self.log.drain(..over);
         let Some(status) = ended else { return };
-        let (notice, confirmed) = outcome(self.mounted, status.success());
-        self.notice = notice.to_owned();
-        if confirmed {
-            self.settings.unconfirmed = None;
-        }
         self.session = None;
         self.settings.read_only();
-        self.save();
+        // Only a successful exit is proof: a failed one may have mounted
+        // without its status line arriving.
+        if status.success() {
+            self.notice = "Unmounted".to_owned();
+            self.release();
+        } else {
+            self.notice = "The mount ended with an error: see below".to_owned();
+            self.unresolved = self.marker.as_ref().and_then(Marker::read);
+        }
     }
 
     fn click(&mut self, id: rusty_render::Id, pasted: Option<String>) {
@@ -112,6 +149,7 @@ impl Control {
         }
         self.notice.clear();
         match id {
+            view::ACKNOWLEDGE => self.release(),
             view::DRIVE => self.settings.next_drive(),
             view::PASTE => {
                 let pasted = pasted.unwrap_or_default();
@@ -129,24 +167,13 @@ impl Control {
     }
 }
 
-/// What to say when the child ends, and whether the drive is known to be free:
-/// it is if nothing was ever mounted, or the unmount succeeded.
-fn outcome(mounted: bool, success: bool) -> (&'static str, bool) {
-    match (mounted, success) {
-        (_, true) => ("Unmounted", true),
-        (false, false) => ("The mount failed: see below", true),
-        (true, false) => ("Ended with an error: check the drive and see below", false),
-    }
-}
-
 impl Drop for Control {
     fn drop(&mut self) {
         let Some(mut session) = self.session.take() else {
             return;
         };
-        if session.finish(UNMOUNT_WAIT) {
-            self.settings.unconfirmed = None;
-            self.save();
+        if session.finish(self.wait) {
+            self.release();
         } else {
             let drive = self.settings.drive;
             eprintln!("rusty_wiki: unmounting {drive}: is not confirmed; check the drive");
@@ -171,6 +198,7 @@ impl App for Control {
             state: self.state(),
             notice: &self.notice,
             log: &self.log,
+            unresolved: self.unresolved.as_deref(),
         };
         view::view(&model, &self.chrome, &self.font, cx.scale, cx.size)
     }
@@ -213,28 +241,37 @@ impl App for Control {
     }
 }
 
+impl Control {
+    /// The window's state from what is kept beside `file`.
+    fn open(file: Option<PathBuf>, program: PathBuf, font: UiText) -> Self {
+        let saved = file
+            .as_deref()
+            .and_then(|f| std::fs::read_to_string(f).ok());
+        let marker = file.as_deref().map(Marker::beside);
+        Self {
+            settings: saved.map_or_else(Settings::default, |json| Settings::from_json(&json)),
+            unresolved: marker.as_ref().and_then(Marker::read),
+            marker,
+            file,
+            program,
+            wait: UNMOUNT_WAIT,
+            session: None,
+            mounted: false,
+            notice: String::new(),
+            log: Vec::new(),
+            chrome: Chrome::from_theme(&Theme::default()),
+            font,
+            presenter: None,
+        }
+    }
+}
+
 /// Opens the window and runs until it closes.
 pub fn run() -> Result<(), String> {
     let font = UiText::embedded().ok_or("the embedded fonts did not parse")?;
     let file = settings::file(|key| std::env::var_os(key));
-    let saved = file
-        .as_deref()
-        .and_then(|f| std::fs::read_to_string(f).ok());
-    let settings = saved.map_or_else(Settings::default, |json| Settings::from_json(&json));
-    let notice = settings.unconfirmed.map_or_else(String::new, |drive| {
-        format!("Last mount on {drive}: was not confirmed unmounted")
-    });
-    let control = Control {
-        settings,
-        file,
-        session: None,
-        mounted: false,
-        notice,
-        log: Vec::new(),
-        chrome: Chrome::from_theme(&Theme::default()),
-        font,
-        presenter: None,
-    };
+    let program = std::env::current_exe().map_err(|e| format!("this program's path: {e}"))?;
+    let control = Control::open(file, program, font);
     let config = Config {
         title: "rusty_wiki".into(),
         size: (760.0, 520.0),
@@ -246,14 +283,136 @@ pub fn run() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
+    /// A folder of one test's own, removed when the test ends.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let name = format!("rusty_wiki-ui-{name}-{}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            std::fs::create_dir_all(&path).expect("folder");
+            Self(path)
+        }
+
+        /// A window keeping its files here, mounting with the stand-in.
+        fn window(&self, store: &str) -> Control {
+            let name = match cfg!(windows) {
+                true => "fake-mount.cmd",
+                false => "fake-mount.sh",
+            };
+            let program = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests")
+                .join("fixtures")
+                .join(name);
+            let font = UiText::embedded().expect("fonts");
+            let mut control = Control::open(Some(self.0.join("ui.json")), program, font);
+            control.settings.store = Some(store.into());
+            control
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn until(control: &mut Control, done: impl Fn(&Control) -> bool) {
+        let started = Instant::now();
+        while !done(control) {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "{}",
+                control.notice
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            control.read_session();
+        }
+    }
+
     #[test]
-    fn only_a_clean_or_never_started_mount_frees_the_drive() {
-        assert!(outcome(true, true).1);
-        assert!(outcome(false, true).1);
-        assert!(outcome(false, false).1);
-        assert!(!outcome(true, false).1);
+    fn a_clean_exit_clears_the_record() {
+        let folder = Folder::new("clean");
+        let mut control = folder.window("ok.db");
+        control.settings.write = true;
+        control.click(view::MOUNT, None);
+        assert_eq!(folder.window("ok.db").unresolved.as_deref(), Some("X"));
+        until(&mut control, |c| c.mounted);
+        control.click(view::MOUNT, None);
+        until(&mut control, |c| c.session.is_none());
+        assert_eq!(control.unresolved, None);
+        assert!(!control.settings.write);
+        assert_eq!(folder.window("ok.db").unresolved, None);
+    }
+
+    #[test]
+    fn a_failure_without_a_status_line_stays_unresolved_until_acknowledged() {
+        let folder = Folder::new("failed");
+        let mut control = folder.window("fail.db");
+        control.click(view::MOUNT, None);
+        until(&mut control, |c| c.session.is_none());
+        assert!(!control.mounted);
+        assert_eq!(control.unresolved.as_deref(), Some("X"));
+
+        let mut reopened = folder.window("ok.db");
+        assert_eq!(reopened.unresolved.as_deref(), Some("X"));
+        reopened.click(view::MOUNT, None);
+        assert!(reopened.session.is_none(), "no second attempt over it");
+        reopened.click(view::ACKNOWLEDGE, None);
+        assert_eq!(reopened.unresolved, None);
+        assert_eq!(folder.window("ok.db").unresolved, None);
+    }
+
+    #[test]
+    fn another_window_cannot_mount_over_a_running_one() {
+        let folder = Folder::new("second");
+        let mut second = folder.window("ok.db");
+        let mut first = folder.window("ok.db");
+        first.click(view::MOUNT, None);
+        second.settings.write = true;
+        second.click(view::MOUNT, None);
+        assert!(second.session.is_none());
+        assert!(!second.settings.write, "the attempt used up the choice");
+    }
+
+    #[test]
+    fn closing_before_the_unmount_is_confirmed_is_remembered() {
+        let folder = Folder::new("slow");
+        let mut control = folder.window("slow.db");
+        control.wait = Duration::from_millis(100);
+        control.click(view::MOUNT, None);
+        drop(control);
+        assert_eq!(folder.window("ok.db").unresolved.as_deref(), Some("X"));
+    }
+
+    #[test]
+    fn closing_after_a_confirmed_unmount_is_not() {
+        let folder = Folder::new("closed");
+        let mut control = folder.window("ok.db");
+        control.click(view::MOUNT, None);
+        drop(control);
+        assert_eq!(folder.window("ok.db").unresolved, None);
+    }
+
+    #[test]
+    fn nothing_starts_unrecorded_and_a_start_that_fails_leaves_no_record() {
+        let folder = Folder::new("unrecorded");
+        let mut control = folder.window("ok.db");
+        control.program = "no-such-program".into();
+        control.click(view::MOUNT, None);
+        assert!(control.session.is_none());
+        assert_eq!(control.unresolved, None);
+
+        let blocker = folder.0.join("a-file");
+        std::fs::write(&blocker, "").expect("file");
+        let mut control = folder.window("ok.db");
+        control.marker = Some(Marker::beside(&blocker.join("ui.json")));
+        control.click(view::MOUNT, None);
+        assert!(control.session.is_none(), "{}", control.notice);
     }
 
     #[test]

@@ -15,6 +15,7 @@ pub const CLEAR_PROGRAM: Id = 4;
 pub const WRITE: Id = 5;
 pub const REPLAY: Id = 6;
 pub const MOUNT: Id = 7;
+pub const ACKNOWLEDGE: Id = 8;
 
 /// Where the mount stands.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -31,6 +32,8 @@ pub struct Model<'a> {
     pub state: State,
     pub notice: &'a str,
     pub log: &'a [String],
+    /// The drive of a mount not confirmed unmounted.
+    pub unresolved: Option<&'a str>,
 }
 
 const TEXT: f32 = 14.0;
@@ -122,7 +125,10 @@ pub fn view(model: &Model, chrome: &Chrome, font: &UiText, scale: f32, size: (f3
     let settings = model.settings;
     let idle = model.state == State::Idle;
     let (label, live) = match model.state {
-        State::Idle => ("Mount", settings.mount_args().is_ok()),
+        State::Idle => (
+            "Mount",
+            settings.mount_args().is_ok() && model.unresolved.is_none(),
+        ),
         State::Starting => ("Stop", true),
         State::Mounted => ("Unmount", true),
         State::Stopping => ("Unmounting…", false),
@@ -172,8 +178,20 @@ pub fn view(model: &Model, chrome: &Chrome, font: &UiText, scale: f32, size: (f3
             .child(draw.button(MOUNT, label, true, live))
             .child(draw.level(draw.text(model.notice, chrome.text)).grow(1.0)),
     );
+    let mut rows = if settings.write { 9.0 } else { 8.0 };
+    if let Some(drive) = model.unresolved.filter(|_| idle) {
+        rows += 1.0;
+        let said = format!("A mount on {drive}: was not confirmed unmounted");
+        page = page.child(
+            Node::row()
+                .height(px(ROW_H))
+                .gap(px(12.0))
+                .child(draw.button(ACKNOWLEDGE, "I checked: not mounted", false, true))
+                .child(draw.level(draw.text(said, chrome.text)).grow(1.0)),
+        );
+    }
     // The newest lines that fit under the controls.
-    let used = if settings.write { 9.0 } else { 8.0 } * (ROW_H + 8.0) + 2.0 * PAD;
+    let used = rows * (ROW_H + 8.0) + 2.0 * PAD;
     let room = ((size.1 / scale - used) / LINE_H).max(3.0) as usize;
     let from = model.log.len().saturating_sub(room);
     page.children(

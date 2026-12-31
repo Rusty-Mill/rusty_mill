@@ -2,10 +2,11 @@
 //!
 //! The window only builds a `mount` command and runs it as a child of itself,
 //! so mounting behaves exactly as it does from a terminal. Closing the window
-//! closes the child's input, which unmounts; if that is not confirmed in time,
-//! the next window says so.
+//! closes the child's input, which unmounts; until an unmount is
+//! confirmed, or the operator says so, no window starts another.
 
 mod app;
+mod marker;
 mod session;
 mod settings;
 mod view;
