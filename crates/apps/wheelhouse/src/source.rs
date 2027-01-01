@@ -2026,6 +2026,8 @@ impl Follow {
 
 struct Block {
     block: BlockId,
+    /// The server's socket, to bring this pane's own connection back.
+    socket: PathBuf,
     /// The client the server made of this connection.
     client: ClientId,
     stream: Mutex<UnixStream>,
@@ -2245,6 +2247,7 @@ impl Block {
         let (revive, revived) = std::sync::mpsc::channel();
         let shared = Arc::new(Block {
             block,
+            socket: socket.to_path_buf(),
             client: opened.client,
             stream: Mutex::new(opened.stream),
             conn: Mutex::new(opened.writer),
@@ -2843,18 +2846,55 @@ impl Block {
             self.fail_listings("the connection to the server was lost");
             // Its tunnels are gone with the connection, and only its own.
             self.stop_forwards_of(on);
-            match revived.recv() {
-                Ok(next) => {
-                    conn = next;
-                    on += 1;
-                }
-                Err(_) => break,
-            }
+            // The lease went with it: input is refused, not written to a
+            // dead socket, and the window is told.
+            self.update(|lease, _| lease.disconnected());
+            let Some(next) = self.recover(revived) else {
+                break;
+            };
+            conn = next;
+            on += 1;
         }
         // The feed ends with the reader, which ends the pane.
         *lock(&self.to_window) = None;
         self.fail_listings("the block ended");
         self.stop_forwards();
+    }
+
+    /// The next connection of a block whose own ended: the one the control
+    /// connection's recovery revives it on, or else one this pane takes its
+    /// client over on itself, retried with [`backoff`]. `None` when the pane
+    /// ended or the server no longer knows the client.
+    fn recover(&self, revived: &Inbox<Conn<UnixStream>>) -> Option<Conn<UnixStream>> {
+        if self.takeover().is_none() {
+            return revived.recv().ok();
+        }
+        let mut tries = 0;
+        loop {
+            match revived.recv_timeout(backoff(tries)) {
+                Ok(next) => return Some(next),
+                Err(RecvTimeoutError::Disconnected) => return None,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            let token = self.takeover()?;
+            let by = Instant::now() + HANDSHAKE;
+            match reach_with(
+                &self.socket,
+                self.block,
+                Some(token),
+                BLOCK,
+                false,
+                by,
+                &NEVER,
+            ) {
+                // Read back from the channel, as a revival by the control
+                // connection is.
+                Ok(opened) => self.revive(opened),
+                // Taken over meanwhile by the control connection's recovery?
+                Err(Missed::Dropped) => return revived.recv_timeout(HANDSHAKE).ok(),
+                Err(_) => tries += 1,
+            }
+        }
     }
 
     /// Reads one connection into feed steps; the screen comes first, as
@@ -3566,6 +3606,34 @@ mod tests {
             let state = moved.source.s();
             assert!(state.far, "another host's folders are not checked here");
             assert!(Arc::ptr_eq(&state.hub, &here.source.s().hub), "one hub");
+        }
+
+        /// Polls `ok` for up to [`PATIENCE`].
+        fn within(what: &str, ok: impl Fn() -> bool) {
+            let by = std::time::Instant::now() + PATIENCE;
+            while !ok() {
+                assert!(std::time::Instant::now() < by, "{what}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+
+        #[test]
+        fn a_pane_whose_own_connection_drops_is_disconnected_then_recovers() {
+            let home = start_server();
+            let attached = attach(&home, None).expect("a session");
+            let (pane, _feed) = super::super::Block::open(&home, attached.block, (80, 24))
+                .expect("a pane connection");
+            let block = Arc::clone(&pane.0);
+            block.want_lease(true);
+            within("the lease is held", || block.lease().held);
+            // Only this pane's socket goes; the control connection stays up.
+            let _ = super::super::lock(&block.stream).shutdown(std::net::Shutdown::Both);
+            within("the lost lease is seen", || !block.lease().held);
+            assert_eq!(block.lease().lost, 1, "the loss is counted");
+            within("the pane is on a new connection", || {
+                block.conn_gen.load(Ordering::SeqCst) == 1
+            });
+            within("the lease is held again", || block.lease().held);
         }
 
         #[test]
