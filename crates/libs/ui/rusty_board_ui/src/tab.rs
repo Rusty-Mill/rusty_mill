@@ -741,7 +741,8 @@ impl Tab {
         }
         let next = w.after(&settled);
         // The host reads once if the answer itself asks for no read.
-        if next.is_some() || std::mem::take(&mut self.owed) {
+        let owed = std::mem::take(&mut self.owed);
+        if next.is_some() || owed {
             self.stale = true;
         }
         if self.open.is_none() {
@@ -2890,6 +2891,29 @@ mod tests {
                 matches!(t.shown().status, Status::Wrote(_) | Status::Failed(_)),
                 "{reply:?}: one outcome is kept"
             );
+        }
+    }
+
+    #[test]
+    fn a_discharged_owed_read_is_not_owed_again_by_a_later_write() {
+        for first in [
+            ok_reply("{}"),
+            Reply::failed("The board did not answer within 40 s"),
+        ] {
+            let mut t = comment_out_then_hidden();
+            assert_eq!(t.start(), None, "reopen while the write is out");
+            t.wrote(&first);
+            assert!(!t.owed, "{first:?}: discharged by the answer");
+            // The full refresh it asked for completes.
+            t.stale = false;
+            // An unrelated write on a card opened afresh, no reopen mid-write, then a
+            // confirmed refusal: no extra read is owed.
+            assert!(matches!(t.key(Key::Enter), Some(Read::Card { .. })));
+            assert_eq!(t.reply(Ok(REV_CARD)), None);
+            t.key(Key::Right);
+            assert!(t.pick(1).is_some());
+            t.wrote(&Reply::failed("card_move: HTTP 403: no"));
+            assert!(!t.owed && !t.stale, "{first:?}: no leftover owed read");
         }
     }
 
