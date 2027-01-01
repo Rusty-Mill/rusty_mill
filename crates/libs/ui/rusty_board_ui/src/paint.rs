@@ -1365,7 +1365,7 @@ detail @2: (868, 880, 13801596949170823794)
                 w: w as f32,
                 h: h as f32,
             };
-            let frame = compose(&tree, whole, &mut font);
+            let frame = compose(&tree, whole, &font);
             let bar = frame
                 .scene
                 .items
