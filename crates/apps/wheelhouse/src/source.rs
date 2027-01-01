@@ -4575,14 +4575,18 @@ mod tests {
                 block.conn_gen.load(Ordering::SeqCst) == 1
             });
             within("the lease is held again", || block.lease().held);
-            // The window was told: down while it lasted, back after.
-            let told: Vec<bool> = feed
-                .try_iter()
-                .filter_map(|f| match f {
-                    super::super::Feed::Offline(down) => Some(down),
-                    _ => None,
-                })
-                .collect();
+            // The window was told: down while it lasted, back after. Read
+            // until both have come, within a finite wait.
+            let mut told = Vec::new();
+            let by = std::time::Instant::now() + PATIENCE;
+            while told.len() < 2 {
+                assert!(std::time::Instant::now() < by, "told so far: {told:?}");
+                if let Ok(super::super::Feed::Offline(down)) =
+                    feed.recv_timeout(Duration::from_millis(100))
+                {
+                    told.push(down);
+                }
+            }
             assert_eq!(
                 told,
                 [true, false],

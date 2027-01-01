@@ -1525,6 +1525,17 @@ impl BodyState {
         }
     }
 
+    /// Forget every block's connection being down: a fresh attachment.
+    pub(crate) fn clear_offline(&mut self) {
+        self.offline.clear();
+    }
+
+    /// Keep the down notes of the blocks in `live` only: a block gone from
+    /// the layout takes its note with it.
+    pub(crate) fn retain_offline(&mut self, live: &[u64]) {
+        self.offline.retain(|key| live.contains(key));
+    }
+
     /// Note that block `key`'s own connection is down or back (D1299).
     pub(crate) fn set_offline(&mut self, key: u64, down: bool) {
         match down {
@@ -1732,6 +1743,22 @@ mod tests {
             assert_eq!(said, Some(("Reconnecting\u{2026}".to_owned(), false)));
             assert_eq!(down.take, None, "the pane retries by itself");
         }
+    }
+
+    #[test]
+    fn a_down_note_goes_with_its_block_and_a_fresh_attachment() {
+        let mut body = BodyState::new().expect("the embedded face parses");
+        body.set_offline(7, true);
+        body.set_offline(8, true);
+        // An ordinary layout change keeps a retained pane's note.
+        body.retain_offline(&[7, 9]);
+        assert!(body.offline.contains(&7) && !body.offline.contains(&8));
+        // A pane of key 8 opened later starts connected.
+        body.set_offline(8, false);
+        assert!(!body.offline.contains(&8));
+        // A fresh attachment forgets them all.
+        body.clear_offline();
+        assert!(body.offline.is_empty());
     }
 
     #[test]

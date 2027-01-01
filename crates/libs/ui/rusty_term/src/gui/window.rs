@@ -211,9 +211,10 @@ pub(crate) enum UserEvent {
     /// Where taking pane `id`'s owner-only block over stands
     /// ([`super::source::Feed::Take`]).
     Take(u64, super::source::Take),
-    /// Whether pane `id`'s own connection is down
-    /// ([`super::source::Feed::Offline`]).
-    Offline(u64, bool),
+    /// Whether the pane instance `id`, `gen` has its own connection down
+    /// ([`super::source::Feed::Offline`]); an event of an earlier pane of
+    /// the same key is ignored.
+    Offline(u64, u64, bool),
     /// A pane's program reads the clipboard, or with `true` the primary
     /// selection, and its source asks this window to answer (C54).
     ClipboardRead(u64, bool),
@@ -422,6 +423,8 @@ struct CopyMode {
 /// session down (its reader thread then EOFs and its exit event becomes a no-op).
 struct Pane {
     id: u64,
+    /// Which instance of key `id` this is: a reader's late events name it.
+    gen_: u64,
     grid: Arc<Mutex<Grid>>,
     /// Shared with the pane's reader thread; the loop takes it only on config reload.
     parser: Arc<Mutex<AnsiParser>>,
@@ -721,7 +724,7 @@ fn panic_text(panic: &(dyn std::any::Any + Send)) -> &str {
 /// frame, not one per read. The loop ends when the feed does or a send
 /// fails; the source's next layout drops the pane.
 fn reader_loop(
-    id: u64,
+    (id, gen_): (u64, u64),
     feed: impl Iterator<Item = Feed>,
     mut replies: Option<Box<dyn BackendHandle>>,
     grid: Arc<Mutex<Grid>>,
@@ -740,7 +743,7 @@ fn reader_loop(
             continue;
         }
         if let Feed::Offline(down) = step {
-            if !send(UserEvent::Offline(id, down)) {
+            if !send(UserEvent::Offline(id, gen_, down)) {
                 break; // loop gone
             }
             continue;
@@ -1148,9 +1151,13 @@ impl WindowState<'_> {
         let reader_proxy = self.proxy.clone();
         let wake = WakeFlag::default();
         let reader_wake = wake.clone();
+        static INSTANCES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let gen_ = INSTANCES.fetch_add(1, Ordering::Relaxed);
+        // A new pane starts connected, whatever an earlier one of its key said.
+        self.body.set_offline(id, false);
         std::thread::spawn(move || {
             reader_loop(
-                id,
+                (id, gen_),
                 feed,
                 replies,
                 reader_grid,
@@ -1161,6 +1168,7 @@ impl WindowState<'_> {
         });
         Ok(Pane {
             id,
+            gen_,
             grid,
             parser,
             writer: io.writer,
@@ -5506,6 +5514,8 @@ impl WindowState<'_> {
         });
         self.active = 0;
         self.layout_panes(0);
+        let live: Vec<u64> = self.tabs[0].panes.iter().map(|p| p.id).collect();
+        self.body.retain_offline(&live);
         self.retire_explorer_if_gone();
         if let Some(window) = &self.window {
             window.request_redraw();
@@ -5594,6 +5604,7 @@ impl WindowState<'_> {
             self.floats.clear();
             self.float_drag = None;
             self.active = 0;
+            self.body.clear_offline();
         }
         if offline && self.popover_kind() == Some(Kind::Detached) {
             self.popover.close();
@@ -7904,6 +7915,14 @@ impl WindowState<'_> {
         self.tabs.iter().any(|t| t.panes.iter().any(|p| p.id == id))
     }
 
+    /// Whether the pane instance `id`, `gen_` is this window's now: a pane
+    /// of the same key opened later is another instance.
+    fn has_pane_of(&self, id: u64, gen_: u64) -> bool {
+        self.tabs
+            .iter()
+            .any(|t| t.panes.iter().any(|p| p.id == id && p.gen_ == gen_))
+    }
+
     /// Handle one winit event addressed to this window.
     fn on_window_event(&mut self, event: WindowEvent) {
         if let (Some(access), Some(window)) = (self.access.as_mut(), self.window.as_ref()) {
@@ -8901,8 +8920,8 @@ impl ApplicationHandler<UserEvent> for App<'_> {
                     w.show_take(id, take);
                 }
             }
-            UserEvent::Offline(id, down) => {
-                if let Some(w) = self.windows.iter_mut().find(|w| w.has_pane(id)) {
+            UserEvent::Offline(id, gen_, down) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.has_pane_of(id, gen_)) {
                     w.show_offline(id, down);
                 }
             }
@@ -11367,6 +11386,30 @@ mod tests {
             (sent, line)
         }
 
+        #[test]
+        fn a_readers_offline_notes_name_its_pane_instance() {
+            let grid = Arc::new(Mutex::new(Grid::new(10, 2)));
+            let parser = Arc::new(Mutex::new(AnsiParser::new()));
+            let mut told = Vec::new();
+            // The reader of instance 3 of key 7: a later pane of key 7 is
+            // instance 4, and the window ignores what instance 3 says late.
+            reader_loop(
+                (7, 3),
+                vec![Feed::Offline(true), Feed::Offline(false)].into_iter(),
+                None,
+                grid,
+                parser,
+                WakeFlag::default(),
+                |event| {
+                    if let UserEvent::Offline(id, gen_, down) = event {
+                        told.push((id, gen_, down));
+                    }
+                    true
+                },
+            );
+            assert_eq!(told, [(7, 3, true), (7, 3, false)]);
+        }
+
         /// Runs `reader_loop` over `steps` into `grid` and `parser`.
         fn feed(
             steps: Vec<Feed>,
@@ -11380,7 +11423,7 @@ mod tests {
             let mut sent = Vec::new();
             let handled = wake.clone();
             reader_loop(
-                7,
+                (7, 0),
                 steps.into_iter(),
                 replies,
                 Arc::clone(grid),
