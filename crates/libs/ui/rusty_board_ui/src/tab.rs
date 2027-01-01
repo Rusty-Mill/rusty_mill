@@ -463,6 +463,9 @@ impl Tab {
     /// has answered.
     fn send_comment(&mut self) {
         if self.busy() {
+            if self.compose.is_some() {
+                self.notice = Some("Not sent: a read is out. Press Enter again.".into());
+            }
             return;
         }
         let (Some(c), Some((id, d))) = (&self.compose, &self.open) else {
@@ -704,11 +707,16 @@ impl Tab {
     /// Button `n` of the confirm: `1` sends the move, anything else cancels.
     /// The write returned is sent once; nothing here resends it.
     pub fn pick(&mut self, n: usize) -> Option<Write> {
+        if n == 1 && self.busy() && (self.approving.is_some() || self.moving.is_some()) {
+            // Never drop a confirmed write: the confirm stays for another press.
+            self.notice = Some("Not sent: a read is out. Confirm again.".into());
+            return None;
+        }
         let w = match self.approving.take() {
             Some(rb) => rb.write(),
             None => self.moving.take()?,
         };
-        if n != 1 || self.busy() {
+        if n != 1 {
             return None;
         }
         self.step = Some(Step::Write);
@@ -970,10 +978,15 @@ impl Tab {
         }
     }
 
-    /// Ask what changed since the last check. `None` while a read is out or
-    /// before anything was read. The first check only notes where the log is.
+    /// Ask what changed since the last check. `None` while a read is out,
+    /// before anything was read, or while a confirm or draft is open. The
+    /// first check only notes where the log is.
     pub fn poll(&mut self) -> Option<Read> {
-        if self.busy() || self.is_empty() || self.approving.is_some() {
+        // A stale snapshot (an uncertain write's reread failed) must still recover under a
+        // kept draft: Refresh is ignored while composing, so the poll is the only way.
+        let drafting = self.compose.is_some() && !self.stale;
+        let pending = self.approving.is_some() || self.moving.is_some() || drafting;
+        if self.busy() || self.is_empty() || pending {
             return None;
         }
         if self.stale {
@@ -2119,6 +2132,46 @@ mod tests {
         assert_eq!(t.pick(1), None, "the confirm is spent");
         t.key(Key::Right);
         assert_eq!(t.confirm(), None, "no second move while one is out");
+    }
+
+    #[test]
+    fn a_due_poll_never_makes_the_open_confirm_a_no_op() {
+        let mut t = opened();
+        t.key(Key::Right);
+        assert_eq!(t.poll(), None, "no poll under a confirm");
+        assert_eq!(t.pick(1), Some(moved(7)));
+    }
+
+    #[test]
+    fn a_confirm_pressed_while_a_read_is_out_says_so_and_stays() {
+        let mut t = opened();
+        t.key(Key::Right);
+        t.step = Some(Step::Events);
+        assert_eq!(t.pick(1), None);
+        assert!(lines(&t).iter().any(|l| l.starts_with("Not sent:")));
+        assert!(t.confirm().is_some(), "the confirm stays");
+        t.step = None;
+        assert_eq!(t.pick(1), Some(moved(7)));
+    }
+
+    #[test]
+    fn a_draft_open_pauses_the_poll_and_a_busy_send_says_so() {
+        let mut t = composing(REV_CARD);
+        assert_eq!(t.poll(), None, "no poll under a draft");
+        t.stale = true;
+        assert_eq!(
+            t.poll(),
+            Some(Read::Projects),
+            "a stale read still recovers"
+        );
+        assert!(t.captures_text(), "and the draft stays");
+        t.step = None;
+        t.stale = false;
+        typed(&mut t, "hi");
+        t.step = Some(Step::Events);
+        t.key(Key::Enter);
+        assert!(lines(&t).iter().any(|l| l.starts_with("Not sent:")));
+        assert!(t.captures_text(), "the draft stays");
     }
 
     #[test]
