@@ -10,13 +10,9 @@ const RIM_OPACITY: f32 = 0.6;
 impl Scene {
     /// Draw every item over what `pixmap` already holds, in order.
     pub fn paint(&self, pixmap: &mut Pixmap, text: &mut UiText) {
-        let mut clip: Option<(Rect, Vec<u32>)> = None;
         for item in &self.items {
             match item {
-                Item::Clip(rect) => {
-                    unclip(pixmap, clip.take());
-                    clip = rect.map(|r| (r, pixmap.pixels().to_vec()));
-                }
+                Item::Clip(rect) => pixmap.set_clip(*rect),
                 Item::Quad {
                     rect,
                     radius,
@@ -52,23 +48,7 @@ impl Scene {
                 } => blit(pixmap, *rect, *width, pixels),
             }
         }
-        unclip(pixmap, clip);
-    }
-}
-
-/// Put back every pixel outside `clip`'s box as it was when the clip began:
-/// the primitives draw unclipped, so this is what clips them.
-fn unclip(pixmap: &mut Pixmap, clip: Option<(Rect, Vec<u32>)>) {
-    let Some((r, before)) = clip else { return };
-    let w = pixmap.width;
-    let [x, y, bw, bh] = r.pixel_box().map(|v| v as usize);
-    // Saturating: a huge box must not wrap its far edge back to zero.
-    let (x0, x1, y0, y1) = (x, x.saturating_add(bw), y, y.saturating_add(bh));
-    for (i, px) in pixmap.pixels_mut().iter_mut().enumerate() {
-        let (x, y) = (i % w, i / w);
-        if x < x0 || x >= x1 || y < y0 || y >= y1 {
-            *px = before[i];
-        }
+        pixmap.set_clip(None);
     }
 }
 
@@ -77,6 +57,7 @@ fn blit(pixmap: &mut Pixmap, rect: Rect, width: usize, pixels: &[u32]) {
         return;
     }
     let (pw, ph) = (pixmap.width, pixmap.height);
+    let [cx0, cy0, cx1, cy1] = pixmap.clip_box();
     let (x0, y0) = (rect.x.round() as i64, rect.y.round() as i64);
     let (w, h) = (
         (rect.w as usize).min(width),
@@ -85,12 +66,12 @@ fn blit(pixmap: &mut Pixmap, rect: Rect, width: usize, pixels: &[u32]) {
     let dst = pixmap.pixels_mut();
     for sy in 0..h {
         let y = y0 + sy as i64;
-        if y < 0 || y >= ph as i64 {
+        if y < 0 || !(cy0..cy1.min(ph)).contains(&(y as usize)) {
             continue;
         }
         for sx in 0..w {
             let x = x0 + sx as i64;
-            if x >= 0 && x < pw as i64 {
+            if x >= 0 && (cx0..cx1.min(pw)).contains(&(x as usize)) {
                 dst[y as usize * pw + x as usize] = pixels[sy * width + sx];
             }
         }
