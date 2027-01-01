@@ -176,7 +176,10 @@ impl Pixmap {
     /// The pixel box drawing may change: the clip, or the whole image.
     pub(crate) fn clip_box(&self) -> [usize; 4] {
         let [x0, y0, x1, y1] = self.clip.unwrap_or([0, 0, usize::MAX, usize::MAX]);
-        [x0, y0, x1.min(self.width), y1.min(self.height)]
+        let (w, h) = (self.width, self.height);
+        // A clip wholly past an edge is empty there: origins stay in the image
+        // so no row is sliced from beyond its end.
+        [x0.min(w), y0.min(h), x1.min(w), y1.min(h)]
     }
 
     /// A `width × height` image of [`CLEAR`] pixels: what is painted on it

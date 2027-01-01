@@ -115,6 +115,46 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_wholly_past_an_edge_draws_nothing_and_does_not_panic() {
+        let mut ui = UiText::embedded().expect("fonts");
+        let full = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 20.0,
+            h: 20.0,
+        };
+        for (x, y) in [(30.0, 0.0), (0.0, 30.0), (30.0, 30.0)] {
+            let clip = Rect {
+                x,
+                y,
+                w: 5.0,
+                h: 5.0,
+            };
+            let scene = Scene {
+                items: vec![
+                    Item::Clip(Some(clip)),
+                    Item::Quad {
+                        rect: full,
+                        radius: 0.0,
+                        color: 0x0000FF,
+                    },
+                    Item::Border {
+                        rect: full,
+                        radius: 0.0,
+                        width: 2.0,
+                        color: 0x0000FF,
+                    },
+                    Item::Clip(None),
+                ],
+                ..Default::default()
+            };
+            let mut p = Pixmap::new(20, 20, BG);
+            scene.paint(&mut p, &mut ui);
+            assert!(p.pixels().iter().all(|&px| px == BG), "clip at ({x}, {y})");
+        }
+    }
+
+    #[test]
     fn empty_and_huge_clips_keep_their_meaning() {
         let mut ui = UiText::embedded().expect("fonts");
         let r = |x, y, w, h| Rect { x, y, w, h };
