@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rusty_render::{Flags, Frame, Id, Node, Rect, UiText, compose};
-use rusty_ui::Msg;
+use rusty_ui::{Msg, reachable};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
@@ -87,6 +87,13 @@ pub trait App {
     /// The primary button went down at `at`, in the frame's pixels: called
     /// before the message the press routes to, for an app that needs the place.
     fn pressed(&mut self, _at: (f32, f32), _cx: &mut Cx) {}
+    /// True while a scrolling menu or dialog is open whose clipped controls
+    /// Tab must still reach: the app then scrolls the focused one into view
+    /// itself (`rusty_ui::settle`) and the shell leaves them in the tab order.
+    /// Otherwise a control clipped out of sight is not focusable. No by default.
+    fn reveals_focus(&self) -> bool {
+        false
+    }
     /// The user asked to close the window. False keeps it open, for unsaved
     /// work; the app's own `Cx::window.close()` is not asked. Yes by default.
     fn close_requested(&mut self, _cx: &mut Cx) -> bool {
@@ -457,21 +464,23 @@ fn open_clipboard() -> Box<dyn Clipboard> {
 }
 
 /// Build the app's tree and compose it for the host's window, with the flags
-/// applied: the part of a redraw that needs no window.
+/// applied and only the controls that can be seen left in the tab order: the
+/// part of a redraw that needs no window.
 fn render(host: &mut Host, app: &mut impl App, io: &mut Io, font: &UiText, now: Duration) -> Frame {
     let (w, h) = host.size;
     let tree = app.view(&mut cx(host, io, now));
-    compose(
-        &tree,
-        Rect {
-            x: 0.0,
-            y: 0.0,
-            w,
-            h,
-        },
-        font,
-    )
-    .with_flags(host.flags)
+    let area = Rect {
+        x: 0.0,
+        y: 0.0,
+        w,
+        h,
+    };
+    let frame = compose(&tree, area, font).with_flags(host.flags);
+    if app.reveals_focus() {
+        frame
+    } else {
+        reachable(frame)
+    }
 }
 
 impl<A: App> ApplicationHandler for Shell<A> {
@@ -857,6 +866,161 @@ mod tests {
         c.window.drag();
         c.window.close();
         assert_eq!(io.commands.take(), [Command::Drag, Command::Close]);
+    }
+
+    /// An app whose second button is clipped out of sight by a short scroll box.
+    struct Clipped {
+        routed: Vec<Id>,
+    }
+
+    impl App for Clipped {
+        fn view(&mut self, _: &mut Cx) -> Node {
+            Node::column().child(
+                Node::column()
+                    .id(9)
+                    .scroll(0.0)
+                    .height(30.0)
+                    .child(Node::row().id(1).focusable().height(30.0))
+                    .child(Node::row().id(2).focusable().height(30.0)),
+            )
+        }
+        fn update(&mut self, msg: Msg, _: &mut Cx) {
+            self.routed.push(msg.id);
+        }
+        fn present(&mut self, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
+    }
+
+    #[test]
+    fn tab_skips_and_enter_cannot_activate_a_clipped_control() {
+        let font = UiText::embedded().expect("fonts");
+        let mut host = Host::new((100.0, 100.0), 1.0, Flags::default());
+        let mut app = Clipped { routed: vec![] };
+        let frame = render(
+            &mut host,
+            &mut app,
+            &mut Io::default(),
+            &font,
+            Duration::ZERO,
+        );
+        assert_eq!(frame.focus, [1]);
+        for _ in 0..3 {
+            host.handle(HostEvent::Key(HostKey::Tab), &frame);
+            assert_eq!(host.focus.owner(), Some(1));
+        }
+        host.focus.set(2);
+        assert_eq!(host.handle(HostEvent::Key(HostKey::Enter), &frame), None);
+    }
+
+    /// `Clipped`, but a scrolling dialog that reveals focus itself.
+    struct Revealing(Clipped);
+
+    impl App for Revealing {
+        fn view(&mut self, cx: &mut Cx) -> Node {
+            self.0.view(cx)
+        }
+        fn update(&mut self, msg: Msg, cx: &mut Cx) {
+            self.0.update(msg, cx);
+        }
+        fn present(&mut self, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
+        fn reveals_focus(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_scrolling_dialog_keeps_clipped_controls_in_the_tab_order() {
+        let font = UiText::embedded().expect("fonts");
+        let mut host = Host::new((100.0, 100.0), 1.0, Flags::default());
+        let mut app = Revealing(Clipped { routed: vec![] });
+        let frame = render(
+            &mut host,
+            &mut app,
+            &mut Io::default(),
+            &font,
+            Duration::ZERO,
+        );
+        assert_eq!(frame.focus, [1, 2]);
+        for want in [1, 2, 1] {
+            host.handle(HostEvent::Key(HostKey::Tab), &frame);
+            assert_eq!(host.focus.owner(), Some(want));
+        }
+    }
+
+    /// A dialog of three 28px buttons in a 56px scroll layer that scrolls the
+    /// focused one into view while it builds its tree, as `rusty_ui::layer_scroll`
+    /// asks of its caller.
+    #[derive(Default)]
+    struct Dialog {
+        offset: f32,
+        routed: Vec<Id>,
+    }
+
+    impl Dialog {
+        const AT: Rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 100.0,
+            h: 56.0,
+        };
+        fn content() -> Node {
+            (1..=3).fold(Node::column(), |c, id| {
+                c.child(Node::row().id(id).focusable().height(28.0))
+            })
+        }
+    }
+
+    impl App for Dialog {
+        fn view(&mut self, cx: &mut Cx) -> Node {
+            let font = UiText::embedded().expect("fonts");
+            self.offset = rusty_ui::settle(
+                &Self::content(),
+                &font,
+                Self::AT.w,
+                Self::AT.h,
+                self.offset,
+                cx.focus,
+            );
+            rusty_ui::layer_scroll(cx.size, Self::AT, 90, (91, self.offset), Self::content())
+        }
+        fn update(&mut self, msg: Msg, _: &mut Cx) {
+            self.routed.push(msg.id);
+        }
+        fn present(&mut self, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
+        fn reveals_focus(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn tab_reveals_the_next_dialog_button_and_enter_before_the_redraw_presses_nothing() {
+        let font = UiText::embedded().expect("fonts");
+        let mut host = Host::new((100.0, 100.0), 1.0, Flags::default());
+        let mut app = Dialog::default();
+        let draw = |host: &mut Host, app: &mut Dialog| {
+            render(host, app, &mut Io::default(), &font, Duration::ZERO)
+        };
+        let mut frame = draw(&mut host, &mut app);
+        assert_eq!(frame.focus, [1, 2, 3], "the hidden one stays tabbable");
+        for want in [1, 2, 3] {
+            // Tab lands on the next control; the recompose scrolls it into view.
+            let msg = host.handle(HostEvent::Key(HostKey::Tab), &frame);
+            assert_eq!((msg.is_none(), host.focus.owner()), (true, Some(want)));
+            if want == 3 {
+                // The stale frame does not show button 3: Enter presses nothing.
+                assert_eq!(host.handle(HostEvent::Key(HostKey::Enter), &frame), None);
+            }
+            frame = draw(&mut host, &mut app);
+        }
+        assert!(
+            frame.hits.iter().any(|h| h.id == 3),
+            "button 3 was revealed"
+        );
+        let msg = host.handle(HostEvent::Key(HostKey::Enter), &frame);
+        assert_eq!(msg.map(|m| m.id), Some(3));
+        // Shift-Tab goes back to 2 and reveals it again; the scrim is never focused.
+        host.handle(HostEvent::Key(HostKey::BackTab), &frame);
+        assert_eq!(host.focus.owner(), Some(2));
+        assert!(!frame.focus.contains(&90));
     }
 
     /// An app that records what it is typed and what is routed to it, and can
