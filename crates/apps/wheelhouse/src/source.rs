@@ -271,7 +271,7 @@ fn attach_at(
         workspace: Mutex::new(None),
         hub: at.hub,
         far: at.far.is_some(),
-        dead: AtomicBool::new(false),
+        dead: Arc::default(),
         _keep: Mutex::new(at.keep),
     });
     let (first, focus) = {
@@ -411,7 +411,7 @@ struct State {
     /// The server is on another host: its folders are not this machine's.
     far: bool,
     /// The window has been pointed elsewhere: this state's events end.
-    dead: AtomicBool,
+    dead: Arc<AtomicBool>,
     /// What keeps the way to the host open (an ssh forward, a TLS relay).
     _keep: Mutex<Option<Box<dyn std::any::Any + Send>>>,
 }
@@ -687,7 +687,11 @@ fn publish<T>(cell: &Cell, serial: u64, f: impl FnOnce(&mut Arc<State>) -> T) ->
 /// Marks `old` dead: its reader's output stops at once. In memory only, so
 /// it is safe under the cell's lock.
 fn retire(old: &State) {
-    old.dead.store(true, Ordering::Release);
+    retire_flag(&old.dead);
+}
+
+fn retire_flag(dead: &AtomicBool) {
+    dead.store(true, Ordering::Release);
 }
 
 /// Ends a retired `old`'s events: wakes a reader parked on the error banner
@@ -826,8 +830,16 @@ impl Source for MuxSource {
             .keys
             .id(key)
             .ok_or_else(|| std::io::Error::other(format!("no block has key {key}")))?;
-        let (pane, feed) = Block::open(&self.s().socket, &self.s().takeovers, block, (cols, rows))
-            .map_err(std::io::Error::other)?;
+        let (pane, feed) = Block::open(
+            &self.s().socket,
+            Shared {
+                takeovers: &self.s().takeovers,
+                retired: &self.s().dead,
+            },
+            block,
+            (cols, rows),
+        )
+        .map_err(std::io::Error::other)?;
         let st = self.s();
         let mut shown = st.shown();
         shown.blocks.retain(|_, b| b.strong_count() > 0);
@@ -2072,6 +2084,9 @@ struct Block {
     socket: PathBuf,
     /// [`State::takeovers`].
     takeovers: Arc<Mutex<()>>,
+    /// The window's state for this host was retired ([`retire`]): the pane
+    /// takes nothing over and revives nothing on the host's server any more.
+    retired: Arc<AtomicBool>,
     /// The client the server made of this connection.
     client: ClientId,
     stream: Mutex<UnixStream>,
@@ -2128,6 +2143,13 @@ struct Block {
     /// Which connection the block is on: 0 at first, and one more at each
     /// [`Block::revive`]. A forward belongs to the connection it started on.
     conn_gen: AtomicU64,
+}
+
+/// What a pane shares with the window's state for its host.
+#[derive(Clone, Copy)]
+struct Shared<'a> {
+    takeovers: &'a Arc<Mutex<()>>,
+    retired: &'a Arc<AtomicBool>,
 }
 
 /// Numbers the forward runs of every pane, so none is taken for another.
@@ -2278,7 +2300,7 @@ impl Block {
     /// Connects to `block`, attaches and starts its reader.
     fn open(
         socket: &Path,
-        takeovers: &Arc<Mutex<()>>,
+        link: Shared<'_>,
         block: BlockId,
         place: (u16, u16),
     ) -> Result<(PaneWriter, Inbox<Feed>), String> {
@@ -2293,7 +2315,8 @@ impl Block {
         let shared = Arc::new(Block {
             block,
             socket: socket.to_path_buf(),
-            takeovers: Arc::clone(takeovers),
+            takeovers: Arc::clone(link.takeovers),
+            retired: Arc::clone(link.retired),
             client: opened.client,
             stream: Mutex::new(opened.stream),
             conn: Mutex::new(opened.writer),
@@ -2934,6 +2957,10 @@ impl Block {
                 Err(RecvTimeoutError::Timeout) => {}
             }
             let _one = lock(&self.takeovers);
+            // A retired host's pane ends with it: no takeover of its server.
+            if self.retired.load(Ordering::Acquire) {
+                return None;
+            }
             // The control connection's recovery may have come first.
             if let Ok(next) = revived.try_recv() {
                 return Some(next);
@@ -2951,6 +2978,10 @@ impl Block {
             ) {
                 // Read back from the channel, as a revival by the control
                 // connection is.
+                Ok(opened) if self.retired.load(Ordering::Acquire) => {
+                    let _ = opened.stream.shutdown(Shutdown::Both);
+                    return None;
+                }
                 Ok(opened) => self.revive(opened),
                 // The server no longer knows the client.
                 Err(Missed::Dropped) => return None,
@@ -3679,13 +3710,58 @@ mod tests {
             }
         }
 
+        /// A pane on `home`'s `block`, of a state whose retirement is `retired`.
+        fn open_pane(
+            home: &Path,
+            block: rusty_mux_core::BlockId,
+            retired: &Arc<std::sync::atomic::AtomicBool>,
+        ) -> Result<
+            (
+                super::super::PaneWriter,
+                std::sync::mpsc::Receiver<super::super::Feed>,
+            ),
+            String,
+        > {
+            let takeovers = Arc::default();
+            super::super::Block::open(
+                home,
+                super::super::Shared {
+                    takeovers: &takeovers,
+                    retired,
+                },
+                block,
+                (80, 24),
+            )
+        }
+
+        #[test]
+        fn a_pane_of_a_retired_host_that_loses_its_connection_takes_nothing_over() {
+            let home = start_server();
+            let attached = attach(&home, None).expect("a session");
+            let retired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (pane, feed) = open_pane(&home, attached.block, &retired).expect("a pane");
+            let block = Arc::clone(&pane.0);
+            block.want_lease(true);
+            within("the lease is held", || block.lease().held);
+            // The window moved to another host, but this pane still exists.
+            super::super::retire_flag(&retired);
+            let _ = super::super::lock(&block.stream).shutdown(std::net::Shutdown::Both);
+            // Past its first retry, the reader has ended the pane, not
+            // taken over its client on the retired host's server.
+            let by = std::time::Instant::now() + PATIENCE;
+            while feed.recv_timeout(Duration::from_millis(100)).is_ok() {
+                assert!(std::time::Instant::now() < by, "the feed ends");
+            }
+            assert_eq!(block.conn_gen.load(Ordering::SeqCst), 0, "no takeover");
+            assert!(!block.lease().held, "nothing held on the lost connection");
+        }
+
         #[test]
         fn a_pane_whose_own_connection_drops_is_disconnected_then_recovers() {
             let home = start_server();
             let attached = attach(&home, None).expect("a session");
             let (pane, _feed) =
-                super::super::Block::open(&home, &Default::default(), attached.block, (80, 24))
-                    .expect("a pane connection");
+                open_pane(&home, attached.block, &Default::default()).expect("a pane connection");
             let block = Arc::clone(&pane.0);
             block.want_lease(true);
             within("the lease is held", || block.lease().held);
@@ -3709,8 +3785,7 @@ mod tests {
             let home = start_server();
             let attached = attach(&home, None).expect("a session");
             let (pane, feed) =
-                super::super::Block::open(&home, &Default::default(), attached.block, (80, 24))
-                    .expect("a pane connection");
+                open_pane(&home, attached.block, &Default::default()).expect("a pane connection");
             std::mem::forget(feed);
             std::mem::forget(attached);
             let block = Arc::clone(&pane.0);
