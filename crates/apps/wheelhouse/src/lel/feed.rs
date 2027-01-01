@@ -39,7 +39,7 @@ const DEFAULT_CLIENT: &str = "rusty_mill_board";
 /// Cards per tag the "waiting on you" tab reads at once.
 const WAITING_PAGE: u32 = 200;
 
-pub(crate) const NO_BOARD: &str = "No board set: add board_url under [lel] in the config";
+pub(crate) const NO_BOARD: &str = "No board set: add url under [board] in the config";
 
 /// Where the board is and which client reaches it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,11 +51,16 @@ pub struct Board {
 }
 
 impl Board {
-    /// The board the config names, if it names one (`[lel]`).
+    /// The board the config names, if it names one: `[board] url`/`client`
+    /// first, else `[lel] board_url`/`board_client` (D1055).
     pub fn from_config(cfg: &rusty_term::config::Config) -> Option<Self> {
-        Self::from_settings(
-            cfg.hosted("lel", "board_url"),
-            cfg.hosted("lel", "board_client"),
+        Self::from_settings(cfg.hosted("board", "url"), cfg.hosted("board", "client")).or_else(
+            || {
+                Self::from_settings(
+                    cfg.hosted("lel", "board_url"),
+                    cfg.hosted("lel", "board_client"),
+                )
+            },
         )
     }
 
@@ -375,6 +380,41 @@ mod tests {
             })
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn board_from(toml: &str, tag: &str) -> Option<Board> {
+        let dir = std::env::temp_dir().join(format!("wheelhouse-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("config.toml");
+        std::fs::write(&file, toml).expect("write");
+        let args = ["--config".to_owned(), file.display().to_string()];
+        let (cfg, warnings) = rusty_term::config::Config::load(&args);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+        Board::from_config(&cfg)
+    }
+
+    #[test]
+    fn a_board_section_names_the_board_and_beats_lel() {
+        let got = board_from(
+            "[board]\nurl = \"https://new\"\nclient = \"/opt/new\"\n\n[lel]\nboard_url = \"https://old\"\n",
+            "board-cfg",
+        );
+        assert_eq!(
+            got,
+            Some(Board {
+                client: PathBuf::from("/opt/new"),
+                url: "https://new".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn no_board_or_lel_section_means_no_board() {
+        assert_eq!(
+            board_from("[window]\nfont_size = 14\n", "no-board-cfg"),
+            None
+        );
     }
 
     #[cfg(unix)]
