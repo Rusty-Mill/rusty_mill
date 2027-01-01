@@ -284,6 +284,17 @@ impl WaitingHost {
         }
     }
 
+    /// The read after a card was moved to Done: only while the tab is open. A
+    /// move that lands after a close still reports, but starts no read, so
+    /// reopening issues its own fresh one.
+    fn refresh_after_move(&mut self, moved: bool) -> Option<Ask> {
+        if moved && self.open {
+            self.view.refresh()
+        } else {
+            None
+        }
+    }
+
     /// Runs one step of the dismiss flow on a worker thread; with no board
     /// the reply is that, at once.
     fn send_dismiss(&mut self, mut step: Option<Step>, poster: &Poster) {
@@ -365,10 +376,9 @@ impl ExternalTab for WaitingHost {
                 let next = self.dismiss.reply(step.token, &reply);
                 self.painted = None;
                 self.send_dismiss(next, poster);
-                if self.dismiss.take_moved() {
-                    let ask = self.view.refresh();
-                    self.send(ask, poster);
-                }
+                let moved = self.dismiss.take_moved();
+                let ask = self.refresh_after_move(moved);
+                self.send(ask, poster);
                 return;
             }
             Err(other) => other,
@@ -539,5 +549,25 @@ mod tests {
         let src = include_str!("waiting_ui.rs");
         let code = src.split("#[cfg(test)]").next().unwrap_or(src);
         assert!(!code.contains("Write::Approve") && !code.contains("inbox_act"));
+    }
+
+    #[test]
+    fn a_move_landing_after_close_starts_no_read_and_reopening_reads_fresh() {
+        let mut host = WaitingHost::new(None).expect("font");
+        host.open = true;
+        host.close();
+        assert_eq!(host.refresh_after_move(true), None);
+        assert!(!host.view.busy(), "no read started behind a closed tab");
+        // Reopening asks for its own read with a new token.
+        let fresh = host.view.refresh();
+        assert!(fresh.is_some());
+    }
+
+    #[test]
+    fn a_move_landing_while_open_refreshes_and_no_move_asks_nothing() {
+        let mut host = WaitingHost::new(None).expect("font");
+        host.open = true;
+        assert_eq!(host.refresh_after_move(false), None);
+        assert!(host.refresh_after_move(true).is_some());
     }
 }
