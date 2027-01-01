@@ -85,12 +85,16 @@ pub fn layer(bounds: (f32, f32), at: Rect, scrim_id: Id, panel_id: Id, content: 
     layer_scroll(bounds, at, scrim_id, (panel_id, 0.0), content)
 }
 
+/// How tall `settle` lays content out; content taller than this scrolls to here
+/// at most. f32 keeps whole pixels to about 16 million.
+const PROBE_H: f32 = 1e7;
+
 /// The scroll offset for a layer's `content` in a box `width` x `view_h` px:
 /// `offset` (NaN is 0) clamped into `0..=content height - view_h`, then moved
 /// the least that shows the whole of control `focus`, if it is given and in
 /// the content (one taller than the view shows its top). Lays `content` out
 /// itself, so it sees controls the box hides; `content` must not use
-/// `Id::MAX`.
+/// `Id::MAX`, and is measured up to 10 000 000 px tall.
 pub fn settle(
     content: &Node,
     font: &UiText,
@@ -108,11 +112,12 @@ pub fn settle(
         x: 0.0,
         y: 0.0,
         w: width,
-        h: 1e6,
+        h: PROBE_H,
     };
     let frame = compose(&probe, bounds, font);
     let rect = |id| frame.hits.iter().find(|h| h.id == id).map(|h| h.rect);
-    let top = rect(Id::MAX).map_or(0.0, |r| r.y);
+    // A sentinel clipped away means the content is past the probe: scroll to its end.
+    let top = rect(Id::MAX).map_or(PROBE_H, |r| r.y);
     let max = (top - view_h).max(0.0);
     let mut at = if offset.is_nan() { 0.0 } else { offset }.clamp(0.0, max);
     if let Some(r) = focus.and_then(rect) {
@@ -463,5 +468,17 @@ mod tests {
         assert_eq!(settle(&grow(), &font, 120.0, 56.0, 0.0, Some(5)), 0.0);
         let f = laid(layer_scroll(VIEW, short(), 9, (8, 0.0), grow()));
         assert!(f.hits.iter().any(|h| h.id == 5), "the button is shown");
+    }
+
+    #[test]
+    fn settle_reaches_a_control_after_a_million_pixels_of_content() {
+        let font = UiText::embedded().expect("fonts");
+        let tall = || {
+            Node::column()
+                .child(Node::row().height(1.2e6))
+                .child(btn(5))
+        };
+        let at = settle(&tall(), &font, 120.0, 56.0, 0.0, Some(5));
+        assert_eq!(at, 1.2e6 + 28.0 - 56.0);
     }
 }
