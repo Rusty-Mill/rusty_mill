@@ -281,7 +281,7 @@ impl Tab {
                 self.note = None;
                 self.read()
             }
-            Answer::Stale(why) => {
+            Answer::Stale(why) | Answer::Unknown(why) => {
                 self.note = Some(why);
                 self.read()
             }
@@ -495,6 +495,23 @@ mod tests {
         assert_eq!(t.acted(false, stale), Some(Call::Inbox));
         assert_eq!(t.note(), Some(stale));
         assert!(!t.reviewing());
+    }
+
+    #[test]
+    fn a_timed_out_send_says_unknown_and_rereads_once_without_resending() {
+        let mut t = tab();
+        args(t.key(Key::Approve));
+        assert!(
+            t.acted(true, r#"{"dry_run":{"response":{"Accepted":"Ok"}}}"#)
+                .is_none()
+        );
+        let sent = t.key(Key::Confirm);
+        assert!(matches!(sent, Some(Call::Act(_))));
+        let next = t.acted(false, "The board did not answer in time");
+        assert_eq!(next, Some(Call::Inbox));
+        assert!(t.note().is_some_and(|n| n.contains("Outcome unknown")));
+        // The read is in flight: nothing else goes out.
+        assert_eq!(t.key(Key::Decide), None);
     }
 
     #[test]

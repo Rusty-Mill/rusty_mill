@@ -7,6 +7,7 @@
 //! again. Nothing here launches a build: "Try both builds" only lays the
 //! candidates side by side (Q43 interim, D222).
 
+use rusty_board_ui::Reply;
 use rusty_json::Value;
 
 use super::{Claim, Row};
@@ -135,8 +136,17 @@ pub(crate) enum Answer {
     Done,
     /// The escalation moved on: re-read the inbox, show it again, do not resend.
     Stale(String),
+    /// A real send failed with its outcome unknown (timeout, lost pipe, 5xx):
+    /// the board may have applied it. Re-read the inbox, say so, do not resend.
+    Unknown(String),
     /// Refused for another reason; shown in the host's words.
     Refused(String),
+}
+
+/// The client's text for a moved escalation: the bare `stale_rev: ...` or the
+/// client's `inbox_act: HTTP 409: stale_rev: ...`.
+fn is_stale(body: &str) -> bool {
+    body.starts_with("stale_rev") || body.contains(": stale_rev")
 }
 
 /// Reads the host's reply. `ok` is whether the call succeeded. A failed call
@@ -147,10 +157,14 @@ pub(crate) enum Answer {
 /// success.
 pub(crate) fn answer(req: &Request, ok: bool, body: &str) -> Answer {
     if !ok {
-        return if body.starts_with("stale_rev") {
-            Answer::Stale(body.to_owned())
-        } else {
-            Answer::Refused(body.to_owned())
+        let unknown = || Reply::failed(body).outcome_unknown();
+        return match () {
+            () if is_stale(body) => Answer::Stale(body.to_owned()),
+            // A dry run writes nothing, so only a real send can be unknown.
+            () if !req.dry_run && unknown() => {
+                Answer::Unknown(format!("Outcome unknown, re-reading the inbox: {body}"))
+            }
+            () => Answer::Refused(body.to_owned()),
         };
     }
     let Ok(v) = Value::parse(body) else {
@@ -433,6 +447,35 @@ mod tests {
             answer(&p, false, "closed"),
             Answer::Refused("closed".into())
         );
+    }
+
+    #[test]
+    fn the_clients_real_stale_text_is_stale() {
+        let p = Request::preview(&rows()[0], Act::Approve).unwrap();
+        let text = "inbox_act: HTTP 409: stale_rev: T1/msg:12/3 is at rev 42, not 41";
+        assert_eq!(answer(&p.apply(), false, text), Answer::Stale(text.into()));
+        assert_eq!(answer(&p, false, text), Answer::Stale(text.into()));
+    }
+
+    #[test]
+    fn a_failed_real_send_is_unknown_unless_the_board_refused_it() {
+        let p = Request::preview(&rows()[0], Act::Approve).unwrap();
+        for why in [
+            "The board did not answer in time",
+            "inbox_act: HTTP 502: bad gateway",
+        ] {
+            assert!(
+                matches!(answer(&p.apply(), false, why), Answer::Unknown(_)),
+                "{why}"
+            );
+            // A dry run wrote nothing, so it is only refused.
+            assert!(
+                matches!(answer(&p, false, why), Answer::Refused(_)),
+                "{why}"
+            );
+        }
+        let no = "inbox_act: HTTP 403: requires capability approve";
+        assert!(matches!(answer(&p.apply(), false, no), Answer::Refused(_)));
     }
 
     #[test]
