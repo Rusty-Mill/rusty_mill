@@ -6,10 +6,10 @@
 //!
 //! Spans are first coalesced where neighbours share a style, so the way the
 //! caller cut the text into spans never changes the wrap, and a word that
-//! crosses a style change stays one word. A line's width is the sum of
-//! `measure` over its coalesced runs, the very runs that are emitted, so a
-//! measure with kerning or shaping need not be additive; it should only never
-//! shrink when text is added to a run.
+//! crosses a style change stays one word. A line's width is the sum of its
+//! words' widths, each measured once, so the work is linear in the text. A
+//! measure with kerning or shaping may be subadditive (joined text never
+//! measures wider than its parts), which keeps lines within the width.
 
 /// How a run of text is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,23 +41,26 @@ impl Span {
 /// wrap falls on. A character always fits an empty line, so a zero width
 /// gives one character per line. Leading spaces on the first line are
 /// dropped if they would keep its first word or character from fitting. The
-/// measure must be monotone: adding text to a run never shrinks its width.
+/// measure must be monotone and subadditive: joined text is never wider than
+/// the sum of its parts.
 pub fn wrap(spans: &[Span], width: f32, measure: impl Fn(&str, Style) -> f32) -> Vec<Vec<Span>> {
-    let fits = |line: &[Span]| line.iter().map(|s| measure(&s.text, s.style)).sum::<f32>() <= width;
     let mut out: Vec<Vec<Span>> = Vec::new();
     let mut line: Vec<Span> = Vec::new();
+    // The width of `line`: the sum of its tokens' widths, never remeasured.
+    let mut line_w = 0.0;
     for token in tokens(spans) {
+        let token_w: f32 = token.frags.iter().map(|(st, t)| measure(t, *st)).sum();
         if token.space {
             // Spaces open only the first line; later they hang or are dropped.
             if !line.is_empty() || out.is_empty() {
                 token.push_to(&mut line);
+                line_w += token_w;
             }
             continue;
         }
-        let mut joined = line.clone();
-        token.push_to(&mut joined);
-        if fits(&joined) {
-            line = joined;
+        if line_w + token_w <= width {
+            token.push_to(&mut line);
+            line_w += token_w;
             continue;
         }
         // Leading spaces give way when they keep the word from fitting.
@@ -65,22 +68,23 @@ pub fn wrap(spans: &[Span], width: f32, measure: impl Fn(&str, Style) -> f32) ->
         if has_text(&before) {
             finish(&mut out, before);
         }
-        let mut alone = Vec::new();
-        token.push_to(&mut alone);
-        if fits(&alone) {
-            line = alone;
+        if token_w <= width {
+            token.push_to(&mut line);
+            line_w = token_w;
             continue;
         }
+        line_w = 0.0;
         for (style, text) in &token.frags {
             for c in text.chars() {
-                let mut joined = line.clone();
-                push(&mut joined, c.encode_utf8(&mut [0; 4]), *style);
-                if !fits(&joined) && has_text(&line) {
+                let mut buf = [0; 4];
+                let s = c.encode_utf8(&mut buf);
+                let adv = measure(s, *style);
+                if line_w + adv > width && has_text(&line) {
                     finish(&mut out, std::mem::take(&mut line));
-                    joined = Vec::new();
-                    push(&mut joined, c.encode_utf8(&mut [0; 4]), *style);
+                    line_w = 0.0;
                 }
-                line = joined;
+                push(&mut line, s, *style);
+                line_w += adv;
             }
         }
     }
@@ -177,6 +181,25 @@ mod tests {
             .iter()
             .map(|l| l.iter().map(|s| s.text.as_str()).collect())
             .collect()
+    }
+
+    /// Wrapping one long line measures bytes linearly in its length (card #2027).
+    #[test]
+    fn measured_bytes_grow_linearly_with_the_line() {
+        use std::cell::Cell;
+        let total = Cell::new(0usize);
+        let counted = |s: &str, st: Style| {
+            total.set(total.get() + s.len());
+            m(s, st)
+        };
+        let n = 20_000;
+        for text in ["x".repeat(n), "ab ".repeat(n / 3)] {
+            for width in [50.0, 1e9] {
+                total.set(0);
+                wrap(&plain(&text), width, &counted);
+                assert!(total.get() <= 3 * n, "measured {} bytes", total.get());
+            }
+        }
     }
 
     #[test]

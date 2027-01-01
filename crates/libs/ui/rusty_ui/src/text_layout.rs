@@ -11,7 +11,9 @@
 //! character boundary; a character always fits an empty line.
 //!
 //! All offsets are byte offsets on `char` boundaries, like [`TextBuffer`].
-//! The measure must be monotone: adding text never shrinks its width.
+//! The measure must be additive per character (no kerning across characters),
+//! so widths are summed one advance at a time and the work grows linearly
+//! with the line, not quadratically.
 //!
 //! [`TextBuffer`]: crate::TextBuffer
 
@@ -102,15 +104,17 @@ impl TextLayout {
             false => range.end,
         };
         let mut best = (range.start, f32::INFINITY);
-        let ends = text[range.start..stop]
-            .char_indices()
-            .map(|(i, _)| range.start + i)
-            .chain(std::iter::once(stop));
-        for at in ends {
-            let off = (measure(&text[range.start..at]) - x).abs();
-            if off < best.1 {
-                best = (at, off);
+        // `w` is the width of `range.start..at`, grown one advance at a time.
+        let mut w = 0.0;
+        for (i, c) in text[range.start..stop].char_indices() {
+            let at = range.start + i;
+            if (w - x).abs() < best.1 {
+                best = (at, (w - x).abs());
             }
+            w += measure(&text[at..at + c.len_utf8()]);
+        }
+        if (w - x).abs() < best.1 {
+            best = (stop, (w - x).abs());
         }
         best.0
     }
@@ -154,24 +158,30 @@ fn wrap_line(
     // that does not fit may start instead.
     let mut after_space: Option<usize> = None;
     let mut i = start;
+    // The width of `start..i`, grown one advance at a time.
+    let mut w = 0.0;
     while i < range.end {
         let Some(c) = text[i..].chars().next() else {
             break;
         };
         let j = i + c.len_utf8();
+        let adv = measure(&text[i..j]);
         if c == ' ' {
             after_space = Some(j);
+            w += adv;
             i = j;
             continue;
         }
-        if i > start && measure(&text[start..j]) > width {
+        if i > start && w + adv > width {
             let at = after_space.filter(|b| *b > start).unwrap_or(i);
             out.push(start..at);
             start = at;
             after_space = None;
             i = at;
+            w = 0.0;
             continue;
         }
+        w += adv;
         i = j;
     }
     out.push(start..range.end);
@@ -189,6 +199,28 @@ mod tests {
     fn lay(text: &str, width: f32) -> Vec<&str> {
         let l = TextLayout::new(text, width, mono);
         l.lines().iter().map(|r| &text[r.clone()]).collect()
+    }
+
+    /// Layout, a click and a vertical move on one long line measure a number
+    /// of bytes that grows linearly with it (card #2027).
+    #[test]
+    fn measured_bytes_grow_linearly_with_the_line() {
+        use std::cell::Cell;
+        let total = Cell::new(0usize);
+        let counted = |s: &str| {
+            total.set(total.get() + s.len());
+            mono(s)
+        };
+        let n = 20_000;
+        for text in ["x".repeat(n), "ab ".repeat(n / 3)] {
+            total.set(0);
+            let l = TextLayout::new(&text, 50.0, &counted);
+            l.offset_at(&text, 3, 10.0, &counted);
+            let one = TextLayout::new(&text, 1e9, &counted);
+            one.offset_at(&text, 0, 1e9, &counted);
+            one.vertical(&text, 0, true, 5.0, &counted);
+            assert!(total.get() <= 6 * n, "measured {} bytes", total.get());
+        }
     }
 
     #[test]
