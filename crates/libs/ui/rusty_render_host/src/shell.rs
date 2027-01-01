@@ -972,7 +972,7 @@ mod tests {
         let mut used = shell(editing(true));
         activate(&mut used);
         assert_eq!(used.app.heard.len(), 3);
-        assert_eq!(used.app.routed, []);
+        assert!(used.app.routed.is_empty());
 
         let mut unused = shell(editing(false));
         activate(&mut unused);
