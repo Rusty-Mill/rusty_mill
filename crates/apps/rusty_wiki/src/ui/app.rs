@@ -7,7 +7,7 @@ use std::time::Duration;
 use rusty_render::{Chrome, Frame, Node, Theme, UiText};
 use rusty_render_host::cpu::CpuPresenter;
 use rusty_render_host::shell::{self, App, Config, Cx};
-use rusty_ui::{Act, Msg};
+use rusty_ui::{settle, Act, Key, Msg};
 use winit::window::Window;
 
 use super::marker::{self, Attempt, Marker, Refused};
@@ -43,6 +43,11 @@ struct Control {
     chrome: Chrome,
     font: UiText,
     presenter: Option<CpuPresenter>,
+    /// The drive menu is open, scrolled this far (px).
+    drive_menu: Option<f32>,
+    /// The focus the open menu last scrolled to show, so a wheel turn away
+    /// from it is not undone on the next draw.
+    drive_seen: Option<rusty_render::Id>,
 }
 
 impl Control {
@@ -188,7 +193,6 @@ impl Control {
         self.notice.clear();
         match id {
             view::ACKNOWLEDGE => self.dismiss(),
-            view::DRIVE => self.settings.next_drive(),
             view::PASTE => {
                 let pasted = pasted.unwrap_or_default();
                 if let Err(e) = self.settings.set_project(&pasted) {
@@ -202,6 +206,59 @@ impl Control {
             _ => return,
         }
         self.save();
+    }
+}
+
+impl Control {
+    /// The menu's content, the box it scrolls in and what to settle it with.
+    fn drive_layer(&self, cx: &Cx) -> (Node, rusty_render::Rect) {
+        let menu = view::drive_menu(&self.chrome, &self.font, cx.scale, self.settings.drive);
+        (menu, view::drive_box(cx.scale, cx.size))
+    }
+
+    /// Opens the menu with the current drive in view.
+    fn open_drive_menu(&mut self, cx: &Cx) {
+        let (menu, at) = self.drive_layer(cx);
+        let here = settings::LETTERS
+            .iter()
+            .position(|c| *c == self.settings.drive);
+        let lit = here.map(|i| view::DRIVE_FIRST + i as rusty_render::Id);
+        self.drive_menu = Some(settle(&menu, &self.font, at.w, at.h, 0.0, lit));
+        self.drive_seen = None;
+        self.notice.clear();
+    }
+
+    /// Input while the menu is open: a click outside or Escape closes it, an
+    /// option picks that drive, a wheel turn over it scrolls.
+    fn drive_menu_input(&mut self, msg: Msg, cx: &Cx) {
+        let last = view::DRIVE_FIRST + settings::LETTERS.len() as rusty_render::Id;
+        match (msg.act, msg.id) {
+            (Act::Key(Key::Escape), _) | (Act::Activate, view::DRIVE_SCRIM) => {
+                self.drive_menu = None;
+            }
+            (Act::Activate, id) if (view::DRIVE_FIRST..last).contains(&id) => {
+                let letter = settings::LETTERS[(id - view::DRIVE_FIRST) as usize];
+                self.settings.set_drive(letter);
+                self.drive_menu = None;
+                self.save();
+            }
+            (Act::Scroll(dy), view::DRIVE_SCROLL) => {
+                let (menu, at) = self.drive_layer(cx);
+                let now = self.drive_menu.unwrap_or(0.0);
+                let to = settle(&menu, &self.font, at.w, at.h, now + dy, None);
+                self.drive_menu = Some(to);
+            }
+            _ => {}
+        }
+    }
+
+    /// Each draw with the menu open: scroll to show the control Tab moved to.
+    fn scroll_drive_menu(&mut self, cx: &Cx) {
+        let Some(now) = self.drive_menu else { return };
+        let moved = (cx.focus != self.drive_seen).then_some(cx.focus).flatten();
+        self.drive_seen = cx.focus;
+        let (menu, at) = self.drive_layer(cx);
+        self.drive_menu = Some(settle(&menu, &self.font, at.w, at.h, now, moved));
     }
 }
 
@@ -234,17 +291,25 @@ impl App for Control {
         if self.session.is_some() {
             cx.frames.wake_at(cx.now + POLL);
         }
+        self.scroll_drive_menu(cx);
         let model = Model {
             settings: &self.settings,
             state: self.state(),
             notice: &self.notice,
             log: &self.log,
             unresolved: self.unresolved.as_deref().map(marker::drive),
+            drive_menu: self.drive_menu,
         };
         view::view(&model, &self.chrome, &self.font, cx.scale, cx.size)
     }
 
     fn update(&mut self, msg: Msg, cx: &mut Cx) {
+        if self.drive_menu.is_some() {
+            return self.drive_menu_input(msg, cx);
+        }
+        if msg.id == view::DRIVE && msg.act == Act::Activate && self.session.is_none() {
+            return self.open_drive_menu(cx);
+        }
         let Some(id) = clicked(msg) else { return };
         let pasted = (id == view::PASTE)
             .then(|| cx.clipboard.get_text().ok().flatten())
@@ -305,6 +370,8 @@ impl Control {
             chrome: Chrome::from_theme(&Theme::default()),
             font,
             presenter: None,
+            drive_menu: None,
+            drive_seen: None,
         };
         control.reload();
         control
@@ -463,8 +530,18 @@ mod tests {
         assert!(!folder.0.join("ui.json").exists());
         tell(&mut control, &mut clipboard, view::PASTE, Act::Activate);
         assert_eq!(clipboard.reads, 1);
+        // The drive select opens a menu; picking an option sets and saves it.
         tell(&mut control, &mut clipboard, view::DRIVE, Act::Activate);
-        assert_ne!(control.settings, before);
+        assert!(control.drive_menu.is_some());
+        assert_eq!(control.settings, before);
+        tell(
+            &mut control,
+            &mut clipboard,
+            view::DRIVE_FIRST + 3,
+            Act::Activate,
+        );
+        assert!(control.drive_menu.is_none());
+        assert_eq!(control.settings.drive, 'G');
         assert!(folder.0.join("ui.json").exists());
     }
 
@@ -585,5 +662,37 @@ mod tests {
         let said = "mounted read-only on X:; press Enter to unmount";
         assert_eq!(in_window(said), "mounted read-only on X:");
         assert_eq!(in_window("io: no such file"), "io: no such file");
+    }
+
+    #[test]
+    fn an_open_drive_menu_closes_without_a_change_and_only_an_option_picks() {
+        let folder = Folder::new("drive-menu");
+        let mut control = folder.window("ok.db");
+        let mut clipboard = Counting::default();
+        let before = control.settings.clone();
+        for close in [
+            (view::DRIVE_SCRIM, Act::Activate),
+            (view::DRIVE_SCROLL, Act::Key(Key::Escape)),
+        ] {
+            tell(&mut control, &mut clipboard, view::DRIVE, Act::Activate);
+            assert!(control.drive_menu.is_some());
+            // Nothing but the menu acts while it is open.
+            tell(&mut control, &mut clipboard, view::WRITE, Act::Activate);
+            tell(&mut control, &mut clipboard, view::DRIVE, Act::Activate);
+            assert!(control.drive_menu.is_some());
+            assert_eq!(control.settings, before);
+            tell(&mut control, &mut clipboard, close.0, close.1);
+            assert!(control.drive_menu.is_none());
+            assert_eq!(control.settings, before);
+        }
+        assert!(!folder.0.join("ui.json").exists(), "closing saves nothing");
+        tell(&mut control, &mut clipboard, view::DRIVE, Act::Activate);
+        let last = view::DRIVE_FIRST + settings::LETTERS.len() as rusty_render::Id;
+        tell(&mut control, &mut clipboard, last, Act::Activate);
+        assert!(
+            control.drive_menu.is_some(),
+            "past the last option is no option"
+        );
+        assert_eq!(control.settings, before);
     }
 }

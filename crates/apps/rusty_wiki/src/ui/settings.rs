@@ -7,6 +7,17 @@ use rusty_json::Value;
 
 use crate::cli;
 
+/// The drive letters a mount can use: `D` through `Z`.
+pub const LETTERS: [char; 23] = {
+    let mut all = ['D'; 23];
+    let mut i = 0;
+    while i < all.len() {
+        all[i] = (b'D' + i as u8) as char;
+        i += 1;
+    }
+    all
+};
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub store: Option<PathBuf>,
@@ -99,12 +110,11 @@ impl Settings {
         Ok(())
     }
 
-    /// The next drive letter, `D` through `Z`.
-    pub fn next_drive(&mut self) {
-        self.drive = match self.drive {
-            'D'..='Y' => char::from(self.drive as u8 + 1),
-            _ => 'D',
-        };
+    /// Takes `letter` as the drive if a mount can use it (`D` through `Z`).
+    pub fn set_drive(&mut self, letter: char) {
+        if LETTERS.contains(&letter) {
+            self.drive = letter;
+        }
     }
 
     pub fn to_json(&self) -> String {
@@ -232,15 +242,17 @@ mod tests {
     }
 
     #[test]
-    fn drive_letters_cycle() {
+    fn only_d_through_z_can_be_the_drive() {
         let mut settings = Settings::default();
-        let seen: String = (0..4)
-            .map(|_| {
-                settings.next_drive();
-                settings.drive
-            })
-            .collect();
-        assert_eq!(seen, "YZDE");
+        assert_eq!((LETTERS[0], LETTERS[22], LETTERS.len()), ('D', 'Z', 23));
+        for letter in ['E', 'Z', 'D'] {
+            settings.set_drive(letter);
+            assert_eq!(settings.drive, letter);
+        }
+        for letter in ['C', 'A', 'e', '7', '\u{1F600}'] {
+            settings.set_drive(letter);
+            assert_eq!(settings.drive, 'D', "{letter}");
+        }
     }
 
     #[test]
