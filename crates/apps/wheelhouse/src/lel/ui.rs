@@ -30,6 +30,14 @@ const INSET: f32 = 8.0;
 /// What a painting was made for: colours, DPI scale and window size.
 type Look = (Chrome, f32, usize, usize);
 
+/// Whether `key` could send a decision.
+fn sends(key: &Key) -> bool {
+    !matches!(
+        key,
+        Key::Up | Key::Down | Key::Cancel | Key::Refresh | Key::Type(_) | Key::Erase
+    )
+}
+
 /// Decisions the last good inbox read found waiting, shared by every
 /// window's tab so a read in one shows in all (D53, D129), and the one
 /// schedule their chip reads keep ([`Poll`]).
@@ -67,6 +75,17 @@ pub(crate) struct LelUi {
     out: Option<Ask>,
     /// The last number given to an [`Ask`].
     seq: u64,
+    /// A decision sent before the tab was hidden, with the tab that sent it: its
+    /// answer is settled when it lands, and it is never sent again.
+    hidden: Option<(u64, Tab)>,
+    /// What that answer said, shown once the inbox is read again.
+    landed: Option<String>,
+    /// That answer landed while a read that may predate it was out: read again
+    /// when it returns, and say `landed` only after that read.
+    reread: bool,
+    /// The rows shown may predate that answer: no decision is staged on them until a
+    /// read that started after it succeeds (an explicit Refresh is always allowed).
+    stale: bool,
     /// For the strip chip; kept after the tab is closed.
     waiting: Waiting,
     /// The glass bars; `None` is the plain tab.
@@ -83,6 +102,10 @@ impl LelUi {
             scale: 1.0,
             out: None,
             seq: 0,
+            hidden: None,
+            landed: None,
+            reread: false,
+            stale: false,
             waiting: Waiting::default(),
             bars: None,
         })
@@ -129,18 +152,30 @@ impl LelUi {
         }
         let mut tab = Tab::default();
         let call = tab.key(Key::Refresh);
+        // This read starts after any settlement so far: none is owed for it.
+        self.reread = false;
+        self.stale = false;
         self.tab = Some(tab);
         self.painted = None;
         self.ask(call)
     }
 
-    /// Hide the tab. A reply to a call still out is dropped when it comes.
+    /// Hide the tab. A reply to a read still out is dropped when it comes; a
+    /// decision already sent is kept, and its answer is shown on the next open.
     pub(crate) fn close(&mut self) {
-        if self.tab.take().is_none() {
+        let Some(tab) = self.tab.take() else {
             return;
-        }
+        };
         self.painted = None;
-        self.out = None;
+        self.reread = false;
+        self.stale = false;
+        if let Some(Ask {
+            seq,
+            call: Call::Act(_),
+        }) = self.out.take()
+        {
+            self.hidden = Some((seq, tab));
+        }
         if let Some(bars) = &mut self.bars {
             bars.clear();
         }
@@ -180,6 +215,19 @@ impl LelUi {
     /// it asks for, if any.
     pub(crate) fn key(&mut self, key: Key) -> Option<Option<Ask>> {
         let tab = self.tab.as_mut()?;
+        if self.hidden.is_some() && sends(&key) {
+            tab.tell("Waiting for the board's answer to your earlier decision.".into());
+            self.painted = None;
+            return Some(None);
+        }
+        if self.stale && sends(&key) {
+            tab.tell(
+                "This list may be out of date: press R to read the inbox again before deciding."
+                    .into(),
+            );
+            self.painted = None;
+            return Some(None);
+        }
         let call = tab.key(key);
         self.painted = None;
         Some(self.ask(call))
@@ -189,6 +237,9 @@ impl LelUi {
     /// call out. Returns the next call the tab asks for (a re-read after a
     /// decision).
     pub(crate) fn reply(&mut self, now: Instant, seq: u64, reply: Reply) -> Option<Ask> {
+        if matches!(&self.hidden, Some((s, _)) if *s == seq) {
+            return self.settle_hidden(reply);
+        }
         let call = match (&mut self.tab, self.out.take()) {
             (Some(tab), Some(out)) if out.seq == seq => {
                 self.painted = None;
@@ -204,7 +255,20 @@ impl LelUi {
                         if reply.ok && tab.note().is_none() {
                             self.waiting.set(tab.list().items().len());
                         }
-                        None
+                        if std::mem::take(&mut self.reread) {
+                            // This read may predate the answer: read once more first.
+                            tab.key(Key::Refresh)
+                        } else {
+                            // A good read that started after the answer: trust the rows.
+                            self.stale &= !(reply.ok && tab.note().is_none());
+                            if let Some(said) = self.landed.take() {
+                                tab.tell(match tab.note() {
+                                    Some(note) => format!("{said} · {note}"),
+                                    None => said,
+                                });
+                            }
+                            None
+                        }
                     }
                     Call::Act(_) => tab.acted(reply.ok, &reply.body),
                 }
@@ -223,6 +287,27 @@ impl LelUi {
                 return None;
             }
         };
+        self.ask(call)
+    }
+
+    /// The answer to the decision sent before the tab was hidden. Said when the
+    /// inbox is read again: at once if the tab is shown, else at the next open.
+    fn settle_hidden(&mut self, reply: Reply) -> Option<Ask> {
+        let (_, old) = self.hidden.take()?;
+        self.landed = Some(old.landed(reply.ok, &reply.body));
+        let tab = self.tab.as_mut()?;
+        self.painted = None;
+        let call = tab.key(Key::Refresh);
+        // A read is already out and may predate the answer: owe one after it.
+        let reading = matches!(
+            &self.out,
+            Some(Ask {
+                call: Call::Inbox,
+                ..
+            })
+        );
+        self.reread = call.is_none() && reading;
+        self.stale = true;
         self.ask(call)
     }
 
@@ -366,8 +451,10 @@ impl ExternalTab for LelHost {
             // only sends the typed reason of a whole-task Reject.
             TabKey::Enter if self.ui.captures_text() => Key::Submit,
             TabKey::Enter => return,
+            // R re-reads the inbox; the tab ignores it while a call is out.
+            TabKey::Refresh => Key::Refresh,
             // The Mill Board tab's keys; the inbox has no use for them.
-            TabKey::Left | TabKey::Right | TabKey::Refresh | TabKey::Cycle => return,
+            TabKey::Left | TabKey::Right | TabKey::Cycle => return,
             // Only sent while the reason is being typed.
             TabKey::Backspace => Key::Erase,
             TabKey::Escape => Key::Cancel,
@@ -468,6 +555,25 @@ mod tests {
         assert_eq!(ui.open(), None, "already open: nothing more to ask");
         assert_eq!(ui.reply(Instant::now(), ask.seq, ok(INBOX)), None);
         assert_eq!(ui.tab.as_ref().map(|t| t.list().items().len()), Some(3));
+    }
+
+    #[test]
+    fn refresh_reads_an_open_inbox_once_and_waits_out_a_pending_call() {
+        let mut ui = LelUi::new().expect("font");
+        let open = ui.open().expect("read");
+        assert_eq!(ui.key(Key::Refresh), Some(None), "the open read is pending");
+        ui.reply(Instant::now(), open.seq, ok(INBOX));
+        let Some(Some(ask)) = ui.key(Key::Refresh) else {
+            panic!("R reads the open inbox");
+        };
+        assert_eq!(ask.call, Call::Inbox);
+        assert_eq!(ui.key(Key::Refresh), Some(None), "once: the read is out");
+        ui.reply(Instant::now(), ask.seq, ok(INBOX));
+        let Some(Some(dry)) = ui.key(Key::Approve) else {
+            panic!("approve asks for a dry run");
+        };
+        assert_eq!(ui.key(Key::Refresh), Some(None), "a preview is pending");
+        assert_eq!(ui.out.as_ref().map(|o| o.seq), Some(dry.seq));
     }
 
     #[test]
@@ -668,6 +774,288 @@ mod tests {
         let stale = Reply::failed("stale_rev: moved on");
         let again = ui.reply(Instant::now(), act.seq, stale).expect("re-read");
         assert_eq!(again.call, Call::Inbox);
+    }
+
+    const DRY: &str = r#"{"dry_run":{"step":{"verb":"claim","args":[]},"response":{"Accepted":"Ok"},"events":[],"then":[]}}"#;
+    const DONE: &str = r#"{"outcome":"Done"}"#;
+
+    /// An approve sent for real (its preview confirmed), the tab then hidden.
+    fn approve_out_then_hidden() -> (LelUi, Ask) {
+        let mut ui = LelUi::new().expect("font");
+        let read = ui.open().expect("read");
+        ui.reply(Instant::now(), read.seq, ok(INBOX));
+        let Some(Some(dry)) = ui.key(Key::Approve) else {
+            panic!("an approve previews");
+        };
+        assert_eq!(ui.reply(Instant::now(), dry.seq, ok(DRY)), None);
+        let Some(Some(sent)) = ui.key(Key::Confirm) else {
+            panic!("the confirm sends");
+        };
+        ui.close();
+        (ui, sent)
+    }
+
+    #[test]
+    fn a_decision_answered_while_hidden_is_said_after_the_reopen_read() {
+        let (mut ui, sent) = approve_out_then_hidden();
+        assert_eq!(
+            ui.reply(Instant::now(), sent.seq, ok(DONE)),
+            None,
+            "hidden: no call"
+        );
+        let read = ui.open().expect("opening reads afresh");
+        assert_eq!(read.call, Call::Inbox);
+        ui.reply(Instant::now(), read.seq, ok(INBOX));
+        assert_eq!(
+            ui.tab.as_ref().and_then(Tab::note),
+            Some("Decision sent."),
+            "the re-read does not wipe it"
+        );
+    }
+
+    #[test]
+    fn a_hidden_answer_is_unknown_unless_the_board_said_it_did_not_apply() {
+        let refused = r#"{"outcome":{"Refused":{"code":"Nope","detail":"no"}}}"#;
+        let cases = [
+            (ok(DONE), "Decision sent."),
+            (
+                Reply::failed("inbox_act: HTTP 403: no"),
+                "Not sent: inbox_act: HTTP 403: no",
+            ),
+            (
+                Reply::failed("inbox_act: HTTP 409: stale_rev: moved"),
+                "Not sent: inbox_act: HTTP 409: stale_rev: moved",
+            ),
+            (ok(refused), "Not sent: Nope: no"),
+        ];
+        for (reply, want) in cases {
+            let (mut ui, sent) = approve_out_then_hidden();
+            ui.reply(Instant::now(), sent.seq, reply);
+            let read = ui.open().expect("read");
+            ui.reply(Instant::now(), read.seq, ok(INBOX));
+            assert_eq!(ui.tab.as_ref().and_then(Tab::note), Some(want));
+        }
+        for reply in [
+            Reply::failed("The board did not answer within 40 s"),
+            Reply::failed("inbox_act: HTTP 502: bad gateway"),
+            ok("not json"),
+            ok(r#"{"outcome":"Maybe"}"#),
+        ] {
+            let (mut ui, sent) = approve_out_then_hidden();
+            ui.reply(Instant::now(), sent.seq, reply.clone());
+            let read = ui.open().expect("read");
+            ui.reply(Instant::now(), read.seq, ok(INBOX));
+            let note = ui.tab.as_ref().and_then(Tab::note).unwrap_or_default();
+            assert!(note.contains("nknown"), "{reply:?}: {note}");
+            assert!(
+                note.ends_with("Check the inbox before deciding again."),
+                "{note}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_hidden_answer_is_kept_once_and_nothing_is_resent() {
+        let answers = [
+            ok(DONE),
+            Reply::failed("inbox_act: HTTP 403: no"),
+            Reply::failed("The board did not answer within 40 s"),
+            ok("not json"),
+        ];
+        for reply in answers {
+            let (mut ui, sent) = approve_out_then_hidden();
+            assert_eq!(
+                ui.reply(Instant::now(), sent.seq, reply.clone()),
+                None,
+                "hidden: no call"
+            );
+            assert_eq!(
+                ui.reply(Instant::now(), sent.seq, reply),
+                None,
+                "a duplicate reply is dropped"
+            );
+            let read = ui.open().expect("opening reads afresh");
+            assert_eq!(read.call, Call::Inbox);
+            ui.reply(Instant::now(), read.seq, ok(INBOX));
+            assert!(
+                ui.tab.as_ref().and_then(Tab::note).is_some(),
+                "one outcome shown"
+            );
+            assert!(ui.landed.is_none() && ui.hidden.is_none(), "kept once");
+        }
+    }
+
+    #[test]
+    fn a_decision_is_never_sent_again_while_its_answer_is_out() {
+        let (mut ui, sent) = approve_out_then_hidden();
+        let read = ui.open().expect("read");
+        ui.reply(Instant::now(), read.seq, ok(INBOX));
+        assert_eq!(ui.key(Key::Approve), Some(None), "swallowed, nothing sent");
+        assert_eq!(ui.key(Key::Confirm), Some(None));
+        // The answer lands while the tab is shown: said, and the inbox is read again.
+        let again = ui
+            .reply(Instant::now(), sent.seq, ok(DONE))
+            .expect("re-read");
+        assert_eq!(again.call, Call::Inbox);
+        ui.reply(Instant::now(), again.seq, ok(INBOX));
+        assert_eq!(ui.tab.as_ref().and_then(Tab::note), Some("Decision sent."));
+        assert!(matches!(ui.key(Key::Approve), Some(Some(_))), "free again");
+    }
+
+    #[test]
+    fn an_answer_landing_during_the_reopen_read_is_said_only_after_a_newer_read() {
+        let (mut ui, sent) = approve_out_then_hidden();
+        let r1 = ui.open().expect("the reopen read");
+        assert_eq!(
+            ui.reply(Instant::now(), sent.seq, ok(DONE)),
+            None,
+            "reading: nothing to ask yet"
+        );
+        // The reopen read may predate the decision: it is not the last word.
+        let r2 = ui
+            .reply(Instant::now(), r1.seq, ok(INBOX))
+            .expect("read again");
+        assert_eq!(r2.call, Call::Inbox);
+        assert_eq!(
+            ui.tab.as_ref().and_then(Tab::note),
+            None,
+            "not said on the old snapshot"
+        );
+        assert_eq!(
+            ui.reply(Instant::now(), r2.seq, ok(INBOX)),
+            None,
+            "read once more, not again"
+        );
+        assert_eq!(ui.tab.as_ref().and_then(Tab::note), Some("Decision sent."));
+        assert!(!ui.reread && ui.landed.is_none());
+    }
+
+    #[test]
+    fn a_reopen_after_the_answer_landed_mid_read_reads_once_not_twice() {
+        let (mut ui, sent) = approve_out_then_hidden();
+        let r1 = ui.open().expect("the reopen read");
+        assert_eq!(ui.reply(Instant::now(), sent.seq, ok(DONE)), None);
+        ui.close();
+        let r2 = ui.open().expect("a read that starts after the settlement");
+        assert_ne!(r1.seq, r2.seq);
+        assert_eq!(
+            ui.reply(Instant::now(), r1.seq, ok(INBOX)),
+            None,
+            "the old read is dropped"
+        );
+        assert_eq!(
+            ui.reply(Instant::now(), r2.seq, ok(INBOX)),
+            None,
+            "this one is enough"
+        );
+        assert_eq!(ui.tab.as_ref().and_then(Tab::note), Some("Decision sent."));
+    }
+
+    #[test]
+    fn a_failed_reopen_read_still_leads_to_one_post_settlement_read() {
+        let (mut ui, sent) = approve_out_then_hidden();
+        let r1 = ui.open().expect("the reopen read");
+        ui.reply(
+            Instant::now(),
+            sent.seq,
+            Reply::failed("The board did not answer within 40 s"),
+        );
+        let r2 = ui
+            .reply(Instant::now(), r1.seq, Reply::failed("HTTP 500"))
+            .expect("read again");
+        assert_eq!(r2.call, Call::Inbox);
+        ui.reply(Instant::now(), r2.seq, ok(INBOX));
+        let note = ui.tab.as_ref().and_then(Tab::note).unwrap_or_default();
+        assert!(
+            note.contains("nknown") && note.ends_with("before deciding again."),
+            "{note}"
+        );
+    }
+
+    #[test]
+    fn a_refusal_landing_mid_read_is_said_after_the_newer_read_and_never_resent() {
+        let (mut ui, sent) = approve_out_then_hidden();
+        let r1 = ui.open().expect("the reopen read");
+        ui.reply(
+            Instant::now(),
+            sent.seq,
+            Reply::failed("inbox_act: HTTP 403: no"),
+        );
+        assert_eq!(
+            ui.key(Key::Approve),
+            Some(None),
+            "reading: keys wait, nothing sent"
+        );
+        let r2 = ui
+            .reply(Instant::now(), r1.seq, ok(INBOX))
+            .expect("read again");
+        assert_eq!(
+            ui.key(Key::Approve),
+            Some(None),
+            "the old snapshot authorizes nothing"
+        );
+        ui.reply(Instant::now(), r2.seq, ok(INBOX));
+        assert_eq!(
+            ui.tab.as_ref().and_then(Tab::note),
+            Some("Not sent: inbox_act: HTTP 403: no")
+        );
+    }
+
+    #[test]
+    fn a_failed_post_settlement_read_leaves_the_old_rows_non_actionable_until_a_good_refresh() {
+        for bad in [Reply::failed("HTTP 500"), ok("not json")] {
+            let (mut ui, sent) = approve_out_then_hidden();
+            let r1 = ui.open().expect("the reopen read");
+            ui.reply(
+                Instant::now(),
+                sent.seq,
+                Reply::failed("The board did not answer within 40 s"),
+            );
+            let r2 = ui
+                .reply(Instant::now(), r1.seq, ok(INBOX))
+                .expect("read again");
+            assert_eq!(
+                ui.reply(Instant::now(), r2.seq, bad),
+                None,
+                "no automatic retry"
+            );
+            // The pre-settlement rows are still shown but stage nothing.
+            assert_eq!(ui.tab.as_ref().map(|t| t.list().items().len()), Some(3));
+            for key in [Key::Approve, Key::Decide, Key::Reject(None)] {
+                assert_eq!(ui.key(key), Some(None), "no preview is staged");
+            }
+            // An explicit refresh reads again, and a good one lifts the block.
+            let r3 = ui.key(Key::Refresh).expect("open").expect("read");
+            ui.reply(Instant::now(), r3.seq, ok(INBOX));
+            assert!(
+                matches!(ui.key(Key::Approve), Some(Some(_))),
+                "trusted again"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dry_run_answered_while_hidden_sends_nothing_and_says_so() {
+        let mut ui = LelUi::new().expect("font");
+        let read = ui.open().expect("read");
+        ui.reply(Instant::now(), read.seq, ok(INBOX));
+        let Some(Some(dry)) = ui.key(Key::Approve) else {
+            panic!("an approve previews");
+        };
+        ui.close();
+        assert_eq!(
+            ui.reply(Instant::now(), dry.seq, ok(DRY)),
+            None,
+            "no real call"
+        );
+        let read = ui.open().expect("read");
+        ui.reply(Instant::now(), read.seq, ok(INBOX));
+        assert!(
+            ui.tab
+                .as_ref()
+                .and_then(Tab::note)
+                .is_some_and(|n| n.starts_with("Nothing sent"))
+        );
     }
 
     /// Writes dark and light PPMs of the open tab's page to `$LEL_SHOTS` for a

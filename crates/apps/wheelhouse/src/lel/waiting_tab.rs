@@ -107,6 +107,13 @@ impl View {
         self.out.is_some()
     }
 
+    /// The tab closed: forget a read in flight, so a late reply is dropped
+    /// and reopening reads again instead of waiting on a reply that no
+    /// longer matters.
+    pub(crate) fn abandon(&mut self) {
+        self.out = None;
+    }
+
     /// Starts a refresh. `None` while one is already running.
     pub(crate) fn refresh(&mut self) -> Option<Ask> {
         if self.out.is_some() {
@@ -390,5 +397,17 @@ mod tests {
             panic!("{:?}", v.shown());
         };
         assert!(why.contains("#1 changed"), "{why}");
+    }
+
+    #[test]
+    fn closing_mid_refresh_drops_the_late_reply_and_reopening_reads_again() {
+        let mut v = View::default();
+        let first = v.refresh().expect("a read");
+        v.abandon();
+        assert!(!v.busy());
+        assert_eq!(v.reply(first, Ok(INBOX)), None, "a late reply is dropped");
+        assert_eq!(v.shown(), Shown::Loading);
+        let again = v.refresh().expect("reopening asks again");
+        assert_ne!(again.token, first.token);
     }
 }
