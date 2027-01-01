@@ -683,6 +683,57 @@ fn publish<T>(cell: &Cell, serial: u64, f: impl FnOnce(&mut Arc<State>) -> T) ->
     (cell.latest.load(Ordering::SeqCst) == serial).then(|| f(&mut cur))
 }
 
+/// Opens pane `key` of the state `st`, the one the window asked in: a state
+/// retired before or while it connects publishes no pane and asks for no
+/// lease. Runs on a worker ([`Source::open_with`]).
+fn open_on(st: &Arc<State>, key: u64, cols: u16, rows: u16) -> std::io::Result<PaneIo> {
+    let retired = || std::io::Error::other("the host was switched before the pane opened");
+    let block = st
+        .shown()
+        .keys
+        .id(key)
+        .ok_or_else(|| std::io::Error::other(format!("no block has key {key}")))?;
+    if st.dead.load(Ordering::Acquire) {
+        return Err(retired());
+    }
+    let (pane, feed) = Block::open(
+        &st.socket,
+        Shared {
+            takeovers: &st.takeovers,
+            retired: &st.dead,
+        },
+        block,
+        (cols, rows),
+    )
+    .map_err(std::io::Error::other)?;
+    let mut shown = st.shown();
+    // Retired while it connected: not published, no lease asked for; the
+    // pane ends as it drops.
+    if st.dead.load(Ordering::SeqCst) {
+        return Err(retired());
+    }
+    shown.blocks.retain(|_, b| b.strong_count() > 0);
+    shown.blocks.insert(key, Arc::downgrade(&pane.0));
+    pane.0.want_lease(shown.focus == Some(key));
+    let serves_clipboard = pane.0.clipboard;
+    drop(shown);
+    // A lease event may have come before the pane was known as this
+    // window's: its headers are read again once everything sent so far is
+    // answered.
+    // Recorded before it is sent: the answer can come back first.
+    st.send(|req| {
+        lock(&st.opened).insert(req);
+        Message::Sync { req }
+    });
+    Ok(PaneIo {
+        writer: Box::new(pane),
+        feed: Box::new(feed.into_iter()),
+        // The server's own terminal answers the program's queries.
+        answers_queries: false,
+        serves_clipboard,
+    })
+}
+
 /// Marks `old` dead: its reader's output stops at once. In memory only, so
 /// it is safe under the cell's lock.
 fn retire(old: &State) {
@@ -823,66 +874,21 @@ impl Source for MuxSource {
     }
 
     fn open(&self, key: u64, cols: u16, rows: u16) -> std::io::Result<PaneIo> {
-        // One state from start to end: this runs on a worker (`open_with`),
-        // and the window may pick another host meanwhile.
-        let st = self.s();
-        let retired = || std::io::Error::other("the host was switched before the pane opened");
-        let block = st
-            .shown()
-            .keys
-            .id(key)
-            .ok_or_else(|| std::io::Error::other(format!("no block has key {key}")))?;
-        if st.dead.load(Ordering::Acquire) {
-            return Err(retired());
-        }
-        let (pane, feed) = Block::open(
-            &st.socket,
-            Shared {
-                takeovers: &st.takeovers,
-                retired: &st.dead,
-            },
-            block,
-            (cols, rows),
-        )
-        .map_err(std::io::Error::other)?;
-        let mut shown = st.shown();
-        // Retired while it connected: not published, no lease asked for; the
-        // pane ends as it drops.
-        if st.dead.load(Ordering::SeqCst) {
-            return Err(retired());
-        }
-        shown.blocks.retain(|_, b| b.strong_count() > 0);
-        shown.blocks.insert(key, Arc::downgrade(&pane.0));
-        pane.0.want_lease(shown.focus == Some(key));
-        let serves_clipboard = pane.0.clipboard;
-        drop(shown);
-        // A lease event may have come before the pane was known as this
-        // window's: its headers are read again once everything sent so far is
-        // answered.
-        // Recorded before it is sent: the answer can come back first.
-        st.send(|req| {
-            lock(&st.opened).insert(req);
-            Message::Sync { req }
-        });
-        Ok(PaneIo {
-            writer: Box::new(pane),
-            feed: Box::new(feed.into_iter()),
-            // The server's own terminal answers the program's queries.
-            answers_queries: false,
-            serves_clipboard,
-        })
+        open_on(&self.s(), key, cols, rows)
     }
 
     /// Opens on a thread of its own: a server slow to answer the handshake
     /// (up to [`HANDSHAKE`]) must not hold the window's event loop.
     fn open_with(&self, key: u64, cols: u16, rows: u16, done: OpenDone) {
-        let source = MuxSource(Arc::clone(&self.0));
+        // The state the window asked in, taken now: a host picked while the
+        // worker waits must not be opened on under the old key.
+        let st = self.s();
         let done = Arc::new(Mutex::new(Some(done)));
         let worker = Arc::clone(&done);
         let spawned = std::thread::Builder::new()
             .name(format!("mux-open-{key}"))
             .spawn(move || {
-                let opened = source.open(key, cols, rows);
+                let opened = open_on(&st, key, cols, rows);
                 if let Some(done) = lock(&worker).take() {
                     done(opened);
                 }
@@ -3964,15 +3970,30 @@ mod tests {
         }
 
         #[test]
-        fn an_open_for_a_retired_state_publishes_no_pane_and_takes_no_lease() {
-            let real = start_server();
-            let attached = attach(&real, None).expect("a session");
-            let key = attached.focus;
-            let state = attached.source.s();
-            super::super::retire_flag(&state.dead);
-            let opened = attached.source.open(key, 80, 24);
-            assert!(opened.is_err(), "a retired state opens nothing");
-            assert!(state.shown().blocks.is_empty(), "the pane is not published");
+        fn an_open_asked_on_a_host_since_left_reaches_no_other_host_and_takes_no_lease() {
+            let (home, far) = (start_server(), start_server());
+            let (far_proxy, far_count, _, _) = counting_proxy(&far);
+            let a = attach(&home, None).expect("host A");
+            let b = attach(&far_proxy, None).expect("host B");
+            let (state_a, state_b) = (a.source.s(), b.source.s());
+            let key = a.focus;
+            // The window asked on A; A is left (retired) before the worker
+            // runs, and B is the host shown now.
+            super::super::retire_flag(&state_a.dead);
+            let before = far_count.load(Ordering::SeqCst);
+            let late = super::super::open_on(&state_a, key, 80, 24);
+            assert!(late.is_err(), "the retired host opens nothing");
+            assert!(state_a.shown().blocks.is_empty(), "nothing published on A");
+            assert!(state_b.shown().blocks.is_empty(), "nothing published on B");
+            assert_eq!(
+                far_count.load(Ordering::SeqCst),
+                before,
+                "B's server was asked nothing"
+            );
+            // A fresh ask on B opens as before.
+            let fresh = super::super::open_on(&state_b, b.focus, 80, 24);
+            assert!(fresh.is_ok(), "{:?}", fresh.err());
+            assert!(state_b.shown().blocks.contains_key(&b.focus));
         }
 
         #[test]
