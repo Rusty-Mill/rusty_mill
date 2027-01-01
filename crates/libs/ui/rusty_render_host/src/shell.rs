@@ -18,6 +18,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
 
 use crate::clipboard::{Clipboard, Memory};
+use crate::dialogs::{Declined, Dialogs};
 use crate::commands::{Command, Commands};
 use crate::edges::{Edge, edge_at};
 use crate::{EditKey, Frames, Host, HostEvent, HostKey, Mods, Next, Typed};
@@ -41,6 +42,9 @@ pub struct Cx<'a> {
     /// Copy and paste text: the OS clipboard with the `clipboard` feature (when
     /// it opens), otherwise one held in memory.
     pub clipboard: &'a mut dyn Clipboard,
+    /// File and message dialogs: the OS's with the `dialogs` feature,
+    /// otherwise ones that always report cancelled. Calls block.
+    pub dialogs: &'a mut dyn Dialogs,
     /// Ask the window to move, minimize, maximize or close: what a custom
     /// title bar (`Config::decorations` off) needs. Run after this call.
     pub window: &'a mut Commands,
@@ -49,6 +53,7 @@ pub struct Cx<'a> {
 /// What the shell lends the app besides the host's own state.
 pub(crate) struct Io {
     clipboard: Box<dyn Clipboard>,
+    dialogs: Box<dyn Dialogs>,
     commands: Commands,
 }
 
@@ -56,6 +61,7 @@ impl Default for Io {
     fn default() -> Self {
         Self {
             clipboard: Box::new(Memory::default()),
+            dialogs: Box::new(Declined),
             commands: Commands::default(),
         }
     }
@@ -157,6 +163,7 @@ pub fn run(config: Config, app: impl App) -> Result<(), Error> {
         failed: None,
         io: Io {
             clipboard: open_clipboard(),
+            dialogs: open_dialogs(),
             commands: Commands::default(),
         },
         closing: false,
@@ -450,6 +457,7 @@ fn cx<'a>(host: &'a mut Host, io: &'a mut Io, now: Duration) -> Cx<'a> {
         now,
         frames: &mut host.frames,
         clipboard: &mut *io.clipboard,
+        dialogs: &mut *io.dialogs,
         window: &mut io.commands,
     }
 }
@@ -461,6 +469,14 @@ fn open_clipboard() -> Box<dyn Clipboard> {
         return Box::new(system);
     }
     Box::new(Memory::default())
+}
+
+/// The OS dialogs when the feature is on; else ones that always cancel.
+fn open_dialogs() -> Box<dyn Dialogs> {
+    #[cfg(feature = "dialogs")]
+    return Box::new(crate::dialogs::System);
+    #[cfg(not(feature = "dialogs"))]
+    Box::new(Declined)
 }
 
 /// Build the app's tree and compose it for the host's window, with the flags
@@ -810,6 +826,14 @@ mod tests {
         c.clipboard.set_text("hello").unwrap();
         assert_eq!(c.clipboard.get_text(), Ok(Some("hello".into())));
         assert_eq!(io.clipboard.get_text(), Ok(Some("hello".into())));
+    }
+
+    #[test]
+    fn the_app_reaches_dialogs_through_cx_and_they_cancel_by_default() {
+        let mut host = Host::new((50.0, 50.0), 1.0, Flags::default());
+        let mut io = Io::default();
+        let c = cx(&mut host, &mut io, Duration::ZERO);
+        assert_eq!(c.dialogs.open_file("Open", &[]), None);
     }
 
     /// An app that records the files dropped on it.
