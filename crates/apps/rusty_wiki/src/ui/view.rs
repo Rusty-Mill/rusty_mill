@@ -65,7 +65,12 @@ pub fn drive_menu(chrome: &Chrome, font: &UiText, scale: f32, current: char) -> 
     let names: Vec<String> = LETTERS.iter().map(|c| format!("{c}:")).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let lit = LETTERS.iter().position(|c| *c == current);
-    select_menu(Skin::new(chrome, scale), font, DRIVE_FIRST, &names, lit)
+    let menu = select_menu(Skin::new(chrome, scale), font, DRIVE_FIRST, &names, lit);
+    // The shell keeps the focus on the select that opened the menu, and routes
+    // a key only to a focus that is in the frame. This unseen, zero-size stand-in
+    // keeps it there, so Escape still reaches the menu.
+    let held = Node::row().id(DRIVE).focusable().width(0.0).height(0.0);
+    Node::stack().child(menu).child(held)
 }
 
 /// The box the drive menu opens in, under its select: as tall as the menu,
@@ -365,6 +370,23 @@ mod tests {
         assert!(
             first.focus.contains(&owner),
             "Tab wraps inside the visible options"
+        );
+    }
+
+    #[test]
+    fn escape_reaches_the_menu_from_the_select_that_opened_it_and_tab_reaches_every_option() {
+        let open = frame(1.0, Some(0.0));
+        let mut focus = Focus::default();
+        focus.set(DRIVE);
+        let msg = open
+            .route(&mut focus, Input::Key(Key::Escape))
+            .expect("routed");
+        assert_eq!(msg.act, rusty_ui::Act::Key(Key::Escape));
+        // Unfiltered, as the shell composes it while the menu reveals focus.
+        let last = DRIVE_FIRST + LETTERS.len() as Id - 1;
+        assert!(
+            open.focus.contains(&last),
+            "a clipped option stays tabbable"
         );
     }
 }

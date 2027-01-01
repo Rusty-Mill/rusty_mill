@@ -224,7 +224,8 @@ impl Control {
             .position(|c| *c == self.settings.drive);
         let lit = here.map(|i| view::DRIVE_FIRST + i as rusty_render::Id);
         self.drive_menu = Some(settle(&menu, &self.font, at.w, at.h, 0.0, lit));
-        self.drive_seen = None;
+        // The focus is still on the select: not a move to scroll to.
+        self.drive_seen = cx.focus;
         self.notice.clear();
     }
 
@@ -286,6 +287,12 @@ fn in_window(line: &str) -> String {
 }
 
 impl App for Control {
+    /// An open menu outgrows its box: Tab must reach the clipped options, and
+    /// `scroll_drive_menu` scrolls to the one it lands on.
+    fn reveals_focus(&self) -> bool {
+        self.drive_menu.is_some()
+    }
+
     fn view(&mut self, cx: &mut Cx) -> Node {
         self.read_session();
         if self.session.is_some() {
