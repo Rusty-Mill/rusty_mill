@@ -5,32 +5,40 @@
 //! layer's own targets and nothing of the view behind can be reached or
 //! activated. Pure node building; the caller keeps whether a layer is open.
 
-use rusty_render::{Frame, Id, Node, Rect};
+use rusty_render::{Frame, Id, Node, Rect, UiText, compose};
 
 /// A layer `bounds` px big (the view's size): `content` in the box `at`
 /// (where [`place`](crate::place) put it, in the same px; held inside
 /// `bounds`, content larger than it is clipped, painting and hits), over a
 /// scrim that fills `bounds` and is one hit target `scrim_id` (not focusable):
 /// a click outside the content lands on it, which is the caller's cue to
-/// close the layer. The content box is itself one hit target `panel_id`
-/// (not focusable, under the content's own targets): a click on its blank
-/// parts, a dialog's padding or a menu's rule, lands on it, not on the scrim,
-/// and the caller ignores it. The scrim paints nothing, so the view shows through (a
+/// close the layer. The scrim paints nothing, so the view shows through (a
 /// popover or menu); dimming a modal needs a translucent fill, which the
 /// renderer's `0xRRGGBB` quads do not have, and follows with it. Content in a
 /// box with no area is dropped, so a hidden control is not in the tab order.
 /// Bounds that are not finite are an empty box.
 ///
-/// Content taller or wider than its box is clipped, but the renderer still lists
-/// its hidden controls as focus targets: pass the composed layer through
-/// [`reachable`] before routing input to it.
+/// Content taller than its box scrolls: the box is a scroll box with id
+/// `scroll.0` at offset `scroll.1` px, so a wheel turn over it routes as
+/// `Act::Scroll` to that id (it must not clash with another id in the layer).
+/// It is also the content box's one hit target (not focusable, under the
+/// content's own targets): a click on its blank parts, a dialog's padding or
+/// a menu's rule, lands on it, not on the scrim, and the caller ignores it.
+/// The caller keeps the offset, adds the turn to it, and passes it through
+/// [`settle`], which clamps it and brings the focused control into view.
+/// Content wider than the box is clipped.
+///
+/// The renderer lists a control the box hides as a focus target. Route a
+/// layer that cannot scroll through [`reachable`]. A scrolling layer routes
+/// the raw frame, so Tab can land on a hidden control, and calls [`settle`]
+/// with the focus owner after each key, which scrolls it into view.
 ///
 /// To close it restore the focus the view had before: `Focus` is `Copy`, so
 /// keep a copy when opening.
 ///
 /// Call sites: the select menu under its trigger and the dialog centred over
 /// the view.
-pub fn layer(bounds: (f32, f32), at: Rect, scrim_id: Id, panel_id: Id, content: Node) -> Node {
+pub fn layer(bounds: (f32, f32), at: Rect, scrim_id: Id, scroll: (Id, f32), content: Node) -> Node {
     let clean = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
     let (bw, bh) = (clean(bounds.0), clean(bounds.1));
     let outer = Node::stack().width(bw).height(bh);
@@ -49,18 +57,55 @@ pub fn layer(bounds: (f32, f32), at: Rect, scrim_id: Id, panel_id: Id, content: 
         return outer;
     }
     // A scroll box clips painting and hits to its rect (a stack does not).
-    let clip = Node::column()
-        .scroll(0.0)
-        .inset(x, y, bw - x - w, bh - y - h);
+    // NaN counts as 0; the caller's `settle` keeps the offset in range.
+    let offset = if scroll.1.is_nan() {
+        0.0
+    } else {
+        scroll.1.max(0.0)
+    };
     outer.child(
-        clip.child(
-            Node::stack()
-                .width(w)
-                .height(h)
-                .child(Node::row().id(panel_id))
-                .child(content),
-        ),
+        Node::stack()
+            .inset(x, y, bw - x - w, bh - y - h)
+            .child(Node::column().id(scroll.0).scroll(offset).child(content)),
     )
+}
+
+/// The scroll offset for a layer's `content` in a box `width` x `view_h` px:
+/// `offset` (NaN is 0) clamped into `0..=content height - view_h`, then moved
+/// the least that shows the whole of control `focus`, if it is given and in
+/// the content (one taller than the view shows its top). Lays `content` out
+/// itself, so it sees controls the box hides; `content` must not use
+/// `Id::MAX`.
+pub fn settle(
+    content: &Node,
+    font: &UiText,
+    width: f32,
+    view_h: f32,
+    offset: f32,
+    focus: Option<Id>,
+) -> f32 {
+    let probe = Node::column()
+        .child(content.clone())
+        .child(Node::row().id(Id::MAX).height(1.0));
+    let bounds = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: width,
+        h: 1e6,
+    };
+    let frame = compose(&probe, bounds, font);
+    let rect = |id| frame.hits.iter().find(|h| h.id == id).map(|h| h.rect);
+    let top = rect(Id::MAX).map_or(0.0, |r| r.y);
+    let max = (top - view_h).max(0.0);
+    let mut at = if offset.is_nan() { 0.0 } else { offset }.clamp(0.0, max);
+    if let Some(r) = focus.and_then(rect) {
+        if r.y < at || r.h > view_h {
+            at = r.y;
+        } else if r.y + r.h > at + view_h {
+            at = r.y + r.h - view_h;
+        }
+    }
+    at.clamp(0.0, max)
 }
 
 /// `frame` with only the focus targets that can be seen: the renderer lists a
@@ -117,7 +162,7 @@ mod tests {
 
     #[test]
     fn a_click_inside_hits_the_content_and_outside_the_scrim() {
-        let f = laid(layer(VIEW, at(), 9, 8, content()));
+        let f = laid(layer(VIEW, at(), 9, (8, 0.0), content()));
         let mut focus = Focus::default();
         let inside = f.route(&mut focus, Input::Click { x: 110.0, y: 60.0 });
         assert_eq!(inside.map(|m| (m.id, m.act)), Some((1, Act::Activate)));
@@ -128,11 +173,15 @@ mod tests {
 
     #[test]
     fn a_click_on_a_blank_part_of_the_content_box_is_not_a_click_outside() {
-        let f = laid(layer(VIEW, at(), 9, 8, content()));
+        let f = laid(layer(VIEW, at(), 9, (8, 0.0), content()));
         let mut focus = Focus::default();
         let blank = f.route(&mut focus, Input::Click { x: 200.0, y: 120.0 });
-        assert_eq!(blank.map(|m| m.id), Some(8), "the panel, not the scrim");
-        assert_eq!(f.focus, vec![1, 2], "the panel is no tab stop");
+        assert_eq!(
+            blank.map(|m| m.id),
+            Some(8),
+            "the content box, not the scrim"
+        );
+        assert_eq!(f.focus, vec![1, 2], "the content box is no tab stop");
         let edge = f.route(&mut focus, Input::Click { x: 99.0, y: 60.0 });
         assert_eq!(edge.map(|m| m.id), Some(9), "just outside the box");
     }
@@ -146,7 +195,7 @@ mod tests {
             w: 120.0,
             h: 28.0,
         };
-        let raw = laid(layer(VIEW, small, 9, 8, tall));
+        let raw = laid(layer(VIEW, small, 9, (8, 0.0), tall));
         assert_eq!(raw.focus, vec![1, 2], "the renderer lists the hidden one");
         let f = reachable(raw);
         assert_eq!(f.focus, vec![1]);
@@ -161,7 +210,7 @@ mod tests {
     #[test]
     fn tab_wraps_inside_the_layer_and_never_reaches_the_view() {
         let view = laid(Node::column().child(btn(50)).child(btn(51)));
-        let f = laid(layer(VIEW, at(), 9, 8, content()));
+        let f = laid(layer(VIEW, at(), 9, (8, 0.0), content()));
         assert_eq!(f.focus, vec![1, 2], "only the content is a tab stop");
         let mut focus = Focus::default();
         focus.next(&view);
@@ -182,7 +231,7 @@ mod tests {
     #[test]
     fn content_larger_than_its_box_is_clipped_and_cannot_cover_the_scrim() {
         let wide = Node::row().width(900.0).height(500.0).id(1).focusable();
-        let f = laid(layer(VIEW, at(), 9, 8, wide));
+        let f = laid(layer(VIEW, at(), 9, (8, 0.0), wide));
         let hit = f.hits.iter().find(|h| h.id == 1).expect("content").rect;
         assert!(hit.x >= 100.0 - 0.01 && hit.x + hit.w <= 220.01, "{hit:?}");
         assert!(hit.y >= 50.0 - 0.01 && hit.y + hit.h <= 130.01, "{hit:?}");
@@ -224,7 +273,7 @@ mod tests {
                 h: nan,
             },
         ] {
-            let f = laid(layer(VIEW, rect, 9, 8, content()));
+            let f = laid(layer(VIEW, rect, 9, (8, 0.0), content()));
             assert!(f.focus.is_empty(), "{rect:?}");
             assert_eq!(f.hit_test(5.0, 5.0), Some(9), "{rect:?}: the scrim stays");
         }
@@ -238,7 +287,7 @@ mod tests {
             w: 120.0,
             h: 80.0,
         };
-        let f = laid(layer(VIEW, rect, 9, 8, content()));
+        let f = laid(layer(VIEW, rect, 9, (8, 0.0), content()));
         for h in f.hits.iter().filter(|h| h.id != 9) {
             assert!(
                 h.rect.x + h.rect.w <= 400.01 && h.rect.y + h.rect.h <= 300.01,
@@ -255,8 +304,106 @@ mod tests {
             (f32::NAN, 300.0),
             (f32::INFINITY, f32::INFINITY),
         ] {
-            let f = laid(layer(bounds, at(), 9, 8, content()));
+            let f = laid(layer(bounds, at(), 9, (8, 0.0), content()));
             assert!(f.hits.is_empty() && f.focus.is_empty(), "{bounds:?}");
         }
+    }
+
+    fn short() -> Rect {
+        Rect {
+            x: 100.0,
+            y: 50.0,
+            w: 120.0,
+            h: 56.0,
+        }
+    }
+
+    fn three() -> Node {
+        Node::column().child(btn(1)).child(btn(2)).child(btn(3))
+    }
+
+    #[test]
+    fn a_wheel_turn_over_a_short_layer_scrolls_and_the_offset_moves_the_content() {
+        let f = laid(layer(VIEW, short(), 9, (8, 0.0), three()));
+        let mut focus = Focus::default();
+        let turn = Input::Scroll {
+            x: 110.0,
+            y: 60.0,
+            dy: 28.0,
+        };
+        assert_eq!(f.route(&mut focus, turn).map(|m| m.id), Some(8));
+        let f = laid(layer(VIEW, short(), 9, (8, 28.0), three()));
+        let ids: Vec<Id> = f.hits.iter().map(|h| h.id).collect();
+        assert!(
+            !ids.contains(&1) && ids.contains(&2) && ids.contains(&3),
+            "{ids:?}"
+        );
+    }
+
+    #[test]
+    fn tab_reaches_every_control_and_settle_scrolls_it_into_view() {
+        let font = UiText::embedded().expect("fonts");
+        let mut offset = 0.0;
+        let mut focus = Focus::default();
+        let mut seen = vec![];
+        for _ in 0..4 {
+            let f = laid(layer(VIEW, short(), 9, (8, offset), three()));
+            f.route(&mut focus, Input::Key(Key::Next));
+            offset = settle(&three(), &font, 120.0, 56.0, offset, focus.owner());
+            let f = laid(layer(VIEW, short(), 9, (8, offset), three()));
+            let id = focus.owner().expect("focus");
+            assert!(
+                f.hits.iter().any(|h| h.id == id),
+                "{id} is shown at {offset}"
+            );
+            assert_eq!(
+                f.route(&mut focus, Input::Key(Key::Activate)).map(|m| m.id),
+                Some(id)
+            );
+            seen.push(id);
+        }
+        assert_eq!(seen, [1, 2, 3, 1], "wraps back to the top");
+        assert_eq!(offset, 0.0);
+    }
+
+    #[test]
+    fn settle_clamps_the_offset_and_moves_the_least() {
+        let font = UiText::embedded().expect("fonts");
+        let at = |offset, focus| settle(&three(), &font, 120.0, 56.0, offset, focus);
+        assert_eq!(at(0.0, None), 0.0);
+        assert_eq!(at(500.0, None), 28.0, "84 px of content in 56");
+        assert_eq!(at(-5.0, None), 0.0);
+        assert_eq!(at(f32::NAN, None), 0.0);
+        assert_eq!(at(0.0, Some(3)), 28.0);
+        assert_eq!(at(28.0, Some(1)), 0.0);
+        assert_eq!(at(0.0, Some(2)), 0.0, "already shown");
+        assert_eq!(at(0.0, Some(99)), 0.0, "not in the content");
+    }
+
+    #[test]
+    fn a_dialog_taller_than_its_layer_keeps_every_button_reachable() {
+        use crate::{Skin, dialog};
+        use rusty_render::{Chrome, Theme};
+        let font = UiText::embedded().expect("fonts");
+        let chrome = Chrome::from_theme(&Theme::default());
+        let skin = Skin::new(&chrome, 1.0);
+        let body = ["a"; 12];
+        let d = dialog(skin, &font, 1, "Title", &body, &["No", "Yes"], 1);
+        let rect = Rect {
+            x: 20.0,
+            y: 20.0,
+            w: 380.0,
+            h: 120.0,
+        };
+        let offset = settle(&d, &font, 380.0, 120.0, 1e9, Some(2));
+        assert!(offset > 0.0);
+        let f = laid(layer(VIEW, rect, 9, (8, offset), d));
+        assert!(f.hits.iter().any(|h| h.id == 2), "the last button is shown");
+        assert!(
+            f.hits
+                .iter()
+                .filter(|h| h.id != 9)
+                .all(|h| h.rect.y + h.rect.h <= 140.01)
+        );
     }
 }
