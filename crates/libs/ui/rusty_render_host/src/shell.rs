@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rusty_render::{Flags, Frame, Id, Node, Rect, UiText, compose};
-use rusty_ui::Msg;
+use rusty_ui::{Msg, reachable};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
@@ -444,21 +444,24 @@ fn open_clipboard() -> Box<dyn Clipboard> {
 }
 
 /// Build the app's tree and compose it for the host's window, with the flags
-/// applied: the part of a redraw that needs no window.
+/// applied and only the controls that can be seen left in the tab order: the
+/// part of a redraw that needs no window.
 fn render(host: &mut Host, app: &mut impl App, io: &mut Io, font: &UiText, now: Duration) -> Frame {
     let (w, h) = host.size;
     let tree = app.view(&mut cx(host, io, now));
-    compose(
-        &tree,
-        Rect {
-            x: 0.0,
-            y: 0.0,
-            w,
-            h,
-        },
-        font,
+    reachable(
+        compose(
+            &tree,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h,
+            },
+            font,
+        )
+        .with_flags(host.flags),
     )
-    .with_flags(host.flags)
 }
 
 impl<A: App> ApplicationHandler for Shell<A> {
@@ -825,6 +828,49 @@ mod tests {
         c.window.drag();
         c.window.close();
         assert_eq!(io.commands.take(), [Command::Drag, Command::Close]);
+    }
+
+    /// An app whose second button is clipped out of sight by a short scroll box.
+    struct Clipped {
+        routed: Vec<Id>,
+    }
+
+    impl App for Clipped {
+        fn view(&mut self, _: &mut Cx) -> Node {
+            Node::column().child(
+                Node::column()
+                    .id(9)
+                    .scroll(0.0)
+                    .height(30.0)
+                    .child(Node::row().id(1).focusable().height(30.0))
+                    .child(Node::row().id(2).focusable().height(30.0)),
+            )
+        }
+        fn update(&mut self, msg: Msg, _: &mut Cx) {
+            self.routed.push(msg.id);
+        }
+        fn present(&mut self, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
+    }
+
+    #[test]
+    fn tab_skips_and_enter_cannot_activate_a_clipped_control() {
+        let font = UiText::embedded().expect("fonts");
+        let mut host = Host::new((100.0, 100.0), 1.0, Flags::default());
+        let mut app = Clipped { routed: vec![] };
+        let frame = render(
+            &mut host,
+            &mut app,
+            &mut Io::default(),
+            &font,
+            Duration::ZERO,
+        );
+        assert_eq!(frame.focus, [1]);
+        for _ in 0..3 {
+            host.handle(HostEvent::Key(HostKey::Tab), &frame);
+            assert_eq!(host.focus.owner(), Some(1));
+        }
+        host.focus.set(2);
+        assert_eq!(host.handle(HostEvent::Key(HostKey::Enter), &frame), None);
     }
 
     /// An app that records what it is typed and what is routed to it, and can
