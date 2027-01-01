@@ -1,6 +1,7 @@
 use super::*;
 use crate::portfolio::{Basis, FindingKind, View};
 use std::cell::RefCell;
+use std::sync::atomic::Ordering;
 
 const PROJECTS: &str = include_str!("../testdata/entities_project.json");
 const REPOS: &str = include_str!("../testdata/entities_repository.json");
@@ -391,22 +392,89 @@ fn a_descendant_holding_the_pipes_cannot_outlive_the_timeout() {
     assert!(start.elapsed() < Duration::from_secs(3));
 }
 
+/// Waits for `live` to reach zero, for up to two seconds.
+#[cfg(unix)]
+fn settled(live: &Live) -> usize {
+    let end = Instant::now() + Duration::from_secs(2);
+    while live.load(Ordering::SeqCst) > 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    live.load(Ordering::SeqCst)
+}
+
+#[cfg(unix)]
+fn run_sh(script: &str, timeout: Duration, live: &Live) -> Result<Output, String> {
+    let p = Process {
+        timeout,
+        max_output: 1024,
+    };
+    p.run_counted(Path::new("sh"), &["-c".into(), script.into()], live)
+}
+
 #[cfg(unix)]
 #[test]
 fn a_timeout_leaves_no_reader_thread_behind() {
     // The shell exits at once; the background sleep keeps both pipes open.
-    let p = Process {
-        timeout: Duration::from_millis(300),
-        max_output: 1024,
-    };
-    assert!(
-        p.run(Path::new("sh"), &["-c".into(), "sleep 5 &".into()])
-            .is_err()
-    );
+    let live = Live::default();
+    let err = run_sh("sleep 5 &", Duration::from_millis(300), &live).unwrap_err();
+    assert_eq!(err, TIMED_OUT);
     // The readers stop at their own deadline, not when the descendant exits.
-    let end = Instant::now() + Duration::from_secs(2);
-    while super::READERS.load(Ordering::SeqCst) > 0 && Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(settled(&live), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_clean_run_also_leaves_none_and_the_count_is_per_call() {
+    // Control: the count rises while readers run and falls when they end.
+    let (a, b) = (Live::default(), Live::default());
+    let hold = std::thread::spawn({
+        let b = b.clone();
+        move || run_sh("sleep 1", Duration::from_secs(5), &b)
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(b.load(Ordering::SeqCst), 2, "one reader per pipe");
+    assert!(run_sh("echo hi", Duration::from_secs(5), &a).is_ok());
+    assert_eq!(settled(&a), 0);
+    assert!(hold.join().unwrap().is_ok());
+    assert_eq!(settled(&b), 0);
+}
+
+#[test]
+fn an_absent_or_late_reader_is_a_timeout_not_a_wait() {
+    // Absent: the sender is gone without a result.
+    let (tx, rx) = mpsc::channel::<Drained>();
+    drop(tx);
+    let soon = Instant::now() + Duration::from_millis(50);
+    assert_eq!(await_read(&rx, soon).unwrap_err(), TIMED_OUT);
+    // Late: the sender is alive but says nothing; the wait still ends.
+    let (_tx, rx) = mpsc::channel::<Drained>();
+    let start = Instant::now();
+    let soon = start + Duration::from_millis(50);
+    assert_eq!(await_read(&rx, soon).unwrap_err(), TIMED_OUT);
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn a_read_error_is_a_failure_not_the_end_of_output() {
+    struct Broken;
+    impl std::io::Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
     }
-    assert_eq!(super::READERS.load(Ordering::SeqCst), 0);
+    #[cfg(unix)]
+    impl std::os::fd::AsRawFd for Broken {
+        fn as_raw_fd(&self) -> std::os::fd::RawFd {
+            0
+        }
+    }
+    #[cfg(windows)]
+    impl std::os::windows::io::AsRawHandle for Broken {
+        fn as_raw_handle(&self) -> std::os::windows::io::RawHandle {
+            std::ptr::null_mut()
+        }
+    }
+    let far = Instant::now() + Duration::from_secs(5);
+    let err = drain(Broken, 1024, far).unwrap_err();
+    assert!(err.starts_with("cannot read portfolio-cli output"), "{err}");
 }
