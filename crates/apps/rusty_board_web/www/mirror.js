@@ -73,7 +73,7 @@ export function makeMirror(doc, root) {
 
   function render(s) {
     text(h1, `Mill Board: ${s.project}`);
-    text(status, s.status === "failed" ? `The board could not be read: ${s.why}` : s.status === "loading" ? "Reading the board" : "");
+    text(status, s.status === "failed" ? `The board could not be read: ${s.why}` : s.status === "loading" ? "Reading the board" : s.status === "wrote" ? s.why : "");
     text(toast, s.toast ?? "");
     const open = Array.isArray(s.detail);
     attr(article, "hidden", open ? null : "");
