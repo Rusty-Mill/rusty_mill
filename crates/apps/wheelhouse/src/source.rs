@@ -49,8 +49,8 @@ use rusty_mux_proto::{Entry, Features, Launch, Message, Program, ShowTo, Takeove
 use rusty_term::backend::BackendHandle;
 use rusty_term::gui::source::{
     Act, BlockInfo, Bound, Detached, Dir, DownloadDone, DownloadProgress, Explore, Explored, Feed,
-    Float as Pane, ForwardDone, Link, ListDone, Listed, Notice, PaneIo, Remote, RerunDone, Session,
-    Show, Source, Take, Tree, UploadDone, UploadProgress, action_names,
+    Float as Pane, ForwardDone, Link, ListDone, Listed, Notice, OpenDone, PaneIo, Remote,
+    RerunDone, Session, Show, Source, Take, Tree, UploadDone, UploadProgress, action_names,
 };
 
 use crate::floats;
@@ -243,7 +243,7 @@ fn attach_at(
     let state = Arc::new(State {
         socket: socket.to_owned(),
         host,
-        control: Mutex::new(Conn::new(clone(&stream)?)),
+        control: Mutex::new(control_conn(clone(&stream)?)),
         next: AtomicU64::new(next),
         tells_focus: welcomed.features.contains(Features::FOCUS),
         edits_layout: welcomed.features.contains(Features::LAYOUT_EDIT),
@@ -528,7 +528,7 @@ impl State {
         let control = &mut self.control.lock().unwrap_or_else(PoisonError::into_inner);
         // A dead control connection ends the events reader, which closes
         // the window.
-        let _ = control.send(&make(req));
+        let _ = send_control(control, &make(req));
         req
     }
 
@@ -539,11 +539,10 @@ impl State {
             return done(Err("no window is shown".into()));
         };
         lock(&self.archive_asks).insert(req, done);
-        let sent = self
-            .control
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .send(&message);
+        let sent = send_control(
+            &mut self.control.lock().unwrap_or_else(PoisonError::into_inner),
+            &message,
+        );
         if let Err(e) = sent
             && let Some(done) = lock(&self.archive_asks).remove(&req)
         {
@@ -587,7 +586,7 @@ impl State {
         if let Some(message) = make(req) {
             let control = &mut self.control.lock().unwrap_or_else(PoisonError::into_inner);
             // A dead control connection ends the events reader.
-            let _ = control.send(&message);
+            let _ = send_control(control, &message);
         }
     }
 
@@ -812,6 +811,27 @@ impl Source for MuxSource {
             answers_queries: false,
             serves_clipboard,
         })
+    }
+
+    /// Opens on a thread of its own: a server slow to answer the handshake
+    /// (up to [`HANDSHAKE`]) must not hold the window's event loop.
+    fn open_with(&self, key: u64, cols: u16, rows: u16, done: OpenDone) {
+        let source = MuxSource(Arc::clone(&self.0));
+        let done = Arc::new(Mutex::new(Some(done)));
+        let worker = Arc::clone(&done);
+        let spawned = std::thread::Builder::new()
+            .name(format!("mux-open-{key}"))
+            .spawn(move || {
+                let opened = source.open(key, cols, rows);
+                if let Some(done) = lock(&worker).take() {
+                    done(opened);
+                }
+            });
+        if let Err(e) = spawned
+            && let Some(done) = lock(&done).take()
+        {
+            done(Err(e));
+        }
     }
 
     fn floating(&self) -> bool {
@@ -1758,6 +1778,7 @@ impl Events {
         self.model = self.model.relisted(entries);
         self.conn = conn;
         self.me = me;
+        bound_control(writer.get_ref());
         *lock(&self.state.control) = writer;
         self.state.next.store(next, Ordering::Relaxed);
         *lock(&self.state.session) = self.model.session_id();
@@ -2147,6 +2168,29 @@ fn bound_writes(stream: &UnixStream) -> Result<(), String> {
         .map_err(|e| format!("cannot bound writes to the server: {e}"))
 }
 
+/// Bounds the control connection's writes by [`CONTROL_WRITE_WAIT`]. They
+/// are made on the window's event loop, so a server that stops reading must
+/// cost it seconds, not [`WRITE_WAIT`].
+fn bound_control(stream: &UnixStream) {
+    // Without a bound the connection is let go: a stall must not be silent.
+    if stream.set_write_timeout(Some(CONTROL_WRITE_WAIT)).is_err() {
+        let _ = stream.shutdown(Shutdown::Both);
+    }
+}
+
+/// A control connection over `stream`, its writes bounded.
+fn control_conn(stream: UnixStream) -> Conn<UnixStream> {
+    bound_control(&stream);
+    Conn::new(stream)
+}
+
+/// Sends `message` on the control connection; one that stalls past the
+/// bound lets the connection go (the events reader then reconnects).
+fn send_control(control: &mut Conn<UnixStream>, message: &Message) -> std::io::Result<()> {
+    let sent = control.send(message);
+    drop_on_failure(control.get_ref(), sent)
+}
+
 /// `wrote`, a write to the server's connection `stream`; a failed one, a
 /// timed-out one too, may have left half a frame on the wire, so the
 /// connection is let go and the error is one nobody retries (a timeout
@@ -2173,6 +2217,10 @@ fn chunk_len(args: &[(String, Value)]) -> u64 {
 
 /// How long a write to the server may take before the connection is let go.
 const WRITE_WAIT: Duration = Duration::from_secs(30);
+
+/// How long a write to the control connection may take. It is short: the
+/// window's event loop makes these writes.
+const CONTROL_WRITE_WAIT: Duration = Duration::from_secs(5);
 
 /// How long the server may take to answer one chunk of an upload.
 const UPLOAD_WAIT: Duration = Duration::from_secs(30);
@@ -3293,6 +3341,35 @@ mod tests {
         b.read_to_end(&mut rest).expect("ends");
         assert!(!rest.is_empty() && rest.len() < 64 << 20, "a partial frame");
         assert_eq!(super::drop_on_failure(&a, Ok(3)).expect("kept"), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_control_write_is_bounded_short_and_a_stalled_one_lets_the_connection_go() {
+        use std::time::Instant;
+        let (a, _b) = std::os::unix::net::UnixStream::pair().expect("pair");
+        super::bound_control(&a);
+        let wait = a.write_timeout().expect("get").expect("bounded");
+        assert_eq!(wait, super::CONTROL_WRITE_WAIT);
+        assert!(wait < super::WRITE_WAIT, "shorter than a pane's bound");
+        // Nobody reads `_b`: the write stalls at the (here shortened) bound.
+        a.set_write_timeout(Some(Duration::from_millis(50)))
+            .expect("timeout");
+        let mut control = super::Conn::new(a);
+        let big = Message::Text {
+            req: 1,
+            text: "x".repeat(256 << 10),
+        };
+        let began = Instant::now();
+        // The socket's buffer fills, then one write stalls.
+        let stalled = (0..1000)
+            .find_map(|_| super::send_control(&mut control, &big).err())
+            .expect("a write stalls");
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "returned at the bound"
+        );
+        assert_eq!(stalled.kind(), std::io::ErrorKind::BrokenPipe);
     }
 
     #[cfg(unix)]
