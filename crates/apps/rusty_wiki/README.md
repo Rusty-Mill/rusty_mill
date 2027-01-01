@@ -64,7 +64,9 @@ cargo build --release -p rusty_wiki --features ui
 rusty_wiki edit notes.db
 ```
 
-A list of pages and the markdown source of the open one. **Ctrl+S** saves. A page changed by
+A list of pages and the markdown source of the open one. The store must already exist: a missing,
+empty or foreign file is refused. A store in the older format 1 is upgraded as it is opened, as
+`mount --write` does, leaving a `.v1.bak` copy. **Ctrl+S** saves. A page changed by
 something else since it was opened is not overwritten: the save is refused and your text stays, so
 copy it before pressing **Reload**. Opening another page, reloading or closing with unsaved text asks
 first. **Ctrl+A/C/X/V/Z/Y** work as usual, **Ctrl+Q** closes, and **Esc** hands the keyboard to the

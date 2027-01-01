@@ -27,8 +27,9 @@ enum Pending {
 /// Text targets at and above this are editor pages, one per opening, so that
 /// what was being composed in one page never lands in the next.
 const FIRST_TARGET: Id = 2000;
-/// The text target while the question is asked, for Escape.
-const QUESTION_TARGET: Id = 1999;
+/// The text target while no page takes text: the host sends typed keys only to
+/// a target, and the window's shortcuts and Escape have to arrive.
+const WINDOW_TARGET: Id = 1999;
 
 struct Editor<S> {
     pages: Pages<S>,
@@ -220,12 +221,16 @@ impl<S: DocStore> Editor<S> {
         self.area.click(x, y, false, &self.font);
     }
 
-    fn target(&self) -> Option<Id> {
-        if self.pending.is_some() {
-            return Some(QUESTION_TARGET);
+    /// Whether typed text goes into a page.
+    fn takes_text(&self) -> bool {
+        self.pending.is_none() && self.editing && self.pages.open().is_some()
+    }
+
+    fn target(&self) -> Id {
+        match self.takes_text() {
+            true => FIRST_TARGET.wrapping_add(self.opened),
+            false => WINDOW_TARGET,
         }
-        let open = self.editing && self.pages.open().is_some();
-        open.then(|| FIRST_TARGET.wrapping_add(self.opened))
     }
 
     /// True when `typed` was used, so it is not also routed.
@@ -237,12 +242,26 @@ impl<S: DocStore> Editor<S> {
             }
             return escaped;
         }
+        if !self.takes_text() {
+            return self.shortcut(typed, clipboard);
+        }
         self.notice.clear();
         match typed {
             Typed::Text(text) => self.insert(text),
             Typed::Key(key, mods) => self.edit_key(*key, *mods),
             Typed::Command(c, mods) => self.command(*c, *mods, clipboard),
         }
+        true
+    }
+
+    /// A key while the text does not have the keyboard: only the window's own
+    /// shortcuts are used, and the rest is left to be routed.
+    fn shortcut(&mut self, typed: &Typed, clipboard: &mut dyn Clipboard) -> bool {
+        let Typed::Command(c @ ('s' | 'q' | 'w'), mods) = typed else {
+            return false;
+        };
+        self.notice.clear();
+        self.command(*c, *mods, clipboard);
         true
     }
 
@@ -386,7 +405,7 @@ impl<S: DocStore> App for Editor<S> {
     }
 
     fn text_target(&self) -> Option<Id> {
-        self.target()
+        Some(self.target())
     }
 
     fn typed(&mut self, typed: &Typed, cx: &mut Cx) -> bool {
@@ -404,14 +423,17 @@ impl<S: DocStore> App for Editor<S> {
     }
 }
 
+/// The store at `db`, which must already be one: opening read-only first
+/// refuses a missing, empty or foreign file without writing to it.
+fn open_store(db: &Path) -> Result<SqliteStore, Error> {
+    SqliteStore::open_read_only(db)?;
+    SqliteStore::open(db)
+}
+
 /// Opens the window on the store at `db` and runs until it closes.
 pub fn run(db: &Path) -> Result<(), String> {
-    if !db.is_file() {
-        return Err(format!("no store at {}", db.display()));
-    }
     let failed = |e: Error| format!("{}: {e}", db.display());
-    let store = SqliteStore::open(db).map_err(failed)?;
-    let pages = Pages::new(store).map_err(failed)?;
+    let pages = open_store(db).and_then(Pages::new).map_err(failed)?;
     let font = UiText::embedded().ok_or("the embedded fonts did not parse")?;
     let config = Config {
         title: format!("rusty_wiki: {}", db.display()),
@@ -495,8 +517,10 @@ mod tests {
             self.show();
         }
 
+        /// True when the editor used it; the host routes the key otherwise.
         fn key(&mut self, typed: Typed) -> bool {
-            let used = self.editor.key(&typed, &mut self.clipboard);
+            let used =
+                self.editor.text_target().is_some() && self.editor.key(&typed, &mut self.clipboard);
             self.show();
             used
         }
@@ -617,7 +641,7 @@ mod tests {
     fn a_press_places_the_caret_where_it_is_drawn() {
         let mut f = fixture();
         f.press_key(EditKey::Escape);
-        assert_eq!(f.editor.target(), None);
+        assert!(!f.editor.takes_text());
         let editor = f.rect(view::EDITOR);
         assert!(
             editor.x > 200.0 && editor.y > 40.0,
@@ -626,7 +650,7 @@ mod tests {
         // The start of the second line, from a window position.
         f.editor.press((editor.x + 1.0, editor.y + 22.0));
         assert_eq!(f.editor.area.buffer().caret(), 7);
-        assert!(f.editor.target().is_some(), "the press takes the keys back");
+        assert!(f.editor.takes_text(), "the press takes the keys back");
         // A press on the toolbar or the list moves no caret.
         f.click(view::SAVE);
         let r = f.rect(view::RELOAD);
@@ -658,7 +682,30 @@ mod tests {
         f.click(SECOND);
         assert_ne!(f.editor.target(), first);
         f.press_key(EditKey::Escape);
-        assert_eq!(f.editor.target(), None);
+        assert_eq!(f.editor.target(), WINDOW_TARGET);
+    }
+
+    #[test]
+    fn the_window_shortcuts_work_after_escape() {
+        let mut f = fixture();
+        f.type_text("x");
+        f.press_key(EditKey::Escape);
+        // Left to be routed: Tab, Enter and text reach the buttons and list.
+        assert!(!f.key(Typed::Key(EditKey::Tab, Mods::default())));
+        assert!(!f.key(Typed::Text(" ".into())));
+        assert!(!f.key(Typed::Command('v', CONTROL)));
+        assert_eq!(f.text(), "xalpha\r\nbeta");
+        f.command('s');
+        assert_eq!(f.stored("a.md"), "xalpha\r\nbeta");
+        f.click(view::EDITOR);
+        f.type_text("y");
+        f.press_key(EditKey::Escape);
+        f.command('w');
+        assert_eq!(f.editor.pending, Some(Pending::Close));
+        assert!(!f.key(Typed::Command('s', CONTROL)), "the question waits");
+        assert!(!f.key(Typed::Command('q', CONTROL)));
+        f.press_key(EditKey::Escape);
+        assert_eq!((f.editor.pending.clone(), f.editor.quit), (None, false));
     }
 
     #[test]
@@ -667,15 +714,22 @@ mod tests {
         let font = UiText::embedded().expect("fonts");
         let mut editor = Editor::new(Pages::new(store).expect("list"), font);
         let _ = editor.screen(SIZE, 1.5);
-        assert_eq!(editor.target(), None);
+        assert!(!editor.takes_text());
         assert!(editor.may_close());
     }
 
     #[test]
-    fn a_missing_store_is_not_created() {
+    fn what_is_not_a_store_is_refused_and_left_alone() {
         let folder = tempfile::tempdir().expect("folder");
+        let files = || std::fs::read_dir(folder.path()).expect("list").count();
         let db = folder.path().join("none.db");
-        assert!(run(&db).expect_err("refused").contains("no store at"));
-        assert!(!db.exists());
+        assert!(run(&db).expect_err("missing").contains("no such file"));
+        assert_eq!(files(), 0);
+        for body in [&b""[..], b"not a database"] {
+            std::fs::write(&db, body).expect("write");
+            assert!(run(&db).is_err());
+            assert_eq!(std::fs::read(&db).expect("read"), body);
+            assert_eq!(files(), 1);
+        }
     }
 }
