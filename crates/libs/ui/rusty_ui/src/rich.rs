@@ -196,7 +196,7 @@ mod tests {
         for text in ["x".repeat(n), "ab ".repeat(n / 3)] {
             for width in [50.0, 1e9] {
                 total.set(0);
-                wrap(&plain(&text), width, &counted);
+                wrap(&plain(&text), width, counted);
                 assert!(total.get() <= 3 * n, "measured {} bytes", total.get());
             }
         }

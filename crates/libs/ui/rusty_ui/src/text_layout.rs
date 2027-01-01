@@ -214,11 +214,11 @@ mod tests {
         let n = 20_000;
         for text in ["x".repeat(n), "ab ".repeat(n / 3)] {
             total.set(0);
-            let l = TextLayout::new(&text, 50.0, &counted);
-            l.offset_at(&text, 3, 10.0, &counted);
-            let one = TextLayout::new(&text, 1e9, &counted);
-            one.offset_at(&text, 0, 1e9, &counted);
-            one.vertical(&text, 0, true, 5.0, &counted);
+            let l = TextLayout::new(&text, 50.0, counted);
+            l.offset_at(&text, 3, 10.0, counted);
+            let one = TextLayout::new(&text, 1e9, counted);
+            one.offset_at(&text, 0, 1e9, counted);
+            one.vertical(&text, 0, true, 5.0, counted);
             assert!(total.get() <= 6 * n, "measured {} bytes", total.get());
         }
     }
