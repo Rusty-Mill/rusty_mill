@@ -51,6 +51,8 @@ struct Control {
     /// The size of the box the open menu last drew in: a change (a resize)
     /// reveals the focused option again, as wheel scrolling alone does not.
     drive_area: (f32, f32),
+    /// The focus the last view saw, which `present` rings.
+    ring: Option<rusty_render::Id>,
 }
 
 impl Control {
@@ -323,6 +325,7 @@ impl App for Control {
             cx.frames.wake_at(cx.now + POLL);
         }
         self.scroll_drive_menu(cx);
+        self.ring = cx.focus;
         let model = Model {
             settings: &self.settings,
             state: self.state(),
@@ -361,7 +364,13 @@ impl App for Control {
         let Some(presenter) = &mut self.presenter else {
             return;
         };
-        if let Err(e) = presenter.present(frame, font, (size.width, size.height)) {
+        let frame = view::ringed(
+            frame.clone(),
+            self.ring,
+            &self.chrome,
+            window.scale_factor() as f32,
+        );
+        if let Err(e) = presenter.present(&frame, font, (size.width, size.height)) {
             eprintln!("window: {e}");
         }
     }
@@ -406,6 +415,7 @@ impl Control {
             drive_menu: None,
             drive_seen: None,
             drive_area: (0.0, 0.0),
+            ring: None,
         };
         control.reload();
         control

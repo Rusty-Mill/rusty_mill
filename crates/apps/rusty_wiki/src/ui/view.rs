@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use rusty_render::{Chrome, Id, Node, Rect, UiText, Weight};
-use rusty_ui::{button, checkbox, layer_scroll, place, select, select_menu, Side, Skin};
+use rusty_render::{Chrome, Frame, Id, Node, Rect, UiText, Weight};
+use rusty_ui::{button, checkbox, layer_scroll, place, select, select_menu, Focus, Side, Skin};
 
 use super::settings::{Settings, LETTERS};
 
@@ -61,6 +61,17 @@ const DRIVE_W: f32 = 72.0;
 /// px): the menu's height for room to open in, not a layout input.
 const MENU_ROW: f32 = 26.0;
 const MENU_EDGE: f32 = 4.0;
+
+/// `frame` with the keyboard focus drawn on it. The shell draws no ring of its
+/// own, so without this the control Enter would press looks like any other:
+/// in the open menu, the option Tab moved to looks the same as the saved one.
+pub fn ringed(frame: Frame, focus: Option<Id>, chrome: &Chrome, scale: f32) -> Frame {
+    let mut at = Focus::default();
+    if let Some(id) = focus {
+        at.set(id);
+    }
+    at.ring(frame, Skin::new(chrome, scale))
+}
 
 /// The id the drive select answers to while it holds the focus. Choosing an
 /// option leaves the shell's focus on that option's id, which the closed page
@@ -302,7 +313,7 @@ pub fn view(model: &Model, chrome: &Chrome, font: &UiText, scale: f32, size: (f3
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusty_render::{compose, Frame, Theme};
+    use rusty_render::{compose, Item, Theme};
     use rusty_ui::{reachable, Focus, Input, Key, Route};
 
     const WINDOW: (f32, f32) = (760.0, 520.0);
@@ -514,5 +525,39 @@ mod tests {
         let below = drive_box(1.0, WINDOW).expect("below");
         assert!(short.y < below.y);
         assert!(drive_box(1.0, (760.0, 20.0)).is_none(), "no row fits");
+    }
+
+    #[test]
+    fn the_focused_option_is_ringed_and_differs_from_the_saved_one() {
+        for scale in [1.0, 2.0] {
+            let chrome = Chrome::from_theme(&Theme::default());
+            let open = frame(scale, Some(0.0));
+            let (a, b) = (DRIVE_FIRST + 2, DRIVE_FIRST + 3); // F: and G:; X: is saved
+            let bare = open.scene.items.len();
+            let ring_a = ringed(open.clone(), Some(a), &chrome, scale);
+            let ring_b = ringed(open.clone(), Some(b), &chrome, scale);
+            let rect = |id| open.hits.iter().rev().find(|h| h.id == id).map(|h| h.rect);
+            assert!(ring_a.scene.items.len() > bare, "{scale}x: a ring is drawn");
+            assert_ne!(
+                ring_a.scene.items, ring_b.scene.items,
+                "{scale}x: it follows the focus"
+            );
+            let around = |f: &Frame, id| {
+                f.scene
+                    .items
+                    .iter()
+                    .any(|i| matches!(i, Item::Border { rect: r, .. } if Some(*r) == rect(id)))
+            };
+            assert!(around(&ring_a, a) && !around(&ring_a, b), "{scale}x");
+            // No focus, or one the frame does not show: nothing is added.
+            assert_eq!(
+                ringed(open.clone(), None, &chrome, scale).scene.items.len(),
+                bare
+            );
+            assert_eq!(
+                ringed(open, Some(999), &chrome, scale).scene.items.len(),
+                bare
+            );
+        }
     }
 }
