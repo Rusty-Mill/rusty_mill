@@ -148,6 +148,8 @@ impl LelUi {
         }
         let mut tab = Tab::default();
         let call = tab.key(Key::Refresh);
+        // This read starts after any settlement so far: none is owed for it.
+        self.reread = false;
         self.tab = Some(tab);
         self.painted = None;
         self.ask(call)
@@ -160,6 +162,7 @@ impl LelUi {
             return;
         };
         self.painted = None;
+        self.reread = false;
         if let Some(Ask {
             seq,
             call: Call::Act(_),
@@ -908,6 +911,77 @@ mod tests {
         );
         assert_eq!(ui.tab.as_ref().and_then(Tab::note), Some("Decision sent."));
         assert!(!ui.reread && ui.landed.is_none());
+    }
+
+    #[test]
+    fn a_reopen_after_the_answer_landed_mid_read_reads_once_not_twice() {
+        let (mut ui, sent) = approve_out_then_hidden();
+        let r1 = ui.open().expect("the reopen read");
+        assert_eq!(ui.reply(Instant::now(), sent.seq, ok(DONE)), None);
+        ui.close();
+        let r2 = ui.open().expect("a read that starts after the settlement");
+        assert_ne!(r1.seq, r2.seq);
+        assert_eq!(
+            ui.reply(Instant::now(), r1.seq, ok(INBOX)),
+            None,
+            "the old read is dropped"
+        );
+        assert_eq!(
+            ui.reply(Instant::now(), r2.seq, ok(INBOX)),
+            None,
+            "this one is enough"
+        );
+        assert_eq!(ui.tab.as_ref().and_then(Tab::note), Some("Decision sent."));
+    }
+
+    #[test]
+    fn a_failed_reopen_read_still_leads_to_one_post_settlement_read() {
+        let (mut ui, sent) = approve_out_then_hidden();
+        let r1 = ui.open().expect("the reopen read");
+        ui.reply(
+            Instant::now(),
+            sent.seq,
+            Reply::failed("The board did not answer within 40 s"),
+        );
+        let r2 = ui
+            .reply(Instant::now(), r1.seq, Reply::failed("HTTP 500"))
+            .expect("read again");
+        assert_eq!(r2.call, Call::Inbox);
+        ui.reply(Instant::now(), r2.seq, ok(INBOX));
+        let note = ui.tab.as_ref().and_then(Tab::note).unwrap_or_default();
+        assert!(
+            note.contains("nknown") && note.ends_with("before deciding again."),
+            "{note}"
+        );
+    }
+
+    #[test]
+    fn a_refusal_landing_mid_read_is_said_after_the_newer_read_and_never_resent() {
+        let (mut ui, sent) = approve_out_then_hidden();
+        let r1 = ui.open().expect("the reopen read");
+        ui.reply(
+            Instant::now(),
+            sent.seq,
+            Reply::failed("inbox_act: HTTP 403: no"),
+        );
+        assert_eq!(
+            ui.key(Key::Approve),
+            Some(None),
+            "reading: keys wait, nothing sent"
+        );
+        let r2 = ui
+            .reply(Instant::now(), r1.seq, ok(INBOX))
+            .expect("read again");
+        assert_eq!(
+            ui.key(Key::Approve),
+            Some(None),
+            "the old snapshot authorizes nothing"
+        );
+        ui.reply(Instant::now(), r2.seq, ok(INBOX));
+        assert_eq!(
+            ui.tab.as_ref().and_then(Tab::note),
+            Some("Not sent: inbox_act: HTTP 403: no")
+        );
     }
 
     #[test]
