@@ -691,7 +691,7 @@ fn retire(old: &State) {
 }
 
 fn retire_flag(dead: &AtomicBool) {
-    dead.store(true, Ordering::Release);
+    dead.store(true, Ordering::SeqCst);
 }
 
 /// Ends a retired `old`'s events: wakes a reader parked on the error banner
@@ -2103,6 +2103,9 @@ struct Block {
     /// The window's state for this host was retired ([`retire`]): the pane
     /// takes nothing over and revives nothing on the host's server any more.
     retired: Arc<AtomicBool>,
+    /// Test only: runs in [`Block::revive`] after its retirement check.
+    #[cfg(test)]
+    between: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The client the server made of this connection.
     client: ClientId,
     stream: Mutex<UnixStream>,
@@ -2333,6 +2336,8 @@ impl Block {
             socket: socket.to_path_buf(),
             takeovers: Arc::clone(link.takeovers),
             retired: Arc::clone(link.retired),
+            #[cfg(test)]
+            between: Mutex::new(None),
             client: opened.client,
             stream: Mutex::new(opened.stream),
             conn: Mutex::new(opened.writer),
@@ -2405,6 +2410,10 @@ impl Block {
             let _ = opened.stream.shutdown(Shutdown::Both);
             return;
         }
+        #[cfg(test)]
+        if let Some(between) = lock(&self.between).take() {
+            between();
+        }
         if bound_writes(&opened.stream).is_err() {
             // Unbounded writes could hang the pane: let the connection go
             // and the pane reconnects.
@@ -2427,6 +2436,11 @@ impl Block {
         let _ = old.shutdown(Shutdown::Both);
         if let Some(revive) = &*lock(&self.revive) {
             let _ = revive.send(opened.conn);
+        }
+        // Retired since the check above: the connection just installed is
+        // let go unused, and the lease is not asked for on it (`update`).
+        if self.retired.load(Ordering::SeqCst) {
+            let _ = lock(&self.stream).shutdown(Shutdown::Both);
         }
         self.update(|lease, send| lease.revived(send));
     }
@@ -2869,6 +2883,12 @@ impl Block {
         let block = self.block;
         let mut lease = self.lease();
         let mut send = |ask: LeaseAsk| {
+            // Retirement is a fence on asking the host's server for more: a
+            // request already written stands, a later one is never sent.
+            // Giving the lease back is still told, as a detach is.
+            if ask != LeaseAsk::Release && self.retired.load(Ordering::SeqCst) {
+                return 0;
+            }
             self.send(|req| match ask {
                 LeaseAsk::Acquire => Message::AcquireLease { req, block },
                 LeaseAsk::Release => Message::ReleaseLease { req, block },
@@ -3889,6 +3909,41 @@ mod tests {
                 before,
                 "not installed"
             );
+        }
+
+        #[test]
+        fn a_retired_pane_asks_for_no_lease() {
+            let (_, block, _) = held_pane();
+            block.lost(0);
+            assert!(!block.lease().held);
+            block.retired.store(true, Ordering::SeqCst);
+            let sent = block.next.load(Ordering::SeqCst);
+            block.want_lease(false);
+            block.want_lease(true);
+            assert_eq!(block.next.load(Ordering::SeqCst), sent, "nothing was sent");
+        }
+
+        #[test]
+        fn a_retirement_between_the_revivals_check_and_its_install_sends_no_lease_ask() {
+            let (_, block, control) = held_pane();
+            let opened = control();
+            let flag = Arc::clone(&block.retired);
+            *super::super::lock(&block.between) =
+                Some(Box::new(move || super::super::retire_flag(&flag)));
+            let sent = block.next.load(Ordering::SeqCst);
+            // Passes the check, is retired, then installs.
+            block.revive(opened);
+            assert_eq!(
+                block.conn_gen.load(Ordering::SeqCst),
+                1,
+                "installed locally"
+            );
+            assert_eq!(
+                block.next.load(Ordering::SeqCst),
+                sent,
+                "no AcquireLease went out"
+            );
+            assert!(!block.lease().held);
         }
 
         #[test]
