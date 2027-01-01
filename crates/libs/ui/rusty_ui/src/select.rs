@@ -4,7 +4,7 @@
 //! kit: the caller keeps the choice and whether the menu is open.
 
 use crate::{Entry, Skin, menu};
-use rusty_render::{Id, Node, UiText, Weight};
+use rusty_render::{Id, Node, Role, UiText, Weight};
 
 const H: f32 = 28.0;
 const PAD: f32 = 10.0;
@@ -46,7 +46,9 @@ pub fn select(skin: Skin, font: &UiText, id: Id, width: f32, current: &str, open
         .fill(c.control, RADIUS * s)
         .border(s, edge)
         .id(id)
-        .focusable();
+        .focusable()
+        .role(Role::ComboBox, current)
+        .expanded(open);
     if room <= 0.0 {
         return face;
     }
