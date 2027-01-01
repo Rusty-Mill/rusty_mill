@@ -626,7 +626,12 @@ fn cards(
     let row = |(at, line): (usize, &Line)| {
         let mut row = Node::stack().id(Target::Card(at).id()).height(ROW_H * s);
         if line.picked {
+            // The bar carries the row's id too, so its overhang is part of the
+            // picked card's hit area (later hits win, so it beats the row above).
+            // The bar carries the row's id too, so its overhang is part of the
+            // picked card's hit area (later hits win, so it beats the row above).
             let bar = Node::row()
+                .id(Target::Card(at).id())
                 .inset(6.0 * s, -OVERSCAN * s, 6.0 * s, 6.0 * s)
                 .fill(c.raised, 6.0 * s);
             row = row.child(bar);
@@ -1337,6 +1342,56 @@ detail @2: (868, 880, 13801596949170823794)
                 chrome.raised,
                 "picked {picked} skip {skip}: top edge of {bar:?}"
             );
+        }
+    }
+
+    /// A click anywhere on the painted highlight picks that card, including
+    /// the overhang above its row, which belongs to the row above.
+    #[test]
+    fn a_click_anywhere_on_the_highlight_picks_its_card() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let mut font = UiText::embedded().expect("fonts");
+        for (picked, skip) in [(0, 0), (3, 3), (4, 3)] {
+            let mut what = busy();
+            for (i, l) in what.lines.iter_mut().enumerate() {
+                l.picked = i == picked;
+            }
+            let look = Skin::new(&chrome, 1.0);
+            let (w, h) = size((900.0, 1000.0), look.scale);
+            let tree = view_panel(&what, skip, look, None, None, &mut font, (w, h));
+            let whole = Rect {
+                x: 0.0,
+                y: 0.0,
+                w: w as f32,
+                h: h as f32,
+            };
+            let frame = compose(&tree, whole, &mut font);
+            let bar = frame
+                .scene
+                .items
+                .iter()
+                .find_map(|i| match i {
+                    rusty_render::Item::Quad {
+                        rect,
+                        radius,
+                        color,
+                    } if *radius == 6.0 && *color == chrome.raised => Some(*rect),
+                    _ => None,
+                })
+                .expect("a highlight");
+            let x = bar.x + bar.w / 2.0;
+            for y in [
+                bar.y + 0.5,
+                bar.y + 1.5,
+                bar.y + bar.h / 2.0,
+                bar.y + bar.h - 0.5,
+            ] {
+                assert_eq!(
+                    frame.hit_test(x, y).and_then(Target::from_id),
+                    Some(Target::Card(picked)),
+                    "picked {picked} skip {skip}: y {y} of {bar:?}"
+                );
+            }
         }
     }
 
