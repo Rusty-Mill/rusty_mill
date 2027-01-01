@@ -83,6 +83,9 @@ pub(crate) struct LelUi {
     /// That answer landed while a read that may predate it was out: read again
     /// when it returns, and say `landed` only after that read.
     reread: bool,
+    /// The rows shown may predate that answer: no decision is staged on them until a
+    /// read that started after it succeeds (an explicit Refresh is always allowed).
+    stale: bool,
     /// For the strip chip; kept after the tab is closed.
     waiting: Waiting,
     /// The glass bars; `None` is the plain tab.
@@ -102,6 +105,7 @@ impl LelUi {
             hidden: None,
             landed: None,
             reread: false,
+            stale: false,
             waiting: Waiting::default(),
             bars: None,
         })
@@ -150,6 +154,7 @@ impl LelUi {
         let call = tab.key(Key::Refresh);
         // This read starts after any settlement so far: none is owed for it.
         self.reread = false;
+        self.stale = false;
         self.tab = Some(tab);
         self.painted = None;
         self.ask(call)
@@ -163,6 +168,7 @@ impl LelUi {
         };
         self.painted = None;
         self.reread = false;
+        self.stale = false;
         if let Some(Ask {
             seq,
             call: Call::Act(_),
@@ -214,6 +220,14 @@ impl LelUi {
             self.painted = None;
             return Some(None);
         }
+        if self.stale && sends(&key) {
+            tab.tell(
+                "This list may be out of date: press R to read the inbox again before deciding."
+                    .into(),
+            );
+            self.painted = None;
+            return Some(None);
+        }
         let call = tab.key(key);
         self.painted = None;
         Some(self.ask(call))
@@ -245,6 +259,8 @@ impl LelUi {
                             // This read may predate the answer: read once more first.
                             tab.key(Key::Refresh)
                         } else {
+                            // A good read that started after the answer: trust the rows.
+                            self.stale &= !(reply.ok && tab.note().is_none());
                             if let Some(said) = self.landed.take() {
                                 tab.tell(match tab.note() {
                                     Some(note) => format!("{said} · {note}"),
@@ -291,6 +307,7 @@ impl LelUi {
             })
         );
         self.reread = call.is_none() && reading;
+        self.stale = true;
         self.ask(call)
     }
 
@@ -982,6 +999,39 @@ mod tests {
             ui.tab.as_ref().and_then(Tab::note),
             Some("Not sent: inbox_act: HTTP 403: no")
         );
+    }
+
+    #[test]
+    fn a_failed_post_settlement_read_leaves_the_old_rows_non_actionable_until_a_good_refresh() {
+        for bad in [Reply::failed("HTTP 500"), ok("not json")] {
+            let (mut ui, sent) = approve_out_then_hidden();
+            let r1 = ui.open().expect("the reopen read");
+            ui.reply(
+                Instant::now(),
+                sent.seq,
+                Reply::failed("The board did not answer within 40 s"),
+            );
+            let r2 = ui
+                .reply(Instant::now(), r1.seq, ok(INBOX))
+                .expect("read again");
+            assert_eq!(
+                ui.reply(Instant::now(), r2.seq, bad),
+                None,
+                "no automatic retry"
+            );
+            // The pre-settlement rows are still shown but stage nothing.
+            assert_eq!(ui.tab.as_ref().map(|t| t.list().items().len()), Some(3));
+            for key in [Key::Approve, Key::Decide, Key::Reject(None)] {
+                assert_eq!(ui.key(key), Some(None), "no preview is staged");
+            }
+            // An explicit refresh reads again, and a good one lifts the block.
+            let r3 = ui.key(Key::Refresh).expect("open").expect("read");
+            ui.reply(Instant::now(), r3.seq, ok(INBOX));
+            assert!(
+                matches!(ui.key(Key::Approve), Some(Some(_))),
+                "trusted again"
+            );
+        }
     }
 
     #[test]
