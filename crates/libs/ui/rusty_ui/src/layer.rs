@@ -18,7 +18,7 @@ use rusty_render::{Frame, Id, Node, Rect, UiText, compose};
 /// box with no area is dropped, so a hidden control is not in the tab order.
 /// Bounds that are not finite are an empty box.
 ///
-/// Content taller than its box scrolls: the box is a scroll box with id
+/// Content taller than its box scrolls (for a layer that does not, see [`layer`]): the box is a scroll box with id
 /// `scroll.0` at offset `scroll.1` px, so a wheel turn over it routes as
 /// `Act::Scroll` to that id (it must not clash with another id in the layer).
 /// It is also the content box's one hit target (not focusable, under the
@@ -38,7 +38,13 @@ use rusty_render::{Frame, Id, Node, Rect, UiText, compose};
 ///
 /// Call sites: the select menu under its trigger and the dialog centred over
 /// the view.
-pub fn layer(bounds: (f32, f32), at: Rect, scrim_id: Id, scroll: (Id, f32), content: Node) -> Node {
+pub fn layer_scroll(
+    bounds: (f32, f32),
+    at: Rect,
+    scrim_id: Id,
+    scroll: (Id, f32),
+    content: Node,
+) -> Node {
     let clean = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
     let (bw, bh) = (clean(bounds.0), clean(bounds.1));
     let outer = Node::stack().width(bw).height(bh);
@@ -68,6 +74,15 @@ pub fn layer(bounds: (f32, f32), at: Rect, scrim_id: Id, scroll: (Id, f32), cont
             .inset(x, y, bw - x - w, bh - y - h)
             .child(Node::column().id(scroll.0).scroll(offset).child(content)),
     )
+}
+
+/// [`layer_scroll`] without scrolling, the signature before card #2026: the
+/// content box is one hit target `panel_id` (a wheel turn over it routes to
+/// that id too, which the caller ignores) and content taller than it is
+/// clipped at offset 0. Route it through [`reachable`]. Prefer `layer_scroll`
+/// for a menu or dialog that can outgrow its box.
+pub fn layer(bounds: (f32, f32), at: Rect, scrim_id: Id, panel_id: Id, content: Node) -> Node {
+    layer_scroll(bounds, at, scrim_id, (panel_id, 0.0), content)
 }
 
 /// The scroll offset for a layer's `content` in a box `width` x `view_h` px:
@@ -162,7 +177,7 @@ mod tests {
 
     #[test]
     fn a_click_inside_hits_the_content_and_outside_the_scrim() {
-        let f = laid(layer(VIEW, at(), 9, (8, 0.0), content()));
+        let f = laid(layer(VIEW, at(), 9, 8, content()));
         let mut focus = Focus::default();
         let inside = f.route(&mut focus, Input::Click { x: 110.0, y: 60.0 });
         assert_eq!(inside.map(|m| (m.id, m.act)), Some((1, Act::Activate)));
@@ -173,7 +188,7 @@ mod tests {
 
     #[test]
     fn a_click_on_a_blank_part_of_the_content_box_is_not_a_click_outside() {
-        let f = laid(layer(VIEW, at(), 9, (8, 0.0), content()));
+        let f = laid(layer(VIEW, at(), 9, 8, content()));
         let mut focus = Focus::default();
         let blank = f.route(&mut focus, Input::Click { x: 200.0, y: 120.0 });
         assert_eq!(
@@ -195,7 +210,7 @@ mod tests {
             w: 120.0,
             h: 28.0,
         };
-        let raw = laid(layer(VIEW, small, 9, (8, 0.0), tall));
+        let raw = laid(layer(VIEW, small, 9, 8, tall));
         assert_eq!(raw.focus, vec![1, 2], "the renderer lists the hidden one");
         let f = reachable(raw);
         assert_eq!(f.focus, vec![1]);
@@ -210,7 +225,7 @@ mod tests {
     #[test]
     fn tab_wraps_inside_the_layer_and_never_reaches_the_view() {
         let view = laid(Node::column().child(btn(50)).child(btn(51)));
-        let f = laid(layer(VIEW, at(), 9, (8, 0.0), content()));
+        let f = laid(layer(VIEW, at(), 9, 8, content()));
         assert_eq!(f.focus, vec![1, 2], "only the content is a tab stop");
         let mut focus = Focus::default();
         focus.next(&view);
@@ -231,7 +246,7 @@ mod tests {
     #[test]
     fn content_larger_than_its_box_is_clipped_and_cannot_cover_the_scrim() {
         let wide = Node::row().width(900.0).height(500.0).id(1).focusable();
-        let f = laid(layer(VIEW, at(), 9, (8, 0.0), wide));
+        let f = laid(layer(VIEW, at(), 9, 8, wide));
         let hit = f.hits.iter().find(|h| h.id == 1).expect("content").rect;
         assert!(hit.x >= 100.0 - 0.01 && hit.x + hit.w <= 220.01, "{hit:?}");
         assert!(hit.y >= 50.0 - 0.01 && hit.y + hit.h <= 130.01, "{hit:?}");
@@ -273,7 +288,7 @@ mod tests {
                 h: nan,
             },
         ] {
-            let f = laid(layer(VIEW, rect, 9, (8, 0.0), content()));
+            let f = laid(layer(VIEW, rect, 9, 8, content()));
             assert!(f.focus.is_empty(), "{rect:?}");
             assert_eq!(f.hit_test(5.0, 5.0), Some(9), "{rect:?}: the scrim stays");
         }
@@ -287,7 +302,7 @@ mod tests {
             w: 120.0,
             h: 80.0,
         };
-        let f = laid(layer(VIEW, rect, 9, (8, 0.0), content()));
+        let f = laid(layer(VIEW, rect, 9, 8, content()));
         for h in f.hits.iter().filter(|h| h.id != 9) {
             assert!(
                 h.rect.x + h.rect.w <= 400.01 && h.rect.y + h.rect.h <= 300.01,
@@ -304,7 +319,7 @@ mod tests {
             (f32::NAN, 300.0),
             (f32::INFINITY, f32::INFINITY),
         ] {
-            let f = laid(layer(bounds, at(), 9, (8, 0.0), content()));
+            let f = laid(layer(bounds, at(), 9, 8, content()));
             assert!(f.hits.is_empty() && f.focus.is_empty(), "{bounds:?}");
         }
     }
@@ -324,7 +339,7 @@ mod tests {
 
     #[test]
     fn a_wheel_turn_over_a_short_layer_scrolls_and_the_offset_moves_the_content() {
-        let f = laid(layer(VIEW, short(), 9, (8, 0.0), three()));
+        let f = laid(layer_scroll(VIEW, short(), 9, (8, 0.0), three()));
         let mut focus = Focus::default();
         let turn = Input::Scroll {
             x: 110.0,
@@ -332,7 +347,7 @@ mod tests {
             dy: 28.0,
         };
         assert_eq!(f.route(&mut focus, turn).map(|m| m.id), Some(8));
-        let f = laid(layer(VIEW, short(), 9, (8, 28.0), three()));
+        let f = laid(layer_scroll(VIEW, short(), 9, (8, 28.0), three()));
         let ids: Vec<Id> = f.hits.iter().map(|h| h.id).collect();
         assert!(
             !ids.contains(&1) && ids.contains(&2) && ids.contains(&3),
@@ -347,10 +362,10 @@ mod tests {
         let mut focus = Focus::default();
         let mut seen = vec![];
         for _ in 0..4 {
-            let f = laid(layer(VIEW, short(), 9, (8, offset), three()));
+            let f = laid(layer_scroll(VIEW, short(), 9, (8, offset), three()));
             f.route(&mut focus, Input::Key(Key::Next));
             offset = settle(&three(), &font, 120.0, 56.0, offset, focus.owner());
-            let f = laid(layer(VIEW, short(), 9, (8, offset), three()));
+            let f = laid(layer_scroll(VIEW, short(), 9, (8, offset), three()));
             let id = focus.owner().expect("focus");
             assert!(
                 f.hits.iter().any(|h| h.id == id),
@@ -397,13 +412,40 @@ mod tests {
         };
         let offset = settle(&d, &font, 380.0, 120.0, 1e9, Some(2));
         assert!(offset > 0.0);
-        let f = laid(layer(VIEW, rect, 9, (8, offset), d));
+        let f = laid(layer_scroll(VIEW, rect, 9, (8, offset), d));
         assert!(f.hits.iter().any(|h| h.id == 2), "the last button is shown");
         assert!(
             f.hits
                 .iter()
                 .filter(|h| h.id != 9)
                 .all(|h| h.rect.y + h.rect.h <= 140.01)
+        );
+    }
+
+    #[test]
+    fn a_scrolling_modal_is_tabbed_both_ways_and_a_plain_layer_still_skips_clipped_controls() {
+        let font = UiText::embedded().expect("fonts");
+        let view = laid(Node::column().child(btn(50)));
+        let plain = reachable(laid(layer(VIEW, short(), 9, 8, three())));
+        assert_eq!(plain.focus, vec![1, 2], "the clipped last one is skipped");
+        let mut focus = Focus::default();
+        focus.next(&view);
+        let mut offset = 0.0;
+        let raw = laid(layer_scroll(VIEW, short(), 9, (8, offset), three()));
+        assert_eq!(raw.focus, vec![1, 2, 3], "the background is not a tab stop");
+        raw.route(&mut focus, Input::Key(Key::Prev));
+        assert_eq!(
+            focus.owner(),
+            Some(3),
+            "shift-tab from the top wraps to the last"
+        );
+        offset = settle(&three(), &font, 120.0, 56.0, offset, focus.owner());
+        let shown = laid(layer_scroll(VIEW, short(), 9, (8, offset), three()));
+        let msg = shown.route(&mut focus, Input::Key(Key::Activate));
+        assert_eq!(
+            msg.map(|m| m.id),
+            Some(3),
+            "revealed before it is activated"
         );
     }
 }

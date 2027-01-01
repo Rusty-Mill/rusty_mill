@@ -32,7 +32,7 @@ pub use focus::Focus;
 pub use form::{FormItem, form_row, form_section};
 pub use icons::Icon;
 pub use kit::{checkbox, tabs};
-pub use layer::{layer, reachable, settle};
+pub use layer::{layer, layer_scroll, reachable, settle};
 pub use overlay::{Entry, button, dialog, menu};
 pub use popover::{MAX_COORD, Side, place, tooltip, tooltip_size};
 pub use rich::{Span, Style, wrap};
