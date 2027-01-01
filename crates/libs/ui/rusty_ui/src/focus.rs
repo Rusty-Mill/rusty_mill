@@ -48,34 +48,46 @@ impl Focus {
         // ring shows on a fill the same colour as `text` (an accent that a
         // theme sets equal to it) as well as on one of the same colour as `base`.
         let w = RING_W * s;
-        // Too small for the inset: the base line takes the box's own edge, so
-        // a contrasting tone is left however little of the target shows.
-        let inner = if rect.w > 2.0 * w && rect.h > 2.0 * w {
-            Rect {
-                x: rect.x + w,
-                y: rect.y + w,
-                w: rect.w - 2.0 * w,
-                h: rect.h - 2.0 * w,
-            }
-        } else {
-            rect
-        };
         let ring = |rect, radius, width, color| Item::Border {
             rect,
             radius,
             width,
             color,
         };
-        frame
-            .scene
-            .items
-            .push(ring(rect, RING_RADIUS * s, w, skin.chrome.text));
-        frame.scene.items.push(ring(
-            inner,
-            (RING_RADIUS - RING_W).max(0.0) * s,
-            s,
-            skin.chrome.base,
-        ));
+        let (text, base) = (skin.chrome.text, skin.chrome.base);
+        frame.scene.items.push(ring(rect, RING_RADIUS * s, w, text));
+        if rect.w > 2.0 * w && rect.h > 2.0 * w {
+            let inner = Rect {
+                x: rect.x + w,
+                y: rect.y + w,
+                w: rect.w - 2.0 * w,
+                h: rect.h - 2.0 * w,
+            };
+            let radius = (RING_RADIUS - RING_W).max(0.0) * s;
+            frame.scene.items.push(ring(inner, radius, s, base));
+        } else {
+            // Too small for the inset: the far half of the box's longer side
+            // is `base` over the `text` half, so on a fill of either colour
+            // one half still shows (a single pixel cannot show both).
+            let far = if rect.w >= rect.h {
+                Rect {
+                    x: rect.x + rect.w / 2.0,
+                    w: rect.w / 2.0,
+                    ..rect
+                }
+            } else {
+                Rect {
+                    y: rect.y + rect.h / 2.0,
+                    h: rect.h / 2.0,
+                    ..rect
+                }
+            };
+            frame.scene.items.push(Item::Quad {
+                rect: far,
+                radius: 0.0,
+                color: base,
+            });
+        }
         frame
     }
 
@@ -295,15 +307,17 @@ mod tests {
     }
 
     #[test]
-    fn the_ring_shows_on_a_text_coloured_target_clipped_to_a_sliver() {
+    fn the_ring_shows_on_a_text_or_base_coloured_target_clipped_to_a_sliver() {
         use crate::{Row, tree};
         use rusty_render::{Chrome, Pixmap, Theme};
         let mut c = Chrome::from_theme(&Theme::default());
-        c.accent = c.text;
-        let skin = Skin::new(&c, 1.0);
-        let font = UiText::embedded().expect("fonts");
-        let base = c.base & 0xFF_FFFF;
-        for h in [1.0, 2.0, 4.0] {
+        for (h, fill) in [1.0, 2.0, 4.0]
+            .into_iter()
+            .flat_map(|h| [(h, c.text), (h, c.base)])
+        {
+            c.accent = fill;
+            let skin = Skin::new(&c, 1.0);
+            let font = UiText::embedded().expect("fonts");
             let rows = [Row {
                 label: "",
                 depth: 0,
@@ -326,16 +340,14 @@ mod tests {
                 let mut px = Pixmap::new(60, h as usize, 0x000000);
                 f.scene
                     .paint(&mut px, &mut UiText::embedded().expect("fonts"));
-                px.pixels()
-                    .iter()
-                    .filter(|&&p| p & 0xFF_FFFF == base)
-                    .count()
+                px.pixels().to_vec()
             };
             let mut focus = Focus::default();
             focus.set(1);
-            assert!(
-                paint(&focus.ring(frame.clone(), skin)) > paint(&frame),
-                "h={h}"
+            assert_ne!(
+                paint(&focus.ring(frame.clone(), skin)),
+                paint(&frame),
+                "h={h}, fill={fill:06x}"
             );
         }
     }
