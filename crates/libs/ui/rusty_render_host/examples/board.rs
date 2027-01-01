@@ -63,6 +63,9 @@ impl App for Board {
 
     fn update(&mut self, msg: Msg, _cx: &mut Cx) {
         use rusty_board_ui::paint::Target;
+        if msg.act != rusty_ui::Act::Activate {
+            return;
+        }
         match Target::from_id(msg.id) {
             Some(Target::Column(i)) => self.tab.pick_column(i),
             Some(Target::Card(i)) => self.tab.pick_row(i),
