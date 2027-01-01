@@ -85,7 +85,9 @@ pub struct Mods {
 }
 
 /// A key and the modifiers held with it. Always canonical: a letter is
-/// lower-case and a function key is `F1` to `F24`, so a chord built by a host,
+/// lower-case, a function key is `F1` to `F24` and Shift is dropped from a
+/// symbol or digit (a host reports `+` with Shift held; the binding is
+/// `ctrl+plus`), so a chord built by a host,
 /// from a typed default or read from a settings file is one value, and
 /// reading its [`Display`](fmt::Display) form back gives the same chord.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -96,7 +98,9 @@ pub struct Chord {
 
 impl Chord {
     /// `key` with `mods`, made canonical: a letter is lower-cased, a space is
-    /// [`Key::Space`]. A control character, a letter with no single
+    /// [`Key::Space`], and Shift is cleared on a character that has no case
+    /// (a symbol or digit), because the character already says Shift was
+    /// held. Only letters keep `shift`. A control character, a letter with no single
     /// lower-case form or a function key outside `F1` to `F24` is refused.
     pub fn new(mods: Mods, key: Key) -> Result<Self, ParseError> {
         let key = match key {
@@ -113,6 +117,10 @@ impl Chord {
             }
             other => other,
         };
+        let mut mods = mods;
+        if matches!(key, Key::Char(c) if !c.is_alphabetic()) {
+            mods.shift = false;
+        }
         Ok(Self { mods, key })
     }
 
@@ -296,5 +304,32 @@ mod tests {
             ..Mods::default()
         };
         assert_eq!(Chord::new(shifted, Key::Char('P')), Ok(chord("shift+p")));
+    }
+
+    /// A host reports Shift with a shifted symbol; the binding omits it.
+    #[test]
+    fn shift_is_dropped_on_symbols_and_kept_on_letters() {
+        let shift = Mods {
+            shift: true,
+            ctrl: true,
+            ..Mods::default()
+        };
+        for (sym, text) in [('+', "ctrl+plus"), ('?', "ctrl+?"), ('1', "ctrl+1")] {
+            assert_eq!(Chord::new(shift, Key::Char(sym)), Ok(chord(text)), "{text}");
+            assert_eq!(
+                chord(&format!(
+                    "ctrl+shift+{}",
+                    if sym == '+' {
+                        "plus".into()
+                    } else {
+                        sym.to_string()
+                    }
+                )),
+                chord(text)
+            );
+        }
+        assert!(!chord("ctrl+shift+plus").mods().shift);
+        assert!(chord("ctrl+shift+p").mods().shift);
+        assert!(Chord::new(shift, Key::Tab).expect("a chord").mods().shift);
     }
 }
