@@ -78,9 +78,17 @@ pub fn drive_menu(chrome: &Chrome, font: &UiText, scale: f32, current: char, hel
     let menu = select_menu(Skin::new(chrome, scale), font, DRIVE_FIRST, &names, lit);
     // The shell keeps the focus on what had it (`held`), and routes
     // a key only to a focus that is in the frame. This unseen, zero-size stand-in
-    // keeps it there, so Escape still reaches the menu.
-    let held = Node::row().id(held).focusable().width(0.0).height(0.0);
-    Node::stack().child(menu).child(held)
+    // keeps it there, so Escape still reaches the menu. An option that holds
+    // the focus is in the menu already; a second node with its id would
+    // make Tab stall on the first.
+    match held == DRIVE {
+        true => Node::stack().child(menu).child(stand_in()),
+        false => menu,
+    }
+}
+
+fn stand_in() -> Node {
+    Node::row().id(DRIVE).focusable().width(0.0).height(0.0)
 }
 
 /// The box the drive menu opens in, under its select: as tall as the menu,
@@ -439,5 +447,25 @@ mod tests {
             .route(&mut focus, Input::Key(Key::Activate))
             .expect("Enter routes");
         assert_eq!(msg.id, option);
+    }
+
+    #[test]
+    fn an_option_holding_the_focus_is_not_doubled_in_the_open_menu() {
+        let chrome = Chrome::from_theme(&Theme::default());
+        let font = UiText::embedded().expect("fonts");
+        let option = DRIVE_FIRST + 4;
+        for held in [DRIVE, option] {
+            let menu = drive_menu(&chrome, &font, 1.0, 'X', held);
+            let area = Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 200.0,
+                h: 900.0,
+            };
+            let ids = compose(&menu, area, &font).focus;
+            let count = |id| ids.iter().filter(|i| **i == id).count();
+            assert_eq!(count(option), 1, "held {held}");
+            assert_eq!(count(DRIVE), usize::from(held == DRIVE), "held {held}");
+        }
     }
 }
