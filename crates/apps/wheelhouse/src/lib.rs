@@ -18,6 +18,7 @@ pub mod hub;
 pub mod keys;
 pub mod lease;
 pub mod lel;
+mod pipe;
 pub mod portfolio;
 pub mod router;
 pub mod session;

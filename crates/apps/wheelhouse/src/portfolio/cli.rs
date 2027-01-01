@@ -6,11 +6,11 @@
 
 use super::wire::{self, Query, Scope};
 use super::{Entity, EntityKind, Finding, Page, PortfolioSource, SourceError};
+use crate::pipe::{Pipe, hide_console, readable};
 use std::ffi::OsString;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -64,28 +64,55 @@ impl Default for Process {
     }
 }
 
-/// Reads to the end, keeping at most `cap` bytes and draining the rest so the
-/// child never blocks on a full pipe. Returns the bytes and whether it overran.
-fn drain(mut r: impl Read, cap: usize) -> (Vec<u8>, bool) {
-    let (mut kept, mut over, mut buf) = (Vec::new(), false, [0u8; 8192]);
-    while let Ok(n) = r.read(&mut buf) {
-        if n == 0 {
-            break;
-        }
-        let room = cap.saturating_sub(kept.len()).min(n);
-        kept.extend_from_slice(&buf[..room]);
-        over |= room < n;
+/// Reader threads still running, for the test that checks they all stop.
+static READERS: AtomicUsize = AtomicUsize::new(0);
+
+/// Decrements [`READERS`] when the reader thread ends, however it ends.
+struct Live;
+
+impl Live {
+    fn new() -> Self {
+        READERS.fetch_add(1, Ordering::SeqCst);
+        Live
     }
-    (kept, over)
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        READERS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Reads to the end, keeping at most `cap` bytes and draining the rest so the
+/// child never blocks on a full pipe. Returns the bytes and whether it overran,
+/// or `None` if the pipe was still open at `last` (a descendant holds it).
+fn drain(mut r: impl Pipe, cap: usize, last: Instant) -> Option<(Vec<u8>, bool)> {
+    let (mut kept, mut over, mut buf) = (Vec::new(), false, [0u8; 8192]);
+    while readable(&r, last) {
+        match r.read(&mut buf) {
+            Ok(0) => return Some((kept, over)),
+            Ok(n) => {
+                let room = cap.saturating_sub(kept.len()).min(n);
+                kept.extend_from_slice(&buf[..room]);
+                over |= room < n;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Some((kept, over)),
+        }
+    }
+    None
 }
 
 const TIMED_OUT: &str = "portfolio-cli timed out";
 
-/// Collects `r` on its own thread; the result arrives on the channel at EOF.
-fn collect(r: impl Read + Send + 'static, cap: usize) -> mpsc::Receiver<(Vec<u8>, bool)> {
+/// Collects `r` on its own thread, which ends at EOF or at `last`, whichever
+/// comes first; the result arrives on the channel (`None` at the deadline).
+fn collect(r: impl Pipe, cap: usize, last: Instant) -> mpsc::Receiver<Option<(Vec<u8>, bool)>> {
     let (tx, rx) = mpsc::channel();
+    let live = Live::new();
     std::thread::spawn(move || {
-        let _ = tx.send(drain(r, cap));
+        let _live = live;
+        let _ = tx.send(drain(r, cap, last));
     });
     rx
 }
@@ -97,6 +124,7 @@ fn command(program: &Path, args: &[OsString]) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    hide_console(&mut cmd);
     rusty_term::child_env::scrub(&mut cmd);
     cmd
 }
@@ -110,8 +138,11 @@ impl Runner for Process {
             (Some(o), Some(e)) => (o, e),
             _ => return Err("cannot run portfolio-cli: no pipes".into()),
         };
-        let (out, err) = (collect(out, self.max_output), collect(err, STDERR_KEEP));
         let deadline = Instant::now() + self.timeout;
+        let (out, err) = (
+            collect(out, self.max_output, deadline),
+            collect(err, STDERR_KEEP, deadline),
+        );
         let status = loop {
             match child.try_wait() {
                 Ok(Some(s)) => break s,
@@ -128,11 +159,9 @@ impl Runner for Process {
         };
         // A descendant that inherited the pipes can hold them open after the
         // child exits, so the deadline covers collecting output too. The reader
-        // threads end when the descendant closes the pipes.
-        let left = deadline.saturating_duration_since(Instant::now());
-        let (stdout, over) = out.recv_timeout(left).map_err(|_| TIMED_OUT.to_owned())?;
-        let left = deadline.saturating_duration_since(Instant::now());
-        let (stderr, _) = err.recv_timeout(left).map_err(|_| TIMED_OUT.to_owned())?;
+        // threads stop at it even if the pipes stay open.
+        let (stdout, over) = out.recv().ok().flatten().ok_or(TIMED_OUT)?;
+        let (stderr, _) = err.recv().ok().flatten().ok_or(TIMED_OUT)?;
         if over {
             return Err("portfolio-cli reply too large".into());
         }

@@ -390,3 +390,23 @@ fn a_descendant_holding_the_pipes_cannot_outlive_the_timeout() {
     assert_eq!(err, "portfolio-cli timed out");
     assert!(start.elapsed() < Duration::from_secs(3));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_timeout_leaves_no_reader_thread_behind() {
+    // The shell exits at once; the background sleep keeps both pipes open.
+    let p = Process {
+        timeout: Duration::from_millis(300),
+        max_output: 1024,
+    };
+    assert!(
+        p.run(Path::new("sh"), &["-c".into(), "sleep 5 &".into()])
+            .is_err()
+    );
+    // The readers stop at their own deadline, not when the descendant exits.
+    let end = Instant::now() + Duration::from_secs(2);
+    while super::READERS.load(Ordering::SeqCst) > 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(super::READERS.load(Ordering::SeqCst), 0);
+}
