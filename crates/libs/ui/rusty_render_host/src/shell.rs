@@ -87,6 +87,13 @@ pub trait App {
     /// The primary button went down at `at`, in the frame's pixels: called
     /// before the message the press routes to, for an app that needs the place.
     fn pressed(&mut self, _at: (f32, f32), _cx: &mut Cx) {}
+    /// True while a scrolling menu or dialog is open whose clipped controls
+    /// Tab must still reach: the app then scrolls the focused one into view
+    /// itself (`rusty_ui::settle`) and the shell leaves them in the tab order.
+    /// Otherwise a control clipped out of sight is not focusable. No by default.
+    fn reveals_focus(&self) -> bool {
+        false
+    }
     /// The user asked to close the window. False keeps it open, for unsaved
     /// work; the app's own `Cx::window.close()` is not asked. Yes by default.
     fn close_requested(&mut self, _cx: &mut Cx) -> bool {
@@ -449,19 +456,18 @@ fn open_clipboard() -> Box<dyn Clipboard> {
 fn render(host: &mut Host, app: &mut impl App, io: &mut Io, font: &UiText, now: Duration) -> Frame {
     let (w, h) = host.size;
     let tree = app.view(&mut cx(host, io, now));
-    reachable(
-        compose(
-            &tree,
-            Rect {
-                x: 0.0,
-                y: 0.0,
-                w,
-                h,
-            },
-            font,
-        )
-        .with_flags(host.flags),
-    )
+    let area = Rect {
+        x: 0.0,
+        y: 0.0,
+        w,
+        h,
+    };
+    let frame = compose(&tree, area, font).with_flags(host.flags);
+    if app.reveals_focus() {
+        frame
+    } else {
+        reachable(frame)
+    }
 }
 
 impl<A: App> ApplicationHandler for Shell<A> {
@@ -871,6 +877,41 @@ mod tests {
         }
         host.focus.set(2);
         assert_eq!(host.handle(HostEvent::Key(HostKey::Enter), &frame), None);
+    }
+
+    /// `Clipped`, but a scrolling dialog that reveals focus itself.
+    struct Revealing(Clipped);
+
+    impl App for Revealing {
+        fn view(&mut self, cx: &mut Cx) -> Node {
+            self.0.view(cx)
+        }
+        fn update(&mut self, msg: Msg, cx: &mut Cx) {
+            self.0.update(msg, cx);
+        }
+        fn present(&mut self, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
+        fn reveals_focus(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_scrolling_dialog_keeps_clipped_controls_in_the_tab_order() {
+        let font = UiText::embedded().expect("fonts");
+        let mut host = Host::new((100.0, 100.0), 1.0, Flags::default());
+        let mut app = Revealing(Clipped { routed: vec![] });
+        let frame = render(
+            &mut host,
+            &mut app,
+            &mut Io::default(),
+            &font,
+            Duration::ZERO,
+        );
+        assert_eq!(frame.focus, [1, 2]);
+        for want in [1, 2, 1] {
+            host.handle(HostEvent::Key(HostKey::Tab), &frame);
+            assert_eq!(host.focus.owner(), Some(want));
+        }
     }
 
     /// An app that records what it is typed and what is routed to it, and can
