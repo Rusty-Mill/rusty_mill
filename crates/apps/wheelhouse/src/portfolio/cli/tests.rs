@@ -457,7 +457,9 @@ fn an_absent_or_late_reader_is_a_timeout_not_a_wait() {
 
 #[test]
 fn a_read_error_is_a_failure_not_the_end_of_output() {
-    struct Broken;
+    /// Fails every read; its own open null device keeps the descriptor
+    /// ready however the test binary was started.
+    struct Broken(std::fs::File);
     impl std::io::Read for Broken {
         fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
             Err(std::io::ErrorKind::BrokenPipe.into())
@@ -466,16 +468,18 @@ fn a_read_error_is_a_failure_not_the_end_of_output() {
     #[cfg(unix)]
     impl std::os::fd::AsRawFd for Broken {
         fn as_raw_fd(&self) -> std::os::fd::RawFd {
-            0
+            std::os::fd::AsRawFd::as_raw_fd(&self.0)
         }
     }
     #[cfg(windows)]
     impl std::os::windows::io::AsRawHandle for Broken {
         fn as_raw_handle(&self) -> std::os::windows::io::RawHandle {
-            std::ptr::null_mut()
+            std::os::windows::io::AsRawHandle::as_raw_handle(&self.0)
         }
     }
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let broken = Broken(std::fs::File::open(null).unwrap());
     let far = Instant::now() + Duration::from_secs(5);
-    let err = drain(Broken, 1024, far).unwrap_err();
+    let err = drain(broken, 1024, far).unwrap_err();
     assert!(err.starts_with("cannot read portfolio-cli output"), "{err}");
 }
