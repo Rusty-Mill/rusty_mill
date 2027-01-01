@@ -146,7 +146,6 @@ mod tests {
                     },
                     Item::Clip(None),
                 ],
-                ..Default::default()
             };
             let mut p = Pixmap::new(20, 20, BG);
             scene.paint(&mut p, &mut ui);
