@@ -2451,8 +2451,8 @@ impl Block {
 
     /// [`Block::send`] for what asks the server for more (lease asks, a
     /// resize): not written once the host is retired, the check made where
-    /// the write is admitted, after any wait for the writer. A request
-    /// admitted before the flag flipped is in flight, and stays so.
+    /// the write is admitted, after any wait for the writer's two locks. A
+    /// request admitted before the flag flipped is in flight, and stays so.
     fn send_asking(&self, make: impl FnOnce(u64) -> Message) -> u64 {
         self.write(true, make)
     }
@@ -2460,11 +2460,14 @@ impl Block {
     fn write(&self, asking: bool, make: impl FnOnce(u64) -> Message) -> u64 {
         let req = self.next.fetch_add(1, Ordering::Relaxed);
         let conn = &mut self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let stream = lock(&self.stream);
+        // Admission, with both writer locks held: the linearization point.
+        // Past it the request is in flight, written or not yet.
         if asking && self.retired.load(Ordering::SeqCst) {
             return req;
         }
         // A failed send ends the reader too, which ends the pane.
-        let _ = drop_on_failure(&lock(&self.stream), conn.send(&make(req)));
+        let _ = drop_on_failure(&stream, conn.send(&make(req)));
         req
     }
 
@@ -3998,6 +4001,35 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
             super::super::retire_flag(&retired);
             drop(writer);
+            ask.join().expect("joined");
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(
+                up.load(Ordering::SeqCst),
+                before,
+                "the server saw no request"
+            );
+        }
+
+        #[test]
+        fn a_lease_ask_waiting_for_the_stream_is_not_written_once_the_host_is_retired() {
+            let real = start_server();
+            let (proxy, _, _, up) = counting_proxy(&real);
+            let attached = attach(&proxy, None).expect("a session");
+            let retired = Arc::new(AtomicBool::new(false));
+            let (pane, _feed) = open_pane(&proxy, attached.block, &retired).expect("a pane");
+            let block = Arc::clone(&pane.0);
+            block.want_lease(true);
+            within("the lease is held", || block.lease().held);
+            block.lost(0);
+            std::thread::sleep(Duration::from_millis(300));
+            let before = up.load(Ordering::SeqCst);
+            // The ask has the writer but waits for the stream.
+            let stream = super::super::lock(&block.stream);
+            let asker = Arc::clone(&block);
+            let ask = std::thread::spawn(move || asker.want_lease(true));
+            std::thread::sleep(Duration::from_millis(300));
+            super::super::retire_flag(&retired);
+            drop(stream);
             ask.join().expect("joined");
             std::thread::sleep(Duration::from_millis(300));
             assert_eq!(
