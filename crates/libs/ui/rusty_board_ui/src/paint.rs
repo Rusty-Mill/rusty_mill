@@ -320,7 +320,7 @@ fn header(
     let note = match &what.status {
         Status::Loading => format!("{}{drawn}  ·  reading…", what.project),
         Status::Ready if what.detail.is_some() => format!(
-            "{}{drawn}  ·  Left or Enter back, A approve, R refresh",
+            "{}{drawn}  ·  Left back, Enter comment, A approve, R refresh",
             what.project
         ),
         Status::Ready => format!(
@@ -931,9 +931,9 @@ busy @2: (868, 880, 14893251771692638796)
 busy scrolled @1: (884, 940, 13978215842320711638)
 busy scrolled @1.5: (876, 910, 10805207779398679293)
 busy scrolled @2: (868, 880, 7777640564150992706)
-detail @1: (884, 940, 2228887520955128039)
-detail @1.5: (876, 910, 2624594824107350228)
-detail @2: (868, 880, 13801596949170823794)
+detail @1: (884, 940, 7551000697298247044)
+detail @1.5: (876, 910, 1563203905373532950)
+detail @2: (868, 880, 15495880931971839187)
 ";
 
     /// The tree, not just its pixels: laid out, the title sits on the left
