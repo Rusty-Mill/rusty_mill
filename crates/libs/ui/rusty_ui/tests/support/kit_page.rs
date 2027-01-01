@@ -22,6 +22,10 @@ pub const SAVE: Id = 90;
 
 pub const WINDOW: (f32, f32) = (720.0, 480.0);
 const ROWS: usize = 200;
+/// The list's row height and viewport (logical px).
+pub const ROW_H: f32 = 24.0;
+pub const VIEW_H: f32 = 160.0;
+pub const LIST_ROWS: usize = ROWS;
 
 /// What the page shows.
 #[derive(Clone, Copy)]
@@ -53,13 +57,15 @@ pub fn kit_page(chrome: &Chrome, font: &UiText, scale: f32, state: State) -> Nod
             open: Some(false),
         },
     ];
-    let list = windowed(LIST, ROWS, 24.0 * s, 160.0 * s, state.scroll, |i| {
+    let list = windowed(LIST, ROWS, ROW_H * s, VIEW_H * s, state.scroll, |i| {
+        // The height `windowed` counts on, or rows drift off its stride.
         Node::text(
             format!("Row {i}"),
             rusty_render::Weight::Regular,
             13.0 * s,
             chrome.text,
         )
+        .height(ROW_H * s)
     });
     let form = form_section(
         skin,

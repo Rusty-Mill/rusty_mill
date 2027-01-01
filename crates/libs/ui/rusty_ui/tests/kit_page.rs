@@ -63,6 +63,37 @@ fn the_page_is_the_same_each_time_it_is_composed() {
 }
 
 #[test]
+fn list_rows_sit_on_the_stride_the_window_counts_on() {
+    let (chrome, font) = setup();
+    for scale in [1.0, 2.0] {
+        let state = State {
+            select_open: false,
+            scroll: 0.0,
+        };
+        let f = frame(&kit_page(&chrome, &font, scale, state), scale, &font);
+        let rows: Vec<f32> = f
+            .scene
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                rusty_render::Item::Text(t) if t.text.starts_with("Row ") => Some(t.baseline),
+                _ => None,
+            })
+            .collect();
+        assert!(rows.len() >= 6, "{} rows at {scale}x", rows.len());
+        for pair in rows.windows(2) {
+            assert!(
+                (pair[1] - pair[0] - ROW_H * scale).abs() < 0.5,
+                "{pair:?} at {scale}x"
+            );
+        }
+        // The viewport is filled: the built rows reach its bottom.
+        let shown = rows.len() as f32 * ROW_H * scale;
+        assert!(shown >= VIEW_H * scale, "{shown} at {scale}x");
+    }
+}
+
+#[test]
 fn a_long_list_builds_only_its_visible_rows() {
     let (chrome, font) = setup();
     let state = State {
@@ -139,6 +170,6 @@ fn fingerprint(scale: f32) -> (usize, usize, u64) {
 
 #[test]
 fn the_kit_page_has_a_stable_fingerprint_at_both_scales() {
-    assert_eq!(fingerprint(1.0), (720, 480, 4016847197079199411));
-    assert_eq!(fingerprint(2.0), (1440, 960, 16887714606297857406));
+    assert_eq!(fingerprint(1.0), (720, 480, 6893475139226126947));
+    assert_eq!(fingerprint(2.0), (1440, 960, 3393653299270639037));
 }

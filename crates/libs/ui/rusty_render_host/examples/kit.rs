@@ -16,7 +16,10 @@ use winit::window::Window;
 #[path = "../../rusty_ui/tests/support/kit_page.rs"]
 mod page;
 
-use page::{LIST, SAVE, SELECT, State, WINDOW, dialog_layer, kit_page, select_layer};
+use page::{
+    LIST, LIST_ROWS, ROW_H, SAVE, SELECT, State, VIEW_H, WINDOW, dialog_layer, kit_page,
+    select_layer,
+};
 
 struct Kit {
     chrome: Chrome,
@@ -60,7 +63,7 @@ impl App for Kit {
             Act::Activate if msg.id == SELECT => self.state.select_open = !self.state.select_open,
             Act::Activate if self.state.select_open => self.state.select_open = false,
             Act::Scroll(dy) if msg.id == LIST => {
-                let max = (200.0 * 24.0 - 160.0) * cx.scale;
+                let max = (LIST_ROWS as f32 * ROW_H - VIEW_H) * cx.scale;
                 self.state.scroll = (self.state.scroll + dy).clamp(0.0, max);
             }
             _ => {}
