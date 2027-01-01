@@ -106,6 +106,15 @@ pub struct Detail {
     pub digest: String,
     /// Approvals the board holds pending on this card at its current column.
     pub waiting: Vec<Waiting>,
+    /// Pull requests the response's top-level `refs` (beside `card`) name, each with the head it pins, if any.
+    pub prs: Vec<PrRef>,
+}
+
+/// A pull request a card's refs name, as the board wrote it (`owner/repo#123`).
+/// Kept raw so the approval can withhold on anything that is not canonical.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrRef {
+    pub pr: String,
 }
 
 /// An approval filed and waiting for the owner, from the card's own duties.
@@ -360,6 +369,41 @@ pub fn detail(text: &str) -> Res<Detail> {
             .unwrap_or_default()
             .to_owned(),
         waiting: waiting(c),
+        prs: pull_requests(&root),
+    })
+}
+
+/// The pull requests in the `refs` of the `card_get` response (a sibling of
+/// `card`, not inside it): `pr:owner/repo#N`, or a `url:` ref that is a GitHub
+/// pull link, normalised to the same form; each once, in the order given. A
+/// `pr:` ref is passed on as written, so a malformed one stays visible. A head
+/// is never read from a ref: the board gives one only on a pending filing.
+fn pull_requests(root: &Value) -> Vec<PrRef> {
+    let mut out: Vec<PrRef> = Vec::new();
+    let refs = root
+        .get("refs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    for r in refs.filter_map(|r| r.get("ref").and_then(Value::as_str)) {
+        let Some(p) = pr_of(r) else { continue };
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn pr_of(r: &str) -> Option<PrRef> {
+    if let Some(pr) = r.strip_prefix("pr:") {
+        return Some(PrRef { pr: pr.to_owned() });
+    }
+    let path = r.strip_prefix("url:https://github.com/")?;
+    let path = path.split(['?', '#']).next()?;
+    let mut seg = path.split('/');
+    let (owner, repo, kind, n) = (seg.next()?, seg.next()?, seg.next()?, seg.next()?);
+    (kind == "pull" && seg.next().is_none()).then(|| PrRef {
+        pr: format!("{owner}/{repo}#{n}"),
     })
 }
 
