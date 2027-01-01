@@ -95,8 +95,8 @@ the column, so only the rev binds the approval to the gate shown. A stale rev is
 
 A merge approval needs `pr_head`. The readback names the pull request (`Pull request: owner/repo#N`)
 and the head, both from the same fresh `card_get`: the pending filing and the card's refs (`pr:` refs,
-GitHub pull `url:` refs, a head pinned as `pr:owner/repo#N@<head>`). More than one pull request, or heads
-that conflict, withholds Approve. The tab sends the head only if that read gives it;
+GitHub pull `url:` refs, a head pinned as `pr:owner/repo#N@<head>`). A merge confirm needs exactly one canonical PR (`owner/repo#N`) and one full head (40 or 64 lowercase hex);
+none, several, malformed, abbreviated or conflicting ones withhold Approve. The tab sends the head only if that read gives it;
 otherwise the board refuses ("a merge approval needs pr_head") and the tab shows that. It
 never guesses a head. Whether a screen press counts as the explicit approval AGENTS.md and
 the op description require is Nano's call (Q1012).
