@@ -272,7 +272,7 @@ fn attach_at(
         hub: at.hub,
         far: at.far.is_some(),
         dead: Arc::default(),
-        fresh: AtomicU64::new(0),
+        attach: Mutex::default(),
         _keep: Mutex::new(at.keep),
     });
     let (first, focus) = {
@@ -413,9 +413,10 @@ struct State {
     far: bool,
     /// The window has been pointed elsewhere: this state's events end.
     dead: Arc<AtomicBool>,
-    /// Counts the attachments as a fresh client on this state: a pane opened
-    /// for an earlier one is of a connection the server let go.
-    fresh: AtomicU64,
+    /// The retirement of this attachment as a client, which every pane opened
+    /// in it carries to its writer gates: a fresh-client attachment retires
+    /// the last one's, so its panes ask the server nothing more.
+    attach: Mutex<Arc<AtomicBool>>,
     /// What keeps the way to the host open (an ssh forward, a TLS relay).
     _keep: Mutex<Option<Box<dyn std::any::Any + Send>>>,
 }
@@ -687,19 +688,36 @@ fn publish<T>(cell: &Cell, serial: u64, f: impl FnOnce(&mut Arc<State>) -> T) ->
     (cell.latest.load(Ordering::SeqCst) == serial).then(|| f(&mut cur))
 }
 
-/// Starts a fresh-client attachment on `st`. Taken under the `shown` lock,
-/// the one [`open_on`] admits a pane under, so an open is admitted before
-/// this (and stays, as an in-flight one does) or after it, and is refused.
-fn begin_fresh(st: &State) {
-    let _admission = st.shown();
-    st.fresh.fetch_add(1, Ordering::SeqCst);
+/// The retirement flag of `st`'s attachment now, for a pane about to open.
+fn attachment(st: &State) -> Arc<AtomicBool> {
+    Arc::clone(&lock(&st.attach))
 }
 
-/// Opens pane `key` of the state `st` in attachment `fresh`, the ones the
-/// window asked in: a state retired, or an attachment replaced, before or
-/// while it connects publishes no pane and asks for no lease. Runs on a worker ([`Source::open_with`]).
-fn open_on(st: &Arc<State>, fresh: u64, key: u64, cols: u16, rows: u16) -> std::io::Result<PaneIo> {
-    let gone = || st.dead.load(Ordering::SeqCst) || st.fresh.load(Ordering::SeqCst) != fresh;
+/// Starts a fresh-client attachment on `st`: the last one's panes are
+/// retired, and the next are of a new one. In memory only. Taken under the
+/// `shown` lock, the one [`open_on`] publishes under, so an open is admitted
+/// before this (and stays in flight, as #2719 documents) or after it and is
+/// refused; what it asks of the server is gated by the flag, not by a lock.
+fn begin_fresh(st: &State) {
+    let _admission = st.shown();
+    let mut now = lock(&st.attach);
+    now.store(true, Ordering::SeqCst);
+    *now = Arc::default();
+}
+
+/// Opens pane `key` of the state `st` in the attachment `attached` (from
+/// [`attachment`]), the ones the window asked in: a state retired, or an
+/// attachment replaced, before or while it connects publishes no pane, and
+/// its writer asks the server for no lease. Runs on a worker
+/// ([`Source::open_with`]).
+fn open_on(
+    st: &Arc<State>,
+    attached: &Arc<AtomicBool>,
+    key: u64,
+    cols: u16,
+    rows: u16,
+) -> std::io::Result<PaneIo> {
+    let gone = || st.dead.load(Ordering::SeqCst) || attached.load(Ordering::SeqCst);
     let retired = || std::io::Error::other("the connection changed before the pane opened");
     let block = st
         .shown()
@@ -713,23 +731,26 @@ fn open_on(st: &Arc<State>, fresh: u64, key: u64, cols: u16, rows: u16) -> std::
         &st.socket,
         Shared {
             takeovers: &st.takeovers,
-            retired: &st.dead,
+            retired: attached,
         },
         block,
         (cols, rows),
     )
     .map_err(std::io::Error::other)?;
     let mut shown = st.shown();
-    // Retired while it connected: not published, no lease asked for; the
-    // pane ends as it drops.
+    // Retired while it connected: not published; the pane ends as it drops.
+    // In memory only under the lock: the lease is asked for after it.
     if gone() {
         return Err(retired());
     }
     shown.blocks.retain(|_, b| b.strong_count() > 0);
     shown.blocks.insert(key, Arc::downgrade(&pane.0));
-    pane.0.want_lease(shown.focus == Some(key));
-    let serves_clipboard = pane.0.clipboard;
+    let focused = shown.focus == Some(key);
     drop(shown);
+    // A writer gate of a retired attachment refuses this, so one that
+    // retires from here asks the server nothing.
+    pane.0.want_lease(focused);
+    let serves_clipboard = pane.0.clipboard;
     // A lease event may have come before the pane was known as this
     // window's: its headers are read again once everything sent so far is
     // answered.
@@ -751,6 +772,7 @@ fn open_on(st: &Arc<State>, fresh: u64, key: u64, cols: u16, rows: u16) -> std::
 /// it is safe under the cell's lock.
 fn retire(old: &State) {
     retire_flag(&old.dead);
+    retire_flag(&lock(&old.attach));
 }
 
 fn retire_flag(dead: &AtomicBool) {
@@ -888,8 +910,8 @@ impl Source for MuxSource {
 
     fn open(&self, key: u64, cols: u16, rows: u16) -> std::io::Result<PaneIo> {
         let st = self.s();
-        let fresh = st.fresh.load(Ordering::SeqCst);
-        open_on(&st, fresh, key, cols, rows)
+        let attached = attachment(&st);
+        open_on(&st, &attached, key, cols, rows)
     }
 
     /// Opens on a thread of its own: a server slow to answer the handshake
@@ -898,13 +920,13 @@ impl Source for MuxSource {
         // The state the window asked in, taken now: a host picked while the
         // worker waits must not be opened on under the old key.
         let st = self.s();
-        let fresh = st.fresh.load(Ordering::SeqCst);
+        let attached = attachment(&st);
         let done = Arc::new(Mutex::new(Some(done)));
         let worker = Arc::clone(&done);
         let spawned = std::thread::Builder::new()
             .name(format!("mux-open-{key}"))
             .spawn(move || {
-                let opened = open_on(&st, fresh, key, cols, rows);
+                let opened = open_on(&st, &attached, key, cols, rows);
                 if let Some(done) = lock(&worker).take() {
                     done(opened);
                 }
@@ -3999,7 +4021,8 @@ mod tests {
             // runs, and B is the host shown now.
             super::super::retire_flag(&state_a.dead);
             let before = far_count.load(Ordering::SeqCst);
-            let late = super::super::open_on(&state_a, 0, key, 80, 24);
+            let late =
+                super::super::open_on(&state_a, &super::super::attachment(&state_a), key, 80, 24);
             assert!(late.is_err(), "the retired host opens nothing");
             assert!(state_a.shown().blocks.is_empty(), "nothing published on A");
             assert!(state_b.shown().blocks.is_empty(), "nothing published on B");
@@ -4009,7 +4032,13 @@ mod tests {
                 "B's server was asked nothing"
             );
             // A fresh ask on B opens as before.
-            let fresh = super::super::open_on(&state_b, 0, b.focus, 80, 24);
+            let fresh = super::super::open_on(
+                &state_b,
+                &super::super::attachment(&state_b),
+                b.focus,
+                80,
+                24,
+            );
             assert!(fresh.is_ok(), "{:?}", fresh.err());
             assert!(state_b.shown().blocks.contains_key(&b.focus));
         }
@@ -4020,14 +4049,14 @@ mod tests {
             let attached = attach(&real, None).expect("a session");
             let key = attached.focus;
             let state = attached.source.s();
-            let old = state.fresh.load(Ordering::SeqCst);
+            let old = super::super::attachment(&state);
             // The replacement opens in the attachment that follows a Retry.
             super::super::begin_fresh(&state);
-            let new = state.fresh.load(Ordering::SeqCst);
-            let replacement = super::super::open_on(&state, new, key, 80, 24).expect("opens");
+            let new = super::super::attachment(&state);
+            let replacement = super::super::open_on(&state, &new, key, 80, 24).expect("opens");
             let kept = state.shown().blocks.get(&key).cloned();
             // The old ask's handshake finishes after: it publishes nothing.
-            let late = super::super::open_on(&state, old, key, 80, 24);
+            let late = super::super::open_on(&state, &old, key, 80, 24);
             assert!(late.is_err(), "the earlier attachment's ask is refused");
             let now = state.shown().blocks.get(&key).cloned();
             assert!(
@@ -4044,7 +4073,7 @@ mod tests {
             let attached = attach(&real, None).expect("a session");
             let key = attached.focus;
             let state = attached.source.s();
-            let old = state.fresh.load(Ordering::SeqCst);
+            let old = super::super::attachment(&state);
             // An open is inside its admission check, holding the lock its
             // publication and lease ask are made under.
             let admission = state.shown();
@@ -4058,14 +4087,44 @@ mod tests {
                 began_rx.recv_timeout(Duration::from_millis(300)).is_err(),
                 "the attachment waits for the admission in flight"
             );
-            assert_eq!(state.fresh.load(Ordering::SeqCst), old, "not yet counted");
+            assert!(!old.load(Ordering::SeqCst), "not yet retired");
             drop(admission);
             began_rx.recv_timeout(PATIENCE).expect("then it goes ahead");
             fresh.join().expect("joined");
             // The next open of the old attachment is refused.
-            let late = super::super::open_on(&state, old, key, 80, 24);
+            assert!(old.load(Ordering::SeqCst), "then retired");
+            let late = super::super::open_on(&state, &old, key, 80, 24);
             assert!(late.is_err());
             assert!(state.shown().blocks.is_empty(), "no pane, no lease asked");
+        }
+
+        #[test]
+        fn a_pane_of_a_replaced_attachment_asks_the_server_for_no_lease() {
+            let real = start_server();
+            let (proxy, count, _, _) = counting_proxy(&real);
+            let attached = attach(&proxy, None).expect("a session");
+            let key = attached.focus;
+            let state = attached.source.s();
+            // Admitted in the attachment it was asked in.
+            let old = super::super::attachment(&state);
+            let _io = super::super::open_on(&state, &old, key, 80, 24).expect("opens");
+            let block = state
+                .shown()
+                .blocks
+                .get(&key)
+                .and_then(std::sync::Weak::upgrade)
+                .expect("published");
+            // A fresh attachment follows; the pane's lease asks come after.
+            super::super::begin_fresh(&state);
+            let before = count.load(Ordering::SeqCst);
+            block.want_lease(true);
+            block.want_lease(false);
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(
+                count.load(Ordering::SeqCst),
+                before,
+                "no lease request reached the server"
+            );
         }
 
         #[test]
