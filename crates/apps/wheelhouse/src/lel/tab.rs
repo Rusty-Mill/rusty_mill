@@ -246,6 +246,30 @@ impl Tab {
         }
     }
 
+    /// Show `said` as the note (the outcome of a decision that landed while the tab was hidden).
+    pub(crate) fn tell(&mut self, said: String) {
+        self.note = Some(said);
+    }
+
+    /// What to tell Nano of the `inbox_act` reply that landed after the tab was
+    /// hidden. It follows nothing up: a dry run that came back is not sent on
+    /// (Nano left; the decision is to be made again) and nothing is resent.
+    pub(crate) fn landed(self, ok: bool, body: &str) -> String {
+        match self.phase {
+            Phase::Applying(req) => match answer(&req, ok, body) {
+                Answer::Done => "Decision sent.".into(),
+                Answer::Stale(why) | Answer::Refused(why) => format!("Not sent: {why}"),
+                Answer::Previewed => {
+                    "Unknown: the board did not confirm the decision. Check before deciding again."
+                        .into()
+                }
+            },
+            _ => {
+                "Nothing sent: you left the tab before the preview came back. Decide again.".into()
+            }
+        }
+    }
+
     /// Takes an `inbox_act` reply. Returns [`Call::Inbox`] when the list must be re-read.
     pub(crate) fn acted(&mut self, ok: bool, body: &str) -> Option<Call> {
         let (req, shown) = match std::mem::take(&mut self.phase) {

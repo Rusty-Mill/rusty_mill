@@ -30,6 +30,14 @@ const INSET: f32 = 8.0;
 /// What a painting was made for: colours, DPI scale and window size.
 type Look = (Chrome, f32, usize, usize);
 
+/// Whether `key` could send a decision.
+fn sends(key: &Key) -> bool {
+    !matches!(
+        key,
+        Key::Up | Key::Down | Key::Cancel | Key::Refresh | Key::Type(_) | Key::Erase
+    )
+}
+
 /// Decisions the last good inbox read found waiting, shared by every
 /// window's tab so a read in one shows in all (D53, D129), and the one
 /// schedule their chip reads keep ([`Poll`]).
@@ -67,6 +75,11 @@ pub(crate) struct LelUi {
     out: Option<Ask>,
     /// The last number given to an [`Ask`].
     seq: u64,
+    /// A decision sent before the tab was hidden, with the tab that sent it: its
+    /// answer is settled when it lands, and it is never sent again.
+    hidden: Option<(u64, Tab)>,
+    /// What that answer said, shown once the inbox is read again.
+    landed: Option<String>,
     /// For the strip chip; kept after the tab is closed.
     waiting: Waiting,
     /// The glass bars; `None` is the plain tab.
@@ -83,6 +96,8 @@ impl LelUi {
             scale: 1.0,
             out: None,
             seq: 0,
+            hidden: None,
+            landed: None,
             waiting: Waiting::default(),
             bars: None,
         })
@@ -134,13 +149,20 @@ impl LelUi {
         self.ask(call)
     }
 
-    /// Hide the tab. A reply to a call still out is dropped when it comes.
+    /// Hide the tab. A reply to a read still out is dropped when it comes; a
+    /// decision already sent is kept, and its answer is shown on the next open.
     pub(crate) fn close(&mut self) {
-        if self.tab.take().is_none() {
+        let Some(tab) = self.tab.take() else {
             return;
-        }
+        };
         self.painted = None;
-        self.out = None;
+        if let Some(Ask {
+            seq,
+            call: Call::Act(_),
+        }) = self.out.take()
+        {
+            self.hidden = Some((seq, tab));
+        }
         if let Some(bars) = &mut self.bars {
             bars.clear();
         }
@@ -180,6 +202,11 @@ impl LelUi {
     /// it asks for, if any.
     pub(crate) fn key(&mut self, key: Key) -> Option<Option<Ask>> {
         let tab = self.tab.as_mut()?;
+        if self.hidden.is_some() && sends(&key) {
+            tab.tell("Waiting for the board's answer to your earlier decision.".into());
+            self.painted = None;
+            return Some(None);
+        }
         let call = tab.key(key);
         self.painted = None;
         Some(self.ask(call))
@@ -189,6 +216,9 @@ impl LelUi {
     /// call out. Returns the next call the tab asks for (a re-read after a
     /// decision).
     pub(crate) fn reply(&mut self, now: Instant, seq: u64, reply: Reply) -> Option<Ask> {
+        if matches!(&self.hidden, Some((s, _)) if *s == seq) {
+            return self.settle_hidden(reply);
+        }
         let call = match (&mut self.tab, self.out.take()) {
             (Some(tab), Some(out)) if out.seq == seq => {
                 self.painted = None;
@@ -203,6 +233,12 @@ impl LelUi {
                         // a clean exit: keep the last good count then.
                         if reply.ok && tab.note().is_none() {
                             self.waiting.set(tab.list().items().len());
+                        }
+                        if let Some(said) = self.landed.take() {
+                            tab.tell(match tab.note() {
+                                Some(note) => format!("{said} · {note}"),
+                                None => said,
+                            });
                         }
                         None
                     }
@@ -223,6 +259,17 @@ impl LelUi {
                 return None;
             }
         };
+        self.ask(call)
+    }
+
+    /// The answer to the decision sent before the tab was hidden. Said when the
+    /// inbox is read again: at once if the tab is shown, else at the next open.
+    fn settle_hidden(&mut self, reply: Reply) -> Option<Ask> {
+        let (_, old) = self.hidden.take()?;
+        self.landed = Some(old.landed(reply.ok, &reply.body));
+        let tab = self.tab.as_mut()?;
+        self.painted = None;
+        let call = tab.key(Key::Refresh);
         self.ask(call)
     }
 
@@ -668,6 +715,96 @@ mod tests {
         let stale = Reply::failed("stale_rev: moved on");
         let again = ui.reply(Instant::now(), act.seq, stale).expect("re-read");
         assert_eq!(again.call, Call::Inbox);
+    }
+
+    const DRY: &str = r#"{"dry_run":{"step":{"verb":"claim","args":[]},"response":{"Accepted":"Ok"},"events":[],"then":[]}}"#;
+    const DONE: &str = r#"{"outcome":"Done"}"#;
+
+    /// An approve sent for real (its preview confirmed), the tab then hidden.
+    fn approve_out_then_hidden() -> (LelUi, Ask) {
+        let mut ui = LelUi::new().expect("font");
+        let read = ui.open().expect("read");
+        ui.reply(Instant::now(), read.seq, ok(INBOX));
+        let Some(Some(dry)) = ui.key(Key::Approve) else {
+            panic!("an approve previews");
+        };
+        assert_eq!(ui.reply(Instant::now(), dry.seq, ok(DRY)), None);
+        let Some(Some(sent)) = ui.key(Key::Confirm) else {
+            panic!("the confirm sends");
+        };
+        ui.close();
+        (ui, sent)
+    }
+
+    #[test]
+    fn a_decision_answered_while_hidden_is_said_after_the_reopen_read() {
+        let (mut ui, sent) = approve_out_then_hidden();
+        assert_eq!(
+            ui.reply(Instant::now(), sent.seq, ok(DONE)),
+            None,
+            "hidden: no call"
+        );
+        let read = ui.open().expect("opening reads afresh");
+        assert_eq!(read.call, Call::Inbox);
+        ui.reply(Instant::now(), read.seq, ok(INBOX));
+        assert_eq!(
+            ui.tab.as_ref().and_then(Tab::note),
+            Some("Decision sent."),
+            "the re-read does not wipe it"
+        );
+    }
+
+    #[test]
+    fn a_refusal_answered_while_hidden_is_said_too() {
+        let (mut ui, sent) = approve_out_then_hidden();
+        ui.reply(Instant::now(), sent.seq, Reply::failed("HTTP 403: no"));
+        let read = ui.open().expect("read");
+        ui.reply(Instant::now(), read.seq, ok(INBOX));
+        assert_eq!(
+            ui.tab.as_ref().and_then(Tab::note),
+            Some("Not sent: HTTP 403: no")
+        );
+    }
+
+    #[test]
+    fn a_decision_is_never_sent_again_while_its_answer_is_out() {
+        let (mut ui, sent) = approve_out_then_hidden();
+        let read = ui.open().expect("read");
+        ui.reply(Instant::now(), read.seq, ok(INBOX));
+        assert_eq!(ui.key(Key::Approve), Some(None), "swallowed, nothing sent");
+        assert_eq!(ui.key(Key::Confirm), Some(None));
+        // The answer lands while the tab is shown: said, and the inbox is read again.
+        let again = ui
+            .reply(Instant::now(), sent.seq, ok(DONE))
+            .expect("re-read");
+        assert_eq!(again.call, Call::Inbox);
+        ui.reply(Instant::now(), again.seq, ok(INBOX));
+        assert_eq!(ui.tab.as_ref().and_then(Tab::note), Some("Decision sent."));
+        assert!(matches!(ui.key(Key::Approve), Some(Some(_))), "free again");
+    }
+
+    #[test]
+    fn a_dry_run_answered_while_hidden_sends_nothing_and_says_so() {
+        let mut ui = LelUi::new().expect("font");
+        let read = ui.open().expect("read");
+        ui.reply(Instant::now(), read.seq, ok(INBOX));
+        let Some(Some(dry)) = ui.key(Key::Approve) else {
+            panic!("an approve previews");
+        };
+        ui.close();
+        assert_eq!(
+            ui.reply(Instant::now(), dry.seq, ok(DRY)),
+            None,
+            "no real call"
+        );
+        let read = ui.open().expect("read");
+        ui.reply(Instant::now(), read.seq, ok(INBOX));
+        assert!(
+            ui.tab
+                .as_ref()
+                .and_then(Tab::note)
+                .is_some_and(|n| n.starts_with("Nothing sent"))
+        );
     }
 
     /// Writes dark and light PPMs of the open tab's page to `$LEL_SHOTS` for a
