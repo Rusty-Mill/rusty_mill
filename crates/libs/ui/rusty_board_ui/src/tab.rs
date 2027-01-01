@@ -332,7 +332,10 @@ impl Tab {
 
     /// A key: `Some(read)` when it asks the board for something.
     pub fn key(&mut self, key: Key) -> Option<Read> {
-        self.late = None;
+        // A failed read shown beside it keeps it: the outcome must not be lost to the error.
+        if self.failed.is_none() {
+            self.late = None;
+        }
         if self.compose.is_some() {
             self.key_composing(key);
             return None;
@@ -1267,7 +1270,8 @@ impl Tab {
             .map(|(i, c)| line(c, i == self.row))
             .collect();
         let status = match (&self.failed, &self.late, self.busy()) {
-            (Some(why), _, _) => Status::Failed(why.clone()),
+            (Some(why), Some(said), _) => Status::Failed(format!("{why} (earlier write: {said})")),
+            (Some(why), None, _) => Status::Failed(why.clone()),
             (None, Some(said), _) => Status::Wrote(said.clone()),
             (None, None, true) => Status::Loading,
             (None, None, false) => Status::Ready,
@@ -3040,6 +3044,36 @@ mod tests {
         let mut t = comment_out_then_hidden();
         t.wrote(&Reply::failed("card_comment: HTTP 403: no"));
         assert!(!t.stale(), "opening reads afresh anyway; nothing is owed");
+    }
+
+    #[test]
+    fn a_failed_reopen_read_does_not_mask_a_write_outcome_nor_lose_it_to_a_key() {
+        for (reply, want) in [
+            (ok_reply("{}"), "Comment posted."),
+            (
+                Reply::failed("The board did not answer within 40 s"),
+                "Unknown: ",
+            ),
+        ] {
+            let mut t = comment_out_then_hidden();
+            t.wrote(&reply);
+            assert_eq!(t.start(), Some(Read::Projects), "the reopen read");
+            t.reply(Err("HTTP 500"));
+            let Status::Failed(why) = t.shown().status else {
+                panic!("the read failed")
+            };
+            assert!(why.contains("HTTP 500") && why.contains(want), "{why}");
+            t.key(Key::Down);
+            let Status::Failed(why) = t.shown().status else {
+                panic!("still failed")
+            };
+            assert!(why.contains(want), "a key must not drop it: {why}");
+            // A retry that succeeds shows the outcome once more, then a key clears it.
+            t.key(Key::Refresh);
+            assert!(matches!(t.shown().status, Status::Wrote(s) if s.contains(want)));
+            t.key(Key::Down);
+            assert!(!matches!(t.shown().status, Status::Wrote(_)));
+        }
     }
 
     #[test]
