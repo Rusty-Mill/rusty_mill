@@ -746,6 +746,9 @@ impl Tab {
                 self.failed = Some(said.clone());
             }
             self.late = Some(said);
+            // Hidden or reopened meanwhile: the reopen read may have been refused
+            // while this write was out, so owe one now, whatever the answer was.
+            self.stale = true;
             return None;
         }
         self.notice = Some(said);
@@ -2862,6 +2865,15 @@ mod tests {
         t.wrote(&ok_reply("{}"));
         assert_eq!(t.outgoing(), None);
         assert_eq!(t.wrote(&ok_reply("{}")), None, "one answer only");
+    }
+
+    #[test]
+    fn a_refusal_after_a_reopen_mid_write_still_owes_a_re_read() {
+        let mut t = comment_out_then_hidden();
+        assert_eq!(t.start(), None, "the reopen read is held back by the write");
+        t.wrote(&Reply::failed("card_comment: HTTP 403: no"));
+        assert!(t.stale(), "so a refusal must not skip it");
+        assert_eq!(t.poll(), Some(Read::Projects));
     }
 
     #[test]

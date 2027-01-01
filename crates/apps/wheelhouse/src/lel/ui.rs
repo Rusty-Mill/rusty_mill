@@ -755,14 +755,17 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_answered_while_hidden_is_said_too() {
+    fn a_failure_answered_while_hidden_is_unknown_never_not_sent() {
         let (mut ui, sent) = approve_out_then_hidden();
         ui.reply(Instant::now(), sent.seq, Reply::failed("HTTP 403: no"));
         let read = ui.open().expect("read");
         ui.reply(Instant::now(), read.seq, ok(INBOX));
         assert_eq!(
             ui.tab.as_ref().and_then(Tab::note),
-            Some("Not sent: HTTP 403: no")
+            Some(
+                "Unknown: the board did not confirm the decision (HTTP 403: no). \
+                 Check the inbox before deciding again."
+            )
         );
     }
 
