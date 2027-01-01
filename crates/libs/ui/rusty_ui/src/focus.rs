@@ -1,7 +1,7 @@
 //! The one focus owner of a view: which target has the keyboard.
 
 use crate::Skin;
-use rusty_render::{Frame, Id, Item};
+use rusty_render::{Frame, Id, Item, Rect};
 
 const RING_W: f32 = 2.0;
 const RING_RADIUS: f32 = 4.0;
@@ -44,12 +44,32 @@ impl Focus {
         let s = skin.scale;
         let rect = hit.rect;
         frame.scene.items.push(Item::Clip(None));
-        frame.scene.items.push(Item::Border {
+        // Two tones: a `text` ring, and a `base` line just inside it, so the
+        // ring shows on a fill the same colour as `text` (an accent that a
+        // theme sets equal to it) as well as on one of the same colour as `base`.
+        let w = RING_W * s;
+        let inner = Rect {
+            x: rect.x + w,
+            y: rect.y + w,
+            w: (rect.w - 2.0 * w).max(0.0),
+            h: (rect.h - 2.0 * w).max(0.0),
+        };
+        let ring = |rect, radius, width, color| Item::Border {
             rect,
-            radius: RING_RADIUS * s,
-            width: RING_W * s,
-            color: skin.chrome.text,
-        });
+            radius,
+            width,
+            color,
+        };
+        frame
+            .scene
+            .items
+            .push(ring(rect, RING_RADIUS * s, w, skin.chrome.text));
+        frame.scene.items.push(ring(
+            inner,
+            (RING_RADIUS - RING_W).max(0.0) * s,
+            s,
+            skin.chrome.base,
+        ));
         frame
     }
 
@@ -84,7 +104,7 @@ impl Focus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusty_render::{Node, Rect, UiText, compose};
+    use rusty_render::{Node, UiText, compose};
 
     fn frame(ids: &[Id]) -> Frame {
         let tree = Node::column().children(
@@ -205,11 +225,11 @@ mod tests {
                     .rect;
                 assert_eq!(
                     ringed.scene.items.len(),
-                    frame.scene.items.len() + 2,
+                    frame.scene.items.len() + 3,
                     "{name} {id}"
                 );
                 assert!(
-                    matches!(ringed.scene.items.last(), Some(Item::Border { rect: r, color, .. }) if *r == rect && *color == c.text),
+                    matches!(&ringed.scene.items[frame.scene.items.len() + 1], Item::Border { rect: r, color, .. } if *r == rect && *color == c.text),
                     "{name} {id}: a ring on its box"
                 );
             }
@@ -226,5 +246,45 @@ mod tests {
         let mut gone = Focus::default();
         gone.set(50);
         assert_eq!(gone.ring(f.clone(), skin), f);
+    }
+
+    #[test]
+    fn the_ring_shows_on_a_fill_the_colour_of_the_text() {
+        use crate::{Row, tree};
+        use rusty_render::{Chrome, Pixmap, Theme};
+        let mut c = Chrome::from_theme(&Theme::default());
+        c.accent = c.text; // a theme whose accent equals its text colour
+        let skin = Skin::new(&c, 1.0);
+        let font = UiText::embedded().expect("fonts");
+        let rows = [Row {
+            label: "a",
+            depth: 0,
+            open: None,
+        }];
+        let whole = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 120.0,
+            h: 24.0,
+        };
+        let frame = compose(&tree(skin, 1, &rows, Some(0)), whole, &font);
+        let paint = |f: &Frame| {
+            let mut px = Pixmap::new(120, 24, 0x000000);
+            f.scene
+                .paint(&mut px, &mut UiText::embedded().expect("fonts"));
+            px.pixels()
+                .iter()
+                .map(|p| p & 0xFF_FFFF)
+                .collect::<Vec<_>>()
+        };
+        let mut focus = Focus::default();
+        focus.set(1);
+        let (plain, ringed) = (paint(&frame), paint(&focus.ring(frame.clone(), skin)));
+        let base = c.base & 0xFF_FFFF;
+        let count = |v: &[u32]| v.iter().filter(|&&p| p == base).count();
+        assert!(
+            count(&ringed) > count(&plain),
+            "the ring is visible on the accent row"
+        );
     }
 }
