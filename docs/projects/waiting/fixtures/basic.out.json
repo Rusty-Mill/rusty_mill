@@ -3,7 +3,8 @@
     {
       "card": "card-3",
       "do": "close",
-      "reason": "session archived or no longer waiting"
+      "reason": "session archived or no longer waiting",
+      "rev": 7
     },
     {
       "body": "key: c565aa88579cf3ce7aa16b5c47e681a15b0760d441862d5f5cd9e2f9940b9e3c\ndigest: 29b8b00754e62b50fe286331d2c16d81f525343acfbd21761f8663ad6c68d549\noccurrence: evt-1\nsession: session_EXAMPLE1\nlink: https://claude.ai/code/session_EXAMPLE1",
@@ -25,6 +26,7 @@
     }
   ],
   "complete": true,
+  "lock_verified": false,
   "others_complete": true,
   "waiting_complete": true
 }

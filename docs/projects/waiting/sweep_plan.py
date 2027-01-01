@@ -16,6 +16,7 @@ from typing import Any, Callable
 OWNER_PREFIX = "waiting-sweep"
 MAX_AGE = timedelta(days=45)
 MAX_PAGES = 50
+LOCK_TAG = "sweep-lock"
 DONE_COLUMN = "done"  # `Column::DONE` in domain.rs
 STEP_MAX = 120
 NEEDS_NANO, NEEDS_HANDS = "needs-nano", "needs-hands-on"
@@ -144,9 +145,10 @@ def _text(value: Any) -> bool:
 
 def _valid(c: Any) -> bool:
     """A fully evidenced `waiting` card: this project, a usable id, an explicit boolean `done`, a
-    body and a nonblank creator. Only such a record may take part in any closure or write."""
+    body (an empty one is real: a human's control card) and a nonblank creator. Only such a
+    record may take part in any closure or write."""
     return (isinstance(c, dict) and c.get("project") == "waiting" and _ident(c.get("id"))
-            and isinstance(c.get("done"), bool) and _text(c.get("body")) and _text(c.get("created_by")))
+            and isinstance(c.get("done"), bool) and isinstance(c.get("body"), str) and _text(c.get("created_by")))
 
 
 def normalize_card(raw: Any, created_by: Any) -> dict[str, Any]:
@@ -166,8 +168,32 @@ def normalize_card(raw: Any, created_by: Any) -> dict[str, Any]:
     return {
         "id": r.get("id"), "project": r.get("project"), "body": r.get("body"),
         "tags": tags if isinstance(tags, list) else [], "state": r.get("state", ""),
-        "created_ms": r.get("created_ms"), "created_by": created_by, "done": done,
+        "created_ms": r.get("created_ms"), "created_by": created_by, "done": done, "rev": r.get("rev"),
     }
+
+
+def _closing(card: dict[str, Any], reason: str) -> dict[str, Any]:
+    """A close of one owned card at the revision the plan was made from. The Board's `card_move`
+    is the revision-fenced way to Done (`if_rev`); it has no note, so the routine files `reason`
+    as a comment after it. No known revision, no close."""
+    rev = card.get("rev")
+    if isinstance(rev, int) and not isinstance(rev, bool) and rev > 0:
+        return {"do": "close", "card": card["id"], "rev": rev, "reason": reason}
+    return {"do": "skip", "card": card["id"], "reason": f"card revision unknown; not closed ({reason})"}
+
+
+def lock_verified(data: dict[str, Any]) -> tuple[bool, str]:
+    """Whether the lock card is the one configured by id: `lock` is `{"expected_id", "card"}`, with
+    the raw card read by that id. Never found or matched by title."""
+    lock = data.get("lock")
+    if not isinstance(lock, dict) or not _ident(lock.get("expected_id")):
+        return False, "no lock card configured"
+    card = lock.get("card")
+    if not isinstance(card, dict) or card.get("id") != lock["expected_id"]:
+        return False, "lock card id does not match the configured id"
+    if card.get("project") != "waiting" or LOCK_TAG not in (card.get("tags") if isinstance(card.get("tags"), list) else []):
+        return False, "lock card is not a sweep-lock card in project waiting"
+    return True, ""
 
 
 def _owned_open(cards: list[dict[str, Any]], prefix: str) -> list[dict[str, Any]]:
@@ -335,11 +361,11 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
         if not waiting_ok:
             break
         if key in seen:
-            actions.append({"do": "close", "card": card["id"], "reason": "duplicate"})
+            actions.append(_closing(card, "duplicate"))
         else:
             seen[key] = card
 
-    closed = {a["card"] for a in actions}
+    closed = {a["card"] for a in actions if a["do"] == "close"}  # a skipped close leaves the card open
     for card in owned:
         if card["id"] in closed:
             continue
@@ -354,8 +380,10 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
             continue
         reason = _close_reason(obs, read, card, sid)
         if reason:
-            actions.append({"do": "close", "card": card["id"], "reason": reason})
-            closed.add(card["id"])
+            act = _closing(card, reason)
+            actions.append(act)
+            if act["do"] == "close":
+                closed.add(card["id"])
         elif obs[0] == "blocked" and not obs[1]:
             actions.append({"do": "skip", "card": card["id"], "reason": "blocked with no step in the summary: card kept"})
 
@@ -394,7 +422,12 @@ def plan(data: dict[str, Any]) -> dict[str, Any]:
             continue
         if _DONE_STATE.search(card.get("state", "")):
             actions.append({"do": "report", "card": card["id"], "reason": "state says Decided or Shipped"})
-    return {"complete": complete, "waiting_complete": waiting_ok, "others_complete": others_ok, "actions": actions}
+    locked, lock_why = lock_verified(data)
+    if data.get("live") and not locked:  # a live run writes only under its verified lock
+        actions = [a for a in actions if a["do"] not in ("file", "close")]
+        actions.append({"do": "skip", "reason": f"live run without a verified lock: {lock_why}; nothing written"})
+    return {"complete": complete, "waiting_complete": waiting_ok, "others_complete": others_ok,
+            "lock_verified": locked, "actions": actions}
 
 
 if __name__ == "__main__":

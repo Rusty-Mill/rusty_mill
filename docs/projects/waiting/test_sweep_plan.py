@@ -25,7 +25,7 @@ def session(n, bucket=BLOCKED, step="", status="SESSION_STATUS_IDLE", updated="2
 def card(sess, step, occurrence=None, by="waiting-sweep/run1", cid=None, created=1, **kw):
     key = sp.step_key(sess, step, occurrence)
     base = {
-        "id": cid or f"card-{sess}-{created}", "project": "waiting", "done": False,
+        "id": cid or f"card-{sess}-{created}", "project": "waiting", "done": False, "rev": 7,
         "created_by": by, "created_ms": created, "tags": [sp.NEEDS_NANO],
         "body": (
             f"key: {key}\ndigest: {sp.step_digest(sess, step)}\n"
@@ -168,7 +168,7 @@ class Closing(unittest.TestCase):
         b = card("session_EXAMPLE1", "pick a direction", cid="new", created=2)
         s = session(1, step="pick a direction")
         out = run([s], [b, a], {"session_EXAMPLE1": s})
-        self.assertEqual(out, [{"do": "close", "card": "new", "reason": "duplicate"}])
+        self.assertEqual(out, [{"do": "close", "card": "new", "rev": 7, "reason": "duplicate"}])
 
 
 class Reconciliation(unittest.TestCase):
@@ -424,10 +424,17 @@ class Inventory(unittest.TestCase):
         self.assertIn("waiting inventory incomplete: card evidence missing on owned; nothing filed", [a.get("reason") for a in acts])
 
     def test_blank_creator_body_or_missing_state_blocks_filing(self):
-        for key, bad in (("created_by", ""), ("created_by", "  "), ("body", " "), ("done", None), ("done", "no"), ("project", "other")):
+        for key, bad in (("created_by", ""), ("created_by", "  "), ("body", None), ("done", None), ("done", "no"), ("project", "other")):
             with self.subTest(key=key, bad=bad):
                 weak = {**self.owned, key: bad}
                 self.assertNotIn("file", [a["do"] for a in run([self.s], [weak])])
+
+    def test_a_human_blank_body_control_card_does_not_suppress_filing(self):
+        control = {"id": "lock", "project": "waiting", "done": False, "created_by": "human-nano", "body": "", "tags": []}
+        self.assertIn("file", [a["do"] for a in run([self.s], [control])])
+        for bad in ({"created_by": ""}, {"created_by": None}, {"body": None}):
+            with self.subTest(bad=bad):
+                self.assertNotIn("file", [a["do"] for a in run([self.s], [{**control, **bad}])])
 
     def test_conflicting_id_drops_both_records_so_no_stale_closure(self):
         stale = {**self.owned, "body": "key: stale\ndigest: d\noccurrence: unknown\nsession: session_EXAMPLE1\nlink: x"}
@@ -541,6 +548,80 @@ class Inventory(unittest.TestCase):
         self.assertEqual((out["waiting_complete"], out["others_complete"]), (True, False))
         self.assertIn("file", [a["do"] for a in out["actions"]])
         self.assertIn("cross-project inventory incomplete: page failed: OSError", [a.get("reason") for a in out["actions"]])
+
+
+LOCK = {"id": "lock-card-1", "project": "waiting", "tags": [sp.LOCK_TAG], "title": "anything"}
+
+
+class Apply(unittest.TestCase):
+    """What a live apply may rely on: the revision a close was planned at, and a lock found by id."""
+
+    def archived(self, n):
+        return {f"session_EXAMPLE{n}": {"id": f"session_EXAMPLE{n}", "session_status": sp.ARCHIVED,
+                                        "status_bucket": DONE, "post_turn_summary": {}}}
+
+    def test_a_close_carries_the_revision_it_was_planned_at(self):
+        acts = run([], [card("session_EXAMPLE1", "x", cid="c", rev=12)], direct=self.archived(1))
+        self.assertEqual([("close", "c", 12)], [(a["do"], a["card"], a["rev"]) for a in acts])
+
+    def test_a_duplicate_close_carries_its_revision_too(self):
+        old = card("session_EXAMPLE1", "x", cid="old", created=1, rev=3)
+        new = card("session_EXAMPLE1", "x", cid="new", created=2, rev=4)
+        acts = run([], [old, new])
+        self.assertIn(("close", "new", 4), [(a["do"], a["card"], a.get("rev")) for a in acts])
+
+    def test_a_skipped_duplicate_close_still_blocks_a_successor_filing(self):
+        """Two owned duplicates; the newest has no revision so its close is skipped. A changed step
+        closes the oldest, but the newest stays open, so nothing may be filed beside it."""
+        old = card("session_EXAMPLE1", "old step", cid="old", created=1, rev=3)
+        new = card("session_EXAMPLE1", "old step", cid="new", created=2, rev=None)
+        s1 = session(1, step="a new step")
+        direct = {"session_EXAMPLE1": {**s1}}
+        acts = run([s1], [old, new], direct=direct, occurrences={"session_EXAMPLE1": None})
+        self.assertEqual(["old"], [a["card"] for a in acts if a["do"] == "close"])
+        self.assertNotIn("file", [a["do"] for a in acts])
+        self.assertTrue(any(a["do"] == "skip" and a.get("card") == "new" for a in acts))
+
+    def test_no_known_revision_means_no_close(self):
+        for rev in (None, 0, -1, "7", True, 7.5):
+            with self.subTest(rev=rev):
+                acts = run([], [card("session_EXAMPLE1", "x", cid="c", rev=rev)], direct=self.archived(1))
+                self.assertNotIn("close", [a["do"] for a in acts])
+                self.assertTrue(any("revision unknown" in a.get("reason", "") for a in acts))
+
+    def test_the_raw_card_revision_survives_normalization(self):
+        raw = json.loads((FIXTURES / "board_card_full.json").read_text())
+        self.assertEqual(sp.normalize_card(raw, "waiting-sweep/run1")["rev"], 3)
+
+    def test_lock_is_verified_by_id_never_by_title(self):
+        ok = {"expected_id": "lock-card-1", "card": LOCK}
+        self.assertEqual(sp.lock_verified({"lock": ok}), (True, ""))
+        bad = (
+            {"expected_id": "lock-card-1", "card": {**LOCK, "id": "other", "title": "sweep-lock"}},
+            {"expected_id": "lock-card-1", "card": {**LOCK, "project": "other"}},
+            {"expected_id": "lock-card-1", "card": {**LOCK, "tags": []}},
+            {"expected_id": "lock-card-1", "card": None},
+            {"expected_id": "", "card": LOCK},
+            {"card": LOCK},
+            None,
+        )
+        for lock in bad:
+            with self.subTest(lock=lock):
+                self.assertFalse(sp.lock_verified({"lock": lock})[0])
+
+    def test_a_live_run_without_a_verified_lock_writes_nothing(self):
+        s1 = session(1, step="pick one")
+        base = {"now": NOW, "cards": [card("session_EXAMPLE2", "x", cid="c")], "direct": self.archived(2),
+                "inventory": COMPLETE, "occurrences": {}, "discovery": {"complete": True, "sessions": [s1]}}
+        dry = sp.plan(base)
+        self.assertEqual({"file", "close"}, {a["do"] for a in dry["actions"]} & {"file", "close"})
+        for lock in (None, {"expected_id": "lock-card-1", "card": {**LOCK, "id": "x"}}):
+            live = sp.plan({**base, "live": True, "lock": lock})
+            self.assertEqual(set(), {a["do"] for a in live["actions"]} & {"file", "close"})
+            self.assertFalse(live["lock_verified"])
+        good = sp.plan({**base, "live": True, "lock": {"expected_id": "lock-card-1", "card": LOCK}})
+        self.assertEqual({"file", "close"}, {a["do"] for a in good["actions"]} & {"file", "close"})
+        self.assertTrue(good["lock_verified"])
 
 
 class Golden(unittest.TestCase):

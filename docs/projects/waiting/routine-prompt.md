@@ -13,7 +13,12 @@ You are the waiting-on-you sweep. `DRY_RUN` is `true` unless this prompt says ot
 **While `DRY_RUN` is true you make no Board write of any kind**: no claim, release, card
 add, update, move or comment. You may only read.
 
-1. **Lock.** Read the `sweep-lock` card in project `waiting` (`board_list`, `card_get`).
+1. **Lock.** The lock card is named by id, never found by title: `LOCK_CARD_ID` is the id of
+   the one `sweep-lock`-tagged card in project `waiting`, set here once a human creates it
+   (empty until then). `card_get` that id and pass the raw card to the planner as
+   `lock: {"expected_id": LOCK_CARD_ID, "card": <raw card>}`; set `live` true only when not
+   `DRY_RUN`. A live run whose lock card is missing, has another id, another project or no
+   `sweep-lock` tag writes nothing.
    - `DRY_RUN`: report who holds it and for how long, then go on. Never claim or release it.
    - Live: `card_claim` it; if another actor holds it, stop, write nothing and report the
      holder and age. Never release a lock you do not hold.
@@ -49,13 +54,15 @@ add, update, move or comment. You may only read.
    tags, `state`) to `others`, never to `cards`, so the planner can report ones whose state says Decided or
    Shipped. They are never written to. Their coverage is tracked apart from the waiting
    inventory and never blocks filing.
-6. **Plan.** Build the input (`now`, `discovery`, `inventory`, `occurrences`, `direct`, `waiting_raw`, `others`) and run
+6. **Plan.** Build the input (`now`, `discovery`, `inventory`, `occurrences`, `direct`, `waiting_raw`, `others`, `lock`, `live`) and run
    `python3 docs/projects/waiting/sweep_plan.py`. Never decide a write yourself.
 7. **Apply.**
    - `DRY_RUN`: print the plan, the count of pages read and the lock state. Stop here.
    - Live: apply each action. `file` creates the card (re-query by key first, never retry an
      uncertain create blind, re-read after) with the planner's title, tag, project and body;
-     `close` moves it to Done with the reason as a comment, carrying the `rev` just read;
+     `close` is `card_move` to Done with `if_rev` set to the action's `rev` (the revision the
+     plan was made from; `card_close` has no `if_rev`, so it is never used) and `state` set to
+     the reason, then a `card_comment` with the reason (`card_move` takes no note);
      `report` and `skip` are lines in the summary. Before each batch re-read the lock and stop
      if it is no longer yours.
      If a write is refused for a stale `rev`, re-read the card and re-read its session
