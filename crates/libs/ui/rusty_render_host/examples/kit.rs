@@ -27,29 +27,30 @@ struct Kit {
     presenter: Option<CpuPresenter>,
 }
 
+/// What the window shows. The shell routes input through the whole frame, so
+/// an open layer is composed alone (`rusty_ui::layer`'s contract): Tab wraps
+/// inside it and the page behind cannot be reached. The page is not drawn
+/// under it (there is no translucent scrim fill yet; a follow-up).
+fn screen(chrome: &Chrome, font: &UiText, scale: f32, state: State, dialog: bool) -> Node {
+    if dialog {
+        return dialog_layer(chrome, font, scale);
+    }
+    if state.select_open {
+        // Just under the select trigger, which sits beside the form's first row.
+        let anchor = Rect {
+            x: (16.0 + 200.0) * scale,
+            y: 120.0 * scale,
+            w: 120.0 * scale,
+            h: 28.0 * scale,
+        };
+        return select_layer(chrome, font, scale, anchor);
+    }
+    kit_page(chrome, font, scale, state)
+}
+
 impl App for Kit {
     fn view(&mut self, cx: &mut Cx) -> Node {
-        let s = cx.scale;
-        let base = kit_page(&self.chrome, &self.font, s, self.state);
-        if self.dialog {
-            return Node::stack()
-                .child(base)
-                .child(dialog_layer(&self.chrome, &self.font, s));
-        }
-        if !self.state.select_open {
-            return base;
-        }
-        // The trigger sits under the tabs and the form title; the layer is a
-        // sibling over the page, so the page keeps its layout beneath it.
-        let anchor = Rect {
-            x: (16.0 + 200.0) * s,
-            y: 120.0 * s,
-            w: 120.0 * s,
-            h: 28.0 * s,
-        };
-        Node::stack()
-            .child(base)
-            .child(select_layer(&self.chrome, &self.font, s, anchor))
+        screen(&self.chrome, &self.font, cx.scale, self.state, self.dialog)
     }
 
     fn update(&mut self, msg: Msg, cx: &mut Cx) {
@@ -132,5 +133,40 @@ mod tests {
             h: WINDOW.1,
         };
         assert!(!compose(&root, bounds, &font).hits.is_empty());
+    }
+
+    /// With a layer open only its targets take input: none of the page's.
+    #[test]
+    fn an_open_layer_takes_all_the_input() {
+        let chrome = Chrome::from_theme(&Theme::default());
+        let font = UiText::embedded().expect("fonts");
+        let bounds = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: WINDOW.0,
+            h: WINDOW.1,
+        };
+        let shut = State {
+            select_open: false,
+            scroll: 0.0,
+        };
+        let open = State {
+            select_open: true,
+            ..shut
+        };
+        let page = compose(
+            &Node::column().child(screen(&chrome, &font, 1.0, shut, false)),
+            bounds,
+            &font,
+        );
+        for (state, dialog) in [(open, false), (shut, true)] {
+            let root = Node::column().child(screen(&chrome, &font, 1.0, state, dialog));
+            let f = compose(&root, bounds, &font);
+            assert!(!f.focus.is_empty());
+            assert!(
+                f.focus.iter().all(|id| !page.focus.contains(id)),
+                "{dialog}"
+            );
+        }
     }
 }
