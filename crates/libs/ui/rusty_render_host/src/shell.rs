@@ -18,8 +18,8 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
 
 use crate::clipboard::{Clipboard, Memory};
-use crate::dialogs::{Declined, Dialogs};
 use crate::commands::{Command, Commands};
+use crate::dialogs::{Declined, Dialogs};
 use crate::edges::{Edge, edge_at};
 use crate::{EditKey, Frames, Host, HostEvent, HostKey, Mods, Next, Typed};
 

@@ -16,9 +16,9 @@
 
 pub mod clipboard;
 pub mod commands;
-pub mod dialogs;
 #[cfg(feature = "softbuffer")]
 pub mod cpu;
+pub mod dialogs;
 pub mod edges;
 mod event;
 mod frames;
