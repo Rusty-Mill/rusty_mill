@@ -241,6 +241,7 @@ fn attach_at(
     let layout = model.view().0.cloned().unwrap_or(Layout::Block(block));
     let (asks, inbox) = std::sync::mpsc::channel();
     let state = Arc::new(State {
+        takeovers: Arc::default(),
         socket: socket.to_owned(),
         host,
         control: Mutex::new(Conn::new(clone(&stream)?)),
@@ -351,6 +352,10 @@ enum Ask {
 /// What the client and the window share.
 struct State {
     socket: PathBuf,
+    /// Held while a takeover of the server's clients runs, by the control
+    /// connection's recovery and by a pane's own, so one never spends a
+    /// token the other has read.
+    takeovers: Arc<Mutex<()>>,
     /// [`host_id`] of the socket, pinned at attach: `socket` is that same path.
     host: Option<String>,
     control: Mutex<Conn<UnixStream>>,
@@ -788,8 +793,8 @@ impl Source for MuxSource {
             .keys
             .id(key)
             .ok_or_else(|| std::io::Error::other(format!("no block has key {key}")))?;
-        let (pane, feed) =
-            Block::open(&self.s().socket, block, (cols, rows)).map_err(std::io::Error::other)?;
+        let (pane, feed) = Block::open(&self.s().socket, &self.s().takeovers, block, (cols, rows))
+            .map_err(std::io::Error::other)?;
         let st = self.s();
         let mut shown = st.shown();
         shown.blocks.retain(|_, b| b.strong_count() > 0);
@@ -1684,6 +1689,8 @@ impl Events {
     /// meanwhile.
     fn take_over(&mut self) -> Result<(), Missed> {
         let me = self.me.ok_or(Missed::Dropped)?;
+        let takeovers = Arc::clone(&self.state.takeovers);
+        let _one = lock(&takeovers);
         let blocks: Vec<(Arc<Block>, Takeover)> = self
             .state
             .open_blocks()
@@ -2028,6 +2035,8 @@ struct Block {
     block: BlockId,
     /// The server's socket, to bring this pane's own connection back.
     socket: PathBuf,
+    /// [`State::takeovers`].
+    takeovers: Arc<Mutex<()>>,
     /// The client the server made of this connection.
     client: ClientId,
     stream: Mutex<UnixStream>,
@@ -2234,6 +2243,7 @@ impl Block {
     /// Connects to `block`, attaches and starts its reader.
     fn open(
         socket: &Path,
+        takeovers: &Arc<Mutex<()>>,
         block: BlockId,
         place: (u16, u16),
     ) -> Result<(PaneWriter, Inbox<Feed>), String> {
@@ -2248,6 +2258,7 @@ impl Block {
         let shared = Arc::new(Block {
             block,
             socket: socket.to_path_buf(),
+            takeovers: Arc::clone(takeovers),
             client: opened.client,
             stream: Mutex::new(opened.stream),
             conn: Mutex::new(opened.writer),
@@ -2848,7 +2859,13 @@ impl Block {
             self.stop_forwards_of(on);
             // The lease went with it: input is refused, not written to a
             // dead socket, and the window is told.
-            self.update(|lease, _| lease.disconnected());
+            // Unless a revival already installed its connection: its lease
+            // is asking, and this one's loss is not news.
+            self.update(|lease, _| {
+                if self.conn_gen.load(Ordering::SeqCst) == on {
+                    lease.disconnected();
+                }
+            });
             let Some(next) = self.recover(revived) else {
                 break;
             };
@@ -2876,6 +2893,11 @@ impl Block {
                 Err(RecvTimeoutError::Disconnected) => return None,
                 Err(RecvTimeoutError::Timeout) => {}
             }
+            let _one = lock(&self.takeovers);
+            // The control connection's recovery may have come first.
+            if let Ok(next) = revived.try_recv() {
+                return Some(next);
+            }
             let token = self.takeover()?;
             let by = Instant::now() + HANDSHAKE;
             match reach_with(
@@ -2890,8 +2912,8 @@ impl Block {
                 // Read back from the channel, as a revival by the control
                 // connection is.
                 Ok(opened) => self.revive(opened),
-                // Taken over meanwhile by the control connection's recovery?
-                Err(Missed::Dropped) => return revived.recv_timeout(HANDSHAKE).ok(),
+                // The server no longer knows the client.
+                Err(Missed::Dropped) => return None,
                 Err(_) => tries += 1,
             }
         }
@@ -3621,8 +3643,9 @@ mod tests {
         fn a_pane_whose_own_connection_drops_is_disconnected_then_recovers() {
             let home = start_server();
             let attached = attach(&home, None).expect("a session");
-            let (pane, _feed) = super::super::Block::open(&home, attached.block, (80, 24))
-                .expect("a pane connection");
+            let (pane, _feed) =
+                super::super::Block::open(&home, &Default::default(), attached.block, (80, 24))
+                    .expect("a pane connection");
             let block = Arc::clone(&pane.0);
             block.want_lease(true);
             within("the lease is held", || block.lease().held);
