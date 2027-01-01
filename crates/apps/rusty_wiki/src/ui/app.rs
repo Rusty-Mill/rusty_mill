@@ -48,6 +48,9 @@ struct Control {
     /// The focus the open menu last scrolled to show, so a wheel turn away
     /// from it is not undone on the next draw.
     drive_seen: Option<rusty_render::Id>,
+    /// The size of the box the open menu last drew in: a change (a resize)
+    /// reveals the focused option again, as wheel scrolling alone does not.
+    drive_area: (f32, f32),
 }
 
 impl Control {
@@ -230,6 +233,7 @@ impl Control {
         self.drive_menu = Some(settle(&menu, &self.font, at.w, at.h, 0.0, lit));
         // The focus is still on the select: not a move to scroll to.
         self.drive_seen = cx.focus;
+        self.drive_area = (at.w, at.h);
         self.notice.clear();
     }
 
@@ -267,10 +271,14 @@ impl Control {
             self.drive_menu = None;
             return;
         };
-        // The menu's own box answers to the select's id: not a move to scroll to.
-        let moved = (cx.focus != self.drive_seen).then_some(cx.focus).flatten();
+        // Reveal the focused option when the focus moved or the box changed
+        // size; the menu's own box, which answers to the select's id, is not
+        // a control to scroll to.
+        let area = (at.w, at.h);
+        let changed = cx.focus != self.drive_seen || area != self.drive_area;
         self.drive_seen = cx.focus;
-        let moved = moved.filter(|id| *id != view::DRIVE);
+        self.drive_area = area;
+        let moved = cx.focus.filter(|id| changed && *id != view::DRIVE);
         self.drive_menu = Some(settle(&menu, &self.font, at.w, at.h, now, moved));
     }
 }
@@ -393,6 +401,7 @@ impl Control {
             presenter: None,
             drive_menu: None,
             drive_seen: None,
+            drive_area: (0.0, 0.0),
         };
         control.reload();
         control
@@ -771,5 +780,54 @@ mod tests {
         );
         assert!(control.drive_menu.is_none());
         assert!(!folder.0.join("ui.json").exists());
+    }
+
+    #[test]
+    fn a_resize_reveals_the_focused_option_but_a_wheel_turn_is_kept() {
+        let folder = Folder::new("drive-reveal");
+        let mut control = folder.window("ok.db");
+        let mut clipboard = Counting::default();
+        let (mut frames, mut window) = (Frames::default(), Commands::default());
+        let focus = view::DRIVE_FIRST + 20; // X:
+        let mut cx = Cx {
+            size: (760.0, 520.0),
+            scale: 1.0,
+            flags: Default::default(),
+            focus: Some(view::DRIVE),
+            now: Duration::ZERO,
+            frames: &mut frames,
+            clipboard: &mut clipboard,
+            window: &mut window,
+        };
+        control.update(
+            Msg {
+                id: view::DRIVE,
+                act: Act::Activate,
+            },
+            &mut cx,
+        );
+        let visible = |control: &Control, cx: &Cx| {
+            let (menu, at) = control.drive_layer(cx).expect("room");
+            let at_offset = control.drive_menu.expect("open");
+            rusty_ui::settle(&menu, &control.font, at.w, at.h, at_offset, Some(focus)) == at_offset
+        };
+        cx.focus = Some(focus);
+        let _ = control.view(&mut cx);
+        assert!(visible(&control, &cx), "Tab brought X: into view");
+        // A wheel turn away with the same geometry stays put.
+        control.update(
+            Msg {
+                id: view::DRIVE_SCROLL,
+                act: Act::Scroll(-40.0),
+            },
+            &mut cx,
+        );
+        let turned = control.drive_menu;
+        let _ = control.view(&mut cx);
+        assert_eq!(control.drive_menu, turned);
+        // A shorter window shrinks the box: X: is revealed again.
+        cx.size = (760.0, 200.0);
+        let _ = control.view(&mut cx);
+        assert!(visible(&control, &cx), "the resize kept X: in view");
     }
 }
