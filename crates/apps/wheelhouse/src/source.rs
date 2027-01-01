@@ -272,6 +272,7 @@ fn attach_at(
         hub: at.hub,
         far: at.far.is_some(),
         dead: Arc::default(),
+        fresh: AtomicU64::new(0),
         _keep: Mutex::new(at.keep),
     });
     let (first, focus) = {
@@ -412,6 +413,9 @@ struct State {
     far: bool,
     /// The window has been pointed elsewhere: this state's events end.
     dead: Arc<AtomicBool>,
+    /// Counts the attachments as a fresh client on this state: a pane opened
+    /// for an earlier one is of a connection the server let go.
+    fresh: AtomicU64,
     /// What keeps the way to the host open (an ssh forward, a TLS relay).
     _keep: Mutex<Option<Box<dyn std::any::Any + Send>>>,
 }
@@ -683,17 +687,18 @@ fn publish<T>(cell: &Cell, serial: u64, f: impl FnOnce(&mut Arc<State>) -> T) ->
     (cell.latest.load(Ordering::SeqCst) == serial).then(|| f(&mut cur))
 }
 
-/// Opens pane `key` of the state `st`, the one the window asked in: a state
-/// retired before or while it connects publishes no pane and asks for no
-/// lease. Runs on a worker ([`Source::open_with`]).
-fn open_on(st: &Arc<State>, key: u64, cols: u16, rows: u16) -> std::io::Result<PaneIo> {
-    let retired = || std::io::Error::other("the host was switched before the pane opened");
+/// Opens pane `key` of the state `st` in attachment `fresh`, the ones the
+/// window asked in: a state retired, or an attachment replaced, before or
+/// while it connects publishes no pane and asks for no lease. Runs on a worker ([`Source::open_with`]).
+fn open_on(st: &Arc<State>, fresh: u64, key: u64, cols: u16, rows: u16) -> std::io::Result<PaneIo> {
+    let gone = || st.dead.load(Ordering::SeqCst) || st.fresh.load(Ordering::SeqCst) != fresh;
+    let retired = || std::io::Error::other("the connection changed before the pane opened");
     let block = st
         .shown()
         .keys
         .id(key)
         .ok_or_else(|| std::io::Error::other(format!("no block has key {key}")))?;
-    if st.dead.load(Ordering::Acquire) {
+    if gone() {
         return Err(retired());
     }
     let (pane, feed) = Block::open(
@@ -709,7 +714,7 @@ fn open_on(st: &Arc<State>, key: u64, cols: u16, rows: u16) -> std::io::Result<P
     let mut shown = st.shown();
     // Retired while it connected: not published, no lease asked for; the
     // pane ends as it drops.
-    if st.dead.load(Ordering::SeqCst) {
+    if gone() {
         return Err(retired());
     }
     shown.blocks.retain(|_, b| b.strong_count() > 0);
@@ -874,7 +879,9 @@ impl Source for MuxSource {
     }
 
     fn open(&self, key: u64, cols: u16, rows: u16) -> std::io::Result<PaneIo> {
-        open_on(&self.s(), key, cols, rows)
+        let st = self.s();
+        let fresh = st.fresh.load(Ordering::SeqCst);
+        open_on(&st, fresh, key, cols, rows)
     }
 
     /// Opens on a thread of its own: a server slow to answer the handshake
@@ -883,12 +890,13 @@ impl Source for MuxSource {
         // The state the window asked in, taken now: a host picked while the
         // worker waits must not be opened on under the old key.
         let st = self.s();
+        let fresh = st.fresh.load(Ordering::SeqCst);
         let done = Arc::new(Mutex::new(Some(done)));
         let worker = Arc::clone(&done);
         let spawned = std::thread::Builder::new()
             .name(format!("mux-open-{key}"))
             .spawn(move || {
-                let opened = open_on(&st, key, cols, rows);
+                let opened = open_on(&st, fresh, key, cols, rows);
                 if let Some(done) = lock(&worker).take() {
                     done(opened);
                 }
@@ -1845,6 +1853,8 @@ impl Events {
         let entries = req.call(|req| Message::List { req })?;
         let next = req.next;
         let writer = Conn::new(clone(&stream)?);
+        // Before the layout that follows: panes asked for earlier are stale.
+        self.state.fresh.fetch_add(1, Ordering::SeqCst);
         self.install((conn, writer), takeover, next, &entries);
         // A new client: the old one is no window of this one.
         self.model.set_me(client);
@@ -3981,7 +3991,7 @@ mod tests {
             // runs, and B is the host shown now.
             super::super::retire_flag(&state_a.dead);
             let before = far_count.load(Ordering::SeqCst);
-            let late = super::super::open_on(&state_a, key, 80, 24);
+            let late = super::super::open_on(&state_a, 0, key, 80, 24);
             assert!(late.is_err(), "the retired host opens nothing");
             assert!(state_a.shown().blocks.is_empty(), "nothing published on A");
             assert!(state_b.shown().blocks.is_empty(), "nothing published on B");
@@ -3991,9 +4001,33 @@ mod tests {
                 "B's server was asked nothing"
             );
             // A fresh ask on B opens as before.
-            let fresh = super::super::open_on(&state_b, b.focus, 80, 24);
+            let fresh = super::super::open_on(&state_b, 0, b.focus, 80, 24);
             assert!(fresh.is_ok(), "{:?}", fresh.err());
             assert!(state_b.shown().blocks.contains_key(&b.focus));
+        }
+
+        #[test]
+        fn an_open_asked_before_a_fresh_attachment_does_not_replace_the_new_pane() {
+            let real = start_server();
+            let attached = attach(&real, None).expect("a session");
+            let key = attached.focus;
+            let state = attached.source.s();
+            let old = state.fresh.load(Ordering::SeqCst);
+            // The replacement opens in the attachment that follows a Retry.
+            state.fresh.fetch_add(1, Ordering::SeqCst);
+            let new = state.fresh.load(Ordering::SeqCst);
+            let replacement = super::super::open_on(&state, new, key, 80, 24).expect("opens");
+            let kept = state.shown().blocks.get(&key).cloned();
+            // The old ask's handshake finishes after: it publishes nothing.
+            let late = super::super::open_on(&state, old, key, 80, 24);
+            assert!(late.is_err(), "the earlier attachment's ask is refused");
+            let now = state.shown().blocks.get(&key).cloned();
+            assert!(
+                now.as_ref()
+                    .is_some_and(|n| kept.as_ref().is_some_and(|k| n.ptr_eq(k))),
+                "the replacement is still the tracked pane"
+            );
+            drop(replacement);
         }
 
         #[test]
