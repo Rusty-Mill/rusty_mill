@@ -42,6 +42,8 @@ rusty_board_ui = { workspace = true }
 [[example]]
 name = "board"
 required-features = ["softbuffer"]
+# Its `pick` guard has a test; examples are not tests unless they say so.
+test = true
 
 [[example]]
 name = "gallery"

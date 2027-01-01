@@ -12,7 +12,7 @@ use rusty_board_ui::tab::Tab;
 use rusty_render::{Chrome, Frame, Node, Theme, UiText};
 use rusty_render_host::cpu::CpuPresenter;
 use rusty_render_host::shell::{App, Config, Cx, run};
-use rusty_ui::{Msg, Skin};
+use rusty_ui::{Act, Msg, Skin};
 use winit::window::Window;
 
 const PROJECTS: &str = r#"{"projects":{"wheelhouse":{}}}"#;
@@ -51,6 +51,20 @@ fn sample() -> Tab {
     tab
 }
 
+/// A click picks a column or a card. Hover, press, release and keys pick
+/// nothing: a pointer passing over a card must not select it.
+fn pick(tab: &mut Tab, msg: Msg) {
+    use rusty_board_ui::paint::Target;
+    if msg.act != Act::Activate {
+        return;
+    }
+    match Target::from_id(msg.id) {
+        Some(Target::Column(i)) => tab.pick_column(i),
+        Some(Target::Card(i)) => tab.pick_row(i),
+        None => {}
+    }
+}
+
 impl App for Board {
     fn view(&mut self, cx: &mut Cx) -> Node {
         let (w, h) = (cx.size.0 as usize, cx.size.1 as usize);
@@ -62,12 +76,7 @@ impl App for Board {
     }
 
     fn update(&mut self, msg: Msg, _cx: &mut Cx) {
-        use rusty_board_ui::paint::Target;
-        match Target::from_id(msg.id) {
-            Some(Target::Column(i)) => self.tab.pick_column(i),
-            Some(Target::Card(i)) => self.tab.pick_row(i),
-            None => {}
-        }
+        pick(&mut self.tab, msg);
     }
 
     fn present(&mut self, window: &Arc<Window>, frame: &Frame, font: &mut UiText) {
@@ -109,5 +118,37 @@ fn main() {
     if let Err(e) = run(config, app) {
         eprintln!("host: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusty_board_ui::paint::Target;
+    use rusty_ui::Key;
+
+    #[test]
+    fn only_an_activation_picks() {
+        let card = Target::Card(1).id();
+        let mut tab = sample();
+        let before = tab.shown();
+        for act in [
+            Act::Hover { x: 1.0, y: 1.0 },
+            Act::Press { x: 1.0, y: 1.0 },
+            Act::Release { x: 1.0, y: 1.0 },
+            Act::Key(Key::Escape),
+            Act::Scroll(2.0),
+        ] {
+            pick(&mut tab, Msg { id: card, act });
+            assert_eq!(tab.shown(), before);
+        }
+        pick(
+            &mut tab,
+            Msg {
+                id: card,
+                act: Act::Activate,
+            },
+        );
+        assert_ne!(tab.shown(), before);
     }
 }

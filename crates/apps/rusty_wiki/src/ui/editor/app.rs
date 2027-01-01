@@ -163,6 +163,11 @@ impl<S: DocStore> Editor<S> {
         if let Act::Scroll(dy) = msg.act {
             return self.scroll(msg.id, dy);
         }
+        // Hover, press, release and routed keys click nothing: a hover over
+        // Discard must not discard.
+        if msg.act != Act::Activate {
+            return;
+        }
         if self.pending.is_some() {
             return self.answer(msg.id);
         }
@@ -443,6 +448,7 @@ mod tests {
     use super::*;
     use rusty_render::{compose, Rect};
     use rusty_render_host::clipboard::Memory;
+    use rusty_ui::Key;
 
     const SIZE: (f32, f32) = (900.0, 600.0);
     const CONTROL: Mods = Mods {
@@ -609,6 +615,30 @@ mod tests {
         f.click(view::ANSWER_SAVE);
         assert_eq!(f.open_name(), "a.md");
         assert_eq!(f.stored("b.md"), "new bee");
+    }
+
+    #[test]
+    fn only_an_activation_answers_the_unsaved_question() {
+        let mut f = fixture();
+        f.type_text("mine ");
+        f.click(SECOND);
+        assert!(f.editor.pending.is_some());
+        let (x, y) = (1.0, 1.0);
+        for act in [
+            Act::Hover { x, y },
+            Act::Press { x, y },
+            Act::Release { x, y },
+            Act::Key(Key::Escape),
+            Act::Key(Key::Down),
+        ] {
+            for id in [view::ANSWER_DISCARD, view::ANSWER_SAVE] {
+                f.editor.act(Msg { id, act });
+            }
+        }
+        assert!(f.editor.pending.is_some(), "still asking");
+        assert_eq!(f.open_name(), "a.md");
+        assert_eq!(f.text(), "mine alpha\r\nbeta");
+        assert_eq!(f.stored("a.md"), "alpha\r\nbeta");
     }
 
     #[test]
