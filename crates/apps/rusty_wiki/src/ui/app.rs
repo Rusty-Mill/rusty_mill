@@ -226,10 +226,14 @@ impl Control {
         let Some((menu, at)) = self.drive_layer(cx) else {
             return;
         };
+        // An option that still holds the focus (`view::held`) is the one to
+        // show; otherwise the current drive.
         let here = settings::LETTERS
             .iter()
-            .position(|c| *c == self.settings.drive);
-        let lit = here.map(|i| view::DRIVE_FIRST + i as rusty_render::Id);
+            .position(|c| *c == self.settings.drive)
+            .map(|i| view::DRIVE_FIRST + i as rusty_render::Id);
+        let held = view::held(cx.focus);
+        let lit = Some(held).filter(|id| *id != view::DRIVE).or(here);
         self.drive_menu = Some(settle(&menu, &self.font, at.w, at.h, 0.0, lit));
         // The focus is still on the select: not a move to scroll to.
         self.drive_seen = cx.focus;
@@ -829,5 +833,36 @@ mod tests {
         cx.size = (760.0, 200.0);
         let _ = control.view(&mut cx);
         assert!(visible(&control, &cx), "the resize kept X: in view");
+    }
+
+    #[test]
+    fn reopening_shows_the_option_that_still_holds_the_focus() {
+        let folder = Folder::new("drive-reopen");
+        let mut control = folder.window("ok.db");
+        let mut clipboard = Counting::default();
+        let (mut frames, mut window) = (Frames::default(), Commands::default());
+        let first = view::DRIVE_FIRST; // D:, far from the default X:
+        let mut cx = Cx {
+            size: (760.0, 520.0),
+            scale: 1.0,
+            flags: Default::default(),
+            focus: Some(first),
+            now: Duration::ZERO,
+            frames: &mut frames,
+            clipboard: &mut clipboard,
+            window: &mut window,
+        };
+        control.update(
+            Msg {
+                id: first,
+                act: Act::Activate,
+            },
+            &mut cx,
+        );
+        let (menu, at) = control.drive_layer(&cx).expect("room");
+        let offset = control.drive_menu.expect("open");
+        let shown = rusty_ui::settle(&menu, &control.font, at.w, at.h, offset, Some(first));
+        assert_eq!(shown, offset, "D: is in view, not X:");
+        assert_eq!(offset, 0.0);
     }
 }
