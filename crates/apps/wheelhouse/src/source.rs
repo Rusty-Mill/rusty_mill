@@ -2446,8 +2446,23 @@ impl Block {
     }
 
     fn send(&self, make: impl FnOnce(u64) -> Message) -> u64 {
+        self.write(false, make)
+    }
+
+    /// [`Block::send`] for what asks the server for more (lease asks, a
+    /// resize): not written once the host is retired, the check made where
+    /// the write is admitted, after any wait for the writer. A request
+    /// admitted before the flag flipped is in flight, and stays so.
+    fn send_asking(&self, make: impl FnOnce(u64) -> Message) -> u64 {
+        self.write(true, make)
+    }
+
+    fn write(&self, asking: bool, make: impl FnOnce(u64) -> Message) -> u64 {
         let req = self.next.fetch_add(1, Ordering::Relaxed);
         let conn = &mut self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        if asking && self.retired.load(Ordering::SeqCst) {
+            return req;
+        }
         // A failed send ends the reader too, which ends the pane.
         let _ = drop_on_failure(&lock(&self.stream), conn.send(&make(req)));
         req
@@ -2883,17 +2898,18 @@ impl Block {
         let block = self.block;
         let mut lease = self.lease();
         let mut send = |ask: LeaseAsk| {
-            // Retirement is a fence on asking the host's server for more: a
-            // request already written stands, a later one is never sent.
-            // Giving the lease back is still told, as a detach is.
-            if ask != LeaseAsk::Release && self.retired.load(Ordering::SeqCst) {
-                return 0;
-            }
-            self.send(|req| match ask {
+            // Retirement fences asking the host's server for more (see
+            // `send_asking`); giving the lease back is still told, as a
+            // detach is.
+            let make = |req| match ask {
                 LeaseAsk::Acquire => Message::AcquireLease { req, block },
                 LeaseAsk::Release => Message::ReleaseLease { req, block },
                 LeaseAsk::Request => Message::RequestLease { req, block },
-            })
+            };
+            match ask {
+                LeaseAsk::Release => self.send(make),
+                _ => self.send_asking(make),
+            }
         };
         f(&mut lease, &mut send);
         self.fit(&mut lease);
@@ -2938,7 +2954,7 @@ impl Block {
         };
         lease.sizing = Some((cols, rows));
         let block = self.block;
-        self.send(|req| Message::Resize { req, block, size });
+        self.send_asking(|req| Message::Resize { req, block, size });
     }
 
     /// Reads the block's connections into feed steps, each revived one
@@ -3786,8 +3802,10 @@ mod tests {
         /// A socket that forwards to `real` and counts the connections made
         /// to it, a fixture's own count of requests reaching a server. While
         /// `mute` is set, a connection is taken and never answered.
-        fn counting_proxy(real: &Path) -> (PathBuf, Arc<AtomicUsize>, Arc<AtomicBool>) {
-            use std::io::copy;
+        fn counting_proxy(
+            real: &Path,
+        ) -> (PathBuf, Arc<AtomicUsize>, Arc<AtomicBool>, Arc<AtomicUsize>) {
+            use std::io::{Read, Write, copy};
             use std::os::unix::net::{UnixListener, UnixStream};
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let path = std::env::temp_dir().join(format!(
@@ -3800,7 +3818,13 @@ mod tests {
                 Arc::new(AtomicUsize::new(0)),
                 Arc::new(AtomicBool::new(false)),
             );
-            let (n, m, real) = (Arc::clone(&count), Arc::clone(&mute), real.to_path_buf());
+            let up = Arc::new(AtomicUsize::new(0));
+            let (n, m, real, u) = (
+                Arc::clone(&count),
+                Arc::clone(&mute),
+                real.to_path_buf(),
+                Arc::clone(&up),
+            );
             std::thread::spawn(move || {
                 let mut held = Vec::new();
                 for client in listener.incoming().flatten() {
@@ -3816,8 +3840,16 @@ mod tests {
                         client.try_clone().expect("c"),
                         server.try_clone().expect("s"),
                     );
+                    let u = Arc::clone(&u);
                     std::thread::spawn(move || {
-                        let _ = copy(&mut c1, &mut s1);
+                        // Client to server: the bytes are the requests made.
+                        let mut buf = [0u8; 4096];
+                        while let Ok(n @ 1..) = c1.read(&mut buf) {
+                            u.fetch_add(n, Ordering::SeqCst);
+                            if s1.write_all(&buf[..n]).is_err() {
+                                break;
+                            }
+                        }
                     });
                     let (mut c2, mut s2) = (client, server);
                     std::thread::spawn(move || {
@@ -3825,7 +3857,7 @@ mod tests {
                     });
                 }
             });
-            (path, count, mute)
+            (path, count, mute, up)
         }
 
         /// Reads `feed` until it is disconnected, not merely quiet.
@@ -3844,7 +3876,7 @@ mod tests {
         #[test]
         fn a_pane_retired_before_its_retry_asks_the_server_nothing() {
             let real = start_server();
-            let (proxy, count, _) = counting_proxy(&real);
+            let (proxy, count, _, _) = counting_proxy(&real);
             let attached = attach(&proxy, None).expect("a session");
             let retired = Arc::new(AtomicBool::new(false));
             let (pane, feed) = open_pane(&proxy, attached.block, &retired).expect("a pane");
@@ -3867,7 +3899,7 @@ mod tests {
         #[test]
         fn a_retirement_during_the_panes_handshake_cancels_it_and_installs_nothing() {
             let real = start_server();
-            let (proxy, count, mute) = counting_proxy(&real);
+            let (proxy, count, mute, _) = counting_proxy(&real);
             let attached = attach(&proxy, None).expect("a session");
             let retired = Arc::new(AtomicBool::new(false));
             let (pane, feed) = open_pane(&proxy, attached.block, &retired).expect("a pane");
@@ -3893,7 +3925,7 @@ mod tests {
 
         #[test]
         fn a_revival_queued_before_the_retirement_is_not_activated() {
-            let (_, block, control) = held_pane();
+            let (_, block, control, _) = held_pane();
             let (queue, queued) = std::sync::mpsc::channel();
             queue.send(control().conn).expect("queued");
             block.retired.store(true, Ordering::Release);
@@ -3913,24 +3945,27 @@ mod tests {
 
         #[test]
         fn a_retired_pane_asks_for_no_lease() {
-            let (_, block, _) = held_pane();
+            let (_, block, _, up) = held_pane();
             block.lost(0);
             assert!(!block.lease().held);
+            std::thread::sleep(Duration::from_millis(300));
             block.retired.store(true, Ordering::SeqCst);
-            let sent = block.next.load(Ordering::SeqCst);
+            let sent = up.load(Ordering::SeqCst);
             block.want_lease(false);
             block.want_lease(true);
-            assert_eq!(block.next.load(Ordering::SeqCst), sent, "nothing was sent");
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(up.load(Ordering::SeqCst), sent, "the server saw no request");
         }
 
         #[test]
         fn a_retirement_between_the_revivals_check_and_its_install_sends_no_lease_ask() {
-            let (_, block, control) = held_pane();
+            let (_, block, control, up) = held_pane();
             let opened = control();
             let flag = Arc::clone(&block.retired);
             *super::super::lock(&block.between) =
                 Some(Box::new(move || super::super::retire_flag(&flag)));
-            let sent = block.next.load(Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+            let sent = up.load(Ordering::SeqCst);
             // Passes the check, is retired, then installs.
             block.revive(opened);
             assert_eq!(
@@ -3938,18 +3973,67 @@ mod tests {
                 1,
                 "installed locally"
             );
-            assert_eq!(
-                block.next.load(Ordering::SeqCst),
-                sent,
-                "no AcquireLease went out"
-            );
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(up.load(Ordering::SeqCst), sent, "the server saw no request");
             assert!(!block.lease().held);
+        }
+
+        #[test]
+        fn a_lease_ask_waiting_for_the_writer_is_not_written_once_the_host_is_retired() {
+            let real = start_server();
+            let (proxy, _, _, up) = counting_proxy(&real);
+            let attached = attach(&proxy, None).expect("a session");
+            let retired = Arc::new(AtomicBool::new(false));
+            let (pane, _feed) = open_pane(&proxy, attached.block, &retired).expect("a pane");
+            let block = Arc::clone(&pane.0);
+            block.want_lease(true);
+            within("the lease is held", || block.lease().held);
+            block.lost(0);
+            std::thread::sleep(Duration::from_millis(300));
+            let before = up.load(Ordering::SeqCst);
+            // The writer is busy: the ask passes the flag, then waits.
+            let writer = block.conn.lock().unwrap();
+            let asker = Arc::clone(&block);
+            let ask = std::thread::spawn(move || asker.want_lease(true));
+            std::thread::sleep(Duration::from_millis(300));
+            super::super::retire_flag(&retired);
+            drop(writer);
+            ask.join().expect("joined");
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(
+                up.load(Ordering::SeqCst),
+                before,
+                "the server saw no request"
+            );
+        }
+
+        #[test]
+        fn a_retired_pane_sends_no_resize() {
+            let real = start_server();
+            let (proxy, _, _, up) = counting_proxy(&real);
+            let attached = attach(&proxy, None).expect("a session");
+            let retired = Arc::new(AtomicBool::new(false));
+            let (pane, _feed) = open_pane(&proxy, attached.block, &retired).expect("a pane");
+            let block = Arc::clone(&pane.0);
+            block.want_lease(true);
+            within("the lease is held", || block.lease().held);
+            std::thread::sleep(Duration::from_millis(300));
+            let before = up.load(Ordering::SeqCst);
+            super::super::retire_flag(&retired);
+            // Held, and the size last asked for is not its place: a resize.
+            block.update(|lease, _| lease.sizing = None);
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(
+                up.load(Ordering::SeqCst),
+                before,
+                "the server saw no request"
+            );
         }
 
         #[test]
         fn a_control_recovery_retired_behind_the_takeover_lock_asks_the_server_nothing() {
             let real = start_server();
-            let (proxy, count, _) = counting_proxy(&real);
+            let (proxy, count, _, _) = counting_proxy(&real);
             let mut here = attach(&proxy, None).expect("a session");
             let state = here.source.s();
             let before = count.load(Ordering::SeqCst);
@@ -4000,8 +4084,10 @@ mod tests {
             PathBuf,
             Arc<super::super::Block>,
             impl Fn() -> super::super::Opened,
+            Arc<AtomicUsize>,
         ) {
-            let home = start_server();
+            let real = start_server();
+            let (home, _, _, up) = counting_proxy(&real);
             let attached = attach(&home, None).expect("a session");
             let (pane, feed) =
                 open_pane(&home, attached.block, &Default::default()).expect("a pane connection");
@@ -4026,12 +4112,12 @@ mod tests {
                 )
                 .unwrap_or_else(|_| panic!("taken over"))
             };
-            (home, block, control)
+            (home, block, control, up)
         }
 
         #[test]
         fn a_revival_before_the_old_reader_retires_keeps_the_new_lease_asking() {
-            let (_, block, control) = held_pane();
+            let (_, block, control, _) = held_pane();
             // The control connection's recovery installs the new connection
             // first (generation 1) ...
             let _ = super::super::lock(&block.stream).shutdown(std::net::Shutdown::Both);
@@ -4046,7 +4132,7 @@ mod tests {
 
         #[test]
         fn a_pane_waits_out_a_control_takeover_and_takes_nothing_twice() {
-            let (_, block, control) = held_pane();
+            let (_, block, control, _) = held_pane();
             // Control recovery has read the tokens and holds the takeover lock.
             let gate = block.takeovers.lock().unwrap();
             let _ = super::super::lock(&block.stream).shutdown(std::net::Shutdown::Both);
