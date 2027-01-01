@@ -161,7 +161,7 @@ fn scan(root: &Path, rel: &str, depth: usize, found: &mut Scan) -> Result<(), St
     Ok(())
 }
 
-fn now() -> Ts {
+pub(crate) fn now() -> Ts {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     u64::try_from(since.map_or(0, |d| d.as_millis())).unwrap_or(u64::MAX)
 }

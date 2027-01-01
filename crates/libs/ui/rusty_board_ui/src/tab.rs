@@ -42,6 +42,9 @@ pub enum Status {
     Ready,
     /// The last read failed, with the board's reason.
     Failed(String),
+    /// A write's answer that came while the card was not open (the tab was
+    /// hidden, or Nano had left the card): said until the next key.
+    Wrote(String),
 }
 
 /// The board's own tags for work that waits on Nano. The tab computes no
@@ -110,6 +113,42 @@ impl Readback {
             if_rev: self.rev,
         }
     }
+}
+
+/// `owner/repo#N`, the one form the board's `pr:` ref takes.
+fn canonical_pr(pr: &str) -> bool {
+    let plain = |p: &str| {
+        !p.is_empty()
+            && p != "."
+            && p != ".."
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    let Some((repo, n)) = pr.split_once('#') else {
+        return false;
+    };
+    let Some((owner, name)) = repo.split_once('/') else {
+        return false;
+    };
+    plain(owner)
+        && plain(name)
+        && !n.starts_with('0')
+        && n.bytes().all(|b| b.is_ascii_digit())
+        && n.parse::<u64>().is_ok()
+}
+
+/// A full commit id: 40 (SHA-1) or 64 (SHA-256) lowercase hex digits. A short
+/// or arbitrary pin is never shown as the head approved.
+fn full_head(h: &str) -> bool {
+    matches!(h.len(), 40 | 64) && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Where Approve would take a card, from one card read.
+struct Gate {
+    to: String,
+    /// For a merge: the pull request the card's refs name, `owner/repo#N`.
+    pr: Option<String>,
+    pr_head: Option<String>,
 }
 
 /// A comment being written in the open card.
@@ -250,6 +289,12 @@ pub struct Tab {
     writing: Option<Write>,
     /// The board's last word on a write, shown in the open card.
     notice: Option<String>,
+    /// A reopen's read was held back while a write was out: one read is owed
+    /// when the write settles, whatever its answer (even a confirmed refusal).
+    owed: bool,
+    /// The board's word on a write that settled with no card open (the tab
+    /// was hidden meanwhile); kept through the re-read, cleared by the next key.
+    late: Option<String>,
     /// The comment being written, if any; while set the tab takes typed text.
     compose: Option<Compose>,
     /// A write the last key asked for; the host takes and sends it once.
@@ -266,16 +311,27 @@ impl Tab {
         self.step.is_some()
     }
 
+    /// Whether a write is out, waiting for the board's answer.
+    pub fn writing(&self) -> bool {
+        self.writing.is_some()
+    }
+
+    /// Whether the snapshot is known to be behind the board.
+    pub fn stale(&self) -> bool {
+        self.stale
+    }
+
     /// Whether anything was read yet.
     pub fn is_empty(&self) -> bool {
         self.columns.is_empty()
     }
 
-    /// Drop the read out (the tab was hidden); what was read stays.
+    /// Drop the read out (the tab was hidden); what was read stays. A write
+    /// already sent stays too, and so does the wait for its answer: it is
+    /// settled by [`Tab::wrote`] whenever it lands, and never sent again.
     pub fn cancel(&mut self) {
-        self.step = None;
+        self.step = self.writing.as_ref().map(|_| Step::Write);
         self.open = None;
-        self.writing = None;
         self.outbox = None;
         self.forget_move();
         self.drop_fresh();
@@ -301,6 +357,7 @@ impl Tab {
     /// `None` while a read is out.
     pub fn start(&mut self) -> Option<Read> {
         if self.busy() {
+            self.owed |= self.writing.is_some();
             return None;
         }
         self.failed = None;
@@ -311,6 +368,10 @@ impl Tab {
 
     /// A key: `Some(read)` when it asks the board for something.
     pub fn key(&mut self, key: Key) -> Option<Read> {
+        // A failed read shown beside it keeps it: the outcome must not be lost to the error.
+        if self.failed.is_none() {
+            self.late = None;
+        }
         if self.compose.is_some() {
             self.key_composing(key);
             return None;
@@ -361,7 +422,7 @@ impl Tab {
         }
     }
 
-    /// Keys while a card is open: Left or Enter go back, Refresh reads all
+    /// Keys while a card is open: Left goes back, Enter writes a comment, Refresh reads all
     /// again, a new project closes it; the rest do nothing.
     fn key_in_detail(&mut self, key: Key) -> Option<Read> {
         self.notice = None;
@@ -463,6 +524,9 @@ impl Tab {
     /// has answered.
     fn send_comment(&mut self) {
         if self.busy() {
+            if self.compose.is_some() {
+                self.notice = Some("Not sent: a read is out. Press Enter again.".into());
+            }
             return;
         }
         let (Some(c), Some((id, d))) = (&self.compose, &self.open) else {
@@ -547,6 +611,17 @@ impl Tab {
         if self.busy() || self.approving.is_some() {
             return;
         }
+        match &self.access {
+            Some(a) if a.allows(Kind::Move) => {}
+            Some(_) => {
+                self.notice = Some("Read-only: this credential cannot move cards.".into());
+                return;
+            }
+            None => {
+                self.notice = Some("Not ready: what this credential may do is unknown.".into());
+                return;
+            }
+        }
         let Some((id, d)) = &self.open else {
             return;
         };
@@ -565,28 +640,55 @@ impl Tab {
 
     /// Where Approve would take the open card: the board's pending filing if
     /// it holds one, else the one gate the board marks out of its column.
-    /// `None` when the board marks no gate or more than one, or when pending
-    /// filings disagree (the tab never picks between gates or heads). The pull
-    /// request head comes only from the board's pending filing.
-    fn gate_of(&self, d: &Detail) -> Option<(String, Option<String>)> {
-        if let Some(first) = d.waiting.first() {
-            return d
-                .waiting
-                .iter()
-                .all(|w| w == first)
-                .then(|| (first.to.clone(), first.pr_head.clone()));
+    /// `None` when the board marks no gate or more than one, when pending
+    /// filings disagree, or, for a merge (into Done), unless the card's refs
+    /// name exactly one canonical pull request and the pending filing gives one
+    /// full head (the tab never picks or repairs). Both come from this one card
+    /// read: the PR from the refs, the head only from the pending filing.
+    fn gate_of(&self, d: &Detail) -> Option<Gate> {
+        let (to, filed) = match d.waiting.first() {
+            Some(first) => {
+                if !d.waiting.iter().all(|w| w == first) {
+                    return None;
+                }
+                (first.to.clone(), first.pr_head.clone())
+            }
+            None => {
+                let col = self.columns.iter().find(|c| c.id == d.column)?;
+                match col.gates.as_slice() {
+                    [to] => (to.clone(), None),
+                    _ => return None,
+                }
+            }
+        };
+        if to != "done" {
+            return Some(Gate {
+                to,
+                pr: None,
+                pr_head: filed,
+            });
         }
-        let col = self.columns.iter().find(|c| c.id == d.column)?;
-        match col.gates.as_slice() {
-            [to] => Some((to.clone(), None)),
-            _ => None,
-        }
+        // A merge names exactly one canonical PR from the card's refs and one
+        // full head from the pending filing, all from this read; anything
+        // malformed, missing, short or conflicting is withheld. A head is never
+        // taken from a ref: the board writes none.
+        let mut prs: Vec<&str> = d.prs.iter().map(|p| p.pr.as_str()).collect();
+        prs.sort_unstable();
+        prs.dedup();
+        let ([pr], Some(head)) = (prs.as_slice(), filed.as_deref()) else {
+            return None;
+        };
+        (canonical_pr(pr) && full_head(head)).then(|| Gate {
+            to,
+            pr: Some((*pr).to_owned()),
+            pr_head: Some(head.to_owned()),
+        })
     }
 
     fn no_gate(d: &Detail) -> String {
         let name = d.number.map_or("This card".into(), |n| format!("#{n}"));
         format!(
-            "{name} has no single gate to approve (none marked, several, or pending filings that differ)."
+            "{name} has no single gate to approve (none marked, several, pending filings that differ, or a merge without exactly one valid pull request and full head)."
         )
     }
 
@@ -634,7 +736,8 @@ impl Tab {
             self.open = Some((id, d));
             return None;
         };
-        let Some((to, pr_head)) = self.gate_of(&d).filter(|_| !d.digest.is_empty()) else {
+        let Some(Gate { to, pr, pr_head }) = self.gate_of(&d).filter(|_| !d.digest.is_empty())
+        else {
             self.notice = Some(Self::no_gate(&d));
             self.open = Some((id, d));
             return None;
@@ -646,6 +749,9 @@ impl Tab {
             self.label(&d.column),
             self.label(&to)
         );
+        if let Some(p) = &pr {
+            text.push_str(&format!("\nPull request: {p}"));
+        }
         if let Some(h) = &pr_head {
             text.push_str(&format!("\nPull request head: {h}"));
         }
@@ -693,11 +799,16 @@ impl Tab {
     /// Button `n` of the confirm: `1` sends the move, anything else cancels.
     /// The write returned is sent once; nothing here resends it.
     pub fn pick(&mut self, n: usize) -> Option<Write> {
+        if n == 1 && self.busy() && (self.approving.is_some() || self.moving.is_some()) {
+            // Never drop a confirmed write: the confirm stays for another press.
+            self.notice = Some("Not sent: a read is out. Confirm again.".into());
+            return None;
+        }
         let w = match self.approving.take() {
             Some(rb) => rb.write(),
             None => self.moving.take()?,
         };
-        if n != 1 || self.busy() {
+        if n != 1 {
             return None;
         }
         self.step = Some(Step::Write);
@@ -718,15 +829,18 @@ impl Tab {
             self.compose = None;
         }
         let next = w.after(&settled);
-        if next.is_some() {
+        // The host reads once if the answer itself asks for no read.
+        let owed = std::mem::take(&mut self.owed);
+        if next.is_some() || owed {
             self.stale = true;
         }
         if self.open.is_none() {
             // Nano left the card: the answer goes in the status line, and the
             // next poll reads the lists again; no card is reopened.
             if !matches!(settled, Settled::Done | Settled::Approved { .. }) {
-                self.failed = Some(said);
+                self.failed = Some(said.clone());
             }
+            self.late = Some(said);
             return None;
         }
         self.notice = Some(said);
@@ -785,13 +899,25 @@ impl Tab {
         if let Some(n) = &self.notice {
             return Some(n.clone());
         }
-        matches!(self.step, Some(Step::Write)).then(|| "Moving: waiting for the board.".into())
+        if !matches!(self.step, Some(Step::Write)) {
+            return None;
+        }
+        let doing = match self.writing.as_ref().map(Write::kind) {
+            Some(Kind::Comment) => "Commenting",
+            Some(Kind::Approve) => "Approving",
+            Some(Kind::InboxAct) => "Acting",
+            Some(Kind::Move) | None => "Moving",
+        };
+        Some(format!("{doing}: waiting for the board."))
     }
 
     /// The columns the open card can move to, while none is out.
     fn popover(&self) -> Option<Popover> {
         let (_, d) = self.open.as_ref()?;
         if matches!(self.step, Some(Step::Write)) {
+            return None;
+        }
+        if !self.access.as_ref().is_some_and(|a| a.allows(Kind::Move)) {
             return None;
         }
         let to = self.target()?;
@@ -947,10 +1073,15 @@ impl Tab {
         }
     }
 
-    /// Ask what changed since the last check. `None` while a read is out or
-    /// before anything was read. The first check only notes where the log is.
+    /// Ask what changed since the last check. `None` while a read is out,
+    /// before anything was read, or while a confirm or draft is open. The
+    /// first check only notes where the log is.
     pub fn poll(&mut self) -> Option<Read> {
-        if self.busy() || self.is_empty() || self.approving.is_some() {
+        // A stale snapshot (an uncertain write's reread failed) must still recover under a
+        // kept draft: Refresh is ignored while composing, so the poll is the only way.
+        let drafting = self.compose.is_some() && !self.stale;
+        let pending = self.approving.is_some() || self.moving.is_some() || drafting;
+        if self.busy() || self.is_empty() || pending {
             return None;
         }
         if self.stale {
@@ -1205,10 +1336,12 @@ impl Tab {
             .enumerate()
             .map(|(i, c)| line(c, i == self.row))
             .collect();
-        let status = match (&self.failed, self.busy()) {
-            (Some(why), _) => Status::Failed(why.clone()),
-            (None, true) => Status::Loading,
-            (None, false) => Status::Ready,
+        let status = match (&self.failed, &self.late, self.busy()) {
+            (Some(why), Some(said), _) => Status::Failed(format!("{why} (earlier write: {said})")),
+            (Some(why), None, _) => Status::Failed(why.clone()),
+            (None, Some(said), _) => Status::Wrote(said.clone()),
+            (None, None, true) => Status::Loading,
+            (None, None, false) => Status::Ready,
         };
         let stones = self
             .stones
@@ -2099,6 +2232,46 @@ mod tests {
     }
 
     #[test]
+    fn a_due_poll_never_makes_the_open_confirm_a_no_op() {
+        let mut t = opened();
+        t.key(Key::Right);
+        assert_eq!(t.poll(), None, "no poll under a confirm");
+        assert_eq!(t.pick(1), Some(moved(7)));
+    }
+
+    #[test]
+    fn a_confirm_pressed_while_a_read_is_out_says_so_and_stays() {
+        let mut t = opened();
+        t.key(Key::Right);
+        t.step = Some(Step::Events);
+        assert_eq!(t.pick(1), None);
+        assert!(lines(&t).iter().any(|l| l.starts_with("Not sent:")));
+        assert!(t.confirm().is_some(), "the confirm stays");
+        t.step = None;
+        assert_eq!(t.pick(1), Some(moved(7)));
+    }
+
+    #[test]
+    fn a_draft_open_pauses_the_poll_and_a_busy_send_says_so() {
+        let mut t = composing(REV_CARD);
+        assert_eq!(t.poll(), None, "no poll under a draft");
+        t.stale = true;
+        assert_eq!(
+            t.poll(),
+            Some(Read::Projects),
+            "a stale read still recovers"
+        );
+        assert!(t.captures_text(), "and the draft stays");
+        t.step = None;
+        t.stale = false;
+        typed(&mut t, "hi");
+        t.step = Some(Step::Events);
+        t.key(Key::Enter);
+        assert!(lines(&t).iter().any(|l| l.starts_with("Not sent:")));
+        assert!(t.captures_text(), "the draft stays");
+    }
+
+    #[test]
     fn the_board_saying_yes_shows_it_and_reads_the_card_once() {
         let mut t = opened();
         t.key(Key::Right);
@@ -2487,6 +2660,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_read_only_credential_is_offered_no_move() {
+        let mut t = opened();
+        t.access = Some(Access::parse(r#"{"authenticated":true,"capabilities":[]}"#).unwrap());
+        assert!(t.shown().over.popover.is_none(), "no choice is drawn");
+        t.key(Key::Right);
+        assert_eq!(t.confirm(), None, "no Move confirm");
+        assert!(said(&t).contains("Read-only"), "{}", said(&t));
+        t.access = None;
+        t.key(Key::Right);
+        assert_eq!(t.confirm(), None, "unknown access offers none either");
+    }
+
+    #[test]
+    fn the_waiting_toast_names_the_write_in_flight() {
+        let mut t = opened();
+        t.step = Some(Step::Write);
+        for (w, word) in [
+            (
+                Write::Move {
+                    id: "u1".into(),
+                    to: "done".into(),
+                    state: None,
+                    if_rev: 7,
+                },
+                "Moving",
+            ),
+            (
+                Write::Comment {
+                    id: "u1".into(),
+                    text: "x".into(),
+                    kind: CommentKind::WRITTEN[0],
+                    resolves: None,
+                },
+                "Commenting",
+            ),
+        ] {
+            t.writing = Some(w);
+            assert_eq!(t.toast(), Some(format!("{word}: waiting for the board.")));
+        }
+    }
+
     const GATED: &str = r#"{"columns":[{"id":"ready","label":"Ready","kind":"queue"},
         {"id":"review","label":"Review","kind":"work"},{"id":"done","label":"Done","kind":"done"}],
         "transitions":[{"from":"ready","to":"review","cap":"move","gate":true},
@@ -2688,25 +2903,113 @@ mod tests {
         assert!(t.confirm().is_none());
     }
 
-    #[test]
-    fn a_pending_merge_approval_supplies_the_head_and_the_head_is_read_back() {
-        let card = r#"{"text_digest":"03e5680676b8a12c","card":{"id":"u1","number":1,"title":"One",
+    const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    /// A merge card (a pending filing into Done) with `filed` head and `refs`.
+    fn merge_card(filed: Option<&str>, refs: &[&str]) -> String {
+        let head = filed.map_or(String::new(), |h| format!(r#","pr_head":"{h}""#));
+        let refs: Vec<String> = refs
+            .iter()
+            .map(|r| format!(r#"{{"ref":"{r}","relation":"evidence","status":"listed"}}"#))
+            .collect();
+        format!(
+            r#"{{"text_digest":"03e5680676b8a12c","card":{{"id":"u1","number":1,"title":"One",
             "project":"p","column":"review","rev":9,"duties":[
-            {"duty":"approval","pending":true,"from":"review","to":"done","pr_head":"abc123"}]}}"#;
+            {{"duty":"approval","pending":true,"from":"review","to":"done"{head}}}]}},"refs":[{}]}}"#,
+            refs.join(",")
+        )
+    }
+
+    /// Approve pressed on `card`: the confirm text, or `None` if withheld.
+    fn merge_confirm(card: &str) -> (Tab, Option<String>) {
         let mut t = at_gate();
         t.open = Some(("u1".into(), view::detail(card).unwrap()));
-        assert_eq!(t.key(Key::Approve), Some(Read::Card { id: "u1".into() }));
+        if t.key(Key::Approve).is_none() {
+            return (t, None);
+        }
         t.reply(Ok(card));
+        let text = t.confirm().map(|c| c.1);
+        (t, text)
+    }
+
+    #[test]
+    fn the_merge_confirm_names_the_typed_pr_and_the_filed_head() {
+        let card = merge_card(Some(HEAD), &["pr:o/r#7"]);
+        let (mut t, text) = merge_confirm(&card);
         assert!(
-            t.confirm()
-                .unwrap()
-                .1
-                .ends_with("Pull request head: abc123")
+            text.unwrap()
+                .ends_with(&format!("Pull request: o/r#7\nPull request head: {HEAD}"))
         );
-        let Write::Approve { to, pr_head, .. } = sent(&mut t) else {
+        let Write::Approve { pr_head, .. } = sent(&mut t) else {
             panic!()
         };
-        assert_eq!((to.as_str(), pr_head.as_deref()), ("done", Some("abc123")));
+        assert_eq!(pr_head.as_deref(), Some(HEAD));
+    }
+
+    #[test]
+    fn a_github_pull_link_is_the_same_pr_as_its_typed_ref() {
+        for refs in [
+            vec!["url:https://github.com/o/r/pull/7"],
+            vec!["pr:o/r#7", "url:https://github.com/o/r/pull/7#x"],
+        ] {
+            let (_, text) = merge_confirm(&merge_card(Some(HEAD), &refs));
+            assert!(text.unwrap().contains("Pull request: o/r#7"), "{refs:?}");
+        }
+    }
+
+    #[test]
+    fn a_merge_without_exactly_one_typed_pr_and_a_filed_full_head_is_withheld() {
+        let pinned = format!("pr:o/r#7@{HEAD}");
+        let bad_prs = [
+            "pr:o/r",
+            "pr:o#7",
+            "pr:o/r#0",
+            "pr:o/r#07",
+            "pr:o/r#",
+            "pr:/r#7",
+            "pr:o/r/x#7",
+            "pr:o/r#7x",
+            "pr:o/r#18446744073709551616",
+            "pr:o/ r#7",
+            "url:https://github.com/o/r/pull/x",
+        ];
+        let upper = HEAD.to_uppercase();
+        let odd = "a".repeat(41);
+        let mut cases: Vec<(Option<&str>, Vec<&str>)> = vec![
+            (Some(HEAD), vec![]),                // no PR
+            (None, vec!["pr:o/r#7"]),            // typed PR alone, no filing
+            (None, vec![pinned.as_str()]),       // a raw @head pin alone
+            (Some(HEAD), vec![pinned.as_str()]), // a pin is not a typed PR
+            (Some("abc123"), vec!["pr:o/r#7"]),  // short filed head
+            (Some(upper.as_str()), vec!["pr:o/r#7"]),
+            (Some(odd.as_str()), vec!["pr:o/r#7"]),
+            (Some(HEAD), vec!["pr:o/r#7", "pr:o/r#8"]), // several PRs
+            (
+                Some(HEAD),
+                vec!["pr:o/r#7", "url:https://github.com/o/r/pull/8"],
+            ), // alias to another
+            (Some(HEAD), vec!["pr:o/r#7", "pr:o/r"]),   // malformed beside a good one
+        ];
+        cases.extend(bad_prs.iter().map(|r| (Some(HEAD), vec![*r])));
+        for (filed, refs) in cases {
+            let (t, text) = merge_confirm(&merge_card(filed, &refs));
+            assert!(text.is_none(), "{filed:?} {refs:?}");
+            assert!(said(&t).contains("no single gate"), "{filed:?} {refs:?}");
+        }
+    }
+
+    #[test]
+    fn pending_filings_with_different_heads_withhold_a_merge() {
+        let card = format!(
+            r#"{{"text_digest":"d","card":{{"id":"u1","number":1,"title":"One","project":"p",
+            "column":"review","rev":9,"duties":[
+            {{"duty":"approval","pending":true,"from":"review","to":"done","pr_head":"{HEAD}"}},
+            {{"duty":"approval","pending":true,"from":"review","to":"done","pr_head":"{OTHER}"}}]}},
+            "refs":[{{"ref":"pr:o/r#7","relation":"evidence"}}]}}"#
+        );
+        let (_, text) = merge_confirm(&card);
+        assert!(text.is_none());
     }
 
     #[test]
@@ -2785,5 +3088,156 @@ mod tests {
         assert_eq!(t.reply(Ok(&AT_GATE.replace(r#""rev":7,"#, ""))), None);
         assert!(t.confirm().is_none());
         assert!(said(&t).contains("no revision"), "{}", said(&t));
+    }
+
+    /// A comment sent, then the tab hidden before the answer lands.
+    fn comment_out_then_hidden() -> Tab {
+        let mut t = composing(REV_CARD);
+        typed(&mut t, "hi");
+        t.key(Key::Enter);
+        assert!(t.outgoing().is_some());
+        t.cancel();
+        t
+    }
+
+    #[test]
+    fn a_write_answered_while_hidden_is_shown_after_the_reopen_read() {
+        let mut t = comment_out_then_hidden();
+        assert!(t.writing(), "the wait for the answer survives hiding");
+        assert_eq!(t.start(), None, "no second call while the write is out");
+        assert_eq!(t.wrote(&ok_reply("{}")), None, "hidden: nothing is read");
+        assert!(!t.writing() && !t.busy());
+        assert!(t.stale(), "the re-read is owed");
+        let again = t.start();
+        assert_eq!(again, Some(Read::Projects), "opening reads afresh");
+        assert_eq!(
+            t.shown().status,
+            Status::Wrote("Comment posted.".into()),
+            "the re-read does not wipe the outcome"
+        );
+        t.key(Key::Down);
+        assert_eq!(t.shown().status, Status::Loading, "the next key clears it");
+    }
+
+    #[test]
+    fn a_refusal_or_unknown_answered_while_hidden_is_not_lost() {
+        let mut t = comment_out_then_hidden();
+        t.wrote(&Reply::failed("card_comment: HTTP 403: no"));
+        t.start();
+        let Status::Wrote(why) = t.shown().status else {
+            panic!("the refusal outlives the re-read")
+        };
+        assert!(why.contains("Not posted"), "{why}");
+        let mut t = comment_out_then_hidden();
+        t.wrote(&Reply::failed("The board did not answer within 40 s"));
+        let Status::Failed(why) = t.shown().status else {
+            panic!("unknown is said too")
+        };
+        assert!(why.starts_with("Unknown: "), "{why}");
+        assert!(t.stale());
+    }
+
+    #[test]
+    fn hiding_never_resends_a_write() {
+        let mut t = comment_out_then_hidden();
+        assert_eq!(t.outgoing(), None, "the outbox is empty after hiding");
+        assert_eq!(t.pick(1), None, "no confirm is left to press");
+        t.wrote(&ok_reply("{}"));
+        assert_eq!(t.outgoing(), None);
+        assert_eq!(t.wrote(&ok_reply("{}")), None, "one answer only");
+    }
+
+    #[test]
+    fn a_reopen_mid_write_owes_exactly_one_read_whatever_the_answer() {
+        let answers = [
+            ok_reply("{}"),
+            Reply::failed("card_comment: HTTP 403: no"),
+            Reply::failed("The board did not answer within 40 s"),
+            ok_reply("not json"),
+        ];
+        for reply in answers {
+            let mut t = comment_out_then_hidden();
+            assert_eq!(t.start(), None, "the reopen read waits for the write");
+            t.wrote(&reply);
+            assert!(t.stale(), "{reply:?}: the owed read is kept");
+            assert_eq!(t.poll(), Some(Read::Projects), "{reply:?}: one read");
+            assert_eq!(t.poll(), None, "{reply:?}: only one");
+            assert_eq!(t.outgoing(), None, "{reply:?}: nothing resent");
+            assert_eq!(t.wrote(&reply), None, "{reply:?}: one answer only");
+            assert!(
+                matches!(t.shown().status, Status::Wrote(_) | Status::Failed(_)),
+                "{reply:?}: one outcome is kept"
+            );
+        }
+    }
+
+    #[test]
+    fn a_discharged_owed_read_is_not_owed_again_by_a_later_write() {
+        for first in [
+            ok_reply("{}"),
+            Reply::failed("The board did not answer within 40 s"),
+        ] {
+            let mut t = comment_out_then_hidden();
+            assert_eq!(t.start(), None, "reopen while the write is out");
+            t.wrote(&first);
+            assert!(!t.owed, "{first:?}: discharged by the answer");
+            // The full refresh it asked for completes.
+            t.stale = false;
+            // An unrelated write on a card opened afresh, no reopen mid-write, then a
+            // confirmed refusal: no extra read is owed.
+            assert!(matches!(t.key(Key::Enter), Some(Read::Card { .. })));
+            assert_eq!(t.reply(Ok(REV_CARD)), None);
+            t.key(Key::Right);
+            assert!(t.pick(1).is_some());
+            t.wrote(&Reply::failed("card_move: HTTP 403: no"));
+            assert!(!t.owed && !t.stale, "{first:?}: no leftover owed read");
+        }
+    }
+
+    #[test]
+    fn a_refusal_with_no_reopen_mid_write_reads_nothing_extra() {
+        let mut t = comment_out_then_hidden();
+        t.wrote(&Reply::failed("card_comment: HTTP 403: no"));
+        assert!(!t.stale(), "opening reads afresh anyway; nothing is owed");
+    }
+
+    #[test]
+    fn a_failed_reopen_read_does_not_mask_a_write_outcome_nor_lose_it_to_a_key() {
+        for (reply, want) in [
+            (ok_reply("{}"), "Comment posted."),
+            (
+                Reply::failed("The board did not answer within 40 s"),
+                "Unknown: ",
+            ),
+        ] {
+            let mut t = comment_out_then_hidden();
+            t.wrote(&reply);
+            assert_eq!(t.start(), Some(Read::Projects), "the reopen read");
+            t.reply(Err("HTTP 500"));
+            let Status::Failed(why) = t.shown().status else {
+                panic!("the read failed")
+            };
+            assert!(why.contains("HTTP 500") && why.contains(want), "{why}");
+            t.key(Key::Down);
+            let Status::Failed(why) = t.shown().status else {
+                panic!("still failed")
+            };
+            assert!(why.contains(want), "a key must not drop it: {why}");
+            // A retry that succeeds shows the outcome once more, then a key clears it.
+            t.key(Key::Refresh);
+            assert!(matches!(t.shown().status, Status::Wrote(s) if s.contains(want)));
+            t.key(Key::Down);
+            assert!(!matches!(t.shown().status, Status::Wrote(_)));
+        }
+    }
+
+    #[test]
+    fn a_move_answered_while_hidden_is_said_too() {
+        let mut t = opened();
+        t.key(Key::Right);
+        assert!(t.pick(1).is_some());
+        t.cancel();
+        t.wrote(&ok_reply(r#"{"card":{}}"#));
+        assert!(matches!(t.shown().status, Status::Wrote(s) if s.starts_with("Moved to")));
     }
 }

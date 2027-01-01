@@ -93,8 +93,13 @@ owner's answer as `verbatim`. The tab does the same, on screen:
 The tab also sends the readback's card `rev` as `if_rev` (owner approved 2026-12-15): the digest does not cover
 the column, so only the rev binds the approval to the gate shown. A stale rev is refused with nothing written.
 
-A merge approval needs `pr_head`. The tab sends the head only if the card's own refs give it;
-otherwise the board refuses ("a merge approval needs pr_head") and the tab shows that. It
+A merge approval needs `pr_head`. The readback names the pull request (`Pull request: owner/repo#N`)
+and the head, both from the same fresh `card_get`: the PR from the response's top-level `refs` (a typed
+`pr:owner/repo#N`, or a GitHub pull `url:` ref, which reads as the same PR) and the head only from the
+pending filing (`duties[].pr_head`): the board's refs carry no head, so a `@head` on a ref is never trusted.
+A merge confirm needs exactly one canonical PR and one full head (40 or 64 lowercase hex); none, several,
+malformed, abbreviated or conflicting ones withhold Approve. With no pending filing there is no head, so
+the tab offers no merge approval and the board's own refusal ("a merge approval needs pr_head") stands. It
 never guesses a head. Whether a screen press counts as the explicit approval AGENTS.md and
 the op description require is Nano's call (Q1012).
 

@@ -62,6 +62,9 @@
 //!   writer's commit up only while a call runs. Writing through such a store
 //!   fails. The checks look at the path before SQLite opens it, so they do not
 //!   defend against the file being swapped in between.
+//! - **Existing writable open.** [`SqliteStore::open_existing`] makes the same
+//!   checks and writes, but takes format 2 only, so it never upgrades a store.
+//!   As a writer, it recovers a hot journal.
 //! - **Portable copy.** While no write is in flight (the store is idle or
 //!   closed), copying the database file is a consistent snapshot; there is no
 //!   sidecar to carry along. Otherwise use SQLite's online backup or
@@ -82,6 +85,7 @@ mod reports;
 
 pub use history::{Change, Record};
 pub use lease::Access;
+use read_only::Mode;
 pub use reports::SqliteReports;
 
 use rusty_sqlite::rusqlite::config::DbConfig;
@@ -441,7 +445,19 @@ impl SqliteStore {
     /// created, initialised or changed; see the module docs for what is refused.
     /// [`DocStore::write`] on the result fails.
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, Error> {
-        let conn = read_only::open(path.as_ref(), &DOCS)?;
+        let conn = read_only::open(path.as_ref(), &DOCS, Mode::Read)?;
+        Ok(Self { conn, _lease: None })
+    }
+
+    /// Opens the existing database at `path` for reading and writing, without
+    /// ever creating, initialising or migrating one. A missing, empty or
+    /// foreign file and a store in an older format are refused and left as they
+    /// were; see the module docs for the rest. Takes no lease.
+    ///
+    /// # Errors
+    /// [`Error::Io`] saying why the file was not opened.
+    pub fn open_existing(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let conn = read_only::open(path.as_ref(), &DOCS, Mode::Write)?;
         Ok(Self { conn, _lease: None })
     }
 
