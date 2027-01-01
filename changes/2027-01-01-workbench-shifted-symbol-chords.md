@@ -1,6 +1,6 @@
 ---
 category: Fixed
-changelog: rusty_workbench chords drop Shift on symbols and digits so ctrl+plus and ctrl+? match (card #2028).
+changelog: rusty_workbench chords drop Shift on punctuation symbols (not letters or digits) so ctrl+plus and ctrl+? match (card #2028).
 ---
 
 ## 2027-01-01 - rusty_workbench shifted-symbol chords (card #2028)
