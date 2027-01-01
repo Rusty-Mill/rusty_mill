@@ -3047,7 +3047,7 @@ impl Block {
     }
 
     /// Asks for the lease when `wanted`, or gives it back when not.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     fn want_lease(&self, wanted: bool) {
         self.want(wanted);
         self.apply_wanted();
