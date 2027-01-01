@@ -35,8 +35,9 @@ pub enum Motion {
 
 /// Text being edited in a box of a known size, all lengths in device px.
 ///
-/// The size is nothing until [`resize`](Self::resize) is called. Every method
-/// that takes a font must get the same one.
+/// The size is nothing until [`resize`](Self::resize) is called, and a length
+/// that is not finite and positive counts as nothing. Every method that takes a
+/// font must get the same one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextArea {
     buffer: TextBuffer,
@@ -72,17 +73,26 @@ impl TextArea {
     }
 
     /// Fit the box `width` by `height` with type of `px`. Cheap when nothing
-    /// changed, so it may be called every frame.
+    /// changed, so it may be called every frame. A caret that was in view stays
+    /// in view; a view scrolled away from it is left where it is.
     pub fn resize(&mut self, width: f32, height: f32, px: f32, font: &UiText) {
+        let sound = |v: f32| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+        let (width, px) = (sound(width), sound(px));
+        // Without type there are no rows to show.
+        let height = if px > 0.0 { sound(height) } else { 0.0 };
         let rewrap = width != self.width || px != self.px;
         if !rewrap && height == self.height {
             return;
         }
+        let followed = self.caret_in_view();
         (self.width, self.height, self.px) = (width, height, px);
         if rewrap {
             self.relay(font);
         }
         self.offset = self.offset.min(self.furthest());
+        if followed {
+            self.reveal();
+        }
     }
 
     /// Change the buffer, then wrap again and bring the caret into view.
@@ -130,8 +140,11 @@ impl TextArea {
         self.reveal();
     }
 
-    /// A wheel turn of `dy` px, positive showing later text.
+    /// A wheel turn of `dy` px, positive showing later text. NaN is no turn.
     pub fn scroll(&mut self, dy: f32) {
+        if dy.is_nan() {
+            return;
+        }
         self.offset = (self.offset + dy).clamp(0.0, self.furthest());
     }
 
@@ -203,7 +216,7 @@ impl TextArea {
             (false, 0) => 0,
             (true, l) if l == last => self.buffer.text().len(),
             (false, l) => self.nearest(l.saturating_sub(rows.max(1)), x, font),
-            (true, l) => self.nearest(l + rows.max(1), x, font),
+            (true, l) => self.nearest(l.saturating_add(rows.max(1)), x, font),
         }
     }
 
@@ -233,6 +246,12 @@ impl TextArea {
 
     fn furthest(&self) -> f32 {
         max_offset(self.layout.lines().len(), self.row_h(), self.height)
+    }
+
+    /// Whether the caret's line is wholly shown.
+    fn caret_in_view(&self) -> bool {
+        let top = self.layout.line_of(self.buffer.caret()) as f32 * self.row_h();
+        top >= self.offset && top + self.row_h() <= self.offset + self.height
     }
 
     /// Scroll the least that shows the caret's line whole.
@@ -433,5 +452,61 @@ mod tests {
         a.motion(Motion::Down, false, &font);
         a.scroll(10.0);
         assert!(words(&laid(&a, true, &font)).is_empty());
+    }
+
+    #[test]
+    fn a_wheel_turn_that_is_no_number_moves_nothing() {
+        let font = font();
+        let mut a = area("ab\ncd\nef\ngh", 2.0, &font);
+        a.scroll(ROW);
+        a.scroll(f32::NAN);
+        assert_eq!(a.offset, ROW);
+        a.click(0.0, ROW + 1.0, false, &font);
+        assert_eq!(a.buffer().caret(), 6, "the third line, as drawn");
+        a.scroll(f32::INFINITY);
+        assert_eq!(a.offset, 2.0 * ROW);
+    }
+
+    #[test]
+    fn paging_a_box_of_extreme_height_reaches_the_last_line() {
+        let font = font();
+        let mut a = TextArea::new("ab\ncd\nef");
+        a.resize(1000.0, f32::MAX, PX, &font);
+        a.motion(Motion::Down, false, &font);
+        a.motion(Motion::PageDown, false, &font);
+        assert_eq!(a.buffer().caret(), 6);
+    }
+
+    #[test]
+    fn a_size_that_is_no_length_shows_nothing() {
+        let font = font();
+        for bad in [f32::NAN, f32::INFINITY, -1.0, 0.0] {
+            for (w, h, px) in [(100.0, bad, PX), (100.0, 100.0, bad)] {
+                let mut a = TextArea::new("abc");
+                a.resize(w, h, px, &font);
+                a.motion(Motion::PageDown, false, &font);
+                assert!(words(&laid(&a, true, &font)).is_empty(), "{h} {px}");
+                assert_eq!(a.offset, 0.0);
+            }
+            let mut a = TextArea::new("abc");
+            a.resize(bad, ROW, PX, &font);
+            assert_eq!(a.width, 0.0);
+            assert_eq!(a.layout.lines().len(), 3, "a character a line");
+        }
+    }
+
+    #[test]
+    fn a_resize_keeps_a_shown_caret_and_leaves_a_scrolled_away_view() {
+        let font = font();
+        let mut a = area("ab\ncd\nef\ngh\nij", 4.0, &font);
+        for _ in 0..3 {
+            a.motion(Motion::Down, false, &font);
+        }
+        a.resize(1000.0, 2.0 * ROW, PX, &font);
+        assert_eq!(a.offset, 2.0 * ROW, "the caret follows the shrink");
+
+        a.scroll(-1000.0);
+        a.resize(1000.0, ROW, PX, &font);
+        assert_eq!(a.offset, 0.0, "scrolled away on purpose");
     }
 }
