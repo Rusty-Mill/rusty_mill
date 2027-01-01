@@ -1738,6 +1738,11 @@ impl Events {
         let me = self.me.ok_or(Missed::Dropped)?;
         let takeovers = Arc::clone(&self.state.takeovers);
         let _one = lock(&takeovers);
+        // Retired while this waited for the lock: nothing is asked of the
+        // server.
+        if self.state.dead.load(Ordering::Acquire) {
+            return Err(Missed::Dropped);
+        }
         let blocks: Vec<(Arc<Block>, Takeover)> = self
             .state
             .open_blocks()
@@ -1753,17 +1758,28 @@ impl Events {
             window: None,
             resumes: blocks.iter().map(|(b, t)| (b.block, *t)).collect(),
         };
-        let mut back = take_over_with(self.state.socket.clone(), plan, GUI, BLOCK, &NEVER)?;
+        // Retiring cancels the handshakes in flight; a client already taken
+        // over stays so on the server, and is hung up on here.
+        let mut back = take_over_with(
+            self.state.socket.clone(),
+            plan,
+            GUI,
+            BLOCK,
+            &self.state.dead,
+        )?;
         let mut req = Requests {
             conn: &mut back.conn,
             next: back.next,
             by: Some(Instant::now() + HANDSHAKE),
-            cancel: &NEVER,
+            cancel: &self.state.dead,
         };
         let entries = req
             .call(|req| Message::List { req })
             .map_err(|why| Missed::Broken(why, back.me))?;
         let next = req.next;
+        if self.state.dead.load(Ordering::Acquire) {
+            return Err(Missed::Dropped);
+        }
         for ((block, _), opened) in blocks.iter().zip(back.panes) {
             block.revive(opened);
         }
@@ -2384,6 +2400,11 @@ impl Block {
     /// screen again (an attached client's takeover), and the lease is
     /// asked for again if wanted, as silence may have lost it.
     fn revive(&self, opened: Opened) {
+        if self.retired.load(Ordering::Acquire) {
+            // Late: its window moved to another host. Not installed.
+            let _ = opened.stream.shutdown(Shutdown::Both);
+            return;
+        }
         if bound_writes(&opened.stream).is_err() {
             // Unbounded writes could hang the pane: let the connection go
             // and the pane reconnects.
@@ -2946,36 +2967,44 @@ impl Block {
     /// client over on itself, retried with [`backoff`]. `None` when the pane
     /// ended or the server no longer knows the client.
     fn recover(&self, revived: &Inbox<Conn<UnixStream>>) -> Option<Conn<UnixStream>> {
+        // A retired host's pane ends with it, a revival already queued for
+        // it too: it never becomes active.
+        let live = |next| (!self.retired.load(Ordering::Acquire)).then_some(next);
         if self.takeover().is_none() {
-            return revived.recv().ok();
+            return revived.recv().ok().and_then(live);
         }
         let mut tries = 0;
         loop {
             match revived.recv_timeout(backoff(tries)) {
-                Ok(next) => return Some(next),
+                Ok(next) => return live(next),
                 Err(RecvTimeoutError::Disconnected) => return None,
                 Err(RecvTimeoutError::Timeout) => {}
             }
             let _one = lock(&self.takeovers);
-            // A retired host's pane ends with it: no takeover of its server.
+            // No takeover of a retired host's server, whatever waited for
+            // the lock meanwhile.
             if self.retired.load(Ordering::Acquire) {
                 return None;
             }
             // The control connection's recovery may have come first.
             if let Ok(next) = revived.try_recv() {
-                return Some(next);
+                return live(next);
             }
             let token = self.takeover()?;
             let by = Instant::now() + HANDSHAKE;
-            match reach_with(
+            // Retiring the host cancels a handshake in flight; one already
+            // answered has spent the token on the server, which is not
+            // undone: its connection is closed unused.
+            let reached = reach_with(
                 &self.socket,
                 self.block,
                 Some(token),
                 BLOCK,
                 false,
                 by,
-                &NEVER,
-            ) {
+                &self.retired,
+            );
+            match reached {
                 // Read back from the channel, as a revival by the control
                 // connection is.
                 Ok(opened) if self.retired.load(Ordering::Acquire) => {
@@ -3594,7 +3623,7 @@ mod tests {
         use std::collections::HashMap;
         use std::path::{Path, PathBuf};
         use std::sync::Arc;
-        use std::sync::atomic::Ordering;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::time::Duration;
 
         use rusty_mux_client::stop::Stop;
@@ -3714,7 +3743,7 @@ mod tests {
         fn open_pane(
             home: &Path,
             block: rusty_mux_core::BlockId,
-            retired: &Arc<std::sync::atomic::AtomicBool>,
+            retired: &Arc<AtomicBool>,
         ) -> Result<
             (
                 super::super::PaneWriter,
@@ -3734,26 +3763,161 @@ mod tests {
             )
         }
 
+        /// A socket that forwards to `real` and counts the connections made
+        /// to it, a fixture's own count of requests reaching a server. While
+        /// `mute` is set, a connection is taken and never answered.
+        fn counting_proxy(real: &Path) -> (PathBuf, Arc<AtomicUsize>, Arc<AtomicBool>) {
+            use std::io::copy;
+            use std::os::unix::net::{UnixListener, UnixStream};
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "wheelhouse-proxy-{}-{}.sock",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let listener = UnixListener::bind(&path).expect("bind proxy");
+            let (count, mute) = (
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            let (n, m, real) = (Arc::clone(&count), Arc::clone(&mute), real.to_path_buf());
+            std::thread::spawn(move || {
+                let mut held = Vec::new();
+                for client in listener.incoming().flatten() {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    if m.load(Ordering::SeqCst) {
+                        held.push(client);
+                        continue;
+                    }
+                    let Ok(server) = UnixStream::connect(&real) else {
+                        continue;
+                    };
+                    let (mut c1, mut s1) = (
+                        client.try_clone().expect("c"),
+                        server.try_clone().expect("s"),
+                    );
+                    std::thread::spawn(move || {
+                        let _ = copy(&mut c1, &mut s1);
+                    });
+                    let (mut c2, mut s2) = (client, server);
+                    std::thread::spawn(move || {
+                        let _ = copy(&mut s2, &mut c2);
+                    });
+                }
+            });
+            (path, count, mute)
+        }
+
+        /// Reads `feed` until it is disconnected, not merely quiet.
+        fn ends(feed: &std::sync::mpsc::Receiver<super::super::Feed>, what: &str) {
+            use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
+            let by = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                match feed.recv_timeout(Duration::from_millis(100)) {
+                    Err(Disconnected) => return,
+                    Ok(_) => {}
+                    Err(Timeout) => assert!(std::time::Instant::now() < by, "{what}"),
+                }
+            }
+        }
+
         #[test]
-        fn a_pane_of_a_retired_host_that_loses_its_connection_takes_nothing_over() {
-            let home = start_server();
-            let attached = attach(&home, None).expect("a session");
-            let retired = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let (pane, feed) = open_pane(&home, attached.block, &retired).expect("a pane");
+        fn a_pane_retired_before_its_retry_asks_the_server_nothing() {
+            let real = start_server();
+            let (proxy, count, _) = counting_proxy(&real);
+            let attached = attach(&proxy, None).expect("a session");
+            let retired = Arc::new(AtomicBool::new(false));
+            let (pane, feed) = open_pane(&proxy, attached.block, &retired).expect("a pane");
             let block = Arc::clone(&pane.0);
             block.want_lease(true);
             within("the lease is held", || block.lease().held);
-            // The window moved to another host, but this pane still exists.
+            let before = count.load(Ordering::SeqCst);
             super::super::retire_flag(&retired);
             let _ = super::super::lock(&block.stream).shutdown(std::net::Shutdown::Both);
-            // Past its first retry, the reader has ended the pane, not
-            // taken over its client on the retired host's server.
-            let by = std::time::Instant::now() + PATIENCE;
-            while feed.recv_timeout(Duration::from_millis(100)).is_ok() {
-                assert!(std::time::Instant::now() < by, "the feed ends");
-            }
-            assert_eq!(block.conn_gen.load(Ordering::SeqCst), 0, "no takeover");
-            assert!(!block.lease().held, "nothing held on the lost connection");
+            ends(&feed, "the pane's feed ends");
+            assert_eq!(
+                count.load(Ordering::SeqCst),
+                before,
+                "no request reached the server"
+            );
+            assert_eq!(block.conn_gen.load(Ordering::SeqCst), 0);
+            assert!(!block.lease().held);
+        }
+
+        #[test]
+        fn a_retirement_during_the_panes_handshake_cancels_it_and_installs_nothing() {
+            let real = start_server();
+            let (proxy, count, mute) = counting_proxy(&real);
+            let attached = attach(&proxy, None).expect("a session");
+            let retired = Arc::new(AtomicBool::new(false));
+            let (pane, feed) = open_pane(&proxy, attached.block, &retired).expect("a pane");
+            let block = Arc::clone(&pane.0);
+            block.want_lease(true);
+            within("the lease is held", || block.lease().held);
+            let before = count.load(Ordering::SeqCst);
+            // The next handshake is taken and never answered.
+            mute.store(true, Ordering::SeqCst);
+            let _ = super::super::lock(&block.stream).shutdown(std::net::Shutdown::Both);
+            within("the handshake is admitted", || {
+                count.load(Ordering::SeqCst) == before + 1
+            });
+            super::super::retire_flag(&retired);
+            // Well before the handshake's own 10 s.
+            ends(&feed, "the handshake is cancelled and the pane ends");
+            assert_eq!(
+                block.conn_gen.load(Ordering::SeqCst),
+                0,
+                "nothing installed"
+            );
+        }
+
+        #[test]
+        fn a_revival_queued_before_the_retirement_is_not_activated() {
+            let (_, block, control) = held_pane();
+            let (queue, queued) = std::sync::mpsc::channel();
+            queue.send(control().conn).expect("queued");
+            block.retired.store(true, Ordering::Release);
+            assert!(
+                block.recover(&queued).is_none(),
+                "the queued revival is dropped"
+            );
+            // And one arriving later is turned away where it is installed.
+            let before = block.conn_gen.load(Ordering::SeqCst);
+            block.revive(control());
+            assert_eq!(
+                block.conn_gen.load(Ordering::SeqCst),
+                before,
+                "not installed"
+            );
+        }
+
+        #[test]
+        fn a_control_recovery_retired_behind_the_takeover_lock_asks_the_server_nothing() {
+            let real = start_server();
+            let (proxy, count, _) = counting_proxy(&real);
+            let mut here = attach(&proxy, None).expect("a session");
+            let state = here.source.s();
+            let before = count.load(Ordering::SeqCst);
+            let held = Arc::clone(&state.takeovers);
+            let one = held.lock().unwrap();
+            let worker = std::thread::spawn(move || {
+                let taken = here.events.take_over();
+                (here, taken)
+            });
+            // Waiting for the lock; the window moves to another host.
+            std::thread::sleep(Duration::from_millis(300));
+            super::super::retire(&state);
+            drop(one);
+            let (_here, taken) = worker.join().expect("joined");
+            assert!(matches!(
+                taken,
+                Err(rusty_mux_client::attach::Missed::Dropped)
+            ));
+            assert_eq!(
+                count.load(Ordering::SeqCst),
+                before,
+                "no request reached the server"
+            );
         }
 
         #[test]
