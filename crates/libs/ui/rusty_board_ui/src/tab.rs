@@ -253,6 +253,9 @@ pub struct Tab {
     writing: Option<Write>,
     /// The board's last word on a write, shown in the open card.
     notice: Option<String>,
+    /// A reopen's read was held back while a write was out: one read is owed
+    /// when the write settles, whatever its answer (even a confirmed refusal).
+    owed: bool,
     /// The board's word on a write that settled with no card open (the tab
     /// was hidden meanwhile); kept through the re-read, cleared by the next key.
     late: Option<String>,
@@ -318,6 +321,7 @@ impl Tab {
     /// `None` while a read is out.
     pub fn start(&mut self) -> Option<Read> {
         if self.busy() {
+            self.owed |= self.writing.is_some();
             return None;
         }
         self.failed = None;
@@ -736,7 +740,8 @@ impl Tab {
             self.compose = None;
         }
         let next = w.after(&settled);
-        if next.is_some() {
+        // The host reads once if the answer itself asks for no read.
+        if next.is_some() || std::mem::take(&mut self.owed) {
             self.stale = true;
         }
         if self.open.is_none() {
@@ -746,9 +751,6 @@ impl Tab {
                 self.failed = Some(said.clone());
             }
             self.late = Some(said);
-            // Hidden or reopened meanwhile: the reopen read may have been refused
-            // while this write was out, so owe one now, whatever the answer was.
-            self.stale = true;
             return None;
         }
         self.notice = Some(said);
@@ -2868,12 +2870,34 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_after_a_reopen_mid_write_still_owes_a_re_read() {
+    fn a_reopen_mid_write_owes_exactly_one_read_whatever_the_answer() {
+        let answers = [
+            ok_reply("{}"),
+            Reply::failed("card_comment: HTTP 403: no"),
+            Reply::failed("The board did not answer within 40 s"),
+            ok_reply("not json"),
+        ];
+        for reply in answers {
+            let mut t = comment_out_then_hidden();
+            assert_eq!(t.start(), None, "the reopen read waits for the write");
+            t.wrote(&reply);
+            assert!(t.stale(), "{reply:?}: the owed read is kept");
+            assert_eq!(t.poll(), Some(Read::Projects), "{reply:?}: one read");
+            assert_eq!(t.poll(), None, "{reply:?}: only one");
+            assert_eq!(t.outgoing(), None, "{reply:?}: nothing resent");
+            assert_eq!(t.wrote(&reply), None, "{reply:?}: one answer only");
+            assert!(
+                matches!(t.shown().status, Status::Wrote(_) | Status::Failed(_)),
+                "{reply:?}: one outcome is kept"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusal_with_no_reopen_mid_write_reads_nothing_extra() {
         let mut t = comment_out_then_hidden();
-        assert_eq!(t.start(), None, "the reopen read is held back by the write");
         t.wrote(&Reply::failed("card_comment: HTTP 403: no"));
-        assert!(t.stale(), "so a refusal must not skip it");
-        assert_eq!(t.poll(), Some(Read::Projects));
+        assert!(!t.stale(), "opening reads afresh anyway; nothing is owed");
     }
 
     #[test]

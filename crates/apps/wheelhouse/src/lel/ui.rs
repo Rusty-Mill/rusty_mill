@@ -770,6 +770,37 @@ mod tests {
     }
 
     #[test]
+    fn each_hidden_answer_is_kept_once_and_nothing_is_resent() {
+        let answers = [
+            ok(DONE),
+            Reply::failed("HTTP 403: no"),
+            Reply::failed("The board did not answer within 40 s"),
+            ok("not json"),
+        ];
+        for reply in answers {
+            let (mut ui, sent) = approve_out_then_hidden();
+            assert_eq!(
+                ui.reply(Instant::now(), sent.seq, reply.clone()),
+                None,
+                "hidden: no call"
+            );
+            assert_eq!(
+                ui.reply(Instant::now(), sent.seq, reply),
+                None,
+                "a duplicate reply is dropped"
+            );
+            let read = ui.open().expect("opening reads afresh");
+            assert_eq!(read.call, Call::Inbox);
+            ui.reply(Instant::now(), read.seq, ok(INBOX));
+            assert!(
+                ui.tab.as_ref().and_then(Tab::note).is_some(),
+                "one outcome shown"
+            );
+            assert!(ui.landed.is_none() && ui.hidden.is_none(), "kept once");
+        }
+    }
+
+    #[test]
     fn a_decision_is_never_sent_again_while_its_answer_is_out() {
         let (mut ui, sent) = approve_out_then_hidden();
         let read = ui.open().expect("read");
