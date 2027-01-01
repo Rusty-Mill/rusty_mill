@@ -68,6 +68,15 @@ impl Lease {
         self.held = false;
     }
 
+    /// The block's connection ended: nothing is held or pending on it.
+    /// What is wanted stays, and [`Lease::revived`] asks again.
+    pub fn disconnected(&mut self) {
+        self.drop_hold();
+        self.asking = None;
+        self.requesting = None;
+        self.sizing = None;
+    }
+
     /// A lease for a block placed at `place`.
     pub fn at(place: (u16, u16)) -> Self {
         Self {
