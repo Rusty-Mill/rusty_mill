@@ -679,13 +679,19 @@ fn publish<T>(cell: &Cell, serial: u64, f: impl FnOnce(&mut Arc<State>) -> T) ->
     (cell.latest.load(Ordering::SeqCst) == serial).then(|| f(&mut cur))
 }
 
-/// Ends `old`'s events: marks it dead, closes its control link and wakes a
-/// reader parked on the error banner, whose own `asks` sender keeps the
-/// channel from ever disconnecting.
+/// Marks `old` dead: its reader's output stops at once. In memory only, so
+/// it is safe under the cell's lock.
 fn retire(old: &State) {
     old.dead.store(true, Ordering::Release);
-    let _ = lock(&old.control).get_ref().shutdown(Shutdown::Both);
+}
+
+/// Ends a retired `old`'s events: wakes a reader parked on the error banner
+/// (its own `asks` sender keeps the channel from ever disconnecting), then
+/// closes the control link. The link's lock may wait on a stalled write, so
+/// this runs outside the cell's lock.
+fn hang_up(old: &State) {
     old.ask(Ask::Stop);
+    let _ = lock(&old.control).get_ref().shutdown(Shutdown::Both);
 }
 
 impl MuxSource {
@@ -1157,7 +1163,7 @@ impl Source for MuxSource {
                 Err(why) => return told(why),
             };
             let new = attached.source.0.current();
-            publish(&cell, serial, |cur| {
+            let left = publish(&cell, serial, |cur| {
                 let remote = lock(&cur.remote).clone()?;
                 let old = std::mem::replace(cur, new);
                 retire(&old);
@@ -1167,8 +1173,11 @@ impl Source for MuxSource {
                 remote.layout(Some(attached.first), Vec::new());
                 remote.focus(attached.focus);
                 attached.events.follow(remote);
-                Some(())
+                Some(old)
             });
+            if let Some(Some(old)) = left {
+                hang_up(&old);
+            }
         });
     }
 
@@ -3686,6 +3695,46 @@ mod tests {
         }
 
         #[test]
+        fn a_stalled_old_control_link_does_not_hold_up_the_next_pick() {
+            let (home, far) = (start_server(), start_server());
+            let there = attach(&far, None).expect("a session on far");
+            let (here, _) = window(&home, &far);
+            let cell = Arc::clone(&here.source.0);
+            let old = here.source.s();
+            // A write to the old link stalls, holding its lock.
+            let stall = Arc::clone(&old);
+            let (held, stalled) = std::sync::mpsc::channel();
+            let (free, freed) = std::sync::mpsc::channel::<()>();
+            std::thread::spawn(move || {
+                let _link = super::super::lock(&stall.control);
+                held.send(()).expect("held");
+                let _ = freed.recv();
+            });
+            stalled
+                .recv_timeout(Duration::from_secs(5))
+                .expect("stalled");
+            let (done, finished) = std::sync::mpsc::channel();
+            let moving = Arc::clone(&cell);
+            let new = there.source.s();
+            std::thread::spawn(move || {
+                let first = super::super::begin(&moving);
+                let left = super::super::publish(&moving, first, |cur| {
+                    let left = std::mem::replace(cur, new);
+                    super::super::retire(&left);
+                    left
+                });
+                let second = super::super::begin(&moving);
+                let _ = done.send((left.is_some(), second));
+            });
+            let (moved, second) = finished
+                .recv_timeout(Duration::from_secs(2))
+                .expect("not held up by the stalled link");
+            assert!(moved && second > 1);
+            assert!(old.dead.load(Ordering::Acquire));
+            free.send(()).expect("free");
+        }
+
+        #[test]
         fn retiring_a_down_link_ends_its_events() {
             let (home, far) = (start_server(), start_server());
             let (mut here, _) = window(&home, &far);
@@ -3701,6 +3750,7 @@ mod tests {
             // Parked on the banner: the state's own sender keeps it open.
             assert!(ended.recv_timeout(Duration::from_millis(300)).is_err());
             super::super::retire(&state);
+            super::super::hang_up(&state);
             let stop = ended.recv_timeout(Duration::from_secs(5)).expect("ended");
             assert_eq!(stop, Some(super::super::Stop::Closed));
         }
