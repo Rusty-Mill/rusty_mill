@@ -54,8 +54,22 @@ window, copy a project name and press **Paste**, pick the drive, press **Mount**
 as a child and shows its output; closing the window unmounts. Until a mount is confirmed unmounted
 (it exited successfully), no window starts another: check the drive and press **I checked: not
 mounted**. One window mounts at a time. Settings are kept in `%APPDATA%\rusty_wiki\ui.json`; editing and draft replay are
-not among them, so each mount starts read-only with drafts held. There is no typing into the window yet, and it shows one ADR
+not among them, so each mount starts read-only with drafts held. There is no typing into this window, and it shows one ADR
 project at a time.
+
+## The editor
+
+```bash
+cargo build --release -p rusty_wiki --features ui
+rusty_wiki edit notes.db
+```
+
+A list of pages and the markdown source of the open one. **Ctrl+S** saves. A page changed by
+something else since it was opened is not overwritten: the save is refused and your text stays, so
+copy it before pressing **Reload**. Opening another page, reloading or closing with unsaved text asks
+first. **Ctrl+A/C/X/V/Z/Y** work as usual, **Ctrl+Q** closes, and **Esc** hands the keyboard to the
+list and buttons. There is no preview, no new or renamed page, no drag or word selection, and the list
+does not refresh by itself. Characters the built-in font lacks do not draw.
 
 ## Windows
 

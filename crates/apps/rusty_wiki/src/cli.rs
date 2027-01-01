@@ -8,6 +8,7 @@ const USAGE: &str = "usage:
                    [--adr <project> --remind-me <program> [--adr-every <seconds>]]
   rusty_wiki export <store.db> <folder>
   rusty_wiki ui
+  rusty_wiki edit <store.db>
   rusty_wiki --version";
 
 /// What the command line asked for.
@@ -16,6 +17,10 @@ pub enum Command<'a> {
     About,
     /// The mount window.
     Ui,
+    /// The page editor window.
+    Edit {
+        db: &'a Path,
+    },
     Import {
         folder: &'a Path,
         db: &'a Path,
@@ -62,6 +67,7 @@ pub fn parse(args: &[String]) -> Result<Command<'_>, String> {
     match *args.as_slice() {
         ["--version" | "--about"] => Ok(Command::About),
         ["ui"] => Ok(Command::Ui),
+        ["edit", db] => Ok(Command::Edit { db: Path::new(db) }),
         ["import", folder, db] => Ok(Command::Import {
             folder: Path::new(folder),
             db: Path::new(db),
@@ -161,6 +167,12 @@ mod tests {
             })
         );
         assert_eq!(parse(&args(&["--version"])), Ok(Command::About));
+        assert_eq!(
+            parse(&args(&["edit", "d.db"])),
+            Ok(Command::Edit {
+                db: Path::new("d.db")
+            })
+        );
     }
 
     #[test]
@@ -245,6 +257,7 @@ mod tests {
             &["mount", "d.db", "X:", "--replay-drafts"],
             &["mount", "d.db", "X:", "--write", "--recovery"],
             &["sync", "a", "b"],
+            &["edit"],
         ] {
             assert_eq!(parse(&args(bad)), Err(USAGE.to_owned()), "{bad:?}");
         }
