@@ -6,6 +6,7 @@
 //!                   [--adr <project> --remind-me <program> [--adr-every <seconds>]]
 //! rusty_wiki export <store.db> <folder>
 //! rusty_wiki ui
+//! rusty_wiki edit   <store.db>
 //! ```
 
 mod cli;
@@ -29,6 +30,7 @@ fn run(command: &Command<'_>) -> Result<(), String> {
             return Ok(());
         }
         Command::Ui => return window(),
+        Command::Edit { db } => return editor(db),
         Command::Mount {
             db,
             point,
@@ -46,10 +48,23 @@ fn window() -> Result<(), String> {
     ui::run()
 }
 
+#[cfg(feature = "ui")]
+fn editor(db: &std::path::Path) -> Result<(), String> {
+    ui::editor::run(db)
+}
+
 #[cfg(not(feature = "ui"))]
 fn window() -> Result<(), String> {
-    Err("this build has no window; build with `--features ui`".to_owned())
+    Err(NO_WINDOW.to_owned())
 }
+
+#[cfg(not(feature = "ui"))]
+fn editor(_db: &std::path::Path) -> Result<(), String> {
+    Err(NO_WINDOW.to_owned())
+}
+
+#[cfg(not(feature = "ui"))]
+const NO_WINDOW: &str = "this build has no window; build with `--features ui`";
 
 /// A transfer succeeds only if its report reached the output and nothing was refused.
 fn finish(summary: &Summary, out: &mut impl Write) -> Result<(), String> {

@@ -41,6 +41,38 @@ enum Content {
     },
 }
 
+/// What a target is, for assistive technology.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Button,
+    Checkbox,
+    Tab,
+    TreeItem,
+    MenuItem,
+    ComboBox,
+}
+
+/// A target's role, name and state, as a screen reader needs them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Semantics {
+    pub role: Role,
+    pub name: String,
+    /// `Some` for a control that can be checked.
+    pub checked: Option<bool>,
+    pub selected: bool,
+    /// `Some` for a row that can expand.
+    pub expanded: Option<bool>,
+    pub disabled: bool,
+}
+
+/// A laid-out target with its [`Semantics`]; `rect` is its visible box, as in [`Hit`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Access {
+    pub id: Id,
+    pub rect: Rect,
+    pub what: Semantics,
+}
+
 /// One box of the view tree. Built with the chained methods; never mutated.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
@@ -59,6 +91,7 @@ pub struct Node {
     content: Content,
     id: Option<Id>,
     focusable: bool,
+    access: Option<Semantics>,
     children: Vec<Node>,
 }
 
@@ -80,6 +113,7 @@ impl Node {
             content,
             id: None,
             focusable: false,
+            access: None,
             children: Vec::new(),
         }
     }
@@ -219,6 +253,46 @@ impl Node {
         }
     }
 
+    /// Give the box (which needs an [`id`](Self::id)) a `role` and `name`
+    /// for assistive technology; it is listed in [`Frame::access`].
+    pub fn role(self, role: Role, name: impl Into<String>) -> Self {
+        Self {
+            access: Some(Semantics {
+                role,
+                name: name.into(),
+                checked: None,
+                selected: false,
+                expanded: None,
+                disabled: false,
+            }),
+            ..self
+        }
+    }
+
+    /// Set the box's state; a no-op until [`role`](Self::role) is set.
+    fn state(mut self, f: impl FnOnce(&mut Semantics)) -> Self {
+        if let Some(a) = self.access.as_mut() {
+            f(a);
+        }
+        self
+    }
+
+    pub fn checked(self, on: bool) -> Self {
+        self.state(|a| a.checked = Some(on))
+    }
+
+    pub fn selected(self, on: bool) -> Self {
+        self.state(|a| a.selected = on)
+    }
+
+    pub fn expanded(self, on: bool) -> Self {
+        self.state(|a| a.expanded = Some(on))
+    }
+
+    pub fn disabled(self, on: bool) -> Self {
+        self.state(|a| a.disabled = on)
+    }
+
     pub fn child(mut self, child: Node) -> Self {
         self.children.push(child);
         self
@@ -277,6 +351,8 @@ pub struct Frame {
     /// The visible view of each scroll box that has an id, in tree order: a
     /// later (inner) one covers an earlier one. See `rusty_ui::Route`.
     pub scrolls: Vec<Hit>,
+    /// Role, name and state of each visible target that has them, in tree order.
+    pub access: Vec<Access>,
 }
 
 impl Frame {
@@ -413,6 +489,13 @@ fn place(n: &Node, r: Rect, text: &UiText, clip: Option<Rect>, out: &mut Frame) 
     if let Some(id) = n.id {
         if let Some(rect) = clip.map_or(Some(r), |c| r.intersect(&c)) {
             out.hits.push(Hit { rect, id });
+            if let Some(what) = &n.access {
+                out.access.push(Access {
+                    id,
+                    rect,
+                    what: what.clone(),
+                });
+            }
         }
         if n.focusable {
             out.focus.push(id);
@@ -758,6 +841,45 @@ mod tests {
             .width(30.0)
             .scroll(offset)
             .children((0..10).map(row))
+    }
+
+    #[test]
+    fn a_visible_target_with_a_role_is_listed_with_its_state_and_a_clipped_one_is_not() {
+        let tree = Node::column()
+            .child(
+                Node::row()
+                    .height(10.0)
+                    .id(3)
+                    .role(Role::Checkbox, "Mute")
+                    .checked(true),
+            )
+            .child(Node::row().height(10.0).id(4))
+            .child(
+                Node::column().height(5.0).scroll(0.0).child(
+                    Node::row()
+                        .height(10.0)
+                        .id(5)
+                        .role(Role::Button, "in")
+                        .selected(true),
+                ),
+            );
+        let f = laid(&tree);
+        let top = f.access.first().expect("first target");
+        assert_eq!((top.id, top.what.role), (3, Role::Checkbox));
+        assert_eq!(
+            (top.what.name.as_str(), top.what.checked),
+            ("Mute", Some(true))
+        );
+        assert!(f.access.iter().all(|a| a.id != 4), "no role, no entry");
+        let clipped = f.access.iter().find(|a| a.id == 5).expect("partly visible");
+        assert!(clipped.rect.h <= 5.0, "the rect is cut to the clip");
+        assert_eq!(f.access.len(), 2);
+    }
+
+    #[test]
+    fn state_without_a_role_is_dropped() {
+        let f = laid(&Node::row().height(5.0).id(1).checked(true));
+        assert!(f.access.is_empty());
     }
 
     fn laid(n: &Node) -> Frame {

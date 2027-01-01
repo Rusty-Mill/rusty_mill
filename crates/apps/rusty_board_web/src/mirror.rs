@@ -12,6 +12,7 @@ pub fn json(s: &Shown) -> String {
         Status::Loading => ("loading", ""),
         Status::Ready => ("ready", ""),
         Status::Failed(why) => ("failed", why.as_str()),
+        Status::Wrote(said) => ("wrote", said.as_str()),
     };
     let mut o = String::from("{");
     field(&mut o, "project", &quote(&s.project));

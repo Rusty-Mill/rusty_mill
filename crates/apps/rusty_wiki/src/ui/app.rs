@@ -7,7 +7,7 @@ use std::time::Duration;
 use rusty_render::{Chrome, Frame, Node, Theme, UiText};
 use rusty_render_host::cpu::CpuPresenter;
 use rusty_render_host::shell::{self, App, Config, Cx};
-use rusty_ui::Msg;
+use rusty_ui::{Act, Msg};
 use winit::window::Window;
 
 use super::marker::{self, Attempt, Marker, Refused};
@@ -245,10 +245,11 @@ impl App for Control {
     }
 
     fn update(&mut self, msg: Msg, cx: &mut Cx) {
-        let pasted = (msg.id == view::PASTE)
+        let Some(id) = clicked(msg) else { return };
+        let pasted = (id == view::PASTE)
             .then(|| cx.clipboard.get_text().ok().flatten())
             .flatten();
-        self.click(msg.id, pasted);
+        self.click(id, pasted);
     }
 
     fn present(&mut self, window: &Arc<Window>, frame: &Frame, font: &mut UiText) {
@@ -325,9 +326,18 @@ pub fn run() -> Result<(), String> {
     shell::run(config, control).map_err(|e| e.to_string())
 }
 
+/// The target a message clicks. Hover, press, release and keys other than
+/// Enter act on nothing here: a hover must not press Mount.
+fn clicked(msg: Msg) -> Option<rusty_render::Id> {
+    (msg.act == Act::Activate).then_some(msg.id)
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
+
+    use rusty_render_host::clipboard::{Clipboard, Error as ClipboardError};
+    use rusty_render_host::{commands::Commands, Frames};
 
     use super::*;
 
@@ -386,6 +396,76 @@ mod tests {
         let mut control = folder.window("fail.db");
         control.click(view::MOUNT, None);
         until(&mut control, |c| c.session.is_none());
+    }
+
+    /// A clipboard that counts its reads.
+    #[derive(Default)]
+    struct Counting {
+        reads: usize,
+    }
+
+    impl Clipboard for Counting {
+        fn get_text(&mut self) -> Result<Option<String>, ClipboardError> {
+            self.reads += 1;
+            Ok(Some("not a project".into()))
+        }
+
+        fn set_text(&mut self, _: &str) -> Result<(), ClipboardError> {
+            Ok(())
+        }
+    }
+
+    /// Tell `control` one message the way the shell does.
+    fn tell(control: &mut Control, clipboard: &mut Counting, id: rusty_render::Id, act: Act) {
+        let (mut frames, mut window) = (Frames::default(), Commands::default());
+        let mut cx = Cx {
+            size: (100.0, 100.0),
+            scale: 1.0,
+            flags: Default::default(),
+            focus: None,
+            now: Duration::ZERO,
+            frames: &mut frames,
+            clipboard,
+            window: &mut window,
+        };
+        control.update(Msg { id, act }, &mut cx);
+    }
+
+    #[test]
+    fn only_an_activation_acts_through_update() {
+        use rusty_ui::Key;
+        let folder = Folder::new("acts");
+        let mut control = folder.window("ok.db");
+        let (mut clipboard, before) = (Counting::default(), control.settings.clone());
+        let ids = [
+            view::DRIVE,
+            view::PASTE,
+            view::CLEAR_PROJECT,
+            view::WRITE,
+            view::REPLAY,
+            view::MOUNT,
+        ];
+        for id in ids {
+            for act in [
+                Act::Hover { x: 1.0, y: 1.0 },
+                Act::Press { x: 1.0, y: 1.0 },
+                Act::Release { x: 1.0, y: 1.0 },
+                Act::Key(Key::Escape),
+                Act::Key(Key::Down),
+                Act::Scroll(3.0),
+            ] {
+                tell(&mut control, &mut clipboard, id, act);
+            }
+        }
+        assert_eq!(clipboard.reads, 0);
+        assert_eq!(control.settings, before);
+        assert!(control.session.is_none());
+        assert!(!folder.0.join("ui.json").exists());
+        tell(&mut control, &mut clipboard, view::PASTE, Act::Activate);
+        assert_eq!(clipboard.reads, 1);
+        tell(&mut control, &mut clipboard, view::DRIVE, Act::Activate);
+        assert_ne!(control.settings, before);
+        assert!(folder.0.join("ui.json").exists());
     }
 
     #[test]

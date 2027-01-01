@@ -33,6 +33,10 @@ pub enum Feed {
     /// Where this window's taking over of an owner-only block stands
     /// (gui-design D64, handoff D153); first sent once the source can ask.
     Take(Take),
+    /// The pane's own connection to its source is down (`true`) or back
+    /// (`false`): its header says it is reconnecting, so input refused in
+    /// the gap is not silently lost (gui-design D1299, card #2008).
+    Offline(bool),
     /// The pane's program reads a selection (OSC 52 `?`) and this window
     /// holds the block's input lease, so it is asked (C54, handoff D309,
     /// D310). The window answers by its `clipboard` policy through
@@ -342,6 +346,13 @@ pub enum Wait {
 pub trait Source {
     /// Opens pane `key`, placed `cols × rows`.
     fn open(&self, key: u64, cols: u16, rows: u16) -> io::Result<PaneIo>;
+    /// [`Self::open`] without holding the caller: `done` gets the result,
+    /// from any thread. The window calls this on its event loop, so a source
+    /// whose `open` can wait on a server overrides it to open off that
+    /// thread; the default opens inline.
+    fn open_with(&self, key: u64, cols: u16, rows: u16, done: OpenDone) {
+        done(self.open(key, cols, rows));
+    }
     /// The user moved the focus to pane `key`.
     fn focus(&self, key: u64);
     /// The user picked window `key` on the strip: show it instead.
@@ -606,6 +617,9 @@ pub type UploadProgress = Box<dyn Fn(u64, u64) + Send>;
 pub type Listed = Result<String, String>;
 
 /// What a source calls once with a folder listing.
+/// Takes the result of [`Source::open_with`].
+pub type OpenDone = Box<dyn FnOnce(io::Result<PaneIo>) + Send>;
+
 pub type ListDone = Box<dyn FnOnce(Listed) + Send>;
 
 /// How an attached window's source reaches its server (gui-design D62,

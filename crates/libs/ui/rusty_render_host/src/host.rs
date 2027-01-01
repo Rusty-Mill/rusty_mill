@@ -97,6 +97,34 @@ mod tests {
     }
 
     #[test]
+    fn escape_arrows_and_pointer_phases_reach_the_app() {
+        let (f, mut h) = (frame(), Host::new((100.0, 100.0), 1.0, Flags::default()));
+        h.handle(HostEvent::Key(HostKey::Tab), &f);
+        let told = |m: Option<rusty_ui::Msg>| m.map(|m| (m.id, m.act));
+        assert_eq!(
+            told(h.handle(HostEvent::Key(HostKey::Escape), &f)),
+            Some((1, Act::Key(rusty_ui::Key::Escape)))
+        );
+        assert_eq!(
+            told(h.handle(HostEvent::Key(HostKey::Down), &f)),
+            Some((1, Act::Key(rusty_ui::Key::Down)))
+        );
+        let (x, y) = (5.0, 35.0);
+        assert_eq!(
+            told(h.handle(HostEvent::Move { x, y }, &f)),
+            Some((2, Act::Hover { x, y }))
+        );
+        assert_eq!(
+            told(h.handle(HostEvent::Press { x, y }, &f)),
+            Some((2, Act::Press { x, y }))
+        );
+        assert_eq!(
+            told(h.handle(HostEvent::Release { x, y }, &f)),
+            Some((2, Act::Release { x, y }))
+        );
+    }
+
+    #[test]
     fn a_click_routes_to_the_controller_and_asks_for_a_frame() {
         let (mut h, f) = (idle_host(), frame());
         let msg = h.handle(HostEvent::Click { x: 5.0, y: 35.0 }, &f);

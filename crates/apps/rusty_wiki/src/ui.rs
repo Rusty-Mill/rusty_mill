@@ -6,6 +6,7 @@
 //! confirmed, or the operator says so, no window starts another.
 
 mod app;
+pub mod editor;
 mod marker;
 mod session;
 mod settings;

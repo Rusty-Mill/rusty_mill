@@ -211,6 +211,10 @@ pub(crate) enum UserEvent {
     /// Where taking pane `id`'s owner-only block over stands
     /// ([`super::source::Feed::Take`]).
     Take(u64, super::source::Take),
+    /// Whether the pane instance `id`, `gen` has its own connection down
+    /// ([`super::source::Feed::Offline`]); an event of an earlier pane of
+    /// the same key is ignored.
+    Offline(u64, u64, bool),
     /// A pane's program reads the clipboard, or with `true` the primary
     /// selection, and its source asks this window to answer (C54).
     ClipboardRead(u64, bool),
@@ -240,6 +244,9 @@ pub(crate) enum UserEvent {
     DownloadProgress(super::source::Notice),
     /// A host refused to re-run a pane's command (D101): why.
     RerunRefused(String),
+    /// Pane `key`, asked for at `cols × rows` in attachment `epoch`, opened
+    /// or failed ([`Source::open_with`]).
+    Opened(u64, (u16, u16), u64, std::io::Result<super::source::PaneIo>),
     /// What a hosted tab's worker thread posted ([`Poster::post`]): the
     /// window that asked and the payload for [`ExternalTab::event`].
     Tab(WindowId, usize, Box<dyn std::any::Any + Send>),
@@ -416,6 +423,8 @@ struct CopyMode {
 /// session down (its reader thread then EOFs and its exit event becomes a no-op).
 struct Pane {
     id: u64,
+    /// Which instance of key `id` this is: a reader's late events name it.
+    gen_: u64,
     grid: Arc<Mutex<Grid>>,
     /// Shared with the pane's reader thread; the loop takes it only on config reload.
     parser: Arc<Mutex<AnsiParser>>,
@@ -715,7 +724,7 @@ fn panic_text(panic: &(dyn std::any::Any + Send)) -> &str {
 /// frame, not one per read. The loop ends when the feed does or a send
 /// fails; the source's next layout drops the pane.
 fn reader_loop(
-    id: u64,
+    (id, gen_): (u64, u64),
     feed: impl Iterator<Item = Feed>,
     mut replies: Option<Box<dyn BackendHandle>>,
     grid: Arc<Mutex<Grid>>,
@@ -729,6 +738,12 @@ fn reader_loop(
     for step in feed {
         if let Feed::Take(take) = step {
             if !send(UserEvent::Take(id, take)) {
+                break; // loop gone
+            }
+            continue;
+        }
+        if let Feed::Offline(down) = step {
+            if !send(UserEvent::Offline(id, gen_, down)) {
                 break; // loop gone
             }
             continue;
@@ -817,7 +832,10 @@ fn apply(
             Vec::new()
         }
         // The reader loop tells the window instead.
-        Feed::Take(_) | Feed::ClipboardRead { .. } | Feed::ForwardRefused { .. } => Vec::new(),
+        Feed::Take(_)
+        | Feed::Offline(_)
+        | Feed::ClipboardRead { .. }
+        | Feed::ForwardRefused { .. } => Vec::new(),
     }
 }
 
@@ -829,6 +847,8 @@ struct WindowState<'a> {
     /// The window's source of panes and layout. The window never edits its
     /// layout (pack D102).
     source: &'a dyn Source,
+    /// The panes `source` is still opening, off the event loop.
+    opening: Opening,
     /// The focus last told to `source` or told by it.
     told: Option<u64>,
     /// The pinch gesture's summed magnification so far (C62).
@@ -1064,6 +1084,34 @@ struct WindowState<'a> {
     access: Option<super::access::AccessState>,
 }
 
+/// The panes a window has asked its source to open, off the event loop.
+#[derive(Default)]
+struct Opening {
+    /// Counts the attachments as a fresh client: an open asked for in an
+    /// earlier one is answered for a connection that is gone.
+    epoch: u64,
+    keys: std::collections::HashSet<u64>,
+}
+
+impl Opening {
+    /// The epoch to ask for pane `key` in, unless it is already asked for.
+    fn ask(&mut self, key: u64) -> Option<u64> {
+        self.keys.insert(key).then_some(self.epoch)
+    }
+
+    /// Whether the answer for `key` asked in `epoch` is still wanted.
+    fn answer(&mut self, key: u64, epoch: u64) -> bool {
+        epoch == self.epoch && self.keys.remove(&key)
+    }
+
+    /// Attached anew: every ask out is forgotten, and the layout that follows
+    /// asks again.
+    fn reset(&mut self) {
+        self.keys.clear();
+        self.epoch += 1;
+    }
+}
+
 impl WindowState<'_> {
     /// The pane `id` drawn from `io`, sized `cols × rows`, with its reader
     /// thread.
@@ -1103,9 +1151,13 @@ impl WindowState<'_> {
         let reader_proxy = self.proxy.clone();
         let wake = WakeFlag::default();
         let reader_wake = wake.clone();
+        static INSTANCES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let gen_ = INSTANCES.fetch_add(1, Ordering::Relaxed);
+        // A new pane starts connected, whatever an earlier one of its key said.
+        self.body.set_offline(id, false);
         std::thread::spawn(move || {
             reader_loop(
-                id,
+                (id, gen_),
                 feed,
                 replies,
                 reader_grid,
@@ -1116,6 +1168,7 @@ impl WindowState<'_> {
         });
         Ok(Pane {
             id,
+            gen_,
             grid,
             parser,
             writer: io.writer,
@@ -5355,6 +5408,61 @@ impl WindowState<'_> {
         }
     }
 
+    /// Asks the source for pane `key` to fill `r`, off the event loop: a
+    /// slow server holds the pane back, not the window. One ask is out per
+    /// pane; [`Self::pane_opened`] takes the answer.
+    fn request_pane(&mut self, key: u64, r: Rect) {
+        let Some(epoch) = self.opening.ask(key) else {
+            return;
+        };
+        let place = (r.cols.max(1) as u16, r.rows.max(1) as u16);
+        let proxy = self.proxy.clone();
+        self.source.open_with(
+            key,
+            place.0,
+            place.1,
+            Box::new(move |io| {
+                let _ = proxy.send_event(UserEvent::Opened(key, place, epoch, io));
+            }),
+        );
+    }
+
+    /// Pane `key` opened: shown if the active tab still wants it, else
+    /// dropped, which ends it at the source.
+    fn pane_opened(
+        &mut self,
+        key: u64,
+        (cols, rows): (u16, u16),
+        epoch: u64,
+        io: std::io::Result<PaneIo>,
+    ) {
+        if !self.opening.answer(key, epoch) {
+            return;
+        }
+        let io = match io {
+            Ok(io) => io,
+            Err(e) => return eprintln!("rusty_term: pane {key}: {e}"),
+        };
+        let wanted = self.tabs.get(self.active).is_some_and(|tab| {
+            tab.panes.iter().all(|p| p.id != key)
+                && self
+                    .places_of(&tab.layout, false, tab.focus, &self.floats)
+                    .iter()
+                    .any(|(id, _)| *id == key)
+        });
+        if !wanted {
+            return;
+        }
+        match self.pane_from(key, io, cols, rows, None) {
+            Ok(pane) => self.tabs[self.active].panes.push(pane),
+            Err(e) => return eprintln!("rusty_term: pane {key}: {e}"),
+        }
+        self.layout_panes(self.active);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     /// Show the source's `tree` with `floats` over it: the floats are told
     /// with the layout so a pane that moves between them never closes.
     fn show_scene(&mut self, tree: Option<Tree>, floats: Vec<Float>) {
@@ -5370,7 +5478,6 @@ impl WindowState<'_> {
     /// source), keep the focus if it is still shown. `None` closes the
     /// window.
     fn show_tree(&mut self, tree: Option<Tree>) {
-        let source = self.source;
         let Some(tree) = tree else {
             self.closed = true;
             return;
@@ -5392,14 +5499,7 @@ impl WindowState<'_> {
             if panes.iter().any(|p| p.id == key) {
                 continue;
             }
-            let (cols, rows) = (r.cols.max(1) as u16, r.rows.max(1) as u16);
-            let opened = source
-                .open(key, cols, rows)
-                .and_then(|io| self.pane_from(key, io, cols, rows, None));
-            match opened {
-                Ok(pane) => panes.push(pane),
-                Err(e) => eprintln!("rusty_term: pane {key}: {e}"),
-            }
+            self.request_pane(key, r);
         }
         let focus = self
             .told
@@ -5414,6 +5514,8 @@ impl WindowState<'_> {
         });
         self.active = 0;
         self.layout_panes(0);
+        let live: Vec<u64> = self.tabs[0].panes.iter().map(|p| p.id).collect();
+        self.body.retain_offline(&live);
         self.retire_explorer_if_gone();
         if let Some(window) = &self.window {
             window.request_redraw();
@@ -5431,7 +5533,6 @@ impl WindowState<'_> {
         if self.float_drag.is_some_and(|d| !d.live) {
             self.float_drag = None;
         }
-        let source = self.source;
         let Some(tab) = self.tabs.get(self.active) else {
             // The layout comes after, and opens them with its own.
             return;
@@ -5447,14 +5548,7 @@ impl WindowState<'_> {
             if panes.iter().any(|p| p.id == key) {
                 continue;
             }
-            let (cols, rows) = (r.cols.max(1) as u16, r.rows.max(1) as u16);
-            let opened = source
-                .open(key, cols, rows)
-                .and_then(|io| self.pane_from(key, io, cols, rows, None));
-            match opened {
-                Ok(pane) => panes.push(pane),
-                Err(e) => eprintln!("rusty_term: pane {key}: {e}"),
-            }
+            self.request_pane(key, r);
         }
         let tab = &mut self.tabs[self.active];
         tab.panes = panes;
@@ -5506,9 +5600,11 @@ impl WindowState<'_> {
         let offline = body.offline();
         if link == (super::source::Link::Back { kept: false }) {
             self.tabs.clear();
+            self.opening.reset();
             self.floats.clear();
             self.float_drag = None;
             self.active = 0;
+            self.body.clear_offline();
         }
         if offline && self.popover_kind() == Some(Kind::Detached) {
             self.popover.close();
@@ -6965,6 +7061,14 @@ impl WindowState<'_> {
         }
     }
 
+    /// Note that pane `key`'s own connection is down or back (D1299).
+    fn show_offline(&mut self, key: u64, down: bool) {
+        self.body.set_offline(key, down);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     /// Leave search and copy mode, so the hosted page owns the keys
     /// outright and the prefix is never eaten by a mode behind it.
     fn end_terminal_modes(&mut self) {
@@ -7811,6 +7915,14 @@ impl WindowState<'_> {
         self.tabs.iter().any(|t| t.panes.iter().any(|p| p.id == id))
     }
 
+    /// Whether the pane instance `id`, `gen_` is this window's now: a pane
+    /// of the same key opened later is another instance.
+    fn has_pane_of(&self, id: u64, gen_: u64) -> bool {
+        self.tabs
+            .iter()
+            .any(|t| t.panes.iter().any(|p| p.id == id && p.gen_ == gen_))
+    }
+
     /// Handle one winit event addressed to this window.
     fn on_window_event(&mut self, event: WindowEvent) {
         if let (Some(access), Some(window)) = (self.access.as_mut(), self.window.as_ref()) {
@@ -8611,6 +8723,7 @@ impl<'a> App<'a> {
         let (bar_w, bar_h) = ui_font.cell_size();
         Ok(WindowState {
             source: self.source,
+            opening: Opening::default(),
             told: None,
             pinch: 0.0,
             armed: false,
@@ -8807,6 +8920,11 @@ impl ApplicationHandler<UserEvent> for App<'_> {
                     w.show_take(id, take);
                 }
             }
+            UserEvent::Offline(id, gen_, down) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.has_pane_of(id, gen_)) {
+                    w.show_offline(id, down);
+                }
+            }
             UserEvent::ClipboardRead(id, primary) => {
                 if let Some(w) = self.windows.iter_mut().find(|w| w.has_pane(id)) {
                     w.answer_clipboard_read(id, primary);
@@ -8863,6 +8981,11 @@ impl ApplicationHandler<UserEvent> for App<'_> {
             UserEvent::Tab(id, n, payload) => {
                 if let Some(w) = self.windows.iter_mut().find(|w| w.window_id() == Some(id)) {
                     w.tab_event(n, payload);
+                }
+            }
+            UserEvent::Opened(key, place, epoch, io) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.pane_opened(key, place, epoch, io);
                 }
             }
             UserEvent::Listed(ask, listed) => {
@@ -9917,6 +10040,20 @@ fn typed(key: &Key, plain: bool, repeat: bool) -> Option<Typed> {
 
 #[cfg(test)]
 mod tests {
+    use super::Opening;
+
+    #[test]
+    fn an_open_asked_before_a_fresh_attachment_is_not_taken_and_the_pane_is_asked_again() {
+        let mut opening = Opening::default();
+        let old = opening.ask(7).expect("asked");
+        assert_eq!(opening.ask(7), None, "one ask is out per pane");
+        opening.reset();
+        let new = opening.ask(7).expect("asked again after the reset");
+        assert!(!opening.answer(7, old), "the old answer is dropped");
+        assert!(opening.answer(7, new), "the new one is taken");
+        assert!(!opening.answer(7, new), "once");
+    }
+
     /// A hosted tab whose capture state a test flips from outside, as a
     /// worker reply or a timer would.
     struct Stub(std::rc::Rc<std::cell::Cell<bool>>);
@@ -11249,6 +11386,30 @@ mod tests {
             (sent, line)
         }
 
+        #[test]
+        fn a_readers_offline_notes_name_its_pane_instance() {
+            let grid = Arc::new(Mutex::new(Grid::new(10, 2)));
+            let parser = Arc::new(Mutex::new(AnsiParser::new()));
+            let mut told = Vec::new();
+            // The reader of instance 3 of key 7: a later pane of key 7 is
+            // instance 4, and the window ignores what instance 3 says late.
+            reader_loop(
+                (7, 3),
+                vec![Feed::Offline(true), Feed::Offline(false)].into_iter(),
+                None,
+                grid,
+                parser,
+                WakeFlag::default(),
+                |event| {
+                    if let UserEvent::Offline(id, gen_, down) = event {
+                        told.push((id, gen_, down));
+                    }
+                    true
+                },
+            );
+            assert_eq!(told, [(7, 3, true), (7, 3, false)]);
+        }
+
         /// Runs `reader_loop` over `steps` into `grid` and `parser`.
         fn feed(
             steps: Vec<Feed>,
@@ -11262,7 +11423,7 @@ mod tests {
             let mut sent = Vec::new();
             let handled = wake.clone();
             reader_loop(
-                7,
+                (7, 0),
                 steps.into_iter(),
                 replies,
                 Arc::clone(grid),

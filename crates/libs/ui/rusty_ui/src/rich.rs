@@ -42,6 +42,8 @@ impl Span {
 /// gives one character per line. Leading spaces on the first line are
 /// dropped if they would keep its first word or character from fitting. The
 /// measure must be monotone: adding text to a run never shrinks its width.
+/// This remeasures the line per word, so a very long line costs quadratic
+/// time; [`wrap_additive`] is linear for an additive measure.
 pub fn wrap(spans: &[Span], width: f32, measure: impl Fn(&str, Style) -> f32) -> Vec<Vec<Span>> {
     let fits = |line: &[Span]| line.iter().map(|s| measure(&s.text, s.style)).sum::<f32>() <= width;
     let mut out: Vec<Vec<Span>> = Vec::new();
@@ -81,6 +83,64 @@ pub fn wrap(spans: &[Span], width: f32, measure: impl Fn(&str, Style) -> f32) ->
                     push(&mut joined, c.encode_utf8(&mut [0; 4]), *style);
                 }
                 line = joined;
+            }
+        }
+    }
+    finish(&mut out, line);
+    out
+}
+
+/// As [`wrap`], for a measure that is additive: the width of joined text is the
+/// sum of its parts, so a line's width is the sum of its words' widths, each
+/// measured once, and a long line costs linear time. With a measure that kerns
+/// or shapes across a word or run boundary the lines could break differently
+/// from [`wrap`]; use that instead.
+pub fn wrap_additive(
+    spans: &[Span],
+    width: f32,
+    measure: impl Fn(&str, Style) -> f32,
+) -> Vec<Vec<Span>> {
+    let mut out: Vec<Vec<Span>> = Vec::new();
+    let mut line: Vec<Span> = Vec::new();
+    // The width of `line`: the sum of its tokens' widths, never remeasured.
+    let mut line_w = 0.0;
+    for token in tokens(spans) {
+        let token_w: f32 = token.frags.iter().map(|(st, t)| measure(t, *st)).sum();
+        if token.space {
+            // Spaces open only the first line; later they hang or are dropped.
+            if !line.is_empty() || out.is_empty() {
+                token.push_to(&mut line);
+                line_w += token_w;
+            }
+            continue;
+        }
+        if line_w + token_w <= width {
+            token.push_to(&mut line);
+            line_w += token_w;
+            continue;
+        }
+        // Leading spaces give way when they keep the word from fitting.
+        let before = std::mem::take(&mut line);
+        if has_text(&before) {
+            finish(&mut out, before);
+        }
+        if token_w <= width {
+            token.push_to(&mut line);
+            line_w = token_w;
+            continue;
+        }
+        line_w = 0.0;
+        for (style, text) in &token.frags {
+            for c in text.chars() {
+                let mut buf = [0; 4];
+                let s = c.encode_utf8(&mut buf);
+                let adv = measure(s, *style);
+                if line_w + adv > width && has_text(&line) {
+                    finish(&mut out, std::mem::take(&mut line));
+                    line_w = 0.0;
+                }
+                push(&mut line, s, *style);
+                line_w += adv;
             }
         }
     }
@@ -177,6 +237,58 @@ mod tests {
             .iter()
             .map(|l| l.iter().map(|s| s.text.as_str()).collect())
             .collect()
+    }
+
+    /// A run with a space inside kerns one unit tighter than its parts.
+    fn kern(s: &str, st: Style) -> f32 {
+        let tight = s.len() >= 3 && s.contains(' ') && !s.starts_with(' ');
+        m(s, st) - if tight { 1.0 } else { 0.0 }
+    }
+
+    #[test]
+    fn the_exact_wrap_honours_a_kerned_run_and_the_additive_one_sums_words() {
+        let spans = plain("ab cd");
+        assert_eq!(texts(&wrap(&spans, 4.0, kern)), ["ab cd"], "the run is 4");
+        assert_eq!(texts(&wrap_additive(&spans, 4.0, kern)), ["ab", "cd"]);
+    }
+
+    #[test]
+    fn the_additive_wrap_matches_the_exact_one_for_an_additive_measure() {
+        let bold = Style {
+            bold: true,
+            ..Style::default()
+        };
+        let spans = vec![
+            Span::new("  ab cd", Style::default()),
+            Span::new("efghij kl ", bold),
+            Span::new("mnopqrstu  v", Style::default()),
+        ];
+        for width in [0.0, 1.0, 3.0, 5.0, 9.0, 99.0] {
+            assert_eq!(
+                wrap(&spans, width, m),
+                wrap_additive(&spans, width, m),
+                "{width}"
+            );
+        }
+    }
+
+    /// Wrapping one long line measures bytes linearly in its length (card #2027).
+    #[test]
+    fn additive_wrap_measures_bytes_linearly_in_the_line() {
+        use std::cell::Cell;
+        let total = Cell::new(0usize);
+        let counted = |s: &str, st: Style| {
+            total.set(total.get() + s.len());
+            m(s, st)
+        };
+        let n = 20_000;
+        for text in ["x".repeat(n), "ab ".repeat(n / 3)] {
+            for width in [50.0, 1e9] {
+                total.set(0);
+                wrap_additive(&plain(&text), width, counted);
+                assert!(total.get() <= 3 * n, "measured {} bytes", total.get());
+            }
+        }
     }
 
     #[test]

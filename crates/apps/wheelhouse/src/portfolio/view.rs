@@ -13,10 +13,8 @@ pub struct Snapshot {
     /// When it was read (seconds); a stale one always shows this.
     pub as_of: u64,
     pub entities: Vec<Entity>,
-    /// Only findings that kept their evidence and PI's hedge.
+    /// Every finding PI returned; incomplete ones are flagged by the rows (D1061).
     pub findings: Vec<Finding>,
-    /// Findings left out for lacking either: the "n hidden: incomplete" line.
-    pub hidden: usize,
     /// PI said the answer is partial (exit 2): shows a Partial banner.
     pub partial: bool,
     /// More pages exist than were read.
@@ -87,27 +85,19 @@ impl View {
 }
 
 fn build(entities: Page<Entity>, findings: Page<Finding>, now: u64) -> View {
-    let total = findings.items.len();
-    let shown: Vec<Finding> = findings.items.into_iter().filter(insight).collect();
     let incomplete = entities.partial || findings.partial || entities.more || findings.more;
     // A confirmed empty portfolio needs a complete read; otherwise keep the flags.
-    if entities.items.is_empty() && total == 0 && !incomplete {
+    if entities.items.is_empty() && findings.items.is_empty() && !incomplete {
         return View::Empty { as_of: now };
     }
     View::Ready(Snapshot {
         as_of: now,
         entities: entities.items,
-        hidden: total - shown.len(),
-        findings: shown,
+        findings: findings.items,
         partial: entities.partial || findings.partial,
         truncated: entities.more || findings.more,
         grant_size: None,
     })
-}
-
-/// PT5: an insight needs evidence and PI's hedge.
-fn insight(f: &Finding) -> bool {
-    !f.evidence.is_empty() && f.hedged
 }
 
 fn reason(e: &SourceError) -> String {

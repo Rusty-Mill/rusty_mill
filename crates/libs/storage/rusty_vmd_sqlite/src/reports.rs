@@ -1,5 +1,6 @@
 //! SQLite [`ReportStore`]: report definitions and pushed snapshots that survive a restart.
 
+use crate::read_only::Mode;
 use crate::{
     check_schema, conflicting, connect, init, int, io, no_upgrade, read_only, uint, Schema,
 };
@@ -90,7 +91,7 @@ impl SqliteReports {
     /// Opens the existing report database at `path` for reading only, under the
     /// same rules as [`crate::SqliteStore::open_read_only`].
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, Error> {
-        let conn = read_only::open(path.as_ref(), &REPORTS)?;
+        let conn = read_only::open(path.as_ref(), &REPORTS, Mode::Read)?;
         Ok(Self { conn })
     }
 }

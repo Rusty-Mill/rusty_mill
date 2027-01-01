@@ -8,7 +8,7 @@ use super::{Basis, Finding, FindingKind, Snapshot, View, headline};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Plain,
-    /// A banner: partial, truncated, hidden, stale, failed.
+    /// A banner: partial, truncated, stale, failed.
     Notice,
     /// The last good snapshot shown after a failure.
     Dimmed,
@@ -99,13 +99,6 @@ fn snapshot(s: &Snapshot, now: u64, tone: Tone) -> Vec<Row> {
             Tone::Notice,
         ));
     }
-    if s.hidden > 0 {
-        out.push(row(
-            format!("{} hidden: incomplete", s.hidden),
-            "Left out because evidence or Portfolio Intelligence's advisory mark is missing.",
-            Tone::Notice,
-        ));
-    }
     let mut n = 0;
     for (kind, name, note) in SECTIONS {
         let group: Vec<_> = s.findings.iter().filter(|f| f.kind == kind).collect();
@@ -171,11 +164,13 @@ pub fn detail(view: &View, n: usize) -> Vec<Row> {
             }
         }
     };
-    let mut out = vec![row(
-        headline(f),
-        "Press Enter to go back to the list.",
-        tone,
-    )];
+    // The qualification leads the first visible row, ahead of any long evidence list.
+    let back = "Press Enter to go back to the list.";
+    let lead = match incomplete(f) {
+        Some(why) => format!("{} · {back}", flag(why)),
+        None => back.to_owned(),
+    };
+    let mut out = vec![row(headline(f), lead, tone)];
     entries(&mut out, "Repositories", &f.repositories);
     entries(&mut out, "Evidence", &f.evidence);
     if let (Some(since), Some(days)) = (&f.since, f.window_days) {
@@ -229,7 +224,25 @@ fn finding(f: &Finding, tone: Tone) -> Row {
         _ => "advisory, the owner decides",
     };
     let detail = format!("{basis} · {decide} · {} evidence", f.evidence.len());
+    let detail = match incomplete(f) {
+        Some(why) => format!("{} · {detail}", flag(why)),
+        None => detail,
+    };
     row(headline(f), detail, tone)
+}
+
+fn flag(why: &str) -> String {
+    format!("NOT AN EVIDENCED INSIGHT ({why})")
+}
+
+/// D1061: a finding lacking evidence or PI's hedge is shown, flagged, never dropped.
+fn incomplete(f: &Finding) -> Option<&'static str> {
+    match (f.evidence.is_empty(), f.hedged) {
+        (true, true) => Some("no evidence"),
+        (true, false) => Some("no evidence, not marked advisory"),
+        (false, false) => Some("not marked advisory"),
+        (false, true) => None,
+    }
 }
 
 /// "just now", "N min ago", "N h ago" or "N d ago".
@@ -270,7 +283,6 @@ mod tests {
                 label: "P".into(),
             }],
             findings: vec![finding(FindingKind::Duplicate)],
-            hidden: 0,
             partial: false,
             truncated: false,
             grant_size: None,
@@ -302,9 +314,9 @@ mod tests {
     }
 
     #[test]
-    fn notices_for_partial_truncated_hidden_and_stale() {
+    fn notices_for_partial_truncated_and_stale() {
         let mut s = snap();
-        (s.partial, s.truncated, s.hidden) = (true, true, 3);
+        (s.partial, s.truncated) = (true, true);
         let titles: Vec<_> = rows(&View::Ready(s), 100 + 301)
             .into_iter()
             .map(|r| r.title)
@@ -312,7 +324,52 @@ mod tests {
         assert!(titles.iter().any(|t| t == "This read is stale"));
         assert!(titles.iter().any(|t| t == "Partial"));
         assert!(titles.iter().any(|t| t == "More than one page"));
-        assert!(titles.iter().any(|t| t == "3 hidden: incomplete"));
+    }
+
+    #[test]
+    fn an_incomplete_finding_carries_a_text_flag_and_a_complete_one_does_not() {
+        let mut none = finding(FindingKind::Duplicate);
+        none.evidence.clear();
+        let mut unhedged = finding(FindingKind::Link);
+        unhedged.hedged = false;
+        let mut both = finding(FindingKind::Activity);
+        (both.evidence, both.hedged) = (vec![], false);
+        let mut s = snap();
+        s.findings = vec![none, unhedged, both, finding(FindingKind::Dormancy)];
+        let flagged: Vec<_> = rows(&View::Ready(s), 100)
+            .into_iter()
+            .filter(|r| r.item.is_some())
+            .map(|r| r.detail.starts_with("NOT AN EVIDENCED INSIGHT"))
+            .collect();
+        assert_eq!(flagged, [false, true, true, true]);
+    }
+
+    #[test]
+    fn an_opened_incomplete_finding_leads_with_the_flag_before_a_long_evidence_list() {
+        let mut f = finding(FindingKind::Duplicate);
+        f.hedged = false;
+        f.evidence = (0..50).map(|i| format!("e{i}")).collect();
+        let mut s = snap();
+        s.findings = vec![f, finding(FindingKind::Link)];
+        let v = View::Ready(s);
+        let d = detail(&v, 0);
+        assert!(d.len() > 50);
+        assert!(
+            d[0].detail
+                .starts_with("NOT AN EVIDENCED INSIGHT (not marked advisory)")
+        );
+        assert!(!detail(&v, 1)[0].detail.contains("NOT AN EVIDENCED"));
+        // Last-good view after a failure keeps the flag, dimmed.
+        let failed = View::Failed {
+            reason: "down".into(),
+            last: Some(Box::new(match v {
+                View::Ready(s) => s,
+                _ => unreachable!(),
+            })),
+        };
+        let d = detail(&failed, 0);
+        assert!(d[0].detail.starts_with("NOT AN EVIDENCED INSIGHT"));
+        assert_eq!(d[0].tone, Tone::Dimmed);
     }
 
     #[test]

@@ -22,5 +22,5 @@ pub use paint::{Pixmap, Rect, icons};
 pub use rusty_term_core::Theme;
 pub use scene::{Item, Material, Scene, TextRun};
 pub use text::{UiText, Weight};
-pub use tree::{Dir, Frame, Hit, Id, Node, Region, compose};
+pub use tree::{Access, Dir, Frame, Hit, Id, Node, Region, Role, Semantics, compose};
 pub use vector::Transform;
