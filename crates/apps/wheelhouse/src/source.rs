@@ -661,16 +661,22 @@ fn reattach(
     Ok((cell.latest.load(Ordering::SeqCst) == serial).then_some(attached))
 }
 
-/// Moves the window to `new` if `serial` is still the newest pick: the
-/// check and the swap are one step under the cell's lock, so an older pick
-/// cannot land after a newer one. Gives the state left, or `None` with
-/// nothing changed.
-fn install(cell: &Cell, serial: u64, new: Arc<State>) -> Option<Arc<State>> {
+/// Begins a pick and gives its serial. Under the cell's lock, so it waits
+/// for a publication in progress: a newer pick never begins between an older
+/// one's check and the end of its publication.
+fn begin(cell: &Cell) -> u64 {
+    let _fence = lock(&cell.cur);
+    cell.latest.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+/// Runs `f` on the window's state only while `serial` is still the newest
+/// pick, holding the cell's lock throughout. The check, the swap and every
+/// event the window is told are one step, so an older pick's success or
+/// failure never lands after a newer one. `None`, with `f` not run, once a
+/// newer pick has begun. `f` must not call back into the cell.
+fn publish<T>(cell: &Cell, serial: u64, f: impl FnOnce(&mut Arc<State>) -> T) -> Option<T> {
     let mut cur = lock(&cell.cur);
-    if cell.latest.load(Ordering::SeqCst) != serial {
-        return None;
-    }
-    Some(std::mem::replace(&mut *cur, new))
+    (cell.latest.load(Ordering::SeqCst) == serial).then(|| f(&mut cur))
 }
 
 /// Ends `old`'s events: marks it dead, closes its control link and wakes a
@@ -1130,39 +1136,39 @@ impl Source for MuxSource {
             return;
         };
         let (cell, dial) = (Arc::clone(&self.0), hub.dial());
-        let serial = cell.latest.fetch_add(1, Ordering::SeqCst) + 1;
+        let serial = begin(&cell);
         // Off the window's loop, and bounded here: resolving a host may
         // block where no deadline reaches (the TLS relay).
         std::thread::spawn(move || {
             let shown = format!("{} on {name}", listed.name);
             let told = |why: String| {
-                let remote = lock(&cell.current().remote).clone();
-                if let Some(remote) = remote {
-                    remote.notice(Some(Notice {
-                        title: format!("Can't show {shown}"),
-                        detail: why,
-                    }));
-                }
+                publish(&cell, serial, |cur| {
+                    if let Some(remote) = lock(&cur.remote).clone() {
+                        remote.notice(Some(Notice {
+                            title: format!("Can't show {shown}"),
+                            detail: why,
+                        }));
+                    }
+                });
             };
             let attached = match reattach(&cell, dial.as_ref(), &name, block, serial) {
                 Ok(Some(attached)) => attached,
                 Ok(None) => return,
                 Err(why) => return told(why),
             };
-            let Some(remote) = lock(&cell.current().remote).clone() else {
-                return;
-            };
             let new = attached.source.0.current();
-            let Some(old) = install(&cell, serial, new) else {
-                return;
-            };
-            retire(&old);
-            if let Some(hub) = old.hub.get() {
-                hub.show(Some(name));
-            }
-            remote.layout(Some(attached.first), Vec::new());
-            remote.focus(attached.focus);
-            attached.events.follow(remote);
+            publish(&cell, serial, |cur| {
+                let remote = lock(&cur.remote).clone()?;
+                let old = std::mem::replace(cur, new);
+                retire(&old);
+                if let Some(hub) = old.hub.get() {
+                    hub.show(Some(name));
+                }
+                remote.layout(Some(attached.first), Vec::new());
+                remote.focus(attached.focus);
+                attached.events.follow(remote);
+                Some(())
+            });
         });
     }
 
@@ -3640,10 +3646,43 @@ mod tests {
             let cell = &here.source.0;
             let (stale, newest) = (pick(&here), pick(&here));
             let before = cell.current();
-            assert!(super::super::install(cell, stale, there.source.s()).is_none());
+            assert!(super::super::publish(cell, stale, |_| unreachable!()).is_none());
             assert!(Arc::ptr_eq(&before, &cell.current()), "nothing moved");
-            let old = super::super::install(cell, newest, there.source.s()).expect("the newest");
+            let old =
+                super::super::publish(cell, newest, |cur| std::mem::replace(cur, there.source.s()))
+                    .expect("the newest");
             assert!(Arc::ptr_eq(&old, &before));
+        }
+
+        #[test]
+        fn a_newer_pick_waits_out_an_older_ones_publication() {
+            let (home, far) = (start_server(), start_server());
+            let (here, _) = window(&home, &far);
+            let cell = Arc::clone(&here.source.0);
+            let older = super::super::begin(&cell);
+            let (inside, entered) = std::sync::mpsc::channel();
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let publishing = Arc::clone(&cell);
+            let first = std::thread::spawn(move || {
+                super::super::publish(&publishing, older, |_| {
+                    inside.send(()).expect("entered");
+                    held.recv().expect("released");
+                })
+            });
+            entered
+                .recv_timeout(Duration::from_secs(5))
+                .expect("publishing");
+            let (began, newer) = std::sync::mpsc::channel();
+            let beginning = Arc::clone(&cell);
+            std::thread::spawn(move || began.send(super::super::begin(&beginning)));
+            // Mid-publication the newer pick cannot begin.
+            assert!(newer.recv_timeout(Duration::from_millis(300)).is_err());
+            release.send(()).expect("release");
+            assert!(first.join().expect("older").is_some(), "it was the newest");
+            let newest = newer.recv_timeout(Duration::from_secs(5)).expect("begun");
+            assert_eq!(newest, older + 1);
+            // Its failure, or success, now lands nowhere.
+            assert!(super::super::publish(&cell, older, |_| unreachable!()).is_none());
         }
 
         #[test]
