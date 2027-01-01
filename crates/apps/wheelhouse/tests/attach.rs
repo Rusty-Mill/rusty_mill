@@ -1706,3 +1706,38 @@ fn a_file_of_the_blocks_host_is_saved_in_the_downloads_folder() {
     }
     std::fs::remove_dir_all(&state).expect("cleanup");
 }
+
+#[test]
+fn a_server_that_stalls_a_pane_handshake_does_not_hold_the_caller() {
+    use std::os::unix::net::UnixListener as Std;
+    let socket = start_server();
+    let attached = attach(&socket, None).expect("attached");
+    let Tree::Pane(key) = attached.first else {
+        panic!("one block first: {:?}", attached.first);
+    };
+    // The server goes away and one that accepts and never answers takes its
+    // place: a pane's connection reaches it and waits for the handshake.
+    std::fs::remove_file(&socket).expect("unlink");
+    let stalled = Std::bind(&socket).expect("bind");
+    let held = std::thread::spawn(move || stalled.accept().map(|(s, _)| s));
+    let (done_tx, done) = channel();
+    let began = Instant::now();
+    attached.source.open_with(
+        key,
+        80,
+        24,
+        Box::new(move |io| {
+            let _ = done_tx.send(io.is_ok());
+        }),
+    );
+    // The window's event loop is free at once; the open is still waiting.
+    assert!(
+        began.elapsed() < Duration::from_secs(1),
+        "open_with blocked"
+    );
+    assert!(
+        done.recv_timeout(Duration::from_millis(500)).is_err(),
+        "the stalled handshake has not answered yet"
+    );
+    held.join().expect("accepted").expect("stream");
+}
