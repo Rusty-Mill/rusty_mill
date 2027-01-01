@@ -112,6 +112,14 @@ impl Readback {
     }
 }
 
+/// Where Approve would take a card, from one card read.
+struct Gate {
+    to: String,
+    /// For a merge: the pull request the card's refs name, `owner/repo#N`.
+    pr: Option<String>,
+    pr_head: Option<String>,
+}
+
 /// A comment being written in the open card.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Compose {
@@ -565,28 +573,55 @@ impl Tab {
 
     /// Where Approve would take the open card: the board's pending filing if
     /// it holds one, else the one gate the board marks out of its column.
-    /// `None` when the board marks no gate or more than one, or when pending
-    /// filings disagree (the tab never picks between gates or heads). The pull
-    /// request head comes only from the board's pending filing.
-    fn gate_of(&self, d: &Detail) -> Option<(String, Option<String>)> {
-        if let Some(first) = d.waiting.first() {
-            return d
-                .waiting
-                .iter()
-                .all(|w| w == first)
-                .then(|| (first.to.clone(), first.pr_head.clone()));
+    /// `None` when the board marks no gate or more than one, when pending
+    /// filings disagree, or, for a merge (into Done), when the card's refs
+    /// name more than one pull request or heads conflict (the tab never picks
+    /// between gates, pull requests or heads). The pull request and head come
+    /// only from this one card read: the pending filing and the card's refs.
+    fn gate_of(&self, d: &Detail) -> Option<Gate> {
+        let (to, filed) = match d.waiting.first() {
+            Some(first) => {
+                if !d.waiting.iter().all(|w| w == first) {
+                    return None;
+                }
+                (first.to.clone(), first.pr_head.clone())
+            }
+            None => {
+                let col = self.columns.iter().find(|c| c.id == d.column)?;
+                match col.gates.as_slice() {
+                    [to] => (to.clone(), None),
+                    _ => return None,
+                }
+            }
+        };
+        if to != "done" {
+            return Some(Gate {
+                to,
+                pr: None,
+                pr_head: filed,
+            });
         }
-        let col = self.columns.iter().find(|c| c.id == d.column)?;
-        match col.gates.as_slice() {
-            [to] => Some((to.clone(), None)),
-            _ => None,
+        let mut prs: Vec<&str> = d.prs.iter().map(|p| p.pr.as_str()).collect();
+        prs.sort_unstable();
+        prs.dedup();
+        let mut heads: Vec<&str> = d.prs.iter().filter_map(|p| p.head.as_deref()).collect();
+        heads.extend(filed.as_deref());
+        heads.sort_unstable();
+        heads.dedup();
+        if prs.len() > 1 || heads.len() > 1 {
+            return None;
         }
+        Some(Gate {
+            to,
+            pr: prs.first().map(|p| (*p).to_owned()),
+            pr_head: heads.first().map(|h| (*h).to_owned()),
+        })
     }
 
     fn no_gate(d: &Detail) -> String {
         let name = d.number.map_or("This card".into(), |n| format!("#{n}"));
         format!(
-            "{name} has no single gate to approve (none marked, several, or pending filings that differ)."
+            "{name} has no single gate to approve (none marked, several, pending filings that differ, or a merge whose pull request or head is not one)."
         )
     }
 
@@ -634,7 +669,8 @@ impl Tab {
             self.open = Some((id, d));
             return None;
         };
-        let Some((to, pr_head)) = self.gate_of(&d).filter(|_| !d.digest.is_empty()) else {
+        let Some(Gate { to, pr, pr_head }) = self.gate_of(&d).filter(|_| !d.digest.is_empty())
+        else {
             self.notice = Some(Self::no_gate(&d));
             self.open = Some((id, d));
             return None;
@@ -646,6 +682,9 @@ impl Tab {
             self.label(&d.column),
             self.label(&to)
         );
+        if let Some(p) = &pr {
+            text.push_str(&format!("\nPull request: {p}"));
+        }
         if let Some(h) = &pr_head {
             text.push_str(&format!("\nPull request head: {h}"));
         }
@@ -2707,6 +2746,74 @@ mod tests {
             panic!()
         };
         assert_eq!((to.as_str(), pr_head.as_deref()), ("done", Some("abc123")));
+    }
+
+    const MERGE_CARD: &str = r#"{"text_digest":"03e5680676b8a12c","card":{"id":"u1","number":1,"title":"One",
+        "project":"p","column":"review","rev":9,"duties":[
+        {"duty":"approval","pending":true,"from":"review","to":"done"}],"refs":[REFS]}}"#;
+
+    fn merge_card(refs: &str) -> String {
+        MERGE_CARD.replace("REFS", refs)
+    }
+
+    #[test]
+    fn the_merge_confirm_names_the_pr_and_head_from_the_cards_refs() {
+        let card =
+            merge_card(r#"{"ref":"pr:o/r#7@abc123","relation":"evidence","status":"listed"}"#);
+        let mut t = at_gate();
+        t.open = Some(("u1".into(), view::detail(&card).unwrap()));
+        assert_eq!(t.key(Key::Approve), Some(Read::Card { id: "u1".into() }));
+        t.reply(Ok(&card));
+        let (_, text, _) = t.confirm().unwrap();
+        assert!(
+            text.ends_with("Pull request: o/r#7\nPull request head: abc123"),
+            "{text}"
+        );
+        let Write::Approve { pr_head, .. } = sent(&mut t) else {
+            panic!()
+        };
+        assert_eq!(pr_head.as_deref(), Some("abc123"));
+    }
+
+    #[test]
+    fn a_card_ref_pr_without_a_head_is_shown_and_no_head_is_guessed() {
+        let card = merge_card(
+            r#"{"ref":"url:https://github.com/o/r/pull/7","relation":"evidence","status":"listed"}"#,
+        );
+        let mut t = at_gate();
+        t.open = Some(("u1".into(), view::detail(&card).unwrap()));
+        t.key(Key::Approve);
+        t.reply(Ok(&card));
+        assert!(t.confirm().unwrap().1.ends_with("Pull request: o/r#7"));
+        let Write::Approve { pr_head, .. } = sent(&mut t) else {
+            panic!()
+        };
+        assert_eq!(pr_head, None);
+    }
+
+    #[test]
+    fn conflicting_heads_or_several_prs_withhold_a_merge_approval() {
+        for refs in [
+            r#"{"ref":"pr:o/r#7@aaa","relation":"evidence"},{"ref":"pr:o/r#7@bbb","relation":"evidence"}"#,
+            r#"{"ref":"pr:o/r#7","relation":"evidence"},{"ref":"pr:o/r#8","relation":"evidence"}"#,
+        ] {
+            let card = merge_card(refs);
+            let mut t = at_gate();
+            t.open = Some(("u1".into(), view::detail(&card).unwrap()));
+            assert_eq!(t.key(Key::Approve), None, "{refs}");
+            assert!(said(&t).contains("no single gate"));
+        }
+    }
+
+    #[test]
+    fn a_ref_head_that_differs_from_the_pending_filings_withholds_approval() {
+        let card = r#"{"text_digest":"d","card":{"id":"u1","number":1,"title":"One",
+            "project":"p","column":"review","rev":9,"duties":[
+            {"duty":"approval","pending":true,"from":"review","to":"done","pr_head":"aaa"}],
+            "refs":[{"ref":"pr:o/r#7@bbb","relation":"evidence"}]}}"#;
+        let mut t = at_gate();
+        t.open = Some(("u1".into(), view::detail(card).unwrap()));
+        assert_eq!(t.key(Key::Approve), None);
     }
 
     #[test]

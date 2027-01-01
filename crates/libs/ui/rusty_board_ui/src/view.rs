@@ -106,6 +106,16 @@ pub struct Detail {
     pub digest: String,
     /// Approvals the board holds pending on this card at its current column.
     pub waiting: Vec<Waiting>,
+    /// Pull requests the card's own `refs` name, each with the head it pins, if any.
+    pub prs: Vec<PrRef>,
+}
+
+/// A pull request a card's refs name: `owner/repo#123`, and the head commit when
+/// the ref pins one (`pr:owner/repo#123@<head>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrRef {
+    pub pr: String,
+    pub head: Option<String>,
 }
 
 /// An approval filed and waiting for the owner, from the card's own duties.
@@ -360,6 +370,47 @@ pub fn detail(text: &str) -> Res<Detail> {
             .unwrap_or_default()
             .to_owned(),
         waiting: waiting(c),
+        prs: pull_requests(c),
+    })
+}
+
+/// The pull requests in the card's `refs` (`pr:owner/repo#N[@head]`, or a
+/// `url:` ref that is a GitHub pull link), each once, in the order given.
+fn pull_requests(c: &Value) -> Vec<PrRef> {
+    let mut out: Vec<PrRef> = Vec::new();
+    let refs = c
+        .get("refs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    for r in refs.filter_map(|r| r.get("ref").and_then(Value::as_str)) {
+        let Some(p) = pr_of(r) else { continue };
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn pr_of(r: &str) -> Option<PrRef> {
+    if let Some(rest) = r.strip_prefix("pr:") {
+        let (pr, head) = match rest.split_once('@') {
+            Some((pr, h)) => (pr, Some(h).filter(|h| !h.is_empty() && *h != "latest")),
+            None => (rest, None),
+        };
+        return Some(PrRef {
+            pr: pr.to_owned(),
+            head: head.map(str::to_owned),
+        });
+    }
+    let path = r.strip_prefix("url:https://github.com/")?;
+    let path = path.split(['?', '#']).next()?;
+    let mut seg = path.split('/');
+    let (owner, repo, kind, n) = (seg.next()?, seg.next()?, seg.next()?, seg.next()?);
+    let numeric = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    (kind == "pull" && numeric && seg.next().is_none()).then(|| PrRef {
+        pr: format!("{owner}/{repo}#{n}"),
+        head: None,
     })
 }
 
