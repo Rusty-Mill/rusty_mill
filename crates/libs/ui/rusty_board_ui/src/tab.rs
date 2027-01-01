@@ -361,7 +361,7 @@ impl Tab {
         }
     }
 
-    /// Keys while a card is open: Left or Enter go back, Refresh reads all
+    /// Keys while a card is open: Left goes back, Enter writes a comment, Refresh reads all
     /// again, a new project closes it; the rest do nothing.
     fn key_in_detail(&mut self, key: Key) -> Option<Read> {
         self.notice = None;
@@ -546,6 +546,17 @@ impl Tab {
     fn ask_move(&mut self) {
         if self.busy() || self.approving.is_some() {
             return;
+        }
+        match &self.access {
+            Some(a) if a.allows(Kind::Move) => {}
+            Some(_) => {
+                self.notice = Some("Read-only: this credential cannot move cards.".into());
+                return;
+            }
+            None => {
+                self.notice = Some("Not ready: what this credential may do is unknown.".into());
+                return;
+            }
         }
         let Some((id, d)) = &self.open else {
             return;
@@ -785,13 +796,25 @@ impl Tab {
         if let Some(n) = &self.notice {
             return Some(n.clone());
         }
-        matches!(self.step, Some(Step::Write)).then(|| "Moving: waiting for the board.".into())
+        if !matches!(self.step, Some(Step::Write)) {
+            return None;
+        }
+        let doing = match self.writing.as_ref().map(Write::kind) {
+            Some(Kind::Comment) => "Commenting",
+            Some(Kind::Approve) => "Approving",
+            Some(Kind::InboxAct) => "Acting",
+            Some(Kind::Move) | None => "Moving",
+        };
+        Some(format!("{doing}: waiting for the board."))
     }
 
     /// The columns the open card can move to, while none is out.
     fn popover(&self) -> Option<Popover> {
         let (_, d) = self.open.as_ref()?;
         if matches!(self.step, Some(Step::Write)) {
+            return None;
+        }
+        if !self.access.as_ref().is_some_and(|a| a.allows(Kind::Move)) {
             return None;
         }
         let to = self.target()?;
@@ -2485,6 +2508,48 @@ mod tests {
             Over::default(),
             "closed card, nothing floats"
         );
+    }
+
+    #[test]
+    fn a_read_only_credential_is_offered_no_move() {
+        let mut t = opened();
+        t.access = Some(Access::parse(r#"{"authenticated":true,"capabilities":[]}"#).unwrap());
+        assert!(t.shown().over.popover.is_none(), "no choice is drawn");
+        t.key(Key::Right);
+        assert_eq!(t.confirm(), None, "no Move confirm");
+        assert!(said(&t).contains("Read-only"), "{}", said(&t));
+        t.access = None;
+        t.key(Key::Right);
+        assert_eq!(t.confirm(), None, "unknown access offers none either");
+    }
+
+    #[test]
+    fn the_waiting_toast_names_the_write_in_flight() {
+        let mut t = opened();
+        t.step = Some(Step::Write);
+        for (w, word) in [
+            (
+                Write::Move {
+                    id: "u1".into(),
+                    to: "done".into(),
+                    state: None,
+                    if_rev: 7,
+                },
+                "Moving",
+            ),
+            (
+                Write::Comment {
+                    id: "u1".into(),
+                    text: "x".into(),
+                    kind: CommentKind::WRITTEN[0],
+                    resolves: None,
+                },
+                "Commenting",
+            ),
+        ] {
+            t.writing = Some(w);
+            assert_eq!(t.toast(), Some(format!("{word}: waiting for the board.")));
+        }
     }
 
     const GATED: &str = r#"{"columns":[{"id":"ready","label":"Ready","kind":"queue"},
