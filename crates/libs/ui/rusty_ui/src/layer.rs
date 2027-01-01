@@ -99,7 +99,9 @@ pub fn settle(
     offset: f32,
     focus: Option<Id>,
 ) -> f32 {
+    // A scroll column like `layer_scroll`'s, so a growing root is not stretched.
     let probe = Node::column()
+        .scroll(0.0)
         .child(content.clone())
         .child(Node::row().id(Id::MAX).height(1.0));
     let bounds = Rect {
@@ -447,5 +449,19 @@ mod tests {
             Some(3),
             "revealed before it is activated"
         );
+    }
+
+    #[test]
+    fn settle_measures_a_growing_root_as_the_scroll_box_lays_it_out() {
+        let font = UiText::embedded().expect("fonts");
+        let grow = || {
+            Node::column()
+                .grow(1.0)
+                .child(Node::row().grow(1.0))
+                .child(btn(5))
+        };
+        assert_eq!(settle(&grow(), &font, 120.0, 56.0, 0.0, Some(5)), 0.0);
+        let f = laid(layer_scroll(VIEW, short(), 9, (8, 0.0), grow()));
+        assert!(f.hits.iter().any(|h| h.id == 5), "the button is shown");
     }
 }
