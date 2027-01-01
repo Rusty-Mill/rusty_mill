@@ -1,0 +1,24 @@
+[package]
+name = "rusty_mux_pythrust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "MIT"
+description = "pythrust-mux: line-protocol bridge that puts one rusty_mux block in the PythRust Workbench's terminal pane."
+repository = "https://github.com/Rusty-Mill/rusty_mill"
+publish = false
+
+[package.metadata.rusty_mill]
+layer = "apps"
+
+# The Workbench starts this name from the folder its own executable is in.
+[[bin]]
+name = "pythrust-mux"
+path = "src/main.rs"
+
+[dependencies]
+rusty_mux_client = { workspace = true, features = ["screen"] }
+rusty_mux_core = { workspace = true }
+rusty_mux_proto = { workspace = true }
+rusty_term_core = { workspace = true, features = ["gui"] }
+rusty_uuid = { workspace = true }

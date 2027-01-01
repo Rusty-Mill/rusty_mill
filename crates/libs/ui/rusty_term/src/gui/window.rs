@@ -240,6 +240,9 @@ pub(crate) enum UserEvent {
     DownloadProgress(super::source::Notice),
     /// A host refused to re-run a pane's command (D101): why.
     RerunRefused(String),
+    /// Pane `key`, asked for at `cols × rows` in attachment `epoch`, opened
+    /// or failed ([`Source::open_with`]).
+    Opened(u64, (u16, u16), u64, std::io::Result<super::source::PaneIo>),
     /// What a hosted tab's worker thread posted ([`Poster::post`]): the
     /// window that asked and the payload for [`ExternalTab::event`].
     Tab(WindowId, usize, Box<dyn std::any::Any + Send>),
@@ -829,6 +832,8 @@ struct WindowState<'a> {
     /// The window's source of panes and layout. The window never edits its
     /// layout (pack D102).
     source: &'a dyn Source,
+    /// The panes `source` is still opening, off the event loop.
+    opening: Opening,
     /// The focus last told to `source` or told by it.
     told: Option<u64>,
     /// The pinch gesture's summed magnification so far (C62).
@@ -1062,6 +1067,34 @@ struct WindowState<'a> {
     /// AccessKit accessibility-tree state (C20), created alongside the OS
     /// window in `ensure_window`. `None` before the window exists.
     access: Option<super::access::AccessState>,
+}
+
+/// The panes a window has asked its source to open, off the event loop.
+#[derive(Default)]
+struct Opening {
+    /// Counts the attachments as a fresh client: an open asked for in an
+    /// earlier one is answered for a connection that is gone.
+    epoch: u64,
+    keys: std::collections::HashSet<u64>,
+}
+
+impl Opening {
+    /// The epoch to ask for pane `key` in, unless it is already asked for.
+    fn ask(&mut self, key: u64) -> Option<u64> {
+        self.keys.insert(key).then_some(self.epoch)
+    }
+
+    /// Whether the answer for `key` asked in `epoch` is still wanted.
+    fn answer(&mut self, key: u64, epoch: u64) -> bool {
+        epoch == self.epoch && self.keys.remove(&key)
+    }
+
+    /// Attached anew: every ask out is forgotten, and the layout that follows
+    /// asks again.
+    fn reset(&mut self) {
+        self.keys.clear();
+        self.epoch += 1;
+    }
 }
 
 impl WindowState<'_> {
@@ -5355,6 +5388,61 @@ impl WindowState<'_> {
         }
     }
 
+    /// Asks the source for pane `key` to fill `r`, off the event loop: a
+    /// slow server holds the pane back, not the window. One ask is out per
+    /// pane; [`Self::pane_opened`] takes the answer.
+    fn request_pane(&mut self, key: u64, r: Rect) {
+        let Some(epoch) = self.opening.ask(key) else {
+            return;
+        };
+        let place = (r.cols.max(1) as u16, r.rows.max(1) as u16);
+        let proxy = self.proxy.clone();
+        self.source.open_with(
+            key,
+            place.0,
+            place.1,
+            Box::new(move |io| {
+                let _ = proxy.send_event(UserEvent::Opened(key, place, epoch, io));
+            }),
+        );
+    }
+
+    /// Pane `key` opened: shown if the active tab still wants it, else
+    /// dropped, which ends it at the source.
+    fn pane_opened(
+        &mut self,
+        key: u64,
+        (cols, rows): (u16, u16),
+        epoch: u64,
+        io: std::io::Result<PaneIo>,
+    ) {
+        if !self.opening.answer(key, epoch) {
+            return;
+        }
+        let io = match io {
+            Ok(io) => io,
+            Err(e) => return eprintln!("rusty_term: pane {key}: {e}"),
+        };
+        let wanted = self.tabs.get(self.active).is_some_and(|tab| {
+            tab.panes.iter().all(|p| p.id != key)
+                && self
+                    .places_of(&tab.layout, false, tab.focus, &self.floats)
+                    .iter()
+                    .any(|(id, _)| *id == key)
+        });
+        if !wanted {
+            return;
+        }
+        match self.pane_from(key, io, cols, rows, None) {
+            Ok(pane) => self.tabs[self.active].panes.push(pane),
+            Err(e) => return eprintln!("rusty_term: pane {key}: {e}"),
+        }
+        self.layout_panes(self.active);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     /// Show the source's `tree` with `floats` over it: the floats are told
     /// with the layout so a pane that moves between them never closes.
     fn show_scene(&mut self, tree: Option<Tree>, floats: Vec<Float>) {
@@ -5370,7 +5458,6 @@ impl WindowState<'_> {
     /// source), keep the focus if it is still shown. `None` closes the
     /// window.
     fn show_tree(&mut self, tree: Option<Tree>) {
-        let source = self.source;
         let Some(tree) = tree else {
             self.closed = true;
             return;
@@ -5392,14 +5479,7 @@ impl WindowState<'_> {
             if panes.iter().any(|p| p.id == key) {
                 continue;
             }
-            let (cols, rows) = (r.cols.max(1) as u16, r.rows.max(1) as u16);
-            let opened = source
-                .open(key, cols, rows)
-                .and_then(|io| self.pane_from(key, io, cols, rows, None));
-            match opened {
-                Ok(pane) => panes.push(pane),
-                Err(e) => eprintln!("rusty_term: pane {key}: {e}"),
-            }
+            self.request_pane(key, r);
         }
         let focus = self
             .told
@@ -5431,7 +5511,6 @@ impl WindowState<'_> {
         if self.float_drag.is_some_and(|d| !d.live) {
             self.float_drag = None;
         }
-        let source = self.source;
         let Some(tab) = self.tabs.get(self.active) else {
             // The layout comes after, and opens them with its own.
             return;
@@ -5447,14 +5526,7 @@ impl WindowState<'_> {
             if panes.iter().any(|p| p.id == key) {
                 continue;
             }
-            let (cols, rows) = (r.cols.max(1) as u16, r.rows.max(1) as u16);
-            let opened = source
-                .open(key, cols, rows)
-                .and_then(|io| self.pane_from(key, io, cols, rows, None));
-            match opened {
-                Ok(pane) => panes.push(pane),
-                Err(e) => eprintln!("rusty_term: pane {key}: {e}"),
-            }
+            self.request_pane(key, r);
         }
         let tab = &mut self.tabs[self.active];
         tab.panes = panes;
@@ -5506,6 +5578,7 @@ impl WindowState<'_> {
         let offline = body.offline();
         if link == (super::source::Link::Back { kept: false }) {
             self.tabs.clear();
+            self.opening.reset();
             self.floats.clear();
             self.float_drag = None;
             self.active = 0;
@@ -8611,6 +8684,7 @@ impl<'a> App<'a> {
         let (bar_w, bar_h) = ui_font.cell_size();
         Ok(WindowState {
             source: self.source,
+            opening: Opening::default(),
             told: None,
             pinch: 0.0,
             armed: false,
@@ -8863,6 +8937,11 @@ impl ApplicationHandler<UserEvent> for App<'_> {
             UserEvent::Tab(id, n, payload) => {
                 if let Some(w) = self.windows.iter_mut().find(|w| w.window_id() == Some(id)) {
                     w.tab_event(n, payload);
+                }
+            }
+            UserEvent::Opened(key, place, epoch, io) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.pane_opened(key, place, epoch, io);
                 }
             }
             UserEvent::Listed(ask, listed) => {
@@ -9917,6 +9996,20 @@ fn typed(key: &Key, plain: bool, repeat: bool) -> Option<Typed> {
 
 #[cfg(test)]
 mod tests {
+    use super::Opening;
+
+    #[test]
+    fn an_open_asked_before_a_fresh_attachment_is_not_taken_and_the_pane_is_asked_again() {
+        let mut opening = Opening::default();
+        let old = opening.ask(7).expect("asked");
+        assert_eq!(opening.ask(7), None, "one ask is out per pane");
+        opening.reset();
+        let new = opening.ask(7).expect("asked again after the reset");
+        assert!(!opening.answer(7, old), "the old answer is dropped");
+        assert!(opening.answer(7, new), "the new one is taken");
+        assert!(!opening.answer(7, new), "once");
+    }
+
     /// A hosted tab whose capture state a test flips from outside, as a
     /// worker reply or a timer would.
     struct Stub(std::rc::Rc<std::cell::Cell<bool>>);

@@ -156,6 +156,19 @@ impl Dismiss {
         }
     }
 
+    /// The tab closed: forget a flow that has sent nothing, so a late reply
+    /// cannot raise a confirm over a fresh pane. A move already sent stays
+    /// tracked and still reports its result.
+    pub(crate) fn abandon(&mut self) {
+        if matches!(
+            self.phase,
+            Phase::Access { .. } | Phase::Card { .. } | Phase::Confirm(_)
+        ) {
+            self.phase = Phase::Idle;
+            self.out = None;
+        }
+    }
+
     /// The confirm's Dismiss button: the move, fenced on the revision shown.
     pub(crate) fn confirm(&mut self) -> Option<Step> {
         let Phase::Confirm(t) = std::mem::take(&mut self.phase) else {
@@ -699,5 +712,35 @@ mod tests {
         for other in ["Write::Approve", "Write::InboxAct", "card_close"] {
             assert!(!code.contains(other), "{other}");
         }
+    }
+
+    #[test]
+    fn closing_during_the_card_read_drops_the_late_reply() {
+        let mut d = Dismiss::default();
+        let whoami = d.start(Some(&choose_line())).unwrap();
+        let get = d.reply(whoami.token, &ok(ADMIN)).unwrap();
+        d.abandon();
+        assert!(!d.busy());
+        let body = card(r#""needs-nano""#, "ready", 5);
+        assert_eq!(d.reply(get.token, &ok(&body)), None);
+        assert!(d.panel().is_none(), "no confirm over a fresh pane");
+    }
+
+    #[test]
+    fn closing_with_the_confirm_up_cancels_it() {
+        let mut d = read_as(&card(r#""needs-nano""#, "ready", 5));
+        assert!(d.panel().is_some());
+        d.abandon();
+        assert!(d.panel().is_none() && !d.busy());
+    }
+
+    #[test]
+    fn a_move_already_sent_survives_a_close_and_still_reports() {
+        let mut d = read_as(&card(r#""needs-nano""#, "ready", 5));
+        let mv = d.confirm().unwrap();
+        d.abandon();
+        assert!(d.busy(), "the move is still tracked");
+        let next = d.reply(mv.token, &ok(&done()));
+        assert!(next.is_some(), "the receipt goes on to the note");
     }
 }
