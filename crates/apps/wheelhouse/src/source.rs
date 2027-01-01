@@ -733,6 +733,23 @@ fn open_on(
     cols: u16,
     rows: u16,
 ) -> std::io::Result<PaneIo> {
+    let (block, io) = admit(st, attached, key, cols, rows)?;
+    block.apply_owned();
+    Ok(io)
+}
+
+/// [`open_on`] up to the lease: the pane is published, and its first apply
+/// is owned by the caller, who makes it with [`Block::apply_owned`]. The
+/// apply is marked under way before the pane is visible, so the window's
+/// focus, run in between, records its want and leaves the apply to the
+/// opener's thread.
+fn admit(
+    st: &Arc<State>,
+    attached: &Arc<AtomicBool>,
+    key: u64,
+    cols: u16,
+    rows: u16,
+) -> std::io::Result<(Arc<Block>, PaneIo)> {
     let gone = || st.dead.load(Ordering::SeqCst) || attached.load(Ordering::SeqCst);
     let retired = || std::io::Error::other("the connection changed before the pane opened");
     let block = st
@@ -760,14 +777,13 @@ fn open_on(
         return Err(retired());
     }
     shown.blocks.retain(|_, b| b.strong_count() > 0);
+    // Owned before it is visible: no other thread can take the first apply.
+    pane.0.applying.store(true, Ordering::SeqCst);
     shown.blocks.insert(key, Arc::downgrade(&pane.0));
     // Recorded with the focus, under the lock: a focus change after this
     // sets it again and is the one applied last.
     pane.0.want(shown.focus == Some(key));
     drop(shown);
-    // A writer gate of a retired attachment refuses this, so one that
-    // retires from here asks the server nothing.
-    pane.0.apply_wanted();
     let serves_clipboard = pane.0.clipboard;
     // A lease event may have come before the pane was known as this
     // window's: its headers are read again once everything sent so far is
@@ -783,13 +799,15 @@ fn open_on(
             Message::Sync { req }
         },
     );
-    Ok(PaneIo {
+    let block = Arc::clone(&pane.0);
+    let io = PaneIo {
         writer: Box::new(pane),
         feed: Box::new(feed.into_iter()),
         // The server's own terminal answers the program's queries.
         answers_queries: false,
         serves_clipboard,
-    })
+    };
+    Ok((block, io))
 }
 
 /// Marks `old` dead: its reader's output stops at once. In memory only, so
@@ -3050,6 +3068,12 @@ impl Block {
         if self.applying.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.apply_owned();
+    }
+
+    /// [`Self::apply_wanted`] for the one that already owns the apply: it
+    /// set `applying` before anyone else could see the block.
+    fn apply_owned(&self) {
         loop {
             self.stale.store(false, Ordering::SeqCst);
             self.update(|lease, send| lease.want(self.wanted.load(Ordering::SeqCst), send));
@@ -4166,8 +4190,10 @@ mod tests {
 
         /// Waits until the bytes sent to the server stop changing.
         fn settled(up: &AtomicUsize) -> usize {
+            let by = std::time::Instant::now() + PATIENCE;
             let mut last = up.load(Ordering::SeqCst);
             loop {
+                assert!(std::time::Instant::now() < by, "the bytes never settle");
                 std::thread::sleep(Duration::from_millis(300));
                 let now = up.load(Ordering::SeqCst);
                 if now == last {
@@ -4251,6 +4277,41 @@ mod tests {
             block.applying.store(false, Ordering::SeqCst);
             block.apply_wanted();
             assert!(!block.lease().held, "the lease follows the latest focus");
+        }
+
+        #[test]
+        fn the_opener_owns_the_first_lease_apply_and_a_focus_in_between_wins() {
+            let real = start_server();
+            let (proxy, _, _, up) = counting_proxy(&real);
+            let attached = attach(&proxy, None).expect("a session");
+            let key = attached.focus;
+            let state = attached.source.s();
+            // The pane is focused when it is published.
+            state.shown().focus = Some(key);
+            let quiet = settled(&up);
+            let attachment = super::super::attachment(&state);
+            // Published, its first apply not yet made: the barrier.
+            let (block, _io) =
+                super::super::admit(&state, &attachment, key, 80, 24).expect("published");
+            assert!(block.applying.load(Ordering::SeqCst), "the opener owns it");
+            let opened = settled(&up);
+            // The window moves the focus to another pane now.
+            state.focus(u64::MAX);
+            assert_eq!(settled(&up), opened, "the window's focus applied nothing");
+            assert!(
+                !block.wanted.load(Ordering::SeqCst),
+                "the newest focus is wanted"
+            );
+            // The opener's apply follows and applies the newest: no acquire.
+            block.apply_owned();
+            assert!(!block.lease().held, "the lease was never taken");
+            assert!(!block.applying.load(Ordering::SeqCst));
+            // Positive control: a wanted lease does reach the wire.
+            block.want_lease(true);
+            assert!(
+                settled(&up) > opened.max(quiet),
+                "an acquire is seen on the wire"
+            );
         }
 
         #[test]
