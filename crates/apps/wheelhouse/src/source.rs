@@ -823,24 +823,34 @@ impl Source for MuxSource {
     }
 
     fn open(&self, key: u64, cols: u16, rows: u16) -> std::io::Result<PaneIo> {
-        let block = self
-            .s()
+        // One state from start to end: this runs on a worker (`open_with`),
+        // and the window may pick another host meanwhile.
+        let st = self.s();
+        let retired = || std::io::Error::other("the host was switched before the pane opened");
+        let block = st
             .shown()
             .keys
             .id(key)
             .ok_or_else(|| std::io::Error::other(format!("no block has key {key}")))?;
+        if st.dead.load(Ordering::Acquire) {
+            return Err(retired());
+        }
         let (pane, feed) = Block::open(
-            &self.s().socket,
+            &st.socket,
             Shared {
-                takeovers: &self.s().takeovers,
-                retired: &self.s().dead,
+                takeovers: &st.takeovers,
+                retired: &st.dead,
             },
             block,
             (cols, rows),
         )
         .map_err(std::io::Error::other)?;
-        let st = self.s();
         let mut shown = st.shown();
+        // Retired while it connected: not published, no lease asked for; the
+        // pane ends as it drops.
+        if st.dead.load(Ordering::SeqCst) {
+            return Err(retired());
+        }
         shown.blocks.retain(|_, b| b.strong_count() > 0);
         shown.blocks.insert(key, Arc::downgrade(&pane.0));
         pane.0.want_lease(shown.focus == Some(key));
@@ -850,8 +860,8 @@ impl Source for MuxSource {
         // window's: its headers are read again once everything sent so far is
         // answered.
         // Recorded before it is sent: the answer can come back first.
-        self.s().send(|req| {
-            lock(&self.s().opened).insert(req);
+        st.send(|req| {
+            lock(&st.opened).insert(req);
             Message::Sync { req }
         });
         Ok(PaneIo {
@@ -3951,6 +3961,18 @@ mod tests {
                     Err(Timeout) => assert!(std::time::Instant::now() < by, "{what}"),
                 }
             }
+        }
+
+        #[test]
+        fn an_open_for_a_retired_state_publishes_no_pane_and_takes_no_lease() {
+            let real = start_server();
+            let attached = attach(&real, None).expect("a session");
+            let key = attached.focus;
+            let state = attached.source.s();
+            super::super::retire_flag(&state.dead);
+            let opened = attached.source.open(key, 80, 24);
+            assert!(opened.is_err(), "a retired state opens nothing");
+            assert!(state.shown().blocks.is_empty(), "the pane is not published");
         }
 
         #[test]
