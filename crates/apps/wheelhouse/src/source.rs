@@ -542,6 +542,16 @@ impl State {
         req
     }
 
+    /// [`Self::send`] unless `live` says not, judged under the control lock.
+    fn send_if(&self, live: impl FnOnce() -> bool, make: impl FnOnce(u64) -> Message) {
+        let control = &mut self.control.lock().unwrap_or_else(PoisonError::into_inner);
+        if !live() {
+            return;
+        }
+        let req = self.next.fetch_add(1, Ordering::Relaxed);
+        let _ = send_control(control, &make(req));
+    }
+
     /// Sends an archive request, `done` answered with its reply (D112).
     fn archive_ask(&self, make: impl FnOnce(u64) -> Option<Message>, done: ListDone) {
         let req = self.next.fetch_add(1, Ordering::Relaxed);
@@ -604,10 +614,16 @@ impl State {
     fn focus(&self, key: u64) {
         let mut shown = self.shown();
         shown.focus = Some(key);
-        for (&k, block) in &shown.blocks {
-            if let Some(block) = block.upgrade() {
-                block.want_lease(k == key);
-            }
+        let blocks: Vec<_> = shown
+            .blocks
+            .iter()
+            .filter_map(|(&k, b)| Some((k == key, b.upgrade()?)))
+            .inspect(|(wanted, block)| block.want(*wanted))
+            .collect();
+        // Not under the lock: an ask may wait on a slow server.
+        drop(shown);
+        for (_, block) in blocks {
+            block.apply_wanted();
         }
     }
 }
@@ -745,20 +761,28 @@ fn open_on(
     }
     shown.blocks.retain(|_, b| b.strong_count() > 0);
     shown.blocks.insert(key, Arc::downgrade(&pane.0));
-    let focused = shown.focus == Some(key);
+    // Recorded with the focus, under the lock: a focus change after this
+    // sets it again and is the one applied last.
+    pane.0.want(shown.focus == Some(key));
     drop(shown);
     // A writer gate of a retired attachment refuses this, so one that
     // retires from here asks the server nothing.
-    pane.0.want_lease(focused);
+    pane.0.apply_wanted();
     let serves_clipboard = pane.0.clipboard;
     // A lease event may have come before the pane was known as this
     // window's: its headers are read again once everything sent so far is
     // answered.
     // Recorded before it is sent: the answer can come back first.
-    st.send(|req| {
-        lock(&st.opened).insert(req);
-        Message::Sync { req }
-    });
+    // Not after the attachment is replaced: it would be sent on a connection
+    // taken over since, under its numbering. Checked under the lock the
+    // control connection is swapped under.
+    st.send_if(
+        || !gone(),
+        |req| {
+            lock(&st.opened).insert(req);
+            Message::Sync { req }
+        },
+    );
     Ok(PaneIo {
         writer: Box::new(pane),
         feed: Box::new(feed.into_iter()),
@@ -2239,6 +2263,14 @@ struct Block {
     /// Which connection the block is on: 0 at first, and one more at each
     /// [`Block::revive`]. A forward belongs to the connection it started on.
     conn_gen: AtomicU64,
+    /// Whether the window wants the lease now: set in memory, under the
+    /// `shown` lock with the focus it follows, and applied by
+    /// [`Block::apply_wanted`], which reads it as late as it can.
+    wanted: AtomicBool,
+    /// `wanted` changed since an apply began.
+    stale: AtomicBool,
+    /// An apply is under way; a later one leaves its want to it.
+    applying: AtomicBool,
 }
 
 /// What a pane shares with the window's state for its host.
@@ -2481,6 +2513,9 @@ impl Block {
             forwards: opened.features.contains(Features::PORT_FORWARD),
             forwarder: Mutex::new(None),
             conn_gen: AtomicU64::new(0),
+            wanted: AtomicBool::new(false),
+            stale: AtomicBool::new(false),
+            applying: AtomicBool::new(false),
         });
         shared.send(|req| Message::Attach { req, block });
         let (tx, feed) = std::sync::mpsc::sync_channel(FEED_AHEAD);
@@ -2995,7 +3030,37 @@ impl Block {
 
     /// Asks for the lease when `wanted`, or gives it back when not.
     fn want_lease(&self, wanted: bool) {
-        self.update(|lease, send| lease.want(wanted, send));
+        self.want(wanted);
+        self.apply_wanted();
+    }
+
+    /// Records whether the lease is wanted. In memory only: the caller holds
+    /// the `shown` lock, so the latest focus is the last recorded.
+    fn want(&self, wanted: bool) {
+        self.wanted.store(wanted, Ordering::SeqCst);
+        self.stale.store(true, Ordering::SeqCst);
+    }
+
+    /// Brings the lease to what is wanted now. One apply runs at a time: a
+    /// caller that finds another under way leaves it the latest want, which
+    /// it reads again before it ends, so no caller waits on another's
+    /// stalled write.
+    fn apply_wanted(&self) {
+        if self.applying.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        loop {
+            self.stale.store(false, Ordering::SeqCst);
+            self.update(|lease, send| lease.want(self.wanted.load(Ordering::SeqCst), send));
+            if self.stale.load(Ordering::SeqCst) {
+                continue;
+            }
+            self.applying.store(false, Ordering::SeqCst);
+            // A want recorded between the check and the release.
+            if !self.stale.load(Ordering::SeqCst) || self.applying.swap(true, Ordering::AcqRel) {
+                return;
+            }
+        }
     }
 
     /// Runs `f` on the lease with a way to send its requests, then fits
@@ -4098,33 +4163,106 @@ mod tests {
             assert!(state.shown().blocks.is_empty(), "no pane, no lease asked");
         }
 
+        /// Waits until the bytes sent to the server stop changing.
+        fn settled(up: &AtomicUsize) -> usize {
+            let mut last = up.load(Ordering::SeqCst);
+            loop {
+                std::thread::sleep(Duration::from_millis(300));
+                let now = up.load(Ordering::SeqCst);
+                if now == last {
+                    return now;
+                }
+                last = now;
+            }
+        }
+
         #[test]
         fn a_pane_of_a_replaced_attachment_asks_the_server_for_no_lease() {
             let real = start_server();
-            let (proxy, count, _, _) = counting_proxy(&real);
+            let (proxy, _, _, up) = counting_proxy(&real);
             let attached = attach(&proxy, None).expect("a session");
             let key = attached.focus;
             let state = attached.source.s();
-            // Admitted in the attachment it was asked in.
+            let weak = |state: &Arc<super::super::State>| {
+                state
+                    .shown()
+                    .blocks
+                    .get(&key)
+                    .and_then(std::sync::Weak::upgrade)
+                    .expect("published")
+            };
+            // Admitted in the attachment it was asked in, lease not held.
             let old = super::super::attachment(&state);
             let _io = super::super::open_on(&state, &old, key, 80, 24).expect("opens");
+            let stale = weak(&state);
+            stale.want_lease(false);
+            settled(&up);
+            super::super::begin_fresh(&state);
+            // Positive control: the same ask, from a pane of the new
+            // attachment, does reach the server over its connection.
+            let new = super::super::attachment(&state);
+            let _io2 = super::super::open_on(&state, &new, key, 80, 24).expect("opens");
+            let fresh = weak(&state);
+            fresh.want_lease(false);
+            let quiet = settled(&up);
+            fresh.want_lease(true);
+            assert!(
+                settled(&up) > quiet,
+                "a live pane's ask is seen on the wire"
+            );
+            // The old pane's ask, after the switch, is not.
+            let before = settled(&up);
+            stale.want_lease(true);
+            assert_eq!(settled(&up), before, "no lease request from the old pane");
+        }
+
+        #[test]
+        fn the_window_focus_never_waits_on_a_lease_apply_and_the_latest_focus_wins() {
+            let real = start_server();
+            let attached = attach(&real, None).expect("a session");
+            let key = attached.focus;
+            let state = attached.source.s();
+            let attachment = super::super::attachment(&state);
+            let _io = super::super::open_on(&state, &attachment, key, 80, 24).expect("opens");
             let block = state
                 .shown()
                 .blocks
                 .get(&key)
                 .and_then(std::sync::Weak::upgrade)
                 .expect("published");
-            // A fresh attachment follows; the pane's lease asks come after.
-            super::super::begin_fresh(&state);
-            let before = count.load(Ordering::SeqCst);
-            block.want_lease(true);
-            block.want_lease(false);
-            std::thread::sleep(Duration::from_millis(200));
-            assert_eq!(
-                count.load(Ordering::SeqCst),
-                before,
-                "no lease request reached the server"
-            );
+            // An apply is stalled mid-write, holding the lease lock.
+            block.applying.store(true, Ordering::SeqCst);
+            let stalled = block.lease();
+            let (done, done_rx) = std::sync::mpsc::channel();
+            let moved = Arc::clone(&state);
+            std::thread::spawn(move || {
+                moved.focus(key);
+                moved.focus(u64::MAX);
+                let _ = done.send(());
+            });
+            done_rx
+                .recv_timeout(PATIENCE)
+                .expect("focus returns while an apply is stalled");
+            assert!(!block.wanted.load(Ordering::SeqCst), "the latest focus won");
+            assert!(block.stale.load(Ordering::SeqCst), "left to the apply");
+            // The stalled apply ends, reads the latest want, and is done.
+            drop(stalled);
+            block.applying.store(false, Ordering::SeqCst);
+            block.apply_wanted();
+            assert!(!block.lease().held, "the lease follows the latest focus");
+        }
+
+        #[test]
+        fn a_sync_after_a_fresh_attachment_is_not_sent_and_a_live_one_is() {
+            let real = start_server();
+            let (proxy, _, _, up) = counting_proxy(&real);
+            let attached = attach(&proxy, None).expect("a session");
+            let state = attached.source.s();
+            let quiet = settled(&up);
+            state.send_if(|| false, |req| super::super::Message::Sync { req });
+            assert_eq!(settled(&up), quiet, "nothing sent when not live");
+            state.send_if(|| true, |req| super::super::Message::Sync { req });
+            assert!(settled(&up) > quiet, "a live one is sent");
         }
 
         #[test]
