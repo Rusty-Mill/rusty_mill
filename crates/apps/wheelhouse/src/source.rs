@@ -2859,13 +2859,7 @@ impl Block {
             self.stop_forwards_of(on);
             // The lease went with it: input is refused, not written to a
             // dead socket, and the window is told.
-            // Unless a revival already installed its connection: its lease
-            // is asking, and this one's loss is not news.
-            self.update(|lease, _| {
-                if self.conn_gen.load(Ordering::SeqCst) == on {
-                    lease.disconnected();
-                }
-            });
+            self.lost(on);
             let Some(next) = self.recover(revived) else {
                 break;
             };
@@ -2876,6 +2870,17 @@ impl Block {
         *lock(&self.to_window) = None;
         self.fail_listings("the block ended");
         self.stop_forwards();
+    }
+
+    /// Connection `on` ended: its lease is gone, input is refused and the
+    /// window is told. Not if a revival already installed a newer
+    /// connection: its lease is asking, and this loss is not news.
+    fn lost(&self, on: u64) {
+        self.update(|lease, _| {
+            if self.conn_gen.load(Ordering::SeqCst) == on {
+                lease.disconnected();
+            }
+        });
     }
 
     /// The next connection of a block whose own ended: the one the control
@@ -3657,6 +3662,76 @@ mod tests {
                 block.conn_gen.load(Ordering::SeqCst) == 1
             });
             within("the lease is held again", || block.lease().held);
+        }
+
+        /// A pane on a fresh server holding the lease, and how a control
+        /// connection's recovery takes it over.
+        fn held_pane() -> (
+            PathBuf,
+            Arc<super::super::Block>,
+            impl Fn() -> super::super::Opened,
+        ) {
+            let home = start_server();
+            let attached = attach(&home, None).expect("a session");
+            let (pane, feed) =
+                super::super::Block::open(&home, &Default::default(), attached.block, (80, 24))
+                    .expect("a pane connection");
+            std::mem::forget(feed);
+            std::mem::forget(attached);
+            let block = Arc::clone(&pane.0);
+            std::mem::forget(pane);
+            block.want_lease(true);
+            within("the lease is held", || block.lease().held);
+            let (b, socket) = (Arc::clone(&block), home.clone());
+            let control = move || {
+                let by = std::time::Instant::now() + PATIENCE;
+                let token = b.takeover().expect("a token");
+                super::super::reach_with(
+                    &socket,
+                    b.block,
+                    Some(token),
+                    super::super::BLOCK,
+                    false,
+                    by,
+                    &std::sync::atomic::AtomicBool::new(false),
+                )
+                .unwrap_or_else(|_| panic!("taken over"))
+            };
+            (home, block, control)
+        }
+
+        #[test]
+        fn a_revival_before_the_old_reader_retires_keeps_the_new_lease_asking() {
+            let (_, block, control) = held_pane();
+            // The control connection's recovery installs the new connection
+            // first (generation 1) ...
+            let _ = super::super::lock(&block.stream).shutdown(std::net::Shutdown::Both);
+            block.revive(control());
+            // ... then the old reader gets to its loss of generation 0.
+            block.lost(0);
+            within("the lease is held on the new connection", || {
+                block.lease().held
+            });
+            assert_eq!(block.conn_gen.load(Ordering::SeqCst), 1);
+        }
+
+        #[test]
+        fn a_pane_waits_out_a_control_takeover_and_takes_nothing_twice() {
+            let (_, block, control) = held_pane();
+            // Control recovery has read the tokens and holds the takeover lock.
+            let gate = block.takeovers.lock().unwrap();
+            let _ = super::super::lock(&block.stream).shutdown(std::net::Shutdown::Both);
+            within("the loss is seen", || !block.lease().held);
+            // Past the pane's first retry, it has not taken over by itself.
+            std::thread::sleep(Duration::from_millis(2500));
+            assert_eq!(block.conn_gen.load(Ordering::SeqCst), 0, "no takeover");
+            // Control resumes and revives the pane, then lets the lock go.
+            block.revive(control());
+            drop(gate);
+            within("the lease is held again", || block.lease().held);
+            std::thread::sleep(Duration::from_millis(2500));
+            assert_eq!(block.conn_gen.load(Ordering::SeqCst), 1, "one takeover");
+            assert!(block.lease().held, "the new lease stands");
         }
 
         #[test]
