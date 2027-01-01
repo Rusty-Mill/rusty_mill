@@ -423,17 +423,11 @@ impl<S: DocStore> App for Editor<S> {
     }
 }
 
-/// The store at `db`, which must already be one: opening read-only first
-/// refuses a missing, empty or foreign file without writing to it.
-fn open_store(db: &Path) -> Result<SqliteStore, Error> {
-    SqliteStore::open_read_only(db)?;
-    SqliteStore::open(db)
-}
-
 /// Opens the window on the store at `db` and runs until it closes.
 pub fn run(db: &Path) -> Result<(), String> {
     let failed = |e: Error| format!("{}: {e}", db.display());
-    let pages = open_store(db).and_then(Pages::new).map_err(failed)?;
+    let store = SqliteStore::open_existing(db);
+    let pages = store.and_then(Pages::new).map_err(failed)?;
     let font = UiText::embedded().ok_or("the embedded fonts did not parse")?;
     let config = Config {
         title: format!("rusty_wiki: {}", db.display()),

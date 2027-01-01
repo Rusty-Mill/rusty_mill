@@ -247,3 +247,44 @@ fn a_store_being_written_is_read_at_its_last_commit() {
     let both = reader.list("").expect("list");
     assert_eq!(both, [path("a.md"), path("b.md")]);
 }
+
+#[test]
+fn open_existing_writes_a_current_store_and_creates_nothing() {
+    let dir = TempDir::new().expect("temp dir");
+    let db = documents(dir.path());
+    let mut store = SqliteStore::open_existing(&db).expect("current");
+    let head = store.read(&path("a.md"), None).expect("read").rev.id;
+    store
+        .write(&path("a.md"), "second", Some(head), 2_000)
+        .expect("write");
+    drop(store);
+    let read = SqliteStore::open_read_only(&db).expect("reopen");
+    assert_eq!(read.read(&path("a.md"), None).expect("read").body, "second");
+    assert_eq!(files(dir.path()).len(), 1, "no backup or sidecar");
+}
+
+#[test]
+fn open_existing_refuses_what_open_would_create_or_initialise() {
+    let dir = TempDir::new().expect("temp dir");
+    let db = dir.path().join("x.db");
+    assert!(SqliteStore::open_existing(&db).is_err());
+    assert!(files(dir.path()).is_empty(), "missing stays missing");
+    let cases = [
+        "",
+        "PRAGMA user_version = 0; VACUUM;",
+        "CREATE TABLE t (x);",
+    ];
+    for statements in cases {
+        fs::write(&db, b"").expect("empty");
+        if !statements.is_empty() {
+            sql(&db, statements);
+        }
+        let before = files(dir.path());
+        assert!(
+            SqliteStore::open_existing(&db).is_err(),
+            "{statements:?} was opened"
+        );
+        assert_eq!(files(dir.path()), before, "{statements:?}");
+        fs::remove_file(&db).expect("remove");
+    }
+}

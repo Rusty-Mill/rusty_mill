@@ -163,3 +163,16 @@ fn a_database_that_is_not_format_1_after_all_is_left_alone() {
     assert_eq!(std::fs::read(&db).expect("read"), before);
     assert_eq!(names(dir.path()), ["docs.db"]);
 }
+
+#[test]
+fn open_existing_does_not_upgrade_format_1() {
+    let dir = TempDir::new().expect("temp dir");
+    let db = populated(dir.path());
+    let before = std::fs::read(&db).expect("read");
+    let refused = SqliteStore::open_existing(&db)
+        .err()
+        .expect("format 1 was opened");
+    assert!(refused.to_string().contains("older format"), "{refused}");
+    assert_eq!(std::fs::read(&db).expect("read"), before);
+    assert_eq!(names(dir.path()), ["docs.db"]);
+}
