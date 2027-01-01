@@ -164,11 +164,13 @@ pub fn detail(view: &View, n: usize) -> Vec<Row> {
             }
         }
     };
-    let mut out = vec![row(
-        headline(f),
-        "Press Enter to go back to the list.",
-        tone,
-    )];
+    // The qualification leads the first visible row, ahead of any long evidence list.
+    let back = "Press Enter to go back to the list.";
+    let lead = match incomplete(f) {
+        Some(why) => format!("{} · {back}", flag(why)),
+        None => back.to_owned(),
+    };
+    let mut out = vec![row(headline(f), lead, tone)];
     entries(&mut out, "Repositories", &f.repositories);
     entries(&mut out, "Evidence", &f.evidence);
     if let (Some(since), Some(days)) = (&f.since, f.window_days) {
@@ -223,10 +225,14 @@ fn finding(f: &Finding, tone: Tone) -> Row {
     };
     let detail = format!("{basis} · {decide} · {} evidence", f.evidence.len());
     let detail = match incomplete(f) {
-        Some(why) => format!("NOT AN EVIDENCED INSIGHT ({why}) · {detail}"),
+        Some(why) => format!("{} · {detail}", flag(why)),
         None => detail,
     };
     row(headline(f), detail, tone)
+}
+
+fn flag(why: &str) -> String {
+    format!("NOT AN EVIDENCED INSIGHT ({why})")
 }
 
 /// D1061: a finding lacking evidence or PI's hedge is shown, flagged, never dropped.
@@ -336,6 +342,34 @@ mod tests {
             .map(|r| r.detail.starts_with("NOT AN EVIDENCED INSIGHT"))
             .collect();
         assert_eq!(flagged, [false, true, true, true]);
+    }
+
+    #[test]
+    fn an_opened_incomplete_finding_leads_with_the_flag_before_a_long_evidence_list() {
+        let mut f = finding(FindingKind::Duplicate);
+        f.hedged = false;
+        f.evidence = (0..50).map(|i| format!("e{i}")).collect();
+        let mut s = snap();
+        s.findings = vec![f, finding(FindingKind::Link)];
+        let v = View::Ready(s);
+        let d = detail(&v, 0);
+        assert!(d.len() > 50);
+        assert!(
+            d[0].detail
+                .starts_with("NOT AN EVIDENCED INSIGHT (not marked advisory)")
+        );
+        assert!(!detail(&v, 1)[0].detail.contains("NOT AN EVIDENCED"));
+        // Last-good view after a failure keeps the flag, dimmed.
+        let failed = View::Failed {
+            reason: "down".into(),
+            last: Some(Box::new(match v {
+                View::Ready(s) => s,
+                _ => unreachable!(),
+            })),
+        };
+        let d = detail(&failed, 0);
+        assert!(d[0].detail.starts_with("NOT AN EVIDENCED INSIGHT"));
+        assert_eq!(d[0].tone, Tone::Dimmed);
     }
 
     #[test]
