@@ -33,6 +33,10 @@ pub enum Feed {
     /// Where this window's taking over of an owner-only block stands
     /// (gui-design D64, handoff D153); first sent once the source can ask.
     Take(Take),
+    /// The pane's own connection to its source is down (`true`) or back
+    /// (`false`): its header says it is reconnecting, so input refused in
+    /// the gap is not silently lost (gui-design D1299, card #2008).
+    Offline(bool),
     /// The pane's program reads a selection (OSC 52 `?`) and this window
     /// holds the block's input lease, so it is asked (C54, handoff D309,
     /// D310). The window answers by its `clipboard` policy through

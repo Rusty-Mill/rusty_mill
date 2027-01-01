@@ -211,6 +211,9 @@ pub(crate) enum UserEvent {
     /// Where taking pane `id`'s owner-only block over stands
     /// ([`super::source::Feed::Take`]).
     Take(u64, super::source::Take),
+    /// Whether pane `id`'s own connection is down
+    /// ([`super::source::Feed::Offline`]).
+    Offline(u64, bool),
     /// A pane's program reads the clipboard, or with `true` the primary
     /// selection, and its source asks this window to answer (C54).
     ClipboardRead(u64, bool),
@@ -736,6 +739,12 @@ fn reader_loop(
             }
             continue;
         }
+        if let Feed::Offline(down) = step {
+            if !send(UserEvent::Offline(id, down)) {
+                break; // loop gone
+            }
+            continue;
+        }
         if let Feed::ClipboardRead { primary } = step {
             if !send(UserEvent::ClipboardRead(id, primary)) {
                 break; // loop gone
@@ -820,7 +829,10 @@ fn apply(
             Vec::new()
         }
         // The reader loop tells the window instead.
-        Feed::Take(_) | Feed::ClipboardRead { .. } | Feed::ForwardRefused { .. } => Vec::new(),
+        Feed::Take(_)
+        | Feed::Offline(_)
+        | Feed::ClipboardRead { .. }
+        | Feed::ForwardRefused { .. } => Vec::new(),
     }
 }
 
@@ -7038,6 +7050,14 @@ impl WindowState<'_> {
         }
     }
 
+    /// Note that pane `key`'s own connection is down or back (D1299).
+    fn show_offline(&mut self, key: u64, down: bool) {
+        self.body.set_offline(key, down);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     /// Leave search and copy mode, so the hosted page owns the keys
     /// outright and the prefix is never eaten by a mode behind it.
     fn end_terminal_modes(&mut self) {
@@ -8879,6 +8899,11 @@ impl ApplicationHandler<UserEvent> for App<'_> {
             UserEvent::Take(id, take) => {
                 if let Some(w) = self.windows.iter_mut().find(|w| w.has_pane(id)) {
                     w.show_take(id, take);
+                }
+            }
+            UserEvent::Offline(id, down) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.has_pane(id)) {
+                    w.show_offline(id, down);
                 }
             }
             UserEvent::ClipboardRead(id, primary) => {
