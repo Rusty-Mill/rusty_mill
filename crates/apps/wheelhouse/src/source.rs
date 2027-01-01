@@ -661,6 +661,27 @@ fn reattach(
     Ok((cell.latest.load(Ordering::SeqCst) == serial).then_some(attached))
 }
 
+/// Moves the window to `new` if `serial` is still the newest pick: the
+/// check and the swap are one step under the cell's lock, so an older pick
+/// cannot land after a newer one. Gives the state left, or `None` with
+/// nothing changed.
+fn install(cell: &Cell, serial: u64, new: Arc<State>) -> Option<Arc<State>> {
+    let mut cur = lock(&cell.cur);
+    if cell.latest.load(Ordering::SeqCst) != serial {
+        return None;
+    }
+    Some(std::mem::replace(&mut *cur, new))
+}
+
+/// Ends `old`'s events: marks it dead, closes its control link and wakes a
+/// reader parked on the error banner, whose own `asks` sender keeps the
+/// channel from ever disconnecting.
+fn retire(old: &State) {
+    old.dead.store(true, Ordering::Release);
+    let _ = lock(&old.control).get_ref().shutdown(Shutdown::Both);
+    old.ask(Ask::Stop);
+}
+
 impl MuxSource {
     /// The state in use now.
     fn s(&self) -> Arc<State> {
@@ -1128,15 +1149,14 @@ impl Source for MuxSource {
                 Ok(None) => return,
                 Err(why) => return told(why),
             };
-            let old = cell.current();
-            let Some(remote) = lock(&old.remote).clone() else {
+            let Some(remote) = lock(&cell.current().remote).clone() else {
                 return;
             };
             let new = attached.source.0.current();
-            // The old state's events end; the window takes the new one's.
-            old.dead.store(true, Ordering::Release);
-            let _ = lock(&old.control).get_ref().shutdown(Shutdown::Both);
-            *lock(&cell.cur) = new;
+            let Some(old) = install(&cell, serial, new) else {
+                return;
+            };
+            retire(&old);
             if let Some(hub) = old.hub.get() {
                 hub.show(Some(name));
             }
@@ -3610,6 +3630,40 @@ mod tests {
             pick(&here);
             let dropped = reattach(&here.source.0, dial.as_ref(), "home", here.block, stale);
             assert!(matches!(dropped, Ok(None)));
+        }
+
+        #[test]
+        fn a_pick_gone_stale_is_not_installed() {
+            let (home, far) = (start_server(), start_server());
+            let there = attach(&far, None).expect("a session on far");
+            let (here, _) = window(&home, &far);
+            let cell = &here.source.0;
+            let (stale, newest) = (pick(&here), pick(&here));
+            let before = cell.current();
+            assert!(super::super::install(cell, stale, there.source.s()).is_none());
+            assert!(Arc::ptr_eq(&before, &cell.current()), "nothing moved");
+            let old = super::super::install(cell, newest, there.source.s()).expect("the newest");
+            assert!(Arc::ptr_eq(&old, &before));
+        }
+
+        #[test]
+        fn retiring_a_down_link_ends_its_events() {
+            let (home, far) = (start_server(), start_server());
+            let (mut here, _) = window(&home, &far);
+            let state = here.source.s();
+            let (done, ended) = std::sync::mpsc::channel();
+            let live = Arc::clone(&state);
+            std::thread::spawn(move || {
+                let stop = here
+                    .events
+                    .down(&mut |_| !live.dead.load(Ordering::Acquire));
+                let _ = done.send(stop);
+            });
+            // Parked on the banner: the state's own sender keeps it open.
+            assert!(ended.recv_timeout(Duration::from_millis(300)).is_err());
+            super::super::retire(&state);
+            let stop = ended.recv_timeout(Duration::from_secs(5)).expect("ended");
+            assert_eq!(stop, Some(super::super::Stop::Closed));
         }
 
         #[test]
