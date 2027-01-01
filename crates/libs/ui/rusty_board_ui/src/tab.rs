@@ -42,6 +42,9 @@ pub enum Status {
     Ready,
     /// The last read failed, with the board's reason.
     Failed(String),
+    /// A write's answer that came while the card was not open (the tab was
+    /// hidden, or Nano had left the card): said until the next key.
+    Wrote(String),
 }
 
 /// The board's own tags for work that waits on Nano. The tab computes no
@@ -250,6 +253,12 @@ pub struct Tab {
     writing: Option<Write>,
     /// The board's last word on a write, shown in the open card.
     notice: Option<String>,
+    /// A reopen's read was held back while a write was out: one read is owed
+    /// when the write settles, whatever its answer (even a confirmed refusal).
+    owed: bool,
+    /// The board's word on a write that settled with no card open (the tab
+    /// was hidden meanwhile); kept through the re-read, cleared by the next key.
+    late: Option<String>,
     /// The comment being written, if any; while set the tab takes typed text.
     compose: Option<Compose>,
     /// A write the last key asked for; the host takes and sends it once.
@@ -266,16 +275,27 @@ impl Tab {
         self.step.is_some()
     }
 
+    /// Whether a write is out, waiting for the board's answer.
+    pub fn writing(&self) -> bool {
+        self.writing.is_some()
+    }
+
+    /// Whether the snapshot is known to be behind the board.
+    pub fn stale(&self) -> bool {
+        self.stale
+    }
+
     /// Whether anything was read yet.
     pub fn is_empty(&self) -> bool {
         self.columns.is_empty()
     }
 
-    /// Drop the read out (the tab was hidden); what was read stays.
+    /// Drop the read out (the tab was hidden); what was read stays. A write
+    /// already sent stays too, and so does the wait for its answer: it is
+    /// settled by [`Tab::wrote`] whenever it lands, and never sent again.
     pub fn cancel(&mut self) {
-        self.step = None;
+        self.step = self.writing.as_ref().map(|_| Step::Write);
         self.open = None;
-        self.writing = None;
         self.outbox = None;
         self.forget_move();
         self.drop_fresh();
@@ -301,6 +321,7 @@ impl Tab {
     /// `None` while a read is out.
     pub fn start(&mut self) -> Option<Read> {
         if self.busy() {
+            self.owed |= self.writing.is_some();
             return None;
         }
         self.failed = None;
@@ -311,6 +332,10 @@ impl Tab {
 
     /// A key: `Some(read)` when it asks the board for something.
     pub fn key(&mut self, key: Key) -> Option<Read> {
+        // A failed read shown beside it keeps it: the outcome must not be lost to the error.
+        if self.failed.is_none() {
+            self.late = None;
+        }
         if self.compose.is_some() {
             self.key_composing(key);
             return None;
@@ -737,15 +762,18 @@ impl Tab {
             self.compose = None;
         }
         let next = w.after(&settled);
-        if next.is_some() {
+        // The host reads once if the answer itself asks for no read.
+        let owed = std::mem::take(&mut self.owed);
+        if next.is_some() || owed {
             self.stale = true;
         }
         if self.open.is_none() {
             // Nano left the card: the answer goes in the status line, and the
             // next poll reads the lists again; no card is reopened.
             if !matches!(settled, Settled::Done | Settled::Approved { .. }) {
-                self.failed = Some(said);
+                self.failed = Some(said.clone());
             }
+            self.late = Some(said);
             return None;
         }
         self.notice = Some(said);
@@ -1241,10 +1269,12 @@ impl Tab {
             .enumerate()
             .map(|(i, c)| line(c, i == self.row))
             .collect();
-        let status = match (&self.failed, self.busy()) {
-            (Some(why), _) => Status::Failed(why.clone()),
-            (None, true) => Status::Loading,
-            (None, false) => Status::Ready,
+        let status = match (&self.failed, &self.late, self.busy()) {
+            (Some(why), Some(said), _) => Status::Failed(format!("{why} (earlier write: {said})")),
+            (Some(why), None, _) => Status::Failed(why.clone()),
+            (None, Some(said), _) => Status::Wrote(said.clone()),
+            (None, None, true) => Status::Loading,
+            (None, None, false) => Status::Ready,
         };
         let stones = self
             .stones
@@ -2903,5 +2933,156 @@ mod tests {
         assert_eq!(t.reply(Ok(&AT_GATE.replace(r#""rev":7,"#, ""))), None);
         assert!(t.confirm().is_none());
         assert!(said(&t).contains("no revision"), "{}", said(&t));
+    }
+
+    /// A comment sent, then the tab hidden before the answer lands.
+    fn comment_out_then_hidden() -> Tab {
+        let mut t = composing(REV_CARD);
+        typed(&mut t, "hi");
+        t.key(Key::Enter);
+        assert!(t.outgoing().is_some());
+        t.cancel();
+        t
+    }
+
+    #[test]
+    fn a_write_answered_while_hidden_is_shown_after_the_reopen_read() {
+        let mut t = comment_out_then_hidden();
+        assert!(t.writing(), "the wait for the answer survives hiding");
+        assert_eq!(t.start(), None, "no second call while the write is out");
+        assert_eq!(t.wrote(&ok_reply("{}")), None, "hidden: nothing is read");
+        assert!(!t.writing() && !t.busy());
+        assert!(t.stale(), "the re-read is owed");
+        let again = t.start();
+        assert_eq!(again, Some(Read::Projects), "opening reads afresh");
+        assert_eq!(
+            t.shown().status,
+            Status::Wrote("Comment posted.".into()),
+            "the re-read does not wipe the outcome"
+        );
+        t.key(Key::Down);
+        assert_eq!(t.shown().status, Status::Loading, "the next key clears it");
+    }
+
+    #[test]
+    fn a_refusal_or_unknown_answered_while_hidden_is_not_lost() {
+        let mut t = comment_out_then_hidden();
+        t.wrote(&Reply::failed("card_comment: HTTP 403: no"));
+        t.start();
+        let Status::Wrote(why) = t.shown().status else {
+            panic!("the refusal outlives the re-read")
+        };
+        assert!(why.contains("Not posted"), "{why}");
+        let mut t = comment_out_then_hidden();
+        t.wrote(&Reply::failed("The board did not answer within 40 s"));
+        let Status::Failed(why) = t.shown().status else {
+            panic!("unknown is said too")
+        };
+        assert!(why.starts_with("Unknown: "), "{why}");
+        assert!(t.stale());
+    }
+
+    #[test]
+    fn hiding_never_resends_a_write() {
+        let mut t = comment_out_then_hidden();
+        assert_eq!(t.outgoing(), None, "the outbox is empty after hiding");
+        assert_eq!(t.pick(1), None, "no confirm is left to press");
+        t.wrote(&ok_reply("{}"));
+        assert_eq!(t.outgoing(), None);
+        assert_eq!(t.wrote(&ok_reply("{}")), None, "one answer only");
+    }
+
+    #[test]
+    fn a_reopen_mid_write_owes_exactly_one_read_whatever_the_answer() {
+        let answers = [
+            ok_reply("{}"),
+            Reply::failed("card_comment: HTTP 403: no"),
+            Reply::failed("The board did not answer within 40 s"),
+            ok_reply("not json"),
+        ];
+        for reply in answers {
+            let mut t = comment_out_then_hidden();
+            assert_eq!(t.start(), None, "the reopen read waits for the write");
+            t.wrote(&reply);
+            assert!(t.stale(), "{reply:?}: the owed read is kept");
+            assert_eq!(t.poll(), Some(Read::Projects), "{reply:?}: one read");
+            assert_eq!(t.poll(), None, "{reply:?}: only one");
+            assert_eq!(t.outgoing(), None, "{reply:?}: nothing resent");
+            assert_eq!(t.wrote(&reply), None, "{reply:?}: one answer only");
+            assert!(
+                matches!(t.shown().status, Status::Wrote(_) | Status::Failed(_)),
+                "{reply:?}: one outcome is kept"
+            );
+        }
+    }
+
+    #[test]
+    fn a_discharged_owed_read_is_not_owed_again_by_a_later_write() {
+        for first in [
+            ok_reply("{}"),
+            Reply::failed("The board did not answer within 40 s"),
+        ] {
+            let mut t = comment_out_then_hidden();
+            assert_eq!(t.start(), None, "reopen while the write is out");
+            t.wrote(&first);
+            assert!(!t.owed, "{first:?}: discharged by the answer");
+            // The full refresh it asked for completes.
+            t.stale = false;
+            // An unrelated write on a card opened afresh, no reopen mid-write, then a
+            // confirmed refusal: no extra read is owed.
+            assert!(matches!(t.key(Key::Enter), Some(Read::Card { .. })));
+            assert_eq!(t.reply(Ok(REV_CARD)), None);
+            t.key(Key::Right);
+            assert!(t.pick(1).is_some());
+            t.wrote(&Reply::failed("card_move: HTTP 403: no"));
+            assert!(!t.owed && !t.stale, "{first:?}: no leftover owed read");
+        }
+    }
+
+    #[test]
+    fn a_refusal_with_no_reopen_mid_write_reads_nothing_extra() {
+        let mut t = comment_out_then_hidden();
+        t.wrote(&Reply::failed("card_comment: HTTP 403: no"));
+        assert!(!t.stale(), "opening reads afresh anyway; nothing is owed");
+    }
+
+    #[test]
+    fn a_failed_reopen_read_does_not_mask_a_write_outcome_nor_lose_it_to_a_key() {
+        for (reply, want) in [
+            (ok_reply("{}"), "Comment posted."),
+            (
+                Reply::failed("The board did not answer within 40 s"),
+                "Unknown: ",
+            ),
+        ] {
+            let mut t = comment_out_then_hidden();
+            t.wrote(&reply);
+            assert_eq!(t.start(), Some(Read::Projects), "the reopen read");
+            t.reply(Err("HTTP 500"));
+            let Status::Failed(why) = t.shown().status else {
+                panic!("the read failed")
+            };
+            assert!(why.contains("HTTP 500") && why.contains(want), "{why}");
+            t.key(Key::Down);
+            let Status::Failed(why) = t.shown().status else {
+                panic!("still failed")
+            };
+            assert!(why.contains(want), "a key must not drop it: {why}");
+            // A retry that succeeds shows the outcome once more, then a key clears it.
+            t.key(Key::Refresh);
+            assert!(matches!(t.shown().status, Status::Wrote(s) if s.contains(want)));
+            t.key(Key::Down);
+            assert!(!matches!(t.shown().status, Status::Wrote(_)));
+        }
+    }
+
+    #[test]
+    fn a_move_answered_while_hidden_is_said_too() {
+        let mut t = opened();
+        t.key(Key::Right);
+        assert!(t.pick(1).is_some());
+        t.cancel();
+        t.wrote(&ok_reply(r#"{"card":{}}"#));
+        assert!(matches!(t.shown().status, Status::Wrote(s) if s.starts_with("Moved to")));
     }
 }

@@ -328,11 +328,12 @@ fn header(
             what.project
         ),
         Status::Failed(why) => format!("{}{drawn}  ·  read failed: {why}", what.project),
+        Status::Wrote(said) => format!("{}{drawn}  ·  {said}", what.project),
     };
     // On glass the note is primary text; a failure is still said in words.
     let tone = match (&what.status, glass) {
         (_, Some(_)) => c.text,
-        (Status::Failed(_), None) => c.accent,
+        (Status::Failed(_) | Status::Wrote(_), None) => c.accent,
         _ => c.muted,
     };
     let note = font.fit(

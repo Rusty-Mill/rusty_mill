@@ -87,6 +87,9 @@ pub struct BoardHost {
     open: bool,
     /// The number of the read out, if any: a reply to another is dropped.
     out: Option<u64>,
+    /// The write out, if any. Unlike a read it outlives a hidden tab: its
+    /// answer is settled whenever it lands and the write is never resent.
+    writing: Option<u64>,
     seq: u64,
     skip: usize,
     scale: f32,
@@ -109,6 +112,7 @@ impl BoardHost {
             raster: Raster::new(flags),
             open: false,
             out: None,
+            writing: None,
             seq: 0,
             skip: 0,
             scale: 1.0,
@@ -198,7 +202,7 @@ impl BoardHost {
             let next = self.tab.wrote(&Reply::failed(NO_BOARD));
             return self.send(next, poster);
         };
-        self.out = Some(seq);
+        self.writing = Some(seq);
         let poster = poster.clone();
         std::thread::spawn(move || poster.post(Box::new(Wrote(seq, board.run_write(&write)))));
     }
@@ -264,7 +268,9 @@ impl ExternalTab for BoardHost {
     }
 
     /// Hide the tab: a read still out is dropped when it lands, and no call
-    /// is made while it is hidden.
+    /// is made while it is hidden. A write still out is kept: its answer is
+    /// settled when it lands and shown when the tab is shown again, after
+    /// the re-read that opening makes.
     fn close(&mut self) {
         self.open = false;
         self.due = None;
@@ -326,12 +332,19 @@ impl ExternalTab for BoardHost {
         let payload = match payload.downcast::<Wrote>() {
             Ok(w) => {
                 let Wrote(seq, reply) = *w;
-                if self.out == Some(seq) {
-                    self.out = None;
+                if self.writing == Some(seq) {
+                    self.writing = None;
                     self.painted = None;
-                    let next = self.tab.wrote(&reply);
+                    let mut next = self.tab.wrote(&reply);
+                    // No card open: the snapshot is stale, read it now if shown.
+                    if next.is_none() && self.open && self.tab.stale() {
+                        next = self.tab.poll();
+                    }
                     let next = self.cover.route(next);
-                    self.send(next, poster);
+                    // Hidden: nothing is read; opening the tab reads afresh.
+                    if self.open {
+                        self.send(next, poster);
+                    }
                 }
                 return;
             }
