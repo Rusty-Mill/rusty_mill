@@ -1358,7 +1358,7 @@ detail @2: (868, 880, 13801596949170823794)
             }
             let look = Skin::new(&chrome, 1.0);
             let (w, h) = size((900.0, 1000.0), look.scale);
-            let tree = view_panel(&what, skip, look, None, None, &mut font, (w, h));
+            let tree = view_panel(&what, skip, look, None, None, &font, (w, h));
             let whole = Rect {
                 x: 0.0,
                 y: 0.0,
