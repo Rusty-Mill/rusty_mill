@@ -7,6 +7,7 @@
 //! again. Nothing here launches a build: "Try both builds" only lays the
 //! candidates side by side (Q43 interim, D222).
 
+use rusty_board_ui::Reply;
 use rusty_json::Value;
 
 use super::{Claim, Row};
@@ -135,26 +136,45 @@ pub(crate) enum Answer {
     Done,
     /// The escalation moved on: re-read the inbox, show it again, do not resend.
     Stale(String),
+    /// A real send failed with its outcome unknown (timeout, lost pipe, 5xx):
+    /// the board may have applied it. Re-read the inbox, say so, do not resend.
+    Unknown(String),
     /// Refused for another reason; shown in the host's words.
     Refused(String),
+}
+
+/// The client's text for a moved escalation: the bare `stale_rev: ...` or the
+/// client's `inbox_act: HTTP 409: stale_rev: ...`.
+fn is_stale(body: &str) -> bool {
+    body.starts_with("stale_rev") || body.contains(": stale_rev")
+}
+
+/// A reply that does not show whether the write happened. A dry run wrote
+/// nothing, so it is only refused; a real send may have been committed, so it
+/// is unknown: re-read, never resend.
+fn unsure(req: &Request, why: &str) -> Answer {
+    if req.dry_run {
+        return Answer::Refused(why.to_owned());
+    }
+    Answer::Unknown(format!("Outcome unknown, re-reading the inbox: {why}"))
 }
 
 /// Reads the host's reply. `ok` is whether the call succeeded. A failed call
 /// carries the host's text (`stale_rev: ...` for a moved escalation). A
 /// successful call can still hold BBP's own refusal (`dry_run.response.Rejected`,
 /// `outcome.Refused`, `remediated.outcome.Refused`), so the body is read before
-/// anything is called done; a body of an unknown shape is a refusal, never a
-/// success.
+/// anything is called done; a body of an unknown shape is never a success: a
+/// dry run is refused, a real send is unknown (it may have been committed).
 pub(crate) fn answer(req: &Request, ok: bool, body: &str) -> Answer {
     if !ok {
-        return if body.starts_with("stale_rev") {
-            Answer::Stale(body.to_owned())
-        } else {
-            Answer::Refused(body.to_owned())
+        return match () {
+            () if is_stale(body) => Answer::Stale(body.to_owned()),
+            () if Reply::failed(body).outcome_unknown() => unsure(req, body),
+            () => Answer::Refused(body.to_owned()),
         };
     }
     let Ok(v) = Value::parse(body) else {
-        return Answer::Refused("the reply was not readable".to_owned());
+        return unsure(req, "the reply was not readable");
     };
     let refusal = |r: Option<&Value>| {
         let r = r?;
@@ -185,16 +205,14 @@ pub(crate) fn answer(req: &Request, ok: bool, body: &str) -> Answer {
         let applied = r.get("settled").and_then(|s| s.get("applied")).is_some();
         return match (req.dry_run, applied) {
             (false, true) => Answer::Done,
-            _ => Answer::Refused(
-                "the decision is not confirmed applied; re-read the inbox".to_owned(),
-            ),
+            _ => unsure(req, "the decision is not confirmed applied"),
         };
     }
     let done = outcome.and_then(Value::as_str) == Some("Done");
     match (req.dry_run, v.get("dry_run").is_some(), done) {
         (true, true, _) => Answer::Previewed,
         (false, _, true) => Answer::Done,
-        _ => Answer::Refused("the reply had an unknown shape".to_owned()),
+        _ => unsure(req, "the reply had an unknown shape"),
     }
 }
 
@@ -436,6 +454,35 @@ mod tests {
     }
 
     #[test]
+    fn the_clients_real_stale_text_is_stale() {
+        let p = Request::preview(&rows()[0], Act::Approve).unwrap();
+        let text = "inbox_act: HTTP 409: stale_rev: T1/msg:12/3 is at rev 42, not 41";
+        assert_eq!(answer(&p.apply(), false, text), Answer::Stale(text.into()));
+        assert_eq!(answer(&p, false, text), Answer::Stale(text.into()));
+    }
+
+    #[test]
+    fn a_failed_real_send_is_unknown_unless_the_board_refused_it() {
+        let p = Request::preview(&rows()[0], Act::Approve).unwrap();
+        for why in [
+            "The board did not answer in time",
+            "inbox_act: HTTP 502: bad gateway",
+        ] {
+            assert!(
+                matches!(answer(&p.apply(), false, why), Answer::Unknown(_)),
+                "{why}"
+            );
+            // A dry run wrote nothing, so it is only refused.
+            assert!(
+                matches!(answer(&p, false, why), Answer::Refused(_)),
+                "{why}"
+            );
+        }
+        let no = "inbox_act: HTTP 403: requires capability approve";
+        assert!(matches!(answer(&p.apply(), false, no), Answer::Refused(_)));
+    }
+
+    #[test]
     fn a_host_refusal_inside_a_successful_call_is_not_success() {
         let r = &rows()[0];
         let p = Request::preview(r, Act::Approve).unwrap();
@@ -457,23 +504,34 @@ mod tests {
         let unknown = r#"{"recorded":{"card":{},"settled":"unknown"}}"#;
         assert!(matches!(
             answer(&p.apply(), true, unknown),
-            Answer::Refused(_)
+            Answer::Unknown(_)
         ));
     }
 
     #[test]
-    fn an_unreadable_or_unknown_reply_fails_closed() {
+    fn an_unreadable_or_unknown_reply_is_never_success() {
         let r = &rows()[0];
         let p = Request::preview(r, Act::Approve).unwrap();
-        for body in ["{}", "not json", r#"{"outcome":"Maybe"}"#] {
+        for body in ["{}", "not json", r#"{"outcome":"#, r#"{"outcome":"Maybe"}"#] {
+            // A real send may have committed: unknown, so the tab re-reads.
             assert!(
-                matches!(answer(&p.apply(), true, body), Answer::Refused(_)),
+                matches!(answer(&p.apply(), true, body), Answer::Unknown(_)),
+                "{body}"
+            );
+            // A dry run wrote nothing: refused.
+            assert!(
+                matches!(answer(&p, true, body), Answer::Refused(_)),
                 "{body}"
             );
         }
         // A preview never reads as done, and a real send never as a preview.
         assert!(matches!(answer(&p, true, DONE), Answer::Refused(_)));
-        assert!(matches!(answer(&p.apply(), true, DRY), Answer::Refused(_)));
+        assert!(matches!(answer(&p.apply(), true, DRY), Answer::Unknown(_)));
+        // An explicit refusal stays a refusal.
+        assert!(matches!(
+            answer(&p.apply(), true, REFUSED),
+            Answer::Refused(_)
+        ));
     }
 
     #[test]
