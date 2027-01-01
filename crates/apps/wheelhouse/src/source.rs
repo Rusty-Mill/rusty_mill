@@ -3177,6 +3177,7 @@ impl Block {
             };
             conn = next;
             on += 1;
+            self.offline(false);
         }
         // The feed ends with the reader, which ends the pane.
         *lock(&self.to_window) = None;
@@ -3188,11 +3189,26 @@ impl Block {
     /// window is told. Not if a revival already installed a newer
     /// connection: its lease is asking, and this loss is not news.
     fn lost(&self, on: u64) {
+        let mut applied = false;
         self.update(|lease, _| {
             if self.conn_gen.load(Ordering::SeqCst) == on {
                 lease.disconnected();
+                applied = true;
             }
         });
+        // Not under the lease: the feed may block while it is full.
+        if applied {
+            self.offline(true);
+        }
+    }
+
+    /// Tells the window the pane's own connection is down or back: its
+    /// header says so, while input is refused (gui-design D1299).
+    fn offline(&self, down: bool) {
+        if let Some(tell) = &*lock(&self.to_window) {
+            // A window gone ends the reader too.
+            let _ = tell.send(Feed::Offline(down));
+        }
     }
 
     /// The next connection of a block whose own ended: the one the control
@@ -4546,7 +4562,7 @@ mod tests {
         fn a_pane_whose_own_connection_drops_is_disconnected_then_recovers() {
             let home = start_server();
             let attached = attach(&home, None).expect("a session");
-            let (pane, _feed) =
+            let (pane, feed) =
                 open_pane(&home, attached.block, &Default::default()).expect("a pane connection");
             let block = Arc::clone(&pane.0);
             block.want_lease(true);
@@ -4559,6 +4575,23 @@ mod tests {
                 block.conn_gen.load(Ordering::SeqCst) == 1
             });
             within("the lease is held again", || block.lease().held);
+            // The window was told: down while it lasted, back after. Read
+            // until both have come, within a finite wait.
+            let mut told = Vec::new();
+            let by = std::time::Instant::now() + PATIENCE;
+            while told.len() < 2 {
+                assert!(std::time::Instant::now() < by, "told so far: {told:?}");
+                if let Ok(super::super::Feed::Offline(down)) =
+                    feed.recv_timeout(Duration::from_millis(100))
+                {
+                    told.push(down);
+                }
+            }
+            assert_eq!(
+                told,
+                [true, false],
+                "the header says reconnecting, then clears"
+            );
         }
 
         /// A pane on a fresh server holding the lease, and how a control

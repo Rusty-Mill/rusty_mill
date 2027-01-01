@@ -342,6 +342,18 @@ fn lease_line(info: &BlockInfo, take: Option<Take>) -> (Option<Lease>, Option<Ta
     }
 }
 
+/// `head` while the block's own connection is down (gui-design D1299): the
+/// lease slot says it is reconnecting, in the neutral ink as nothing has
+/// failed, and offers no button, as the pane retries by itself. Input is
+/// refused meanwhile, and now the header says why.
+pub(crate) fn offline(head: Header) -> Header {
+    Header {
+        lease: Some(Lease::said("Reconnecting\u{2026}")),
+        take: None,
+        ..head
+    }
+}
+
 /// The block's program as its header names it (D48).
 pub(crate) fn program(info: &BlockInfo) -> &str {
     info.foreground
@@ -1369,6 +1381,8 @@ pub(crate) struct BodyState {
     /// Where taking each owner-only block over stands, by pane key, once
     /// its source can ask (gui-design D64).
     takes: HashMap<u64, Take>,
+    /// Blocks whose own connection is down, so they say so (D1299).
+    offline: std::collections::HashSet<u64>,
     /// The session runs on this machine, so its folders' branches can be
     /// read here.
     local: bool,
@@ -1393,6 +1407,7 @@ impl BodyState {
         Some(Self {
             infos: HashMap::new(),
             takes: HashMap::new(),
+            offline: Default::default(),
             local: false,
             target: String::new(),
             link: Link::Up,
@@ -1503,7 +1518,30 @@ impl BodyState {
             _ => None,
         };
         let take = self.takes.get(&key).copied();
-        header(&info, take, branch.as_deref(), self.home.as_deref())
+        let head = header(&info, take, branch.as_deref(), self.home.as_deref());
+        match self.offline.contains(&key) {
+            true => offline(head),
+            false => head,
+        }
+    }
+
+    /// Forget every block's connection being down: a fresh attachment.
+    pub(crate) fn clear_offline(&mut self) {
+        self.offline.clear();
+    }
+
+    /// Keep the down notes of the blocks in `live` only: a block gone from
+    /// the layout takes its note with it.
+    pub(crate) fn retain_offline(&mut self, live: &[u64]) {
+        self.offline.retain(|key| live.contains(key));
+    }
+
+    /// Note that block `key`'s own connection is down or back (D1299).
+    pub(crate) fn set_offline(&mut self, key: u64, down: bool) {
+        match down {
+            true => self.offline.insert(key),
+            false => self.offline.remove(&key),
+        };
     }
 
     /// Note where taking block `key` over stands (gui-design D64).
@@ -1686,6 +1724,41 @@ mod tests {
     fn line(info: &BlockInfo, take: Option<Take>) -> (Option<(String, bool)>, Option<TakeButton>) {
         let h = header(info, take, None, None);
         (h.lease.map(|l| (l.text, l.alert)), h.take)
+    }
+
+    #[test]
+    fn a_block_whose_connection_is_down_says_it_is_reconnecting_with_no_button() {
+        let open = header(&shell(), None, None, None);
+        assert!(open.lease.is_none());
+        let owned = header(
+            &agent(Gate::Owned("orch".into())),
+            Some(Take::Held),
+            None,
+            None,
+        );
+        assert_eq!(owned.take, Some(TakeButton::GiveBack));
+        for head in [open, owned] {
+            let down = offline(head);
+            let said = down.lease.map(|l| (l.text, l.alert));
+            assert_eq!(said, Some(("Reconnecting\u{2026}".to_owned(), false)));
+            assert_eq!(down.take, None, "the pane retries by itself");
+        }
+    }
+
+    #[test]
+    fn a_down_note_goes_with_its_block_and_a_fresh_attachment() {
+        let mut body = BodyState::new().expect("the embedded face parses");
+        body.set_offline(7, true);
+        body.set_offline(8, true);
+        // An ordinary layout change keeps a retained pane's note.
+        body.retain_offline(&[7, 9]);
+        assert!(body.offline.contains(&7) && !body.offline.contains(&8));
+        // A pane of key 8 opened later starts connected.
+        body.set_offline(8, false);
+        assert!(!body.offline.contains(&8));
+        // A fresh attachment forgets them all.
+        body.clear_offline();
+        assert!(body.offline.is_empty());
     }
 
     #[test]
