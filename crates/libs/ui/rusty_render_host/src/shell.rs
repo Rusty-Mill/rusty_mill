@@ -990,7 +990,7 @@ mod tests {
         shell.key(&Key::Named(NamedKey::Tab), None, true);
         shell.key(&Key::Named(NamedKey::Enter), None, true);
         assert_eq!(shell.app.heard, []);
-        assert_eq!(shell.app.routed, []);
+        assert!(shell.app.routed.is_empty());
         assert_eq!(shell.host.focus.owner(), None);
     }
 
