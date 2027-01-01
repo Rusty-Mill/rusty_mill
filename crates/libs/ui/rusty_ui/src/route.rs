@@ -14,6 +14,12 @@ pub enum Key {
     Prev,
     /// Activate the focused target (Enter, Space).
     Activate,
+    /// Dismiss (Escape).
+    Escape,
+    Up,
+    Down,
+    Left,
+    Right,
 }
 
 /// One input, in the frame's own pixels.
@@ -24,6 +30,21 @@ pub enum Input {
         y: f32,
     },
     Key(Key),
+    /// The pointer moved to `(x, y)`, a button held or not.
+    Move {
+        x: f32,
+        y: f32,
+    },
+    /// The primary button went down at `(x, y)`.
+    Press {
+        x: f32,
+        y: f32,
+    },
+    /// The primary button came up at `(x, y)`.
+    Release {
+        x: f32,
+        y: f32,
+    },
     /// A wheel turn of `dy` px (positive scrolls content up) at `(x, y)`.
     Scroll {
         x: f32,
@@ -36,6 +57,23 @@ pub enum Input {
 pub enum Act {
     Activate,
     Scroll(f32),
+    /// Escape or an arrow, for the focused target.
+    Key(Key),
+    /// The pointer moved over the target, at `(x, y)`.
+    Hover {
+        x: f32,
+        y: f32,
+    },
+    /// The button went down on the target, at `(x, y)`.
+    Press {
+        x: f32,
+        y: f32,
+    },
+    /// The button came up over the target, at `(x, y)`.
+    Release {
+        x: f32,
+        y: f32,
+    },
 }
 
 /// What happened to which target.
@@ -54,8 +92,25 @@ pub trait Route {
     ///   it is focusable and is cleared otherwise.
     /// - `Key::Next` and `Key::Prev` move focus and say nothing.
     /// - `Key::Activate` activates the focused target if the frame still has it.
+    /// - `Key::Escape` and the arrows go to the focused target as `Act::Key`;
+    ///   nothing is said when nothing is focused.
+    /// - A move, press or release says `Act::Hover`, `Act::Press` or
+    ///   `Act::Release` with its coordinates to the topmost target under it, and
+    ///   moves no focus. A drag that leaves every target says nothing, so the
+    ///   app tracks it from the press.
     /// - A wheel turn scrolls the innermost scroll box with an id under it.
     fn route(&self, focus: &mut Focus, input: Input) -> Option<Msg>;
+}
+
+/// `act` for the focused target, if the frame still has it.
+fn focused(frame: &Frame, focus: &Focus, act: Act) -> Option<Msg> {
+    let id = focus.owner().filter(|id| frame.focus.contains(id))?;
+    Some(Msg { id, act })
+}
+
+/// `act` for the topmost target under `(x, y)`.
+fn under(frame: &Frame, x: f32, y: f32, act: Act) -> Option<Msg> {
+    frame.hit_test(x, y).map(|id| Msg { id, act })
 }
 
 impl Route for Frame {
@@ -80,15 +135,11 @@ impl Route for Frame {
                 focus.prev(self);
                 None
             }
-            Input::Key(Key::Activate) => {
-                focus
-                    .owner()
-                    .filter(|id| self.focus.contains(id))
-                    .map(|id| Msg {
-                        id,
-                        act: Act::Activate,
-                    })
-            }
+            Input::Key(Key::Activate) => focused(self, focus, Act::Activate),
+            Input::Key(key) => focused(self, focus, Act::Key(key)),
+            Input::Move { x, y } => under(self, x, y, Act::Hover { x, y }),
+            Input::Press { x, y } => under(self, x, y, Act::Press { x, y }),
+            Input::Release { x, y } => under(self, x, y, Act::Release { x, y }),
             Input::Scroll { x, y, dy } => self
                 .scrolls
                 .iter()
@@ -187,6 +238,40 @@ mod tests {
         let (f, mut focus) = (frame(), Focus::default());
         focus.set(99);
         assert_eq!(f.route(&mut focus, Input::Key(Key::Activate)), None);
+    }
+
+    #[test]
+    fn escape_and_arrows_reach_the_focused_target_only() {
+        let (f, mut focus) = (frame(), Focus::default());
+        assert_eq!(f.route(&mut focus, Input::Key(Key::Escape)), None);
+        focus.set(2);
+        for key in [Key::Escape, Key::Up, Key::Down, Key::Left, Key::Right] {
+            assert_eq!(
+                f.route(&mut focus, Input::Key(key)),
+                Some(Msg {
+                    id: 2,
+                    act: Act::Key(key)
+                })
+            );
+        }
+        focus.set(99);
+        assert_eq!(f.route(&mut focus, Input::Key(Key::Down)), None);
+    }
+
+    #[test]
+    fn pointer_move_press_release_carry_coordinates_and_leave_focus_alone() {
+        let (f, mut focus) = (frame(), Focus::default());
+        focus.set(1);
+        let (x, y) = (5.0, 35.0);
+        for (input, act) in [
+            (Input::Move { x, y }, Act::Hover { x, y }),
+            (Input::Press { x, y }, Act::Press { x, y }),
+            (Input::Release { x, y }, Act::Release { x, y }),
+        ] {
+            assert_eq!(f.route(&mut focus, input), Some(Msg { id: 2, act }));
+            assert_eq!(focus.owner(), Some(1));
+        }
+        assert_eq!(f.route(&mut focus, Input::Move { x: 500.0, y: 5.0 }), None);
     }
 
     #[test]

@@ -375,6 +375,10 @@ impl<A: App> Shell<A> {
             } => {
                 self.cursor = (x as f32, y as f32);
                 self.track_edge();
+                self.send(HostEvent::Move {
+                    x: self.cursor.0,
+                    y: self.cursor.1,
+                });
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -387,6 +391,15 @@ impl<A: App> Shell<A> {
                 let (x, y) = self.cursor;
                 self.tell(|app, cx| app.pressed((x, y), cx));
                 self.send(HostEvent::Click { x, y });
+                self.send(HostEvent::Press { x, y });
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let (x, y) = self.cursor;
+                self.send(HostEvent::Release { x, y });
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let (x, y) = self.cursor;
@@ -541,6 +554,11 @@ pub fn host_key(key: &Key, shift: bool) -> HostKey {
         Key::Named(NamedKey::Tab) => HostKey::Tab,
         Key::Named(NamedKey::Enter) => HostKey::Enter,
         Key::Named(NamedKey::Space) => HostKey::Space,
+        Key::Named(NamedKey::Escape) => HostKey::Escape,
+        Key::Named(NamedKey::ArrowUp) => HostKey::Up,
+        Key::Named(NamedKey::ArrowDown) => HostKey::Down,
+        Key::Named(NamedKey::ArrowLeft) => HostKey::Left,
+        Key::Named(NamedKey::ArrowRight) => HostKey::Right,
         Key::Character(c) if c.as_str() == " " => HostKey::Space,
         _ => HostKey::Other,
     }
@@ -620,6 +638,23 @@ mod tests {
         );
         assert_eq!(host_key(&Key::Character(" ".into()), false), HostKey::Space);
         assert_eq!(host_key(&Key::Character("a".into()), false), HostKey::Other);
+        assert_eq!(
+            host_key(&Key::Named(NamedKey::Escape), false),
+            HostKey::Escape
+        );
+        assert_eq!(host_key(&Key::Named(NamedKey::ArrowUp), false), HostKey::Up);
+        assert_eq!(
+            host_key(&Key::Named(NamedKey::ArrowDown), false),
+            HostKey::Down
+        );
+        assert_eq!(
+            host_key(&Key::Named(NamedKey::ArrowLeft), false),
+            HostKey::Left
+        );
+        assert_eq!(
+            host_key(&Key::Named(NamedKey::ArrowRight), false),
+            HostKey::Right
+        );
         assert_eq!(
             host_key(&Key::Named(NamedKey::Escape), false),
             HostKey::Other
