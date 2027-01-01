@@ -30,6 +30,9 @@ pub struct Pixmap {
     /// The fingerprint's hash once taken; any change clears it, so a
     /// window-sized pixmap is hashed once per paint, not once per frame.
     print: Cell<Option<u64>>,
+    /// The pixels `[x0, y0, x1, y1)` drawing may change, set by a scene's
+    /// clip; `None` is the whole image.
+    clip: Option<[usize; 4]>,
 }
 
 impl PartialEq for Pixmap {
@@ -155,7 +158,28 @@ impl Pixmap {
             see_through: false,
             opacity: u8::MAX,
             print: Cell::new(None),
+            clip: None,
         }
+    }
+
+    /// Limit drawing to `clip`'s whole pixels (see [`Rect::pixel_box`]), or
+    /// lift the limit. Drawing is cut at the source, so a clip costs nothing
+    /// per screen pixel.
+    pub(crate) fn set_clip(&mut self, clip: Option<Rect>) {
+        self.clip = clip.map(|r| {
+            let [x, y, w, h] = r.pixel_box().map(|v| v as usize);
+            // Saturating: a huge box must not wrap its far edge back to zero.
+            [x, y, x.saturating_add(w), y.saturating_add(h)]
+        });
+    }
+
+    /// The pixel box drawing may change: the clip, or the whole image.
+    pub(crate) fn clip_box(&self) -> [usize; 4] {
+        let [x0, y0, x1, y1] = self.clip.unwrap_or([0, 0, usize::MAX, usize::MAX]);
+        let (w, h) = (self.width, self.height);
+        // A clip wholly past an edge is empty there: origins stay in the image
+        // so no row is sliced from beyond its end.
+        [x0.min(w), y0.min(h), x1.min(w), y1.min(h)]
     }
 
     /// A `width × height` image of [`CLEAR`] pixels: what is painted on it
@@ -245,6 +269,9 @@ impl Pixmap {
         };
         let (x0, x1) = span(r.x.max(clip.x), (r.x + r.w).min(clip.x + clip.w), w);
         let (y0, y1) = span(r.y.max(clip.y), (r.y + r.h).min(clip.y + clip.h), h);
+        let [cx0, cy0, cx1, cy1] = self.clip_box();
+        let (x0, y0) = (x0.max(cx0), y0.max(cy0));
+        let (x1, y1) = (x1.min(cx1).max(x0), y1.min(cy1).max(y0));
         // Pixels whose centres lie in `inner`, per axis.
         let centred = |a: f32, len: f32| {
             let first = (a - 0.5).ceil().max(0.0) as usize;
@@ -379,18 +406,19 @@ impl Pixmap {
         color: u32,
     ) -> f32 {
         let (ox, oy) = (x.round() as i32, y.round() as i32);
-        let (width, height) = (self.width, self.height);
+        let width = self.width;
+        let [cx0, cy0, cx1, cy1] = self.clip_box();
         let pixels = self.pixels_mut();
         for placed in font.layout(s, weight, px) {
             let g = &placed.glyph;
             for gy in 0..g.height {
                 let ty = oy + g.top + gy as i32;
-                if ty < 0 || ty as usize >= height {
+                if ty < 0 || !(cy0..cy1).contains(&(ty as usize)) {
                     continue;
                 }
                 for gx in 0..g.width {
                     let tx = ox + placed.x + g.left + gx as i32;
-                    if tx < 0 || tx as usize >= width {
+                    if tx < 0 || !(cx0..cx1).contains(&(tx as usize)) {
                         continue;
                     }
                     let a = f32::from(g.coverage[gy * g.width + gx]) / 255.0;
