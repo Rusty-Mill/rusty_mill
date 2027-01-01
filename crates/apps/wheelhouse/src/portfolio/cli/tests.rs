@@ -1,6 +1,7 @@
 use super::*;
 use crate::portfolio::{Basis, FindingKind, View};
 use std::cell::RefCell;
+#[cfg(unix)]
 use std::sync::atomic::Ordering;
 
 const PROJECTS: &str = include_str!("../testdata/entities_project.json");
