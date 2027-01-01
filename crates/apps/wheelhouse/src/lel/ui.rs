@@ -80,6 +80,9 @@ pub(crate) struct LelUi {
     hidden: Option<(u64, Tab)>,
     /// What that answer said, shown once the inbox is read again.
     landed: Option<String>,
+    /// That answer landed while a read that may predate it was out: read again
+    /// when it returns, and say `landed` only after that read.
+    reread: bool,
     /// For the strip chip; kept after the tab is closed.
     waiting: Waiting,
     /// The glass bars; `None` is the plain tab.
@@ -98,6 +101,7 @@ impl LelUi {
             seq: 0,
             hidden: None,
             landed: None,
+            reread: false,
             waiting: Waiting::default(),
             bars: None,
         })
@@ -234,13 +238,18 @@ impl LelUi {
                         if reply.ok && tab.note().is_none() {
                             self.waiting.set(tab.list().items().len());
                         }
-                        if let Some(said) = self.landed.take() {
-                            tab.tell(match tab.note() {
-                                Some(note) => format!("{said} · {note}"),
-                                None => said,
-                            });
+                        if std::mem::take(&mut self.reread) {
+                            // This read may predate the answer: read once more first.
+                            tab.key(Key::Refresh)
+                        } else {
+                            if let Some(said) = self.landed.take() {
+                                tab.tell(match tab.note() {
+                                    Some(note) => format!("{said} · {note}"),
+                                    None => said,
+                                });
+                            }
+                            None
                         }
-                        None
                     }
                     Call::Act(_) => tab.acted(reply.ok, &reply.body),
                 }
@@ -270,6 +279,15 @@ impl LelUi {
         let tab = self.tab.as_mut()?;
         self.painted = None;
         let call = tab.key(Key::Refresh);
+        // A read is already out and may predate the answer: owe one after it.
+        let reading = matches!(
+            &self.out,
+            Some(Ask {
+                call: Call::Inbox,
+                ..
+            })
+        );
+        self.reread = call.is_none() && reading;
         self.ask(call)
     }
 
@@ -862,6 +880,34 @@ mod tests {
         ui.reply(Instant::now(), again.seq, ok(INBOX));
         assert_eq!(ui.tab.as_ref().and_then(Tab::note), Some("Decision sent."));
         assert!(matches!(ui.key(Key::Approve), Some(Some(_))), "free again");
+    }
+
+    #[test]
+    fn an_answer_landing_during_the_reopen_read_is_said_only_after_a_newer_read() {
+        let (mut ui, sent) = approve_out_then_hidden();
+        let r1 = ui.open().expect("the reopen read");
+        assert_eq!(
+            ui.reply(Instant::now(), sent.seq, ok(DONE)),
+            None,
+            "reading: nothing to ask yet"
+        );
+        // The reopen read may predate the decision: it is not the last word.
+        let r2 = ui
+            .reply(Instant::now(), r1.seq, ok(INBOX))
+            .expect("read again");
+        assert_eq!(r2.call, Call::Inbox);
+        assert_eq!(
+            ui.tab.as_ref().and_then(Tab::note),
+            None,
+            "not said on the old snapshot"
+        );
+        assert_eq!(
+            ui.reply(Instant::now(), r2.seq, ok(INBOX)),
+            None,
+            "read once more, not again"
+        );
+        assert_eq!(ui.tab.as_ref().and_then(Tab::note), Some("Decision sent."));
+        assert!(!ui.reread && ui.landed.is_none());
     }
 
     #[test]
