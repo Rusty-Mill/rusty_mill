@@ -149,26 +149,32 @@ fn is_stale(body: &str) -> bool {
     body.starts_with("stale_rev") || body.contains(": stale_rev")
 }
 
+/// A reply that does not show whether the write happened. A dry run wrote
+/// nothing, so it is only refused; a real send may have been committed, so it
+/// is unknown: re-read, never resend.
+fn unsure(req: &Request, why: &str) -> Answer {
+    if req.dry_run {
+        return Answer::Refused(why.to_owned());
+    }
+    Answer::Unknown(format!("Outcome unknown, re-reading the inbox: {why}"))
+}
+
 /// Reads the host's reply. `ok` is whether the call succeeded. A failed call
 /// carries the host's text (`stale_rev: ...` for a moved escalation). A
 /// successful call can still hold BBP's own refusal (`dry_run.response.Rejected`,
 /// `outcome.Refused`, `remediated.outcome.Refused`), so the body is read before
-/// anything is called done; a body of an unknown shape is a refusal, never a
-/// success.
+/// anything is called done; a body of an unknown shape is never a success: a
+/// dry run is refused, a real send is unknown (it may have been committed).
 pub(crate) fn answer(req: &Request, ok: bool, body: &str) -> Answer {
     if !ok {
-        let unknown = || Reply::failed(body).outcome_unknown();
         return match () {
             () if is_stale(body) => Answer::Stale(body.to_owned()),
-            // A dry run writes nothing, so only a real send can be unknown.
-            () if !req.dry_run && unknown() => {
-                Answer::Unknown(format!("Outcome unknown, re-reading the inbox: {body}"))
-            }
+            () if Reply::failed(body).outcome_unknown() => unsure(req, body),
             () => Answer::Refused(body.to_owned()),
         };
     }
     let Ok(v) = Value::parse(body) else {
-        return Answer::Refused("the reply was not readable".to_owned());
+        return unsure(req, "the reply was not readable");
     };
     let refusal = |r: Option<&Value>| {
         let r = r?;
@@ -199,16 +205,14 @@ pub(crate) fn answer(req: &Request, ok: bool, body: &str) -> Answer {
         let applied = r.get("settled").and_then(|s| s.get("applied")).is_some();
         return match (req.dry_run, applied) {
             (false, true) => Answer::Done,
-            _ => Answer::Refused(
-                "the decision is not confirmed applied; re-read the inbox".to_owned(),
-            ),
+            _ => unsure(req, "the decision is not confirmed applied"),
         };
     }
     let done = outcome.and_then(Value::as_str) == Some("Done");
     match (req.dry_run, v.get("dry_run").is_some(), done) {
         (true, true, _) => Answer::Previewed,
         (false, _, true) => Answer::Done,
-        _ => Answer::Refused("the reply had an unknown shape".to_owned()),
+        _ => unsure(req, "the reply had an unknown shape"),
     }
 }
 
@@ -500,23 +504,34 @@ mod tests {
         let unknown = r#"{"recorded":{"card":{},"settled":"unknown"}}"#;
         assert!(matches!(
             answer(&p.apply(), true, unknown),
-            Answer::Refused(_)
+            Answer::Unknown(_)
         ));
     }
 
     #[test]
-    fn an_unreadable_or_unknown_reply_fails_closed() {
+    fn an_unreadable_or_unknown_reply_is_never_success() {
         let r = &rows()[0];
         let p = Request::preview(r, Act::Approve).unwrap();
-        for body in ["{}", "not json", r#"{"outcome":"Maybe"}"#] {
+        for body in ["{}", "not json", r#"{"outcome":"#, r#"{"outcome":"Maybe"}"#] {
+            // A real send may have committed: unknown, so the tab re-reads.
             assert!(
-                matches!(answer(&p.apply(), true, body), Answer::Refused(_)),
+                matches!(answer(&p.apply(), true, body), Answer::Unknown(_)),
+                "{body}"
+            );
+            // A dry run wrote nothing: refused.
+            assert!(
+                matches!(answer(&p, true, body), Answer::Refused(_)),
                 "{body}"
             );
         }
         // A preview never reads as done, and a real send never as a preview.
         assert!(matches!(answer(&p, true, DONE), Answer::Refused(_)));
-        assert!(matches!(answer(&p.apply(), true, DRY), Answer::Refused(_)));
+        assert!(matches!(answer(&p.apply(), true, DRY), Answer::Unknown(_)));
+        // An explicit refusal stays a refusal.
+        assert!(matches!(
+            answer(&p.apply(), true, REFUSED),
+            Answer::Refused(_)
+        ));
     }
 
     #[test]

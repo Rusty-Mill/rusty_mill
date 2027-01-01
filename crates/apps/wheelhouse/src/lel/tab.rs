@@ -515,6 +515,30 @@ mod tests {
     }
 
     #[test]
+    fn an_ambiguous_successful_send_rereads_once_without_resending() {
+        for body in [
+            "not json",
+            r#"{"outcome":"#,
+            r#"{"outcome":"Maybe"}"#,
+            r#"{"recorded":{"card":{},"settled":"unknown"}}"#,
+        ] {
+            let mut t = tab();
+            args(t.key(Key::Approve));
+            assert!(
+                t.acted(true, r#"{"dry_run":{"response":{"Accepted":"Ok"}}}"#)
+                    .is_none()
+            );
+            assert!(matches!(t.key(Key::Confirm), Some(Call::Act(_))));
+            assert_eq!(t.acted(true, body), Some(Call::Inbox), "{body}");
+            assert!(
+                t.note().is_some_and(|n| n.contains("Outcome unknown")),
+                "{body}"
+            );
+            assert_eq!(t.key(Key::Decide), None, "{body}");
+        }
+    }
+
+    #[test]
     fn a_refusal_is_shown_and_asks_nothing_more() {
         let mut t = tab();
         args(t.key(Key::Approve));
@@ -589,12 +613,13 @@ mod tests {
         // Confirm sends the exact request that was previewed.
         let sent = args(t.key(Key::Confirm));
         assert_eq!(sent, first.replace("\"dry_run\":true", "\"dry_run\":false"));
-        // A reply to the real call is not mistaken for a preview.
-        assert_eq!(t.acted(true, DRY), None);
+        // A reply to the real call is not mistaken for a preview: the send
+        // may have committed, so the outcome is unknown and the inbox re-read.
+        assert_eq!(t.acted(true, DRY), Some(Call::Inbox));
         assert!(!t.reviewing());
         assert!(
-            t.note().is_some(),
-            "a dry-run shape for a real call is a refusal"
+            t.note().is_some_and(|n| n.contains("Outcome unknown")),
+            "a dry-run shape for a real call is unknown"
         );
     }
 
