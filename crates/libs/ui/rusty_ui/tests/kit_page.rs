@@ -2,6 +2,8 @@
 //! inside the window, is a target where it should be, and the layers keep their
 //! focus inside. Runs native and on wasm with the rest of the suite.
 
+// Shared with the host example, which uses items this test does not.
+#[allow(dead_code)]
 #[path = "support/kit_page.rs"]
 mod page;
 
