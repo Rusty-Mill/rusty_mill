@@ -258,16 +258,14 @@ impl Tab {
         match self.phase {
             Phase::Applying(req) => match answer(&req, ok, body) {
                 Answer::Done => "Decision sent.".into(),
-                Answer::Stale(why) => format!("Not sent: {why}"),
-                // A transport failure, an unreadable or unconfirmed reply may still
-                // have applied: never tell Nano it is safe to decide again.
-                Answer::Refused(why) => {
-                    format!(
-                        "Unknown: the board did not confirm the decision ({why}). Check the inbox before deciding again."
-                    )
-                }
+                // The board's own word: the decision did not apply.
+                Answer::Stale(why) | Answer::Refused(why) => format!("Not sent: {why}"),
+                // Lost, timed out or unreadable: it may have applied, so never say
+                // it is safe to decide again (#2717's `Answer::Unknown`).
+                Answer::Unknown(why) => format!("{why} Check the inbox before deciding again."),
+                // A real send answered with a preview is no confirmation either.
                 Answer::Previewed => {
-                    "Unknown: the board did not confirm the decision. Check before deciding again."
+                    "Unknown: the board did not confirm the decision. Check the inbox before deciding again."
                         .into()
                 }
             },

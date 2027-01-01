@@ -776,25 +776,51 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_answered_while_hidden_is_unknown_never_not_sent() {
-        let (mut ui, sent) = approve_out_then_hidden();
-        ui.reply(Instant::now(), sent.seq, Reply::failed("HTTP 403: no"));
-        let read = ui.open().expect("read");
-        ui.reply(Instant::now(), read.seq, ok(INBOX));
-        assert_eq!(
-            ui.tab.as_ref().and_then(Tab::note),
-            Some(
-                "Unknown: the board did not confirm the decision (HTTP 403: no). \
-                 Check the inbox before deciding again."
-            )
-        );
+    fn a_hidden_answer_is_unknown_unless_the_board_said_it_did_not_apply() {
+        let refused = r#"{"outcome":{"Refused":{"code":"Nope","detail":"no"}}}"#;
+        let cases = [
+            (ok(DONE), "Decision sent."),
+            (
+                Reply::failed("inbox_act: HTTP 403: no"),
+                "Not sent: inbox_act: HTTP 403: no",
+            ),
+            (
+                Reply::failed("inbox_act: HTTP 409: stale_rev: moved"),
+                "Not sent: inbox_act: HTTP 409: stale_rev: moved",
+            ),
+            (ok(refused), "Not sent: Nope: no"),
+        ];
+        for (reply, want) in cases {
+            let (mut ui, sent) = approve_out_then_hidden();
+            ui.reply(Instant::now(), sent.seq, reply);
+            let read = ui.open().expect("read");
+            ui.reply(Instant::now(), read.seq, ok(INBOX));
+            assert_eq!(ui.tab.as_ref().and_then(Tab::note), Some(want));
+        }
+        for reply in [
+            Reply::failed("The board did not answer within 40 s"),
+            Reply::failed("inbox_act: HTTP 502: bad gateway"),
+            ok("not json"),
+            ok(r#"{"outcome":"Maybe"}"#),
+        ] {
+            let (mut ui, sent) = approve_out_then_hidden();
+            ui.reply(Instant::now(), sent.seq, reply.clone());
+            let read = ui.open().expect("read");
+            ui.reply(Instant::now(), read.seq, ok(INBOX));
+            let note = ui.tab.as_ref().and_then(Tab::note).unwrap_or_default();
+            assert!(note.contains("nknown"), "{reply:?}: {note}");
+            assert!(
+                note.ends_with("Check the inbox before deciding again."),
+                "{note}"
+            );
+        }
     }
 
     #[test]
     fn each_hidden_answer_is_kept_once_and_nothing_is_resent() {
         let answers = [
             ok(DONE),
-            Reply::failed("HTTP 403: no"),
+            Reply::failed("inbox_act: HTTP 403: no"),
             Reply::failed("The board did not answer within 40 s"),
             ok("not json"),
         ];
