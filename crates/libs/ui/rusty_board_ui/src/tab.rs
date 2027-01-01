@@ -2771,7 +2771,7 @@ mod tests {
         format!(
             r#"{{"text_digest":"03e5680676b8a12c","card":{{"id":"u1","number":1,"title":"One",
             "project":"p","column":"review","rev":9,"duties":[
-            {{"duty":"approval","pending":true,"from":"review","to":"done"{head}}}],"refs":[{}]}}}}"#,
+            {{"duty":"approval","pending":true,"from":"review","to":"done"{head}}}]}},"refs":[{}]}}"#,
             refs.join(",")
         )
     }

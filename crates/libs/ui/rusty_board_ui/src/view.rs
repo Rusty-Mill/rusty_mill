@@ -106,7 +106,7 @@ pub struct Detail {
     pub digest: String,
     /// Approvals the board holds pending on this card at its current column.
     pub waiting: Vec<Waiting>,
-    /// Pull requests the card's own `refs` name, each with the head it pins, if any.
+    /// Pull requests the response's top-level `refs` (beside `card`) name, each with the head it pins, if any.
     pub prs: Vec<PrRef>,
 }
 
@@ -370,15 +370,16 @@ pub fn detail(text: &str) -> Res<Detail> {
             .unwrap_or_default()
             .to_owned(),
         waiting: waiting(c),
-        prs: pull_requests(c),
+        prs: pull_requests(&root),
     })
 }
 
-/// The pull requests in the card's `refs` (`pr:owner/repo#N[@head]`, or a
-/// `url:` ref that is a GitHub pull link), each once, in the order given.
-fn pull_requests(c: &Value) -> Vec<PrRef> {
+/// The pull requests in the `refs` of the `card_get` response (a sibling of
+/// `card`, not inside it): `pr:owner/repo#N[@head]`, or a
+/// `url:` ref that is a GitHub pull link, each once, in the order given.
+fn pull_requests(root: &Value) -> Vec<PrRef> {
     let mut out: Vec<PrRef> = Vec::new();
-    let refs = c
+    let refs = root
         .get("refs")
         .and_then(Value::as_array)
         .into_iter()
