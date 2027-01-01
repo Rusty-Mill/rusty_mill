@@ -41,6 +41,8 @@ pub struct Model<'a> {
     pub unresolved: Option<&'a str>,
     /// The drive menu is open, scrolled this far (px).
     pub drive_menu: Option<f32>,
+    /// The id the drive select answers to (`held`).
+    pub drive_id: Id,
 }
 
 const TEXT: f32 = 14.0;
@@ -60,16 +62,24 @@ const DRIVE_W: f32 = 72.0;
 const MENU_ROW: f32 = 26.0;
 const MENU_EDGE: f32 = 4.0;
 
+/// The id the drive select answers to while it holds the focus. Choosing an
+/// option leaves the shell's focus on that option's id, which the closed page
+/// lacks; the select takes it over so Enter and Tab carry on from the select.
+pub fn held(focus: Option<Id>) -> Id {
+    let options = DRIVE_FIRST..DRIVE_FIRST + LETTERS.len() as Id;
+    focus.filter(|id| options.contains(id)).unwrap_or(DRIVE)
+}
+
 /// The drive menu's options: `D:` through `Z:`, the current one lit.
-pub fn drive_menu(chrome: &Chrome, font: &UiText, scale: f32, current: char) -> Node {
+pub fn drive_menu(chrome: &Chrome, font: &UiText, scale: f32, current: char, held: Id) -> Node {
     let names: Vec<String> = LETTERS.iter().map(|c| format!("{c}:")).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let lit = LETTERS.iter().position(|c| *c == current);
     let menu = select_menu(Skin::new(chrome, scale), font, DRIVE_FIRST, &names, lit);
-    // The shell keeps the focus on the select that opened the menu, and routes
+    // The shell keeps the focus on what had it (`held`), and routes
     // a key only to a focus that is in the frame. This unseen, zero-size stand-in
     // keeps it there, so Escape still reaches the menu.
-    let held = Node::row().id(DRIVE).focusable().width(0.0).height(0.0);
+    let held = Node::row().id(held).focusable().width(0.0).height(0.0);
     Node::stack().child(menu).child(held)
 }
 
@@ -160,18 +170,18 @@ impl Draw<'_> {
     }
 
     /// The drive select, which is only a target while `idle`.
-    fn drive(&self, drive: char, idle: bool, open: bool) -> Node {
+    fn drive(&self, id: Id, drive: char, idle: bool, open: bool) -> Node {
         let label = format!("{drive}:");
         match idle {
             true => select(
                 self.skin,
                 self.font,
-                DRIVE,
+                id,
                 self.skin.px(DRIVE_W),
                 &label,
                 open,
             ),
-            false => self.button(DRIVE, &label, false, false),
+            false => self.button(id, &label, false, false),
         }
     }
 
@@ -197,7 +207,7 @@ pub fn view(model: &Model, chrome: &Chrome, font: &UiText, scale: f32, size: (f3
     // An open menu is composed alone, so input reaches only it (the shell
     // routes the whole frame); the window is not drawn under it.
     if let Some(scroll) = model.drive_menu.filter(|_| idle) {
-        let menu = drive_menu(chrome, font, scale, settings.drive);
+        let menu = drive_menu(chrome, font, scale, settings.drive, model.drive_id);
         let at = drive_box(scale, size);
         let scrolled = (DRIVE_SCROLL, scroll);
         return layer_scroll(size, at, DRIVE_SCRIM, scrolled, menu);
@@ -229,7 +239,12 @@ pub fn view(model: &Model, chrome: &Chrome, font: &UiText, scale: f32, size: (f3
         .child(draw.row(
             "Drive",
             String::new(),
-            vec![draw.drive(settings.drive, idle, model.drive_menu.is_some())],
+            vec![draw.drive(
+                model.drive_id,
+                settings.drive,
+                idle,
+                model.drive_menu.is_some(),
+            )],
         ))
         .child(draw.row(
             "ADR project",
@@ -298,6 +313,7 @@ mod tests {
             log: &[],
             unresolved: None,
             drive_menu: open,
+            drive_id: DRIVE,
         };
         let size = (WINDOW.0 * scale, WINDOW.1 * scale);
         let root = Node::column().child(view(&model, &chrome, &font, scale, size));
@@ -355,7 +371,10 @@ mod tests {
             Chrome::from_theme(&Theme::default()),
             UiText::embedded().expect("fonts"),
         );
-        let (menu, at) = (drive_menu(&chrome, &font, 1.0, 'X'), drive_box(1.0, WINDOW));
+        let (menu, at) = (
+            drive_menu(&chrome, &font, 1.0, 'X', DRIVE),
+            drive_box(1.0, WINDOW),
+        );
         let end = rusty_ui::settle(&menu, &font, at.w, at.h, 1.0e6, None);
         assert!(end > 0.0, "the menu outgrows its box");
         let far = reachable(frame(1.0, Some(end)));
@@ -388,5 +407,37 @@ mod tests {
             open.focus.contains(&last),
             "a clipped option stays tabbable"
         );
+    }
+
+    #[test]
+    fn a_closed_page_answers_to_the_option_that_held_the_focus() {
+        let option = DRIVE_FIRST + 5;
+        let chrome = Chrome::from_theme(&Theme::default());
+        let font = UiText::embedded().expect("fonts");
+        let settings = Settings::default();
+        let model = Model {
+            settings: &settings,
+            state: State::Idle,
+            notice: "",
+            log: &[],
+            unresolved: None,
+            drive_menu: None,
+            drive_id: held(Some(option)),
+        };
+        let root = view(&model, &chrome, &font, 1.0, WINDOW);
+        let bounds = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: WINDOW.0,
+            h: WINDOW.1,
+        };
+        let page = compose(&root, bounds, &font);
+        assert!(page.focus.contains(&option) && !page.focus.contains(&DRIVE));
+        let mut focus = Focus::default();
+        focus.set(option);
+        let msg = page
+            .route(&mut focus, Input::Key(Key::Activate))
+            .expect("Enter routes");
+        assert_eq!(msg.id, option);
     }
 }

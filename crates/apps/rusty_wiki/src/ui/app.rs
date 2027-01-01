@@ -212,7 +212,13 @@ impl Control {
 impl Control {
     /// The menu's content, the box it scrolls in and what to settle it with.
     fn drive_layer(&self, cx: &Cx) -> (Node, rusty_render::Rect) {
-        let menu = view::drive_menu(&self.chrome, &self.font, cx.scale, self.settings.drive);
+        let menu = view::drive_menu(
+            &self.chrome,
+            &self.font,
+            cx.scale,
+            self.settings.drive,
+            view::DRIVE,
+        );
         (menu, view::drive_box(cx.scale, cx.size))
     }
 
@@ -306,6 +312,7 @@ impl App for Control {
             log: &self.log,
             unresolved: self.unresolved.as_deref().map(marker::drive),
             drive_menu: self.drive_menu,
+            drive_id: view::held(cx.focus),
         };
         view::view(&model, &self.chrome, &self.font, cx.scale, cx.size)
     }
@@ -314,7 +321,8 @@ impl App for Control {
         if self.drive_menu.is_some() {
             return self.drive_menu_input(msg, cx);
         }
-        if msg.id == view::DRIVE && msg.act == Act::Activate && self.session.is_none() {
+        let select = view::held(Some(msg.id)) == msg.id;
+        if select && msg.act == Act::Activate && self.session.is_none() {
             return self.open_drive_menu(cx);
         }
         let Some(id) = clicked(msg) else { return };
@@ -701,5 +709,25 @@ mod tests {
             "past the last option is no option"
         );
         assert_eq!(control.settings, before);
+    }
+
+    #[test]
+    fn the_select_keeps_the_focus_a_chosen_option_had_and_opens_again_from_it() {
+        let folder = Folder::new("drive-focus");
+        let mut control = folder.window("ok.db");
+        let mut clipboard = Counting::default();
+        let option = view::DRIVE_FIRST + 2;
+        tell(&mut control, &mut clipboard, view::DRIVE, Act::Activate);
+        tell(&mut control, &mut clipboard, option, Act::Activate);
+        assert!(control.drive_menu.is_none());
+        // The shell's focus is still the option; the closed page answers to it.
+        assert_eq!(view::held(Some(option)), option);
+        assert_eq!(view::held(Some(view::PASTE)), view::DRIVE);
+        assert_eq!(view::held(None), view::DRIVE);
+        tell(&mut control, &mut clipboard, option, Act::Activate);
+        assert!(
+            control.drive_menu.is_some(),
+            "Enter on the held select reopens"
+        );
     }
 }
