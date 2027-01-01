@@ -655,10 +655,7 @@ mod tests {
             host_key(&Key::Named(NamedKey::ArrowRight), false),
             HostKey::Right
         );
-        assert_eq!(
-            host_key(&Key::Named(NamedKey::Escape), false),
-            HostKey::Other
-        );
+        assert_eq!(host_key(&Key::Named(NamedKey::F1), false), HostKey::Other);
     }
 
     #[test]
