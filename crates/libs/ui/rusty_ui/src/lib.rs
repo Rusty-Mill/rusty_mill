@@ -36,7 +36,7 @@ pub use kit::{checkbox, tabs};
 pub use layer::{layer, reachable};
 pub use overlay::{Entry, button, dialog, menu};
 pub use popover::{MAX_COORD, Side, place, tooltip, tooltip_size};
-pub use rich::{Span, Style, wrap};
+pub use rich::{Span, Style, wrap, wrap_additive};
 pub use route::{Act, Input, Key, Msg, Route};
 pub use select::{select, select_menu};
 pub use skin::Skin;
