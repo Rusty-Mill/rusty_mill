@@ -368,7 +368,6 @@ mod tests {
             as_of: now(),
             entities: vec![],
             findings: (0..n).map(f).collect(),
-            hidden: 0,
             partial: false,
             truncated: false,
             grant_size: None,

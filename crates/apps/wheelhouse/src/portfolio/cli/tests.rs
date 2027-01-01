@@ -286,7 +286,7 @@ fn an_unhedged_candidate_is_marked_so_the_view_hides_it() {
         View::Ready(s) => s,
         other => panic!("{other:?}"),
     };
-    assert_eq!((snap.findings.len(), snap.hidden), (1, 1));
+    assert_eq!(snap.findings.len(), 2);
 }
 
 /// Entities are not under test: a fixed one, findings from the CLI source.

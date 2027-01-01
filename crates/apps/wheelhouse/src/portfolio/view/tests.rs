@@ -71,7 +71,7 @@ fn happy_path_is_ready() {
         &fake(vec![ent("a")], vec![finding(FindingKind::Duplicate)]),
         10,
     ));
-    assert_eq!((s.entities.len(), s.findings.len(), s.hidden), (1, 1, 0));
+    assert_eq!((s.entities.len(), s.findings.len()), (1, 1));
     assert_eq!(s.as_of, 10);
     assert!(!s.partial && !s.truncated);
     assert_eq!(s.grant_size, None);
@@ -156,7 +156,7 @@ fn partial_and_truncated_are_flagged_not_failed() {
 }
 
 #[test]
-fn items_without_evidence_or_hedge_are_hidden_and_counted() {
+fn incomplete_findings_are_kept_not_dropped() {
     let mut no_evidence = finding(FindingKind::Duplicate);
     no_evidence.evidence.clear();
     let mut unhedged = finding(FindingKind::Consolidation);
@@ -168,15 +168,15 @@ fn items_without_evidence_or_hedge_are_hidden_and_counted() {
         ),
         1,
     ));
-    assert_eq!((s.findings.len(), s.hidden), (1, 2));
+    assert_eq!(s.findings.len(), 3);
 }
 
 #[test]
-fn only_hidden_findings_still_show_the_count() {
+fn only_incomplete_findings_are_not_an_empty_portfolio() {
     let mut f = finding(FindingKind::Duplicate);
     f.evidence.clear();
     let s = ready(View::Loading.refresh(&fake(vec![], vec![f]), 1));
-    assert_eq!((s.findings.len(), s.hidden), (0, 1));
+    assert_eq!(s.findings.len(), 1);
 }
 
 #[test]
