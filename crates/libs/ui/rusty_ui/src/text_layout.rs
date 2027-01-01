@@ -11,9 +11,11 @@
 //! character boundary; a character always fits an empty line.
 //!
 //! All offsets are byte offsets on `char` boundaries, like [`TextBuffer`].
-//! The measure must be additive per character (no kerning across characters),
-//! so widths are summed one advance at a time and the work grows linearly
-//! with the line, not quadratically.
+//! The measure must be monotone: adding text never shrinks its width. That
+//! exact path remeasures a growing prefix, so a very long line costs time
+//! quadratic in its length. [`TextLayout::new_additive`] is for a measure that
+//! is also additive (the width of joined text is the sum of its parts, as in a
+//! monospace or unkerned font): it sums one advance per character and is linear.
 //!
 //! [`TextBuffer`]: crate::TextBuffer
 
@@ -28,17 +30,39 @@ use std::ops::Range;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextLayout {
     lines: Vec<Range<usize>>,
+    additive: bool,
 }
 
 impl TextLayout {
     /// Lay `text` out to `width`, measuring runs with `measure`. Empty text
     /// is one empty line, and a trailing line break leaves an empty last line.
     pub fn new(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> Self {
+        Self::build(text, width, &measure, false)
+    }
+
+    /// As [`TextLayout::new`], for a measure that is additive: the width of
+    /// joined text is the sum of its parts, so widths are summed one character
+    /// at a time and a long line costs linear time. `offset_at` and `vertical`
+    /// on this layout do the same, and must be given the same measure. With a
+    /// measure that kerns or shapes, use [`TextLayout::new`]: the lines here
+    /// could break differently.
+    pub fn new_additive(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> Self {
+        Self::build(text, width, &measure, true)
+    }
+
+    fn build(text: &str, width: f32, measure: &impl Fn(&str) -> f32, additive: bool) -> Self {
         let mut lines = Vec::new();
         let mut start = 0;
         loop {
             let Some(k) = text[start..].find('\n') else {
-                wrap_line(text, start..text.len(), width, &measure, &mut lines);
+                wrap_line(
+                    text,
+                    start..text.len(),
+                    width,
+                    measure,
+                    additive,
+                    &mut lines,
+                );
                 break;
             };
             let end = start + k;
@@ -47,10 +71,10 @@ impl TextLayout {
             } else {
                 end
             };
-            wrap_line(text, start..content, width, &measure, &mut lines);
+            wrap_line(text, start..content, width, measure, additive, &mut lines);
             start = end + 1;
         }
-        Self { lines }
+        Self { lines, additive }
     }
 
     /// The lines as byte ranges, never empty.
@@ -104,17 +128,25 @@ impl TextLayout {
             false => range.end,
         };
         let mut best = (range.start, f32::INFINITY);
-        // `w` is the width of `range.start..at`, grown one advance at a time.
+        // For an additive layout, the width of `range.start..at`, grown by one
+        // advance per character.
         let mut w = 0.0;
-        for (i, c) in text[range.start..stop].char_indices() {
-            let at = range.start + i;
-            if (w - x).abs() < best.1 {
-                best = (at, (w - x).abs());
+        let ends = text[range.start..stop]
+            .char_indices()
+            .map(|(i, c)| (range.start + i, c.len_utf8()))
+            .chain(std::iter::once((stop, 0)));
+        for (at, len) in ends {
+            let width = match self.additive {
+                true => w,
+                false => measure(&text[range.start..at]),
+            };
+            let off = (width - x).abs();
+            if off < best.1 {
+                best = (at, off);
             }
-            w += measure(&text[at..at + c.len_utf8()]);
-        }
-        if (w - x).abs() < best.1 {
-            best = (stop, (w - x).abs());
+            if self.additive && len > 0 {
+                w += measure(&text[at..at + len]);
+            }
         }
         best.0
     }
@@ -151,6 +183,7 @@ fn wrap_line(
     range: Range<usize>,
     width: f32,
     measure: &impl Fn(&str) -> f32,
+    additive: bool,
     out: &mut Vec<Range<usize>>,
 ) {
     let mut start = range.start;
@@ -158,21 +191,25 @@ fn wrap_line(
     // that does not fit may start instead.
     let mut after_space: Option<usize> = None;
     let mut i = start;
-    // The width of `start..i`, grown one advance at a time.
+    // For an additive layout, the width of `start..i`.
     let mut w = 0.0;
     while i < range.end {
         let Some(c) = text[i..].chars().next() else {
             break;
         };
         let j = i + c.len_utf8();
-        let adv = measure(&text[i..j]);
+        let adv = if additive { measure(&text[i..j]) } else { 0.0 };
         if c == ' ' {
             after_space = Some(j);
             w += adv;
             i = j;
             continue;
         }
-        if i > start && w + adv > width {
+        let over = match additive {
+            true => w + adv > width,
+            false => measure(&text[start..j]) > width,
+        };
+        if i > start && over {
             let at = after_space.filter(|b| *b > start).unwrap_or(i);
             out.push(start..at);
             start = at;
@@ -201,10 +238,47 @@ mod tests {
         l.lines().iter().map(|r| &text[r.clone()]).collect()
     }
 
-    /// Layout, a click and a vertical move on one long line measure a number
-    /// of bytes that grows linearly with it (card #2027).
+    /// `AV` kerns: together they are narrower than apart.
+    fn kern(s: &str) -> f32 {
+        match s {
+            "AV" => 1.5,
+            _ => mono(s),
+        }
+    }
+
     #[test]
-    fn measured_bytes_grow_linearly_with_the_line() {
+    fn the_exact_path_honours_a_kerned_measure_and_the_additive_one_sums_advances() {
+        let exact = TextLayout::new("AV", 1.6, kern);
+        assert_eq!(exact.lines().len(), 1, "measure(\"AV\") = 1.5 fits 1.6");
+        assert_eq!(exact.offset_at("AV", 0, 1.5, kern), 2);
+        let sum = TextLayout::new_additive("AV", 1.6, kern);
+        assert_eq!(sum.lines(), [0..1, 1..2], "1 + 1 does not");
+    }
+
+    #[test]
+    fn additive_layout_matches_exact_for_an_additive_measure() {
+        for text in ["aa bb cc dd", "abcdefg hi", "日本語 日本", "a\nb  c d\r\ne"] {
+            for width in [0.0, 1.0, 3.0, 5.0, 99.0] {
+                let e = TextLayout::new(text, width, mono);
+                let a = TextLayout::new_additive(text, width, mono);
+                assert_eq!(e.lines(), a.lines(), "{text:?} at {width}");
+                for line in 0..e.lines().len() {
+                    for x in [-1.0, 0.0, 0.4, 0.6, 2.5, 99.0] {
+                        assert_eq!(
+                            e.offset_at(text, line, x, mono),
+                            a.offset_at(text, line, x, mono),
+                            "{text:?} at {width}, line {line}, x {x}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// An additive layout, a click and a vertical move on one long line
+    /// measure a number of bytes that grows linearly with it (card #2027).
+    #[test]
+    fn additive_measured_bytes_grow_linearly_with_the_line() {
         use std::cell::Cell;
         let total = Cell::new(0usize);
         let counted = |s: &str| {
@@ -213,13 +287,13 @@ mod tests {
         };
         let n = 20_000;
         for text in ["x".repeat(n), "ab ".repeat(n / 3)] {
-            total.set(0);
-            let l = TextLayout::new(&text, 50.0, counted);
-            l.offset_at(&text, 3, 10.0, counted);
-            let one = TextLayout::new(&text, 1e9, counted);
-            one.offset_at(&text, 0, 1e9, counted);
-            one.vertical(&text, 0, true, 5.0, counted);
-            assert!(total.get() <= 6 * n, "measured {} bytes", total.get());
+            for width in [50.0, 1e9] {
+                total.set(0);
+                let l = TextLayout::new_additive(&text, width, counted);
+                l.offset_at(&text, 0, 10.0, counted);
+                l.vertical(&text, 0, true, 5.0, counted);
+                assert!(total.get() <= 6 * n, "measured {} bytes", total.get());
+            }
         }
     }
 
