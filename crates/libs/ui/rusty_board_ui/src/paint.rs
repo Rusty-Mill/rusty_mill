@@ -1350,7 +1350,7 @@ detail @2: (868, 880, 13801596949170823794)
     #[test]
     fn a_click_anywhere_on_the_highlight_picks_its_card() {
         let chrome = Chrome::from_theme(&rusty_render::Theme::default());
-        let mut font = UiText::embedded().expect("fonts");
+        let font = UiText::embedded().expect("fonts");
         for (picked, skip) in [(0, 0), (3, 3), (4, 3)] {
             let mut what = busy();
             for (i, l) in what.lines.iter_mut().enumerate() {
