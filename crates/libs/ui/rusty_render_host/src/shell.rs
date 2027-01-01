@@ -1007,7 +1007,7 @@ mod tests {
         let mut used = shell(editing(true));
         activate(&mut used);
         assert_eq!(used.app.heard.len(), 3);
-        assert_eq!(used.app.routed, []);
+        assert!(used.app.routed.is_empty());
 
         let mut unused = shell(editing(false));
         activate(&mut unused);
@@ -1025,7 +1025,7 @@ mod tests {
         shell.key(&Key::Named(NamedKey::Tab), None, true);
         shell.key(&Key::Named(NamedKey::Enter), None, true);
         assert_eq!(shell.app.heard, []);
-        assert_eq!(shell.app.routed, []);
+        assert!(shell.app.routed.is_empty());
         assert_eq!(shell.host.focus.owner(), None);
     }
 
