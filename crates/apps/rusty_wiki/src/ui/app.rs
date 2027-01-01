@@ -210,21 +210,19 @@ impl Control {
 }
 
 impl Control {
-    /// The menu's content, the box it scrolls in and what to settle it with.
-    fn drive_layer(&self, cx: &Cx) -> (Node, rusty_render::Rect) {
-        let menu = view::drive_menu(
-            &self.chrome,
-            &self.font,
-            cx.scale,
-            self.settings.drive,
-            view::DRIVE,
-        );
-        (menu, view::drive_box(cx.scale, cx.size))
+    /// The menu's content and the box it scrolls in; none when the window
+    /// leaves no room for a row.
+    fn drive_layer(&self, cx: &Cx) -> Option<(Node, rusty_render::Rect)> {
+        let at = view::drive_box(cx.scale, cx.size)?;
+        let menu = view::drive_menu(&self.chrome, &self.font, cx.scale, self.settings.drive);
+        Some((menu, at))
     }
 
     /// Opens the menu with the current drive in view.
     fn open_drive_menu(&mut self, cx: &Cx) {
-        let (menu, at) = self.drive_layer(cx);
+        let Some((menu, at)) = self.drive_layer(cx) else {
+            return;
+        };
         let here = settings::LETTERS
             .iter()
             .position(|c| *c == self.settings.drive);
@@ -250,7 +248,9 @@ impl Control {
                 self.save();
             }
             (Act::Scroll(dy), view::DRIVE_SCROLL) => {
-                let (menu, at) = self.drive_layer(cx);
+                let Some((menu, at)) = self.drive_layer(cx) else {
+                    return;
+                };
                 let now = self.drive_menu.unwrap_or(0.0);
                 let to = settle(&menu, &self.font, at.w, at.h, now + dy, None);
                 self.drive_menu = Some(to);
@@ -259,12 +259,18 @@ impl Control {
         }
     }
 
-    /// Each draw with the menu open: scroll to show the control Tab moved to.
+    /// Each draw with the menu open: scroll to show the control Tab moved to,
+    /// or close it when a resize left no room for a row.
     fn scroll_drive_menu(&mut self, cx: &Cx) {
         let Some(now) = self.drive_menu else { return };
+        let Some((menu, at)) = self.drive_layer(cx) else {
+            self.drive_menu = None;
+            return;
+        };
+        // The menu's own box answers to the select's id: not a move to scroll to.
         let moved = (cx.focus != self.drive_seen).then_some(cx.focus).flatten();
         self.drive_seen = cx.focus;
-        let (menu, at) = self.drive_layer(cx);
+        let moved = moved.filter(|id| *id != view::DRIVE);
         self.drive_menu = Some(settle(&menu, &self.font, at.w, at.h, now, moved));
     }
 }
@@ -501,7 +507,7 @@ mod tests {
     fn tell(control: &mut Control, clipboard: &mut Counting, id: rusty_render::Id, act: Act) {
         let (mut frames, mut window) = (Frames::default(), Commands::default());
         let mut cx = Cx {
-            size: (100.0, 100.0),
+            size: (760.0, 520.0),
             scale: 1.0,
             flags: Default::default(),
             focus: None,
@@ -729,5 +735,41 @@ mod tests {
             control.drive_menu.is_some(),
             "Enter on the held select reopens"
         );
+    }
+
+    #[test]
+    fn a_resize_that_leaves_no_room_closes_the_menu_and_the_keyboard_recovers() {
+        let folder = Folder::new("drive-resize");
+        let mut control = folder.window("ok.db");
+        let mut clipboard = Counting::default();
+        tell(&mut control, &mut clipboard, view::DRIVE, Act::Activate);
+        assert!(control.drive_menu.is_some());
+        let (mut frames, mut window) = (Frames::default(), Commands::default());
+        let mut cx = Cx {
+            size: (760.0, 20.0),
+            scale: 1.0,
+            flags: Default::default(),
+            focus: Some(view::DRIVE),
+            now: Duration::ZERO,
+            frames: &mut frames,
+            clipboard: &mut clipboard,
+            window: &mut window,
+        };
+        let _ = control.view(&mut cx);
+        assert!(
+            control.drive_menu.is_none(),
+            "no row fits, so the page returns"
+        );
+        assert!(!control.reveals_focus());
+        // Opening again with no room does nothing, and nothing was chosen.
+        control.update(
+            Msg {
+                id: view::DRIVE,
+                act: Act::Activate,
+            },
+            &mut cx,
+        );
+        assert!(control.drive_menu.is_none());
+        assert!(!folder.0.join("ui.json").exists());
     }
 }

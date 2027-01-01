@@ -71,30 +71,24 @@ pub fn held(focus: Option<Id>) -> Id {
 }
 
 /// The drive menu's options: `D:` through `Z:`, the current one lit.
-pub fn drive_menu(chrome: &Chrome, font: &UiText, scale: f32, current: char, held: Id) -> Node {
+///
+/// It sits in a focusable box with the select's id. The shell keeps the focus
+/// on what had it, and routes a key only to a focus that is in the frame; a
+/// click on blank menu space clears the focus unless a target answers there.
+/// The box is that target and the select's stand-in, so Escape still arrives.
+pub fn drive_menu(chrome: &Chrome, font: &UiText, scale: f32, current: char) -> Node {
     let names: Vec<String> = LETTERS.iter().map(|c| format!("{c}:")).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let lit = LETTERS.iter().position(|c| *c == current);
     let menu = select_menu(Skin::new(chrome, scale), font, DRIVE_FIRST, &names, lit);
-    // The shell keeps the focus on what had it (`held`), and routes
-    // a key only to a focus that is in the frame. This unseen, zero-size stand-in
-    // keeps it there, so Escape still reaches the menu. An option that holds
-    // the focus is in the menu already; a second node with its id would
-    // make Tab stall on the first.
-    match held == DRIVE {
-        true => Node::stack().child(menu).child(stand_in()),
-        false => menu,
-    }
+    Node::column().id(DRIVE).focusable().child(menu)
 }
 
-fn stand_in() -> Node {
-    Node::row().id(DRIVE).focusable().width(0.0).height(0.0)
-}
-
-/// The box the drive menu opens in, under its select: as tall as the menu,
-/// or as the window leaves, and beyond that it scrolls (`size` is the window
-/// in px).
-pub fn drive_box(scale: f32, size: (f32, f32)) -> Rect {
+/// The box the drive menu opens in, under its select (or over it when the
+/// window leaves more room above): as tall as the menu, or as the room
+/// allows, and beyond that it scrolls. `size` is the window in px. None when
+/// the room holds not even one row, so the caller shows the page instead.
+pub fn drive_box(scale: f32, size: (f32, f32)) -> Option<Rect> {
     let px = |v: f32| v * scale;
     let anchor = Rect {
         x: px(PAD + LABEL_W + 8.0),
@@ -108,15 +102,18 @@ pub fn drive_box(scale: f32, size: (f32, f32)) -> Rect {
         w: size.0,
         h: size.1,
     };
-    let below = size.1 - (anchor.y + anchor.h) - px(2.0) - px(PAD);
+    let (gap, margin) = (px(2.0), px(PAD));
+    let below = size.1 - (anchor.y + anchor.h) - gap - margin;
+    let above = anchor.y - gap - margin;
+    let (side, room) = match below >= above {
+        true => (Side::Below, below),
+        false => (Side::Above, above),
+    };
     let natural = px(LETTERS.len() as f32 * MENU_ROW + 2.0 * MENU_EDGE);
-    place(
-        anchor,
-        (anchor.w, natural.min(below)),
-        bounds,
-        Side::Below,
-        px(2.0),
-    )
+    let height = natural.min(room);
+    let at = place(anchor, (anchor.w, height), bounds, side, gap);
+    let row = px(MENU_ROW + 2.0 * MENU_EDGE);
+    (at.w > 0.0 && at.h >= row && size.0.is_finite() && size.1.is_finite()).then_some(at)
 }
 
 /// The end of `text`, which for a path is the part that tells it apart.
@@ -214,9 +211,9 @@ pub fn view(model: &Model, chrome: &Chrome, font: &UiText, scale: f32, size: (f3
     let idle = model.state == State::Idle;
     // An open menu is composed alone, so input reaches only it (the shell
     // routes the whole frame); the window is not drawn under it.
-    if let Some(scroll) = model.drive_menu.filter(|_| idle) {
-        let menu = drive_menu(chrome, font, scale, settings.drive, model.drive_id);
-        let at = drive_box(scale, size);
+    let open = model.drive_menu.filter(|_| idle);
+    if let Some((scroll, at)) = open.zip(drive_box(scale, size)) {
+        let menu = drive_menu(chrome, font, scale, settings.drive);
         let scrolled = (DRIVE_SCROLL, scroll);
         return layer_scroll(size, at, DRIVE_SCRIM, scrolled, menu);
     }
@@ -311,6 +308,10 @@ mod tests {
     const WINDOW: (f32, f32) = (760.0, 520.0);
 
     fn frame(scale: f32, open: Option<f32>) -> Frame {
+        frame_at(WINDOW, scale, open)
+    }
+
+    fn frame_at(window: (f32, f32), scale: f32, open: Option<f32>) -> Frame {
         let chrome = Chrome::from_theme(&Theme::default());
         let font = UiText::embedded().expect("fonts");
         let settings = Settings::default();
@@ -323,7 +324,7 @@ mod tests {
             drive_menu: open,
             drive_id: DRIVE,
         };
-        let size = (WINDOW.0 * scale, WINDOW.1 * scale);
+        let size = (window.0 * scale, window.1 * scale);
         let root = Node::column().child(view(&model, &chrome, &font, scale, size));
         let bounds = Rect {
             x: 0.0,
@@ -355,10 +356,12 @@ mod tests {
         for scale in [1.0, 2.0] {
             let open = reachable(frame(scale, Some(0.0)));
             assert!(!open.focus.is_empty(), "{scale}x");
-            let page = [DRIVE, PASTE, WRITE, MOUNT, CLEAR_PROJECT];
+            let page = [PASTE, WRITE, MOUNT, CLEAR_PROJECT];
             assert!(open.focus.iter().all(|id| !page.contains(id)), "{scale}x");
             let options = DRIVE_FIRST..DRIVE_FIRST + LETTERS.len() as Id;
-            assert!(open.focus.iter().all(|id| options.contains(id)), "{scale}x");
+            // The menu's options, and its own box standing in for the select.
+            let ours = |id: &Id| options.contains(id) || *id == DRIVE;
+            assert!(open.focus.iter().all(ours), "{scale}x");
             assert!(open.hits.iter().any(|h| h.id == DRIVE_SCRIM), "{scale}x");
             let scroll = open.hits.iter().find(|h| h.id == DRIVE_SCROLL);
             let at = scroll.expect("scroll box").rect;
@@ -380,8 +383,8 @@ mod tests {
             UiText::embedded().expect("fonts"),
         );
         let (menu, at) = (
-            drive_menu(&chrome, &font, 1.0, 'X', DRIVE),
-            drive_box(1.0, WINDOW),
+            drive_menu(&chrome, &font, 1.0, 'X'),
+            drive_box(1.0, WINDOW).expect("room"),
         );
         let end = rusty_ui::settle(&menu, &font, at.w, at.h, 1.0e6, None);
         assert!(end > 0.0, "the menu outgrows its box");
@@ -450,22 +453,66 @@ mod tests {
     }
 
     #[test]
-    fn an_option_holding_the_focus_is_not_doubled_in_the_open_menu() {
-        let chrome = Chrome::from_theme(&Theme::default());
-        let font = UiText::embedded().expect("fonts");
-        let option = DRIVE_FIRST + 4;
-        for held in [DRIVE, option] {
-            let menu = drive_menu(&chrome, &font, 1.0, 'X', held);
-            let area = Rect {
-                x: 0.0,
-                y: 0.0,
-                w: 200.0,
-                h: 900.0,
-            };
-            let ids = compose(&menu, area, &font).focus;
-            let count = |id| ids.iter().filter(|i| **i == id).count();
-            assert_eq!(count(option), 1, "held {held}");
-            assert_eq!(count(DRIVE), usize::from(held == DRIVE), "held {held}");
+    fn each_focus_target_appears_once_in_the_open_menu() {
+        let open = frame(1.0, Some(0.0));
+        let count = |id| open.focus.iter().filter(|i| **i == id).count();
+        assert_eq!(count(DRIVE), 1);
+        assert!((0..LETTERS.len() as Id).all(|i| count(DRIVE_FIRST + i) == 1));
+    }
+
+    #[test]
+    fn escape_still_routes_after_a_click_on_blank_menu_space() {
+        for scale in [1.0, 2.0] {
+            let open = frame(scale, Some(0.0));
+            let at = open
+                .hits
+                .iter()
+                .find(|h| h.id == DRIVE_SCROLL)
+                .expect("box")
+                .rect;
+            // The menu's own edge, where no option answers.
+            for (fx, fy) in [(0.5, 0.01), (0.01, 0.5), (0.99, 0.5), (0.5, 0.99)] {
+                let (x, y) = (at.x + at.w * fx, at.y + at.h * fy);
+                let mut focus = Focus::default();
+                focus.set(DRIVE);
+                open.route(&mut focus, Input::Click { x, y });
+                let msg = open.route(&mut focus, Input::Key(Key::Escape));
+                let msg = msg.unwrap_or_else(|| panic!("{scale}x click at {fx},{fy}"));
+                assert_eq!(msg.act, rusty_ui::Act::Key(Key::Escape));
+            }
         }
+    }
+
+    #[test]
+    fn a_short_or_narrow_window_opens_the_menu_where_it_fits_or_not_at_all() {
+        for scale in [1.0, 2.0] {
+            let sizes = [
+                (760.0, 520.0),
+                (760.0, 200.0),
+                (760.0, 120.0),
+                (760.0, 60.0),
+            ]
+            .into_iter()
+            .chain([(200.0, 520.0), (60.0, 520.0), (0.0, 0.0), (f32::NAN, 520.0)]);
+            for (w, h) in sizes {
+                let size = (w * scale, h * scale);
+                let Some(at) = drive_box(scale, size) else {
+                    continue;
+                };
+                assert!(at.x >= 0.0 && at.y >= 0.0, "{size:?}");
+                assert!(
+                    at.x + at.w <= size.0 + 0.01 && at.y + at.h <= size.1 + 0.01,
+                    "{size:?}"
+                );
+                assert!(at.h >= (MENU_ROW + 2.0 * MENU_EDGE) * scale, "{size:?}");
+            }
+        }
+        // Room below is enough at the design size and room above is used when
+        // the window is too short for it.
+        assert!(drive_box(1.0, WINDOW).is_some());
+        let short = drive_box(1.0, (760.0, 120.0)).expect("above");
+        let below = drive_box(1.0, WINDOW).expect("below");
+        assert!(short.y < below.y);
+        assert!(drive_box(1.0, (760.0, 20.0)).is_none(), "no row fits");
     }
 }
