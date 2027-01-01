@@ -2,7 +2,7 @@
 //! caller keeps the open set and passes only the visible rows.
 
 use crate::Skin;
-use rusty_render::{Id, Node, Weight};
+use rusty_render::{Id, Node, Role, Weight};
 
 const ROW_H: f32 = 24.0;
 const INDENT: f32 = 16.0;
@@ -70,7 +70,17 @@ pub fn tree(skin: Skin, first: Id, rows: &[Row], selected: Option<usize>) -> Nod
             row = row.fill(c.accent, 4.0 * s);
         }
         match Id::try_from(i).ok().and_then(|i| first.checked_add(i)) {
-            Some(id) => row.id(id).focusable(),
+            Some(id) => {
+                let row = row
+                    .id(id)
+                    .focusable()
+                    .role(Role::TreeItem, r.label)
+                    .selected(on);
+                match r.open {
+                    Some(o) => row.expanded(o),
+                    None => row,
+                }
+            }
             None => row,
         }
     };

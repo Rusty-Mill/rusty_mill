@@ -4,7 +4,7 @@
 //! (which tab, whether checked) and rebuilds the tree.
 
 use crate::Skin;
-use rusty_render::{Id, Node, UiText, Weight};
+use rusty_render::{Id, Node, Role, UiText, Weight};
 
 const CONTROL_H: f32 = 28.0;
 const LABEL_PX: f32 = 13.0;
@@ -50,6 +50,8 @@ pub fn checkbox(skin: Skin, font: &UiText, id: Id, label: &str, checked: bool) -
         .child(Node::text(label, Weight::Regular, LABEL_PX * s, c.text))
         .id(id)
         .focusable()
+        .role(Role::Checkbox, label)
+        .checked(checked)
 }
 
 /// `node`, `size` logical px high, centred in a [`CONTROL_H`] column.
@@ -96,7 +98,7 @@ pub fn tabs(skin: Skin, font: &UiText, first: Id, labels: &[&str], active: usize
         // An id past `Id::MAX` would wrap onto another target: such a tab
         // is drawn but is neither hit nor focusable.
         match Id::try_from(i).ok().and_then(|i| first.checked_add(i)) {
-            Some(id) => tab.id(id).focusable(),
+            Some(id) => tab.id(id).focusable().role(Role::Tab, *label).selected(on),
             None => tab,
         }
     };
@@ -192,5 +194,87 @@ mod tests {
         let two = laid(&tabs(Skin::new(&c, 2.0), &font, 1, &["A"], 0), &font);
         assert!(two.hits[0].rect.w > one.hits[0].rect.w * 1.5);
         assert_eq!(two.hits[0].rect.h, 2.0 * one.hits[0].rect.h);
+    }
+
+    #[test]
+    fn every_kit_target_has_a_role_a_name_and_its_state() {
+        use crate::{Entry, Row, button, dialog, menu, select, tree};
+        use rusty_render::Role::*;
+        let (c, font) = (chrome(), UiText::embedded().expect("fonts"));
+        let skin = Skin::new(&c, 1.0);
+        let big = |n: &Node| {
+            let whole = Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 500.0,
+                h: 300.0,
+            };
+            compose(n, whole, &font).access
+        };
+        let got = |n: &Node| {
+            big(n)
+                .into_iter()
+                .map(|a| {
+                    (
+                        a.what.role,
+                        a.what.name,
+                        a.what.checked,
+                        a.what.selected,
+                        a.what.expanded,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let s = |v: &str| v.to_string();
+        assert_eq!(
+            got(&checkbox(skin, &font, 1, "Mute", true)),
+            [(Checkbox, s("Mute"), Some(true), false, None)]
+        );
+        assert_eq!(
+            got(&tabs(skin, &font, 1, &["A", "B"], 1)),
+            [
+                (Tab, s("A"), None, false, None),
+                (Tab, s("B"), None, true, None)
+            ]
+        );
+        assert_eq!(
+            got(&button(skin, &font, 1, "OK", true)),
+            [(Button, s("OK"), None, false, None)]
+        );
+        assert_eq!(
+            got(&dialog(skin, &font, 1, "T", &["b"], &["No", "Yes"], 1))
+                .iter()
+                .map(|r| (r.0, r.1.clone()))
+                .collect::<Vec<_>>(),
+            [(Button, s("No")), (Button, s("Yes"))]
+        );
+        let entries = [Entry::item("Open"), Entry::item("Gone").enabled(false)];
+        assert_eq!(
+            got(&menu(skin, &font, 1, &entries, None)),
+            [(MenuItem, s("Open"), None, false, None)]
+        );
+        assert_eq!(
+            got(&select(skin, &font, 1, 120.0, "Dark", true)),
+            [(ComboBox, s("Dark"), None, false, Some(true))]
+        );
+        let rows = [
+            Row {
+                label: "a",
+                depth: 0,
+                open: Some(false),
+            },
+            Row {
+                label: "b",
+                depth: 1,
+                open: None,
+            },
+        ];
+        assert_eq!(
+            got(&tree(skin, 1, &rows, Some(1))),
+            [
+                (TreeItem, s("a"), None, false, Some(false)),
+                (TreeItem, s("b"), None, true, None)
+            ]
+        );
     }
 }

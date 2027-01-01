@@ -2,7 +2,7 @@
 //! stateless. The caller keeps which entry is lit and rebuilds the tree.
 
 use crate::Skin;
-use rusty_render::{Id, Node, UiText, Weight};
+use rusty_render::{Id, Node, Role, UiText, Weight};
 
 const ROW_H: f32 = 26.0;
 const RULE_H: f32 = 9.0;
@@ -116,7 +116,7 @@ pub fn menu(skin: Skin, font: &UiText, first: Id, entries: &[Entry], lit: Option
                 row = row.fill(c.hover, (RADIUS - EDGE).max(2.0) * s);
             }
             match id_at(first, i).filter(|_| enabled) {
-                Some(id) => row.id(id).focusable(),
+                Some(id) => row.id(id).focusable().role(Role::MenuItem, label),
                 None => row,
             }
         }
@@ -132,7 +132,10 @@ pub fn menu(skin: Skin, font: &UiText, first: Id, entries: &[Entry], lit: Option
 /// A push button: one hit and focus target, `id`, as wide as its `label`
 /// (measured with `font`) and the padding. `primary` is the accent button.
 pub fn button(skin: Skin, font: &UiText, id: Id, label: &str, primary: bool) -> Node {
-    face(skin, font, label, primary).id(id).focusable()
+    face(skin, font, label, primary)
+        .id(id)
+        .focusable()
+        .role(Role::Button, label)
 }
 
 /// A button's width: its label and the padding.
@@ -187,7 +190,7 @@ pub fn dialog(
     let button_at = |i: usize, label: &&str| {
         let b = face(skin, font, label, i == primary);
         match id_at(first, i) {
-            Some(id) => b.id(id).focusable(),
+            Some(id) => b.id(id).focusable().role(Role::Button, *label),
             None => b,
         }
     };

@@ -1,6 +1,10 @@
 //! The one focus owner of a view: which target has the keyboard.
 
-use rusty_render::{Frame, Id};
+use crate::Skin;
+use rusty_render::{Frame, Id, Item};
+
+const RING_W: f32 = 2.0;
+const RING_RADIUS: f32 = 4.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Way {
@@ -24,6 +28,29 @@ impl Focus {
 
     pub fn clear(&mut self) {
         self.0 = None;
+    }
+
+    /// `frame` with a ring drawn over the focused target's visible box, in the
+    /// text colour so it shows on every fill, the accent included. The same
+    /// for every kit widget: the ring follows the target, not the builder. No
+    /// owner, or one that is not visible in `frame`, draws none.
+    pub fn ring(self, mut frame: Frame, skin: Skin) -> Frame {
+        let Some(hit) = self
+            .0
+            .and_then(|id| frame.hits.iter().rev().find(|h| h.id == id))
+        else {
+            return frame;
+        };
+        let s = skin.scale;
+        let rect = hit.rect;
+        frame.scene.items.push(Item::Clip(None));
+        frame.scene.items.push(Item::Border {
+            rect,
+            radius: RING_RADIUS * s,
+            width: RING_W * s,
+            color: skin.chrome.text,
+        });
+        frame
     }
 
     /// Move to the next focusable target of `frame`, wrapping.
@@ -120,5 +147,84 @@ mod tests {
         focus.set(1);
         focus.next(&frame(&[]));
         assert_eq!(focus.owner(), None);
+    }
+
+    #[test]
+    fn the_ring_marks_the_focused_target_of_every_kit_widget() {
+        use crate::{Entry, Row, Skin, button, checkbox, dialog, menu, select, tabs, tree};
+        use rusty_render::{Chrome, Theme};
+        let (c, font) = (
+            Chrome::from_theme(&Theme::default()),
+            UiText::embedded().expect("fonts"),
+        );
+        let skin = Skin::new(&c, 1.0);
+        let rows = [
+            Row {
+                label: "a",
+                depth: 0,
+                open: Some(true),
+            },
+            Row {
+                label: "b",
+                depth: 1,
+                open: None,
+            },
+        ];
+        let entries = [Entry::item("Open"), Entry::item("Save")];
+        let widgets = [
+            ("checkbox", checkbox(skin, &font, 1, "Mute", false)),
+            ("tabs", tabs(skin, &font, 1, &["A", "B"], 0)),
+            ("button", button(skin, &font, 1, "OK", true)),
+            (
+                "dialog",
+                dialog(skin, &font, 1, "T", &["body"], &["No", "Yes"], 1),
+            ),
+            ("menu", menu(skin, &font, 1, &entries, None)),
+            ("select", select(skin, &font, 1, 120.0, "Dark", false)),
+            ("tree", tree(skin, 1, &rows, Some(0))),
+        ];
+        for (name, node) in widgets {
+            let whole = Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 500.0,
+                h: 300.0,
+            };
+            let frame = compose(&node, whole, &font);
+            assert!(!frame.focus.is_empty(), "{name} has targets");
+            for &id in &frame.focus {
+                let mut focus = Focus::default();
+                focus.set(id);
+                let ringed = focus.ring(frame.clone(), skin);
+                let rect = frame
+                    .hits
+                    .iter()
+                    .rev()
+                    .find(|h| h.id == id)
+                    .expect("hit")
+                    .rect;
+                assert_eq!(
+                    ringed.scene.items.len(),
+                    frame.scene.items.len() + 2,
+                    "{name} {id}"
+                );
+                assert!(
+                    matches!(ringed.scene.items.last(), Some(Item::Border { rect: r, color, .. }) if *r == rect && *color == c.text),
+                    "{name} {id}: a ring on its box"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn no_owner_or_an_unseen_owner_draws_no_ring() {
+        use rusty_render::{Chrome, Theme};
+        let c = Chrome::from_theme(&Theme::default());
+        let skin = Skin::new(&c, 1.0);
+        let f = frame(&[4]);
+        assert_eq!(Focus::default().ring(f.clone(), skin), f);
+        let mut gone = Focus::default();
+        gone.set(50);
+        assert_eq!(gone.ring(f.clone(), skin), f);
     }
 }
