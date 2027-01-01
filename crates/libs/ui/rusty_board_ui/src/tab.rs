@@ -361,7 +361,7 @@ impl Tab {
         }
     }
 
-    /// Keys while a card is open: Left or Enter go back, Refresh reads all
+    /// Keys while a card is open: Left goes back, Enter writes a comment, Refresh reads all
     /// again, a new project closes it; the rest do nothing.
     fn key_in_detail(&mut self, key: Key) -> Option<Read> {
         self.notice = None;
@@ -463,6 +463,9 @@ impl Tab {
     /// has answered.
     fn send_comment(&mut self) {
         if self.busy() {
+            if self.compose.is_some() {
+                self.notice = Some("Not sent: a read is out. Press Enter again.".into());
+            }
             return;
         }
         let (Some(c), Some((id, d))) = (&self.compose, &self.open) else {
@@ -546,6 +549,17 @@ impl Tab {
     fn ask_move(&mut self) {
         if self.busy() || self.approving.is_some() {
             return;
+        }
+        match &self.access {
+            Some(a) if a.allows(Kind::Move) => {}
+            Some(_) => {
+                self.notice = Some("Read-only: this credential cannot move cards.".into());
+                return;
+            }
+            None => {
+                self.notice = Some("Not ready: what this credential may do is unknown.".into());
+                return;
+            }
         }
         let Some((id, d)) = &self.open else {
             return;
@@ -693,11 +707,16 @@ impl Tab {
     /// Button `n` of the confirm: `1` sends the move, anything else cancels.
     /// The write returned is sent once; nothing here resends it.
     pub fn pick(&mut self, n: usize) -> Option<Write> {
+        if n == 1 && self.busy() && (self.approving.is_some() || self.moving.is_some()) {
+            // Never drop a confirmed write: the confirm stays for another press.
+            self.notice = Some("Not sent: a read is out. Confirm again.".into());
+            return None;
+        }
         let w = match self.approving.take() {
             Some(rb) => rb.write(),
             None => self.moving.take()?,
         };
-        if n != 1 || self.busy() {
+        if n != 1 {
             return None;
         }
         self.step = Some(Step::Write);
@@ -785,13 +804,25 @@ impl Tab {
         if let Some(n) = &self.notice {
             return Some(n.clone());
         }
-        matches!(self.step, Some(Step::Write)).then(|| "Moving: waiting for the board.".into())
+        if !matches!(self.step, Some(Step::Write)) {
+            return None;
+        }
+        let doing = match self.writing.as_ref().map(Write::kind) {
+            Some(Kind::Comment) => "Commenting",
+            Some(Kind::Approve) => "Approving",
+            Some(Kind::InboxAct) => "Acting",
+            Some(Kind::Move) | None => "Moving",
+        };
+        Some(format!("{doing}: waiting for the board."))
     }
 
     /// The columns the open card can move to, while none is out.
     fn popover(&self) -> Option<Popover> {
         let (_, d) = self.open.as_ref()?;
         if matches!(self.step, Some(Step::Write)) {
+            return None;
+        }
+        if !self.access.as_ref().is_some_and(|a| a.allows(Kind::Move)) {
             return None;
         }
         let to = self.target()?;
@@ -947,10 +978,15 @@ impl Tab {
         }
     }
 
-    /// Ask what changed since the last check. `None` while a read is out or
-    /// before anything was read. The first check only notes where the log is.
+    /// Ask what changed since the last check. `None` while a read is out,
+    /// before anything was read, or while a confirm or draft is open. The
+    /// first check only notes where the log is.
     pub fn poll(&mut self) -> Option<Read> {
-        if self.busy() || self.is_empty() || self.approving.is_some() {
+        // A stale snapshot (an uncertain write's reread failed) must still recover under a
+        // kept draft: Refresh is ignored while composing, so the poll is the only way.
+        let drafting = self.compose.is_some() && !self.stale;
+        let pending = self.approving.is_some() || self.moving.is_some() || drafting;
+        if self.busy() || self.is_empty() || pending {
             return None;
         }
         if self.stale {
@@ -2099,6 +2135,46 @@ mod tests {
     }
 
     #[test]
+    fn a_due_poll_never_makes_the_open_confirm_a_no_op() {
+        let mut t = opened();
+        t.key(Key::Right);
+        assert_eq!(t.poll(), None, "no poll under a confirm");
+        assert_eq!(t.pick(1), Some(moved(7)));
+    }
+
+    #[test]
+    fn a_confirm_pressed_while_a_read_is_out_says_so_and_stays() {
+        let mut t = opened();
+        t.key(Key::Right);
+        t.step = Some(Step::Events);
+        assert_eq!(t.pick(1), None);
+        assert!(lines(&t).iter().any(|l| l.starts_with("Not sent:")));
+        assert!(t.confirm().is_some(), "the confirm stays");
+        t.step = None;
+        assert_eq!(t.pick(1), Some(moved(7)));
+    }
+
+    #[test]
+    fn a_draft_open_pauses_the_poll_and_a_busy_send_says_so() {
+        let mut t = composing(REV_CARD);
+        assert_eq!(t.poll(), None, "no poll under a draft");
+        t.stale = true;
+        assert_eq!(
+            t.poll(),
+            Some(Read::Projects),
+            "a stale read still recovers"
+        );
+        assert!(t.captures_text(), "and the draft stays");
+        t.step = None;
+        t.stale = false;
+        typed(&mut t, "hi");
+        t.step = Some(Step::Events);
+        t.key(Key::Enter);
+        assert!(lines(&t).iter().any(|l| l.starts_with("Not sent:")));
+        assert!(t.captures_text(), "the draft stays");
+    }
+
+    #[test]
     fn the_board_saying_yes_shows_it_and_reads_the_card_once() {
         let mut t = opened();
         t.key(Key::Right);
@@ -2485,6 +2561,48 @@ mod tests {
             Over::default(),
             "closed card, nothing floats"
         );
+    }
+
+    #[test]
+    fn a_read_only_credential_is_offered_no_move() {
+        let mut t = opened();
+        t.access = Some(Access::parse(r#"{"authenticated":true,"capabilities":[]}"#).unwrap());
+        assert!(t.shown().over.popover.is_none(), "no choice is drawn");
+        t.key(Key::Right);
+        assert_eq!(t.confirm(), None, "no Move confirm");
+        assert!(said(&t).contains("Read-only"), "{}", said(&t));
+        t.access = None;
+        t.key(Key::Right);
+        assert_eq!(t.confirm(), None, "unknown access offers none either");
+    }
+
+    #[test]
+    fn the_waiting_toast_names_the_write_in_flight() {
+        let mut t = opened();
+        t.step = Some(Step::Write);
+        for (w, word) in [
+            (
+                Write::Move {
+                    id: "u1".into(),
+                    to: "done".into(),
+                    state: None,
+                    if_rev: 7,
+                },
+                "Moving",
+            ),
+            (
+                Write::Comment {
+                    id: "u1".into(),
+                    text: "x".into(),
+                    kind: CommentKind::WRITTEN[0],
+                    resolves: None,
+                },
+                "Commenting",
+            ),
+        ] {
+            t.writing = Some(w);
+            assert_eq!(t.toast(), Some(format!("{word}: waiting for the board.")));
+        }
     }
 
     const GATED: &str = r#"{"columns":[{"id":"ready","label":"Ready","kind":"queue"},

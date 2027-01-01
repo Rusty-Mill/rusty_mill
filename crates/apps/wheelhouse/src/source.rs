@@ -661,6 +661,39 @@ fn reattach(
     Ok((cell.latest.load(Ordering::SeqCst) == serial).then_some(attached))
 }
 
+/// Begins a pick and gives its serial. Under the cell's lock, so it waits
+/// for a publication in progress: a newer pick never begins between an older
+/// one's check and the end of its publication.
+fn begin(cell: &Cell) -> u64 {
+    let _fence = lock(&cell.cur);
+    cell.latest.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+/// Runs `f` on the window's state only while `serial` is still the newest
+/// pick, holding the cell's lock throughout. The check, the swap and every
+/// event the window is told are one step, so an older pick's success or
+/// failure never lands after a newer one. `None`, with `f` not run, once a
+/// newer pick has begun. `f` must not call back into the cell.
+fn publish<T>(cell: &Cell, serial: u64, f: impl FnOnce(&mut Arc<State>) -> T) -> Option<T> {
+    let mut cur = lock(&cell.cur);
+    (cell.latest.load(Ordering::SeqCst) == serial).then(|| f(&mut cur))
+}
+
+/// Marks `old` dead: its reader's output stops at once. In memory only, so
+/// it is safe under the cell's lock.
+fn retire(old: &State) {
+    old.dead.store(true, Ordering::Release);
+}
+
+/// Ends a retired `old`'s events: wakes a reader parked on the error banner
+/// (its own `asks` sender keeps the channel from ever disconnecting), then
+/// closes the control link. The link's lock may wait on a stalled write, so
+/// this runs outside the cell's lock.
+fn hang_up(old: &State) {
+    old.ask(Ask::Stop);
+    let _ = lock(&old.control).get_ref().shutdown(Shutdown::Both);
+}
+
 impl MuxSource {
     /// The state in use now.
     fn s(&self) -> Arc<State> {
@@ -1109,40 +1142,42 @@ impl Source for MuxSource {
             return;
         };
         let (cell, dial) = (Arc::clone(&self.0), hub.dial());
-        let serial = cell.latest.fetch_add(1, Ordering::SeqCst) + 1;
+        let serial = begin(&cell);
         // Off the window's loop, and bounded here: resolving a host may
         // block where no deadline reaches (the TLS relay).
         std::thread::spawn(move || {
             let shown = format!("{} on {name}", listed.name);
             let told = |why: String| {
-                let remote = lock(&cell.current().remote).clone();
-                if let Some(remote) = remote {
-                    remote.notice(Some(Notice {
-                        title: format!("Can't show {shown}"),
-                        detail: why,
-                    }));
-                }
+                publish(&cell, serial, |cur| {
+                    if let Some(remote) = lock(&cur.remote).clone() {
+                        remote.notice(Some(Notice {
+                            title: format!("Can't show {shown}"),
+                            detail: why,
+                        }));
+                    }
+                });
             };
             let attached = match reattach(&cell, dial.as_ref(), &name, block, serial) {
                 Ok(Some(attached)) => attached,
                 Ok(None) => return,
                 Err(why) => return told(why),
             };
-            let old = cell.current();
-            let Some(remote) = lock(&old.remote).clone() else {
-                return;
-            };
             let new = attached.source.0.current();
-            // The old state's events end; the window takes the new one's.
-            old.dead.store(true, Ordering::Release);
-            let _ = lock(&old.control).get_ref().shutdown(Shutdown::Both);
-            *lock(&cell.cur) = new;
-            if let Some(hub) = old.hub.get() {
-                hub.show(Some(name));
+            let left = publish(&cell, serial, |cur| {
+                let remote = lock(&cur.remote).clone()?;
+                let old = std::mem::replace(cur, new);
+                retire(&old);
+                if let Some(hub) = old.hub.get() {
+                    hub.show(Some(name));
+                }
+                remote.layout(Some(attached.first), Vec::new());
+                remote.focus(attached.focus);
+                attached.events.follow(remote);
+                Some(old)
+            });
+            if let Some(Some(old)) = left {
+                hang_up(&old);
             }
-            remote.layout(Some(attached.first), Vec::new());
-            remote.focus(attached.focus);
-            attached.events.follow(remote);
         });
     }
 
@@ -3610,6 +3645,114 @@ mod tests {
             pick(&here);
             let dropped = reattach(&here.source.0, dial.as_ref(), "home", here.block, stale);
             assert!(matches!(dropped, Ok(None)));
+        }
+
+        #[test]
+        fn a_pick_gone_stale_is_not_installed() {
+            let (home, far) = (start_server(), start_server());
+            let there = attach(&far, None).expect("a session on far");
+            let (here, _) = window(&home, &far);
+            let cell = &here.source.0;
+            let (stale, newest) = (pick(&here), pick(&here));
+            let before = cell.current();
+            assert!(super::super::publish(cell, stale, |_| unreachable!()).is_none());
+            assert!(Arc::ptr_eq(&before, &cell.current()), "nothing moved");
+            let old =
+                super::super::publish(cell, newest, |cur| std::mem::replace(cur, there.source.s()))
+                    .expect("the newest");
+            assert!(Arc::ptr_eq(&old, &before));
+        }
+
+        #[test]
+        fn a_newer_pick_waits_out_an_older_ones_publication() {
+            let (home, far) = (start_server(), start_server());
+            let (here, _) = window(&home, &far);
+            let cell = Arc::clone(&here.source.0);
+            let older = super::super::begin(&cell);
+            let (inside, entered) = std::sync::mpsc::channel();
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let publishing = Arc::clone(&cell);
+            let first = std::thread::spawn(move || {
+                super::super::publish(&publishing, older, |_| {
+                    inside.send(()).expect("entered");
+                    held.recv().expect("released");
+                })
+            });
+            entered
+                .recv_timeout(Duration::from_secs(5))
+                .expect("publishing");
+            let (began, newer) = std::sync::mpsc::channel();
+            let beginning = Arc::clone(&cell);
+            std::thread::spawn(move || began.send(super::super::begin(&beginning)));
+            // Mid-publication the newer pick cannot begin.
+            assert!(newer.recv_timeout(Duration::from_millis(300)).is_err());
+            release.send(()).expect("release");
+            assert!(first.join().expect("older").is_some(), "it was the newest");
+            let newest = newer.recv_timeout(Duration::from_secs(5)).expect("begun");
+            assert_eq!(newest, older + 1);
+            // Its failure, or success, now lands nowhere.
+            assert!(super::super::publish(&cell, older, |_| unreachable!()).is_none());
+        }
+
+        #[test]
+        fn a_stalled_old_control_link_does_not_hold_up_the_next_pick() {
+            let (home, far) = (start_server(), start_server());
+            let there = attach(&far, None).expect("a session on far");
+            let (here, _) = window(&home, &far);
+            let cell = Arc::clone(&here.source.0);
+            let old = here.source.s();
+            // A write to the old link stalls, holding its lock.
+            let stall = Arc::clone(&old);
+            let (held, stalled) = std::sync::mpsc::channel();
+            let (free, freed) = std::sync::mpsc::channel::<()>();
+            std::thread::spawn(move || {
+                let _link = super::super::lock(&stall.control);
+                held.send(()).expect("held");
+                let _ = freed.recv();
+            });
+            stalled
+                .recv_timeout(Duration::from_secs(5))
+                .expect("stalled");
+            let (done, finished) = std::sync::mpsc::channel();
+            let moving = Arc::clone(&cell);
+            let new = there.source.s();
+            std::thread::spawn(move || {
+                let first = super::super::begin(&moving);
+                let left = super::super::publish(&moving, first, |cur| {
+                    let left = std::mem::replace(cur, new);
+                    super::super::retire(&left);
+                    left
+                });
+                let second = super::super::begin(&moving);
+                let _ = done.send((left.is_some(), second));
+            });
+            let (moved, second) = finished
+                .recv_timeout(Duration::from_secs(2))
+                .expect("not held up by the stalled link");
+            assert!(moved && second > 1);
+            assert!(old.dead.load(Ordering::Acquire));
+            free.send(()).expect("free");
+        }
+
+        #[test]
+        fn retiring_a_down_link_ends_its_events() {
+            let (home, far) = (start_server(), start_server());
+            let (mut here, _) = window(&home, &far);
+            let state = here.source.s();
+            let (done, ended) = std::sync::mpsc::channel();
+            let live = Arc::clone(&state);
+            std::thread::spawn(move || {
+                let stop = here
+                    .events
+                    .down(&mut |_| !live.dead.load(Ordering::Acquire));
+                let _ = done.send(stop);
+            });
+            // Parked on the banner: the state's own sender keeps it open.
+            assert!(ended.recv_timeout(Duration::from_millis(300)).is_err());
+            super::super::retire(&state);
+            super::super::hang_up(&state);
+            let stop = ended.recv_timeout(Duration::from_secs(5)).expect("ended");
+            assert_eq!(stop, Some(super::super::Stop::Closed));
         }
 
         #[test]
