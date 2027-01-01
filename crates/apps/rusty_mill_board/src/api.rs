@@ -3211,6 +3211,51 @@ mod tests {
     }
 
     #[test]
+    fn a_ref_change_after_the_readback_moves_the_rev_and_the_old_rev_is_refused() {
+        let mut roles = Roles::default();
+        roles
+            .0
+            .insert("approver".into(), [Capability::Approve].into());
+        let flow: crate::workflow::Workflow =
+            serde_json::from_str(include_str!("../deploy/factory.workflow.json")).expect("flow");
+        let store: Box<dyn crate::store::Store> = Box::new(MemStore::default());
+        let board: Shared = Board::new(store, roles).with_workflow(flow);
+        let human = ident("nano", "human");
+        let proxy = Identity {
+            provider: Some("human".into()),
+            ..ident("nano-proxy", "approver")
+        };
+        call_as(&board, Some(&human), "card_add", json!({"title": "t"})).expect("add");
+        let got = call_as(&board, Some(&human), "card_get", json!({"id": "#1"})).expect("get");
+        let rev = got["card"]["rev"].as_u64().expect("rev");
+        call_as(
+            &board,
+            Some(&human),
+            "card_evidence",
+            json!({"id": "#1", "links": ["https://github.com/o/r/pull/7"]}),
+        )
+        .expect("a relevant ref change");
+        let now = call_as(&board, Some(&human), "card_get", json!({"id": "#1"})).expect("get");
+        let moved = now["card"]["rev"].as_u64().expect("rev");
+        assert!(moved > rev, "a ref change advances the rev");
+        let approve = |if_rev: u64| {
+            call_as(
+                &board,
+                Some(&proxy),
+                "card_approve",
+                json!({"id": "#1", "to": "ready", "digest": got["text_digest"],
+                       "verbatim": "Approve #1 into Ready? Yes.", "source": "cmsg_x",
+                       "if_rev": if_rev}),
+            )
+        };
+        let stale = approve(rev).expect_err("the readback's old rev");
+        assert!(format!("{stale:?}").contains("StaleRev"), "{stale:?}");
+        let after = call_as(&board, Some(&human), "card_get", json!({"id": "#1"})).expect("get");
+        assert_eq!(after["card"]["rev"], moved, "the refusal wrote nothing");
+        assert_eq!(after["card"]["column"], now["card"]["column"]);
+    }
+
+    #[test]
     fn an_admin_approval_needs_the_owner_signed_in() {
         let store: Box<dyn crate::store::Store> = Box::new(MemStore::default());
         let board: Shared = Board::new(store, Roles::default());

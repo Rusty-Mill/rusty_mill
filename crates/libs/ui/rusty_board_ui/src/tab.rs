@@ -602,10 +602,10 @@ impl Tab {
     /// Where Approve would take the open card: the board's pending filing if
     /// it holds one, else the one gate the board marks out of its column.
     /// `None` when the board marks no gate or more than one, when pending
-    /// filings disagree, or, for a merge (into Done), when the card's refs
-    /// name more than one pull request or heads conflict (the tab never picks
-    /// between gates, pull requests or heads). The pull request and head come
-    /// only from this one card read: the pending filing and the card's refs.
+    /// filings disagree, or, for a merge (into Done), unless the card's refs
+    /// name exactly one canonical pull request and the pending filing gives one
+    /// full head (the tab never picks or repairs). Both come from this one card
+    /// read: the PR from the refs, the head only from the pending filing.
     fn gate_of(&self, d: &Detail) -> Option<Gate> {
         let (to, filed) = match d.waiting.first() {
             Some(first) => {
@@ -629,23 +629,20 @@ impl Tab {
                 pr_head: filed,
             });
         }
-        // A merge names exactly one canonical PR and one full commit, all from
-        // this read; anything malformed, missing, short or conflicting is
-        // withheld (the tab never repairs or picks).
+        // A merge names exactly one canonical PR from the card's refs and one
+        // full head from the pending filing, all from this read; anything
+        // malformed, missing, short or conflicting is withheld. A head is never
+        // taken from a ref: the board writes none.
         let mut prs: Vec<&str> = d.prs.iter().map(|p| p.pr.as_str()).collect();
         prs.sort_unstable();
         prs.dedup();
-        let mut heads: Vec<&str> = d.prs.iter().filter_map(|p| p.head.as_deref()).collect();
-        heads.extend(filed.as_deref());
-        heads.sort_unstable();
-        heads.dedup();
-        let ([pr], [head]) = (prs.as_slice(), heads.as_slice()) else {
+        let ([pr], Some(head)) = (prs.as_slice(), filed.as_deref()) else {
             return None;
         };
         (canonical_pr(pr) && full_head(head)).then(|| Gate {
             to,
             pr: Some((*pr).to_owned()),
-            pr_head: Some((*head).to_owned()),
+            pr_head: Some(head.to_owned()),
         })
     }
 
@@ -2789,7 +2786,7 @@ mod tests {
     }
 
     #[test]
-    fn the_merge_confirm_names_the_pr_and_head_from_the_pending_filing_and_refs() {
+    fn the_merge_confirm_names_the_typed_pr_and_the_filed_head() {
         let card = merge_card(Some(HEAD), &["pr:o/r#7"]);
         let (mut t, text) = merge_confirm(&card);
         assert!(
@@ -2803,63 +2800,67 @@ mod tests {
     }
 
     #[test]
-    fn a_head_pinned_in_the_refs_is_sent_and_a_pull_link_is_the_same_pr() {
-        let pinned = format!("pr:o/r#7@{HEAD}");
+    fn a_github_pull_link_is_the_same_pr_as_its_typed_ref() {
         for refs in [
-            vec![pinned.as_str()],
-            vec![pinned.as_str(), "url:https://github.com/o/r/pull/7"],
+            vec!["url:https://github.com/o/r/pull/7"],
+            vec!["pr:o/r#7", "url:https://github.com/o/r/pull/7#x"],
         ] {
-            let (mut t, text) = merge_confirm(&merge_card(None, &refs));
+            let (_, text) = merge_confirm(&merge_card(Some(HEAD), &refs));
             assert!(text.unwrap().contains("Pull request: o/r#7"), "{refs:?}");
-            let Write::Approve { pr_head, .. } = sent(&mut t) else {
-                panic!()
-            };
-            assert_eq!(pr_head.as_deref(), Some(HEAD));
         }
     }
 
     #[test]
-    fn a_merge_without_exactly_one_valid_pr_and_full_head_is_withheld() {
-        let pinned = |pr: &str, h: &str| format!("pr:{pr}@{h}");
-        let short = pinned("o/r#7", "abc123");
-        let upper = pinned("o/r#7", &HEAD.to_uppercase());
-        let odd = pinned("o/r#7", &"a".repeat(41));
-        let bad_pr = [
-            pinned("o/r", HEAD),
-            pinned("o#7", HEAD),
-            pinned("o/r#0", HEAD),
-            pinned("o/r#07", HEAD),
-            pinned("o/r#", HEAD),
-            pinned("/r#7", HEAD),
-            pinned("o/r/x#7", HEAD),
-            pinned("o/r#7x", HEAD),
-            pinned("o/ r#7", HEAD),
+    fn a_merge_without_exactly_one_typed_pr_and_a_filed_full_head_is_withheld() {
+        let pinned = format!("pr:o/r#7@{HEAD}");
+        let bad_prs = [
+            "pr:o/r",
+            "pr:o#7",
+            "pr:o/r#0",
+            "pr:o/r#07",
+            "pr:o/r#",
+            "pr:/r#7",
+            "pr:o/r/x#7",
+            "pr:o/r#7x",
+            "pr:o/ r#7",
+            "url:https://github.com/o/r/pull/x",
         ];
-        let two_prs = [format!("pr:o/r#7@{HEAD}"), format!("pr:o/r#8@{HEAD}")];
-        let two_heads = [format!("pr:o/r#7@{HEAD}"), format!("pr:o/r#7@{OTHER}")];
-        let alias = [
-            format!("pr:o/r#7@{HEAD}"),
-            "url:https://github.com/o/r/pull/8".to_owned(),
-        ];
+        let upper = HEAD.to_uppercase();
+        let odd = "a".repeat(41);
         let mut cases: Vec<(Option<&str>, Vec<&str>)> = vec![
-            (Some(HEAD), vec![]),         // no PR
-            (None, vec!["pr:o/r#7"]),     // no head
-            (None, vec![short.as_str()]), // abbreviated pin
-            (None, vec![upper.as_str()]),
-            (None, vec![odd.as_str()]),
-            (Some("abc123"), vec!["pr:o/r#7"]), // short filed head
-            (Some(OTHER), vec![two_heads[0].as_str()]), // filing vs ref head
-            (None, two_prs.iter().map(String::as_str).collect()),
-            (None, two_heads.iter().map(String::as_str).collect()),
-            (None, alias.iter().map(String::as_str).collect()),
-            (Some(HEAD), vec!["pr:o/r#7", "pr:o/r"]), // malformed next to a good one
+            (Some(HEAD), vec![]),                // no PR
+            (None, vec!["pr:o/r#7"]),            // typed PR alone, no filing
+            (None, vec![pinned.as_str()]),       // a raw @head pin alone
+            (Some(HEAD), vec![pinned.as_str()]), // a pin is not a typed PR
+            (Some("abc123"), vec!["pr:o/r#7"]),  // short filed head
+            (Some(upper.as_str()), vec!["pr:o/r#7"]),
+            (Some(odd.as_str()), vec!["pr:o/r#7"]),
+            (Some(HEAD), vec!["pr:o/r#7", "pr:o/r#8"]), // several PRs
+            (
+                Some(HEAD),
+                vec!["pr:o/r#7", "url:https://github.com/o/r/pull/8"],
+            ), // alias to another
+            (Some(HEAD), vec!["pr:o/r#7", "pr:o/r"]),   // malformed beside a good one
         ];
-        cases.extend(bad_pr.iter().map(|r| (None, vec![r.as_str()])));
+        cases.extend(bad_prs.iter().map(|r| (Some(HEAD), vec![*r])));
         for (filed, refs) in cases {
             let (t, text) = merge_confirm(&merge_card(filed, &refs));
             assert!(text.is_none(), "{filed:?} {refs:?}");
             assert!(said(&t).contains("no single gate"), "{filed:?} {refs:?}");
         }
+    }
+
+    #[test]
+    fn pending_filings_with_different_heads_withhold_a_merge() {
+        let card = format!(
+            r#"{{"text_digest":"d","card":{{"id":"u1","number":1,"title":"One","project":"p",
+            "column":"review","rev":9,"duties":[
+            {{"duty":"approval","pending":true,"from":"review","to":"done","pr_head":"{HEAD}"}},
+            {{"duty":"approval","pending":true,"from":"review","to":"done","pr_head":"{OTHER}"}}]}},
+            "refs":[{{"ref":"pr:o/r#7","relation":"evidence"}}]}}"#
+        );
+        let (_, text) = merge_confirm(&card);
+        assert!(text.is_none());
     }
 
     #[test]
