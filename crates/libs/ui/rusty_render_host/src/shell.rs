@@ -946,6 +946,83 @@ mod tests {
         }
     }
 
+    /// A dialog of three 28px buttons in a 56px scroll layer that scrolls the
+    /// focused one into view while it builds its tree, as `rusty_ui::layer_scroll`
+    /// asks of its caller.
+    #[derive(Default)]
+    struct Dialog {
+        offset: f32,
+        routed: Vec<Id>,
+    }
+
+    impl Dialog {
+        const AT: Rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 100.0,
+            h: 56.0,
+        };
+        fn content() -> Node {
+            (1..=3).fold(Node::column(), |c, id| {
+                c.child(Node::row().id(id).focusable().height(28.0))
+            })
+        }
+    }
+
+    impl App for Dialog {
+        fn view(&mut self, cx: &mut Cx) -> Node {
+            let font = UiText::embedded().expect("fonts");
+            self.offset = rusty_ui::settle(
+                &Self::content(),
+                &font,
+                Self::AT.w,
+                Self::AT.h,
+                self.offset,
+                cx.focus,
+            );
+            rusty_ui::layer_scroll(cx.size, Self::AT, 90, (91, self.offset), Self::content())
+        }
+        fn update(&mut self, msg: Msg, _: &mut Cx) {
+            self.routed.push(msg.id);
+        }
+        fn present(&mut self, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
+        fn reveals_focus(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn tab_reveals_the_next_dialog_button_and_enter_before_the_redraw_presses_nothing() {
+        let font = UiText::embedded().expect("fonts");
+        let mut host = Host::new((100.0, 100.0), 1.0, Flags::default());
+        let mut app = Dialog::default();
+        let draw = |host: &mut Host, app: &mut Dialog| {
+            render(host, app, &mut Io::default(), &font, Duration::ZERO)
+        };
+        let mut frame = draw(&mut host, &mut app);
+        assert_eq!(frame.focus, [1, 2, 3], "the hidden one stays tabbable");
+        for want in [1, 2, 3] {
+            // Tab lands on the next control; the recompose scrolls it into view.
+            let msg = host.handle(HostEvent::Key(HostKey::Tab), &frame);
+            assert_eq!((msg.is_none(), host.focus.owner()), (true, Some(want)));
+            if want == 3 {
+                // The stale frame does not show button 3: Enter presses nothing.
+                assert_eq!(host.handle(HostEvent::Key(HostKey::Enter), &frame), None);
+            }
+            frame = draw(&mut host, &mut app);
+        }
+        assert!(
+            frame.hits.iter().any(|h| h.id == 3),
+            "button 3 was revealed"
+        );
+        let msg = host.handle(HostEvent::Key(HostKey::Enter), &frame);
+        assert_eq!(msg.map(|m| m.id), Some(3));
+        // Shift-Tab goes back to 2 and reveals it again; the scrim is never focused.
+        host.handle(HostEvent::Key(HostKey::BackTab), &frame);
+        assert_eq!(host.focus.owner(), Some(2));
+        assert!(!frame.focus.contains(&90));
+    }
+
     /// An app that records what it is typed and what is routed to it, and can
     /// refuse to close. Its view has one button, id 1.
     #[derive(Default)]

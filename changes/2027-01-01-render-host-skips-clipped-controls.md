@@ -6,4 +6,5 @@ changelog: rusty_render_host no longer lets Tab stop on, or Enter activate, a co
 
 - **Fixed:** the window shell now filters each composed frame through `rusty_ui::reachable`, so `Frame::focus` lists only controls that can be seen (card #2023).
 - **Added:** `App::reveals_focus` (default false). A scrolling menu or dialog returns true to keep its clipped controls in the tab order and scroll them into view itself (`rusty_ui::settle`), so a tall dialog stays traversable.
+- **Fixed:** Enter or Space now presses only a target the current frame shows, so a key that lands before the redraw that reveals a scrolled-off control cannot activate it.
 - **Known limitations:** with the default, a row scrolled out of a scroll box is skipped by Tab until it is scrolled into view.

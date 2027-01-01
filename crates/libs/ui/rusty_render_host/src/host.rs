@@ -1,7 +1,7 @@
 use crate::event::HostEvent;
 use crate::frames::Frames;
 use rusty_render::{Flags, Frame};
-use rusty_ui::{Focus, Msg, Route};
+use rusty_ui::{Act, Focus, Msg, Route};
 
 /// The state a window shell keeps for one window.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,7 +51,10 @@ impl Host {
         let before = self.focus.owner();
         let msg = event
             .input()
-            .and_then(|input| frame.route(&mut self.focus, input));
+            .and_then(|input| frame.route(&mut self.focus, input))
+            // A key that lands before the redraw that reveals a scrolled-off
+            // control cannot press it: Activate reaches only what the frame shows.
+            .filter(|m| m.act != Act::Activate || frame.hits.iter().any(|h| h.id == m.id));
         if msg.is_some() || self.focus.owner() != before {
             self.frames.request();
         }
