@@ -687,6 +687,14 @@ fn publish<T>(cell: &Cell, serial: u64, f: impl FnOnce(&mut Arc<State>) -> T) ->
     (cell.latest.load(Ordering::SeqCst) == serial).then(|| f(&mut cur))
 }
 
+/// Starts a fresh-client attachment on `st`. Taken under the `shown` lock,
+/// the one [`open_on`] admits a pane under, so an open is admitted before
+/// this (and stays, as an in-flight one does) or after it, and is refused.
+fn begin_fresh(st: &State) {
+    let _admission = st.shown();
+    st.fresh.fetch_add(1, Ordering::SeqCst);
+}
+
 /// Opens pane `key` of the state `st` in attachment `fresh`, the ones the
 /// window asked in: a state retired, or an attachment replaced, before or
 /// while it connects publishes no pane and asks for no lease. Runs on a worker ([`Source::open_with`]).
@@ -1854,7 +1862,7 @@ impl Events {
         let next = req.next;
         let writer = Conn::new(clone(&stream)?);
         // Before the layout that follows: panes asked for earlier are stale.
-        self.state.fresh.fetch_add(1, Ordering::SeqCst);
+        begin_fresh(&self.state);
         self.install((conn, writer), takeover, next, &entries);
         // A new client: the old one is no window of this one.
         self.model.set_me(client);
@@ -4014,7 +4022,7 @@ mod tests {
             let state = attached.source.s();
             let old = state.fresh.load(Ordering::SeqCst);
             // The replacement opens in the attachment that follows a Retry.
-            state.fresh.fetch_add(1, Ordering::SeqCst);
+            super::super::begin_fresh(&state);
             let new = state.fresh.load(Ordering::SeqCst);
             let replacement = super::super::open_on(&state, new, key, 80, 24).expect("opens");
             let kept = state.shown().blocks.get(&key).cloned();
@@ -4028,6 +4036,36 @@ mod tests {
                 "the replacement is still the tracked pane"
             );
             drop(replacement);
+        }
+
+        #[test]
+        fn a_fresh_attachment_waits_for_an_open_in_its_admission_and_refuses_the_next() {
+            let real = start_server();
+            let attached = attach(&real, None).expect("a session");
+            let key = attached.focus;
+            let state = attached.source.s();
+            let old = state.fresh.load(Ordering::SeqCst);
+            // An open is inside its admission check, holding the lock its
+            // publication and lease ask are made under.
+            let admission = state.shown();
+            let (began, began_rx) = std::sync::mpsc::channel();
+            let moved = Arc::clone(&state);
+            let fresh = std::thread::spawn(move || {
+                super::super::begin_fresh(&moved);
+                let _ = began.send(());
+            });
+            assert!(
+                began_rx.recv_timeout(Duration::from_millis(300)).is_err(),
+                "the attachment waits for the admission in flight"
+            );
+            assert_eq!(state.fresh.load(Ordering::SeqCst), old, "not yet counted");
+            drop(admission);
+            began_rx.recv_timeout(PATIENCE).expect("then it goes ahead");
+            fresh.join().expect("joined");
+            // The next open of the old attachment is refused.
+            let late = super::super::open_on(&state, old, key, 80, 24);
+            assert!(late.is_err());
+            assert!(state.shown().blocks.is_empty(), "no pane, no lease asked");
         }
 
         #[test]
