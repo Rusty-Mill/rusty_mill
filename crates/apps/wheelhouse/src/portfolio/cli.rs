@@ -6,11 +6,12 @@
 
 use super::wire::{self, Query, Scope};
 use super::{Entity, EntityKind, Finding, Page, PortfolioSource, SourceError};
+use crate::pipe::{Pipe, hide_console, readable};
 use std::ffi::OsString;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -64,30 +65,68 @@ impl Default for Process {
     }
 }
 
-/// Reads to the end, keeping at most `cap` bytes and draining the rest so the
-/// child never blocks on a full pipe. Returns the bytes and whether it overran.
-fn drain(mut r: impl Read, cap: usize) -> (Vec<u8>, bool) {
-    let (mut kept, mut over, mut buf) = (Vec::new(), false, [0u8; 8192]);
-    while let Ok(n) = r.read(&mut buf) {
-        if n == 0 {
-            break;
-        }
-        let room = cap.saturating_sub(kept.len()).min(n);
-        kept.extend_from_slice(&buf[..room]);
-        over |= room < n;
+/// Live reader threads of one call, so a test can see that this call's
+/// readers ended without counting any other call's.
+type Live = Arc<AtomicUsize>;
+
+/// Counts one reader in `live` until dropped, however the thread ends.
+struct Count(Live);
+
+impl Count {
+    fn new(live: &Live) -> Self {
+        live.fetch_add(1, Ordering::SeqCst);
+        Count(Arc::clone(live))
     }
-    (kept, over)
+}
+
+impl Drop for Count {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 const TIMED_OUT: &str = "portfolio-cli timed out";
 
-/// Collects `r` on its own thread; the result arrives on the channel at EOF.
-fn collect(r: impl Read + Send + 'static, cap: usize) -> mpsc::Receiver<(Vec<u8>, bool)> {
+type Drained = Result<(Vec<u8>, bool), String>;
+
+/// Reads to the end, keeping at most `cap` bytes and draining the rest so the
+/// child never blocks on a full pipe. Returns the bytes and whether it overran.
+/// A read error is a failure, not an end of output; a pipe still open at `last`
+/// (a descendant holds it) is a timeout.
+fn drain(mut r: impl Pipe, cap: usize, last: Instant) -> Drained {
+    let (mut kept, mut over, mut buf) = (Vec::new(), false, [0u8; 8192]);
+    while readable(&r, last) {
+        match r.read(&mut buf) {
+            Ok(0) => return Ok((kept, over)),
+            Ok(n) => {
+                let room = cap.saturating_sub(kept.len()).min(n);
+                kept.extend_from_slice(&buf[..room]);
+                over |= room < n;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(format!("cannot read portfolio-cli output: {}", e.kind())),
+        }
+    }
+    Err(TIMED_OUT.into())
+}
+
+/// Collects `r` on its own thread, which ends at EOF or at `last`, whichever
+/// comes first; the result arrives on the channel.
+fn collect(r: impl Pipe, cap: usize, last: Instant, live: &Live) -> mpsc::Receiver<Drained> {
     let (tx, rx) = mpsc::channel();
+    let count = Count::new(live);
     std::thread::spawn(move || {
-        let _ = tx.send(drain(r, cap));
+        let _count = count;
+        let _ = tx.send(drain(r, cap, last));
     });
     rx
+}
+
+/// The reader's answer by `deadline`. The caller's wait is bounded on its own,
+/// so a reader that is late, gone or never scheduled still ends the call.
+fn await_read(rx: &mpsc::Receiver<Drained>, deadline: Instant) -> Drained {
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| TIMED_OUT.to_owned())?
 }
 
 /// The CLI's process: piped, and without the board token, which no query needs.
@@ -97,12 +136,25 @@ fn command(program: &Path, args: &[OsString]) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    hide_console(&mut cmd);
     rusty_term::child_env::scrub(&mut cmd);
     cmd
 }
 
 impl Runner for Process {
     fn run(&self, program: &Path, args: &[OsString]) -> Result<Output, String> {
+        self.run_counted(program, args, &Live::default())
+    }
+}
+
+impl Process {
+    /// [`Runner::run`], counting its reader threads in `live`.
+    fn run_counted(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        live: &Live,
+    ) -> Result<Output, String> {
         let mut child = command(program, args)
             .spawn()
             .map_err(|e| format!("cannot run portfolio-cli: {}", e.kind()))?;
@@ -110,8 +162,11 @@ impl Runner for Process {
             (Some(o), Some(e)) => (o, e),
             _ => return Err("cannot run portfolio-cli: no pipes".into()),
         };
-        let (out, err) = (collect(out, self.max_output), collect(err, STDERR_KEEP));
         let deadline = Instant::now() + self.timeout;
+        let (out, err) = (
+            collect(out, self.max_output, deadline, live),
+            collect(err, STDERR_KEEP, deadline, live),
+        );
         let status = loop {
             match child.try_wait() {
                 Ok(Some(s)) => break s,
@@ -128,11 +183,9 @@ impl Runner for Process {
         };
         // A descendant that inherited the pipes can hold them open after the
         // child exits, so the deadline covers collecting output too. The reader
-        // threads end when the descendant closes the pipes.
-        let left = deadline.saturating_duration_since(Instant::now());
-        let (stdout, over) = out.recv_timeout(left).map_err(|_| TIMED_OUT.to_owned())?;
-        let left = deadline.saturating_duration_since(Instant::now());
-        let (stderr, _) = err.recv_timeout(left).map_err(|_| TIMED_OUT.to_owned())?;
+        // threads stop at it even if the pipes stay open.
+        let (stdout, over) = await_read(&out, deadline)?;
+        let (stderr, _) = await_read(&err, deadline)?;
         if over {
             return Err("portfolio-cli reply too large".into());
         }

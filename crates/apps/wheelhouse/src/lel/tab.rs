@@ -246,6 +246,35 @@ impl Tab {
         }
     }
 
+    /// Show `said` as the note (the outcome of a decision that landed while the tab was hidden).
+    pub(crate) fn tell(&mut self, said: String) {
+        self.note = Some(said);
+    }
+
+    /// What to tell Nano of the `inbox_act` reply that landed after the tab was
+    /// hidden. It follows nothing up: a dry run that came back is not sent on
+    /// (Nano left; the decision is to be made again) and nothing is resent.
+    pub(crate) fn landed(self, ok: bool, body: &str) -> String {
+        match self.phase {
+            Phase::Applying(req) => match answer(&req, ok, body) {
+                Answer::Done => "Decision sent.".into(),
+                // The board's own word: the decision did not apply.
+                Answer::Stale(why) | Answer::Refused(why) => format!("Not sent: {why}"),
+                // Lost, timed out or unreadable: it may have applied, so never say
+                // it is safe to decide again (#2717's `Answer::Unknown`).
+                Answer::Unknown(why) => format!("{why} Check the inbox before deciding again."),
+                // A real send answered with a preview is no confirmation either.
+                Answer::Previewed => {
+                    "Unknown: the board did not confirm the decision. Check the inbox before deciding again."
+                        .into()
+                }
+            },
+            _ => {
+                "Nothing sent: you left the tab before the preview came back. Decide again.".into()
+            }
+        }
+    }
+
     /// Takes an `inbox_act` reply. Returns [`Call::Inbox`] when the list must be re-read.
     pub(crate) fn acted(&mut self, ok: bool, body: &str) -> Option<Call> {
         let (req, shown) = match std::mem::take(&mut self.phase) {
@@ -281,7 +310,7 @@ impl Tab {
                 self.note = None;
                 self.read()
             }
-            Answer::Stale(why) => {
+            Answer::Stale(why) | Answer::Unknown(why) => {
                 self.note = Some(why);
                 self.read()
             }
@@ -498,6 +527,47 @@ mod tests {
     }
 
     #[test]
+    fn a_timed_out_send_says_unknown_and_rereads_once_without_resending() {
+        let mut t = tab();
+        args(t.key(Key::Approve));
+        assert!(
+            t.acted(true, r#"{"dry_run":{"response":{"Accepted":"Ok"}}}"#)
+                .is_none()
+        );
+        let sent = t.key(Key::Confirm);
+        assert!(matches!(sent, Some(Call::Act(_))));
+        let next = t.acted(false, "The board did not answer in time");
+        assert_eq!(next, Some(Call::Inbox));
+        assert!(t.note().is_some_and(|n| n.contains("Outcome unknown")));
+        // The read is in flight: nothing else goes out.
+        assert_eq!(t.key(Key::Decide), None);
+    }
+
+    #[test]
+    fn an_ambiguous_successful_send_rereads_once_without_resending() {
+        for body in [
+            "not json",
+            r#"{"outcome":"#,
+            r#"{"outcome":"Maybe"}"#,
+            r#"{"recorded":{"card":{},"settled":"unknown"}}"#,
+        ] {
+            let mut t = tab();
+            args(t.key(Key::Approve));
+            assert!(
+                t.acted(true, r#"{"dry_run":{"response":{"Accepted":"Ok"}}}"#)
+                    .is_none()
+            );
+            assert!(matches!(t.key(Key::Confirm), Some(Call::Act(_))));
+            assert_eq!(t.acted(true, body), Some(Call::Inbox), "{body}");
+            assert!(
+                t.note().is_some_and(|n| n.contains("Outcome unknown")),
+                "{body}"
+            );
+            assert_eq!(t.key(Key::Decide), None, "{body}");
+        }
+    }
+
+    #[test]
     fn a_refusal_is_shown_and_asks_nothing_more() {
         let mut t = tab();
         args(t.key(Key::Approve));
@@ -572,12 +642,13 @@ mod tests {
         // Confirm sends the exact request that was previewed.
         let sent = args(t.key(Key::Confirm));
         assert_eq!(sent, first.replace("\"dry_run\":true", "\"dry_run\":false"));
-        // A reply to the real call is not mistaken for a preview.
-        assert_eq!(t.acted(true, DRY), None);
+        // A reply to the real call is not mistaken for a preview: the send
+        // may have committed, so the outcome is unknown and the inbox re-read.
+        assert_eq!(t.acted(true, DRY), Some(Call::Inbox));
         assert!(!t.reviewing());
         assert!(
-            t.note().is_some(),
-            "a dry-run shape for a real call is a refusal"
+            t.note().is_some_and(|n| n.contains("Outcome unknown")),
+            "a dry-run shape for a real call is unknown"
         );
     }
 
