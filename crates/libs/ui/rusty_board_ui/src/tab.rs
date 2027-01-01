@@ -959,7 +959,10 @@ impl Tab {
     /// before anything was read, or while a confirm or draft is open. The
     /// first check only notes where the log is.
     pub fn poll(&mut self) -> Option<Read> {
-        let pending = self.approving.is_some() || self.moving.is_some() || self.compose.is_some();
+        // A stale snapshot (an uncertain write's reread failed) must still recover under a
+        // kept draft: Refresh is ignored while composing, so the poll is the only way.
+        let drafting = self.compose.is_some() && !self.stale;
+        let pending = self.approving.is_some() || self.moving.is_some() || drafting;
         if self.busy() || self.is_empty() || pending {
             return None;
         }
@@ -2132,6 +2135,15 @@ mod tests {
     fn a_draft_open_pauses_the_poll_and_a_busy_send_says_so() {
         let mut t = composing(REV_CARD);
         assert_eq!(t.poll(), None, "no poll under a draft");
+        t.stale = true;
+        assert_eq!(
+            t.poll(),
+            Some(Read::Projects),
+            "a stale read still recovers"
+        );
+        assert!(t.captures_text(), "and the draft stays");
+        t.step = None;
+        t.stale = false;
         typed(&mut t, "hi");
         t.step = Some(Step::Events);
         t.key(Key::Enter);
