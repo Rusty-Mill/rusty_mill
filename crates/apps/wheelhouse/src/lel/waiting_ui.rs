@@ -326,6 +326,8 @@ impl ExternalTab for WaitingHost {
     fn close(&mut self) {
         self.open = false;
         self.painted = None;
+        self.dismiss.abandon();
+        self.view.abandon();
     }
 
     fn confirm(&self) -> Option<TabConfirm> {
