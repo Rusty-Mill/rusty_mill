@@ -413,8 +413,10 @@ impl ExternalTab for LelHost {
             // only sends the typed reason of a whole-task Reject.
             TabKey::Enter if self.ui.captures_text() => Key::Submit,
             TabKey::Enter => return,
+            // R re-reads the inbox; the tab ignores it while a call is out.
+            TabKey::Refresh => Key::Refresh,
             // The Mill Board tab's keys; the inbox has no use for them.
-            TabKey::Left | TabKey::Right | TabKey::Refresh | TabKey::Cycle => return,
+            TabKey::Left | TabKey::Right | TabKey::Cycle => return,
             // Only sent while the reason is being typed.
             TabKey::Backspace => Key::Erase,
             TabKey::Escape => Key::Cancel,
@@ -515,6 +517,25 @@ mod tests {
         assert_eq!(ui.open(), None, "already open: nothing more to ask");
         assert_eq!(ui.reply(Instant::now(), ask.seq, ok(INBOX)), None);
         assert_eq!(ui.tab.as_ref().map(|t| t.list().items().len()), Some(3));
+    }
+
+    #[test]
+    fn refresh_reads_an_open_inbox_once_and_waits_out_a_pending_call() {
+        let mut ui = LelUi::new().expect("font");
+        let open = ui.open().expect("read");
+        assert_eq!(ui.key(Key::Refresh), Some(None), "the open read is pending");
+        ui.reply(Instant::now(), open.seq, ok(INBOX));
+        let Some(Some(ask)) = ui.key(Key::Refresh) else {
+            panic!("R reads the open inbox");
+        };
+        assert_eq!(ask.call, Call::Inbox);
+        assert_eq!(ui.key(Key::Refresh), Some(None), "once: the read is out");
+        ui.reply(Instant::now(), ask.seq, ok(INBOX));
+        let Some(Some(dry)) = ui.key(Key::Approve) else {
+            panic!("approve asks for a dry run");
+        };
+        assert_eq!(ui.key(Key::Refresh), Some(None), "a preview is pending");
+        assert_eq!(ui.out.as_ref().map(|o| o.seq), Some(dry.seq));
     }
 
     #[test]
