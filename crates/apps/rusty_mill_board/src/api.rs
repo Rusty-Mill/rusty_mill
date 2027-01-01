@@ -3236,6 +3236,10 @@ mod tests {
         )
         .expect("a relevant ref change");
         let now = call_as(&board, Some(&human), "card_get", json!({"id": "#1"})).expect("get");
+        assert_eq!(
+            now["refs"][0]["ref"], "pr:o/r#7",
+            "card_get emits the typed PR in its top-level refs, beside `card`"
+        );
         let moved = now["card"]["rev"].as_u64().expect("rev");
         assert!(moved > rev, "a ref change advances the rev");
         let approve = |if_rev: u64| {

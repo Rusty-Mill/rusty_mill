@@ -130,8 +130,8 @@ fn canonical_pr(pr: &str) -> bool {
     plain(owner)
         && plain(name)
         && !n.starts_with('0')
-        && !n.is_empty()
         && n.bytes().all(|b| b.is_ascii_digit())
+        && n.parse::<u64>().is_ok()
 }
 
 /// A full commit id: 40 (SHA-1) or 64 (SHA-256) lowercase hex digits. A short
@@ -2822,6 +2822,7 @@ mod tests {
             "pr:/r#7",
             "pr:o/r/x#7",
             "pr:o/r#7x",
+            "pr:o/r#18446744073709551616",
             "pr:o/ r#7",
             "url:https://github.com/o/r/pull/x",
         ];
