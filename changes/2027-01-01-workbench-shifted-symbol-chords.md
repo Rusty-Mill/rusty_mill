@@ -5,5 +5,5 @@ changelog: rusty_workbench chords drop Shift on symbols and digits so ctrl+plus 
 
 ## 2027-01-01 - rusty_workbench shifted-symbol chords (card #2028)
 
-- **Fixed:** `Chord::new` clears `shift` on a character with no case, so the chord a host builds for Ctrl and a shifted `+` or `?` equals the written `ctrl+plus` or `ctrl+?`. Letters and named keys (`shift+tab`) keep Shift. Documented on `Chord`.
-- **Known limitations:** `shift+1` and `1` are now one chord. Not tried against winit or a browser; no host uses the crate yet.
+- **Fixed:** `Chord::new` clears `shift` on a punctuation symbol (not a letter or digit), so the chord a host builds for Ctrl and a shifted `+` or `?` equals the written `ctrl+plus` or `ctrl+?`. Letters, digits and named keys (`shift+tab`) keep Shift, so `ctrl+1` and `ctrl+shift+1` stay distinct. No existing binding or caller is affected: nothing else in the workspace builds chords. Documented on `Chord`.
+- **Known limitations:** A layout where Shift yields a different symbol than US (e.g. `shift+,`) is collapsed to the symbol; a host should pass the logical key. Not tried against winit or a browser; no host uses the crate yet.
