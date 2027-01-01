@@ -48,11 +48,17 @@ impl Focus {
         // ring shows on a fill the same colour as `text` (an accent that a
         // theme sets equal to it) as well as on one of the same colour as `base`.
         let w = RING_W * s;
-        let inner = Rect {
-            x: rect.x + w,
-            y: rect.y + w,
-            w: (rect.w - 2.0 * w).max(0.0),
-            h: (rect.h - 2.0 * w).max(0.0),
+        // Too small for the inset: the base line takes the box's own edge, so
+        // a contrasting tone is left however little of the target shows.
+        let inner = if rect.w > 2.0 * w && rect.h > 2.0 * w {
+            Rect {
+                x: rect.x + w,
+                y: rect.y + w,
+                w: rect.w - 2.0 * w,
+                h: rect.h - 2.0 * w,
+            }
+        } else {
+            rect
         };
         let ring = |rect, radius, width, color| Item::Border {
             rect,
@@ -286,5 +292,51 @@ mod tests {
             count(&ringed) > count(&plain),
             "the ring is visible on the accent row"
         );
+    }
+
+    #[test]
+    fn the_ring_shows_on_a_text_coloured_target_clipped_to_a_sliver() {
+        use crate::{Row, tree};
+        use rusty_render::{Chrome, Pixmap, Theme};
+        let mut c = Chrome::from_theme(&Theme::default());
+        c.accent = c.text;
+        let skin = Skin::new(&c, 1.0);
+        let font = UiText::embedded().expect("fonts");
+        let base = c.base & 0xFF_FFFF;
+        for h in [1.0, 2.0, 4.0] {
+            let rows = [Row {
+                label: "",
+                depth: 0,
+                open: None,
+            }];
+            // A selected row scrolled up by 10px inside an `h`-px viewport.
+            let view = Node::column()
+                .height(h)
+                .scroll(10.0)
+                .child(tree(skin, 1, &rows, Some(0)));
+            let whole = Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 60.0,
+                h,
+            };
+            let frame = compose(&view, whole, &font);
+            assert_eq!(frame.hits.len(), 1, "h={h}");
+            let paint = |f: &Frame| {
+                let mut px = Pixmap::new(60, h as usize, 0x000000);
+                f.scene
+                    .paint(&mut px, &mut UiText::embedded().expect("fonts"));
+                px.pixels()
+                    .iter()
+                    .filter(|&&p| p & 0xFF_FFFF == base)
+                    .count()
+            };
+            let mut focus = Focus::default();
+            focus.set(1);
+            assert!(
+                paint(&focus.ring(frame.clone(), skin)) > paint(&frame),
+                "h={h}"
+            );
+        }
     }
 }
