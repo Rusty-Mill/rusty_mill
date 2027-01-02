@@ -8,6 +8,8 @@
 
 Real time runs in 120 Hz ticks. The server steps tick `r`. The client runs `lead` ticks ahead, predicts with its own input at once and sends it stamped with its tick; it reaches the server `latency + jitter` ticks later. The server applies the newest input that has arrived (default input if none). After each tick it sends its `PhysicsFrame`; the client gets it `latency + jitter` ticks later. A snapshot is the **frame only**: no jump timers, suspension state or solver warm-starts. Jitter is `0..=3` ticks (0 to 25 ms), seeded (SplitMix64), applied per message, so messages may arrive out of order.
 
+**The reconciliation is a naive baseline.** It applies every snapshot that arrives, including one older than a snapshot already applied, overwriting and re-simulating the prediction history. With jitter, 153 of the 600 snapshots arrive after a newer one (counted by the harness and checked against a separate computation from the same seeded delays). This is not latest-authoritative or monotonic reconciliation; the jitter rows' jump figures include those stale applications and may be inflated by them. Discarding stale snapshots is a separate experiment, not claimed here.
+
 - **Drive:** 5 s, one car, steering (±0.5 in 0.75 s blocks), boost windows and a jump; the ball is far away and untouched.
 - **Hit:** 5 s, one car boosts at a resting ball and hits it (the ball ends over 500 uu from its start; a test checks this).
 - **No correction:** the client never reconciles; error = distance between the client's frame for tick `s` and the server's frame `s`, at each snapshot's arrival.
@@ -74,7 +76,7 @@ Cells are `car mean / car max | ball mean / ball max` in uu over the 600-tick ru
 
 ## What the numbers show
 
-1. **Determinism holds where it should (tests).** With zero latency the correction is exactly 0.0 for car and ball in all three scenarios; with a fixed 100 ms latency, the client leading by the latency, and constant input, it is exactly 0.0 too.
+1. **Open-loop determinism holds where it should (tests).** These checks use no reconciliation (`Reconcile::None`) and compare the client's frame with the server's at aligned ticks over exactly 600 snapshots: with zero latency the error is exactly 0.0 for car and ball in all three scenarios; with a fixed 100 ms latency, the client leading by the latency, and constant input, it is exactly 0.0 too. They say nothing about snap or reset. A separate closed-loop control at zero latency, where nothing is re-simulated, shows `snap` jumps exactly 0.0 in Drive and Hit and `reset` does not (car max 2.45 uu in Drive): `reset` forgets hidden state even with nothing to replay.
 2. **Without a lead, error grows about linearly with latency.** Drive car error is 85 / 172 / 257 uu mean at 50 / 100 / 150 ms one-way (about 1.7 uu per ms), because the server applies inputs that many ticks late. Hit: 94 / 182 / 272 uu car, with the ball 64 / 125 / 185 uu after the hit.
 3. **A client that leads by the one-way latency removes that error exactly when jitter is 0, and jitter brings part of it back.** With 0 to 3 ticks of jitter the open-loop error is 37 uu mean (68 max) in Drive and 11 / 24 (car), 31 / 69 (ball) in Hit, independent of the base latency (the base cancels against the lead).
 4. **Reconciling from a frame-only snapshot is not free, even with perfect input knowledge.** Where the open-loop error is 0 (lead = latency, no jitter), a snap or reset and re-simulation still makes the client jump: car max 34 / 66 / 97 uu (50 / 100 / 150 ms) in Drive, about 2.7 to 2.8 uu per re-simulated tick, mean under 1 uu. In Hit the ball jumps up to 66 / 132 / 198 uu (about 5.5 uu per tick) and the car up to 10 uu (snap) or 3 uu (reset). In Drive and for the Hit ball, snap and reset give nearly the same maxima, so forgetting versus keeping the client's hidden state is not what sets them.
@@ -88,6 +90,7 @@ Cells are `car mean / car max | ball mean / ball max` in uu over the 600-tick ru
 - The lead is set equal to the latency by hand; no clock-sync or adaptive-lead logic is modelled.
 - Snapshots arrive every tick; a real server would send fewer, which lengthens every re-simulation window.
 - The tests were written with the harness, not before it; they passed on the first run, so none was seen to fail first.
+- Reconciliation is the naive baseline described above: stale snapshots are applied, and no latest-snapshot policy is tested.
 
 ## Feeds into #220
 

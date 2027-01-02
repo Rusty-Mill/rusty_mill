@@ -113,6 +113,9 @@ struct Stats {
     car_max: f32,
     ball_mean: f32,
     ball_max: f32,
+    /// Snapshots that arrived after a snapshot of a newer tick (jitter reorders them). The
+    /// reconciliation below is a naive baseline: it applies every arrival, stale or not.
+    stale: u32,
     /// How far the server's ball ended from its start: proves a scenario moves it.
     ball_travel: f32,
 }
@@ -166,6 +169,7 @@ fn run(cfg: Config) -> Stats {
     let (mut car_sum, mut ball_sum) = (0.0_f32, 0.0_f32);
     let mut stats = Stats::default();
     let mut server_ball_end = start.ball.position;
+    let mut newest_seen: Option<u32> = None;
 
     for r in -i64::from(cfg.lead)..i64::from(TICKS) + 2 * i64::from(cfg.latency + cfg.jitter) + 2 {
         let c = r + i64::from(cfg.lead);
@@ -221,6 +225,8 @@ fn run(cfg: Config) -> Stats {
                 )
             };
             stats.n += 1;
+            stats.stale += u32::from(newest_seen.is_some_and(|newest| s < newest));
+            newest_seen = newest_seen.max(Some(s));
             car_sum += car;
             ball_sum += ball;
             stats.car_max = stats.car_max.max(car);
@@ -236,6 +242,16 @@ fn run(cfg: Config) -> Stats {
 
 fn main() {
     println!("uu, car mean / car max | ball mean / ball max over the snapshots received; {TICKS} ticks at 120 Hz.");
+    println!("Reconciliation is a naive baseline: every arriving snapshot is applied, including one older than a snapshot already applied (jitter reorders them).");
+    let stale = run(Config {
+        scenario: Scenario::Straight,
+        latency: 12,
+        jitter: 3,
+        lead: 12,
+        reconcile: Reconcile::Snap,
+    })
+    .stale;
+    println!("With jitter 0..3 ticks, {stale} of {TICKS} snapshots arrive after a newer one (same link for every latency).");
     println!("No correction: client prediction against the server frame. Snap / reset: how far the client's current frame jumps on reconciling.");
     for scenario in [Scenario::Drive, Scenario::Hit] {
         for (lead_follows_latency, jitter) in [(false, 0), (true, 0), (true, 3)] {
@@ -287,26 +303,80 @@ mod tests {
         }
     }
 
+    /// All the `Reconcile::None` checks below measure the open-loop error at aligned frames
+    /// (client frame for tick `s` against the server's); they say nothing about snap or reset.
     #[test]
-    fn zero_latency_has_exactly_zero_correction() {
+    fn open_loop_error_is_exactly_zero_at_zero_latency() {
         for scenario in [Scenario::Drive, Scenario::Hit, Scenario::Straight] {
             let s = run(cfg(scenario, 0, 0));
-            assert!(s.n > 0, "no snapshots compared");
+            assert_eq!(s.n, TICKS, "every server tick's snapshot must be compared");
             assert_eq!((s.car_max, s.ball_max), (0.0, 0.0), "{scenario:?}");
         }
     }
 
     #[test]
-    fn fixed_latency_with_no_input_changes_has_zero_correction() {
+    fn open_loop_error_is_exactly_zero_at_fixed_latency_with_constant_input() {
         let s = run(cfg(Scenario::Straight, 12, 12));
-        assert!(s.n > 0);
+        assert_eq!(s.n, TICKS);
         assert_eq!((s.car_max, s.ball_max), (0.0, 0.0));
     }
 
     #[test]
-    fn late_input_changes_are_corrected_by_a_nonzero_amount() {
+    fn late_input_changes_give_a_nonzero_open_loop_error() {
         let s = run(cfg(Scenario::Drive, 12, 0));
+        assert_eq!(s.n, TICKS);
         assert!(s.car_max > 0.0, "a late input should move the server's car");
+    }
+
+    /// The closed-loop control: at zero latency nothing is re-simulated. `snap` keeps the client's
+    /// own hidden state and jumps by exactly 0.0; `reset` forgets it and does not (the tables
+    /// record 2.45 uu in Drive). Measured here, not assumed.
+    #[test]
+    fn closed_loop_at_zero_latency_snap_is_exact_and_reset_is_not() {
+        let with = |scenario, reconcile| {
+            run(Config {
+                reconcile,
+                ..cfg(scenario, 0, 0)
+            })
+        };
+        for scenario in [Scenario::Drive, Scenario::Hit] {
+            let snap = with(scenario, Reconcile::Snap);
+            assert_eq!(snap.n, TICKS);
+            assert_eq!(
+                (snap.car_max, snap.ball_max),
+                (0.0, 0.0),
+                "{scenario:?} snap"
+            );
+        }
+        assert!(with(Scenario::Drive, Reconcile::Reset).car_max > 0.0);
+    }
+
+    /// With no jitter snapshots arrive in order; with jitter some arrive after a newer one, and
+    /// the naive reconciliation applies them anyway. The count is checked against a separate
+    /// computation from the same seeded delays.
+    #[test]
+    fn jitter_reorders_snapshots_and_they_are_counted() {
+        let stale_with = |jitter: u32| {
+            run(Config {
+                jitter,
+                reconcile: Reconcile::Snap,
+                ..cfg(Scenario::Straight, 12, 12)
+            })
+            .stale
+        };
+        assert_eq!(stale_with(0), 0);
+        let mut link = Link {
+            base: 12,
+            jitter: 3,
+            rng: SplitMix64::new(2),
+        };
+        let arrivals: Vec<u32> = (0..TICKS).map(|s| s + link.delay()).collect();
+        // Stale: some newer tick's snapshot arrived strictly earlier.
+        let expected = (0..TICKS as usize)
+            .filter(|&i| (i + 1..TICKS as usize).any(|newer| arrivals[newer] < arrivals[i]))
+            .count() as u32;
+        assert!(expected > 0);
+        assert_eq!(stale_with(3), expected);
     }
 
     #[test]
