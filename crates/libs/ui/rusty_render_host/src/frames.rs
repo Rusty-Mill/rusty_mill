@@ -11,6 +11,18 @@ pub enum Next {
     Idle,
 }
 
+impl Next {
+    /// What several windows need together: the most urgent of them.
+    pub fn soonest(flows: impl IntoIterator<Item = Next>) -> Next {
+        flows.into_iter().fold(Next::Idle, |a, b| match (a, b) {
+            (Next::Now, _) | (_, Next::Now) => Next::Now,
+            (Next::At(x), Next::At(y)) => Next::At(x.min(y)),
+            (Next::At(x), Next::Idle) | (Next::Idle, Next::At(x)) => Next::At(x),
+            (Next::Idle, Next::Idle) => Next::Idle,
+        })
+    }
+}
+
 /// On-demand frame scheduling. A frame is due when something changed, an
 /// animation is running, or a timer has fired; otherwise the host is idle.
 /// Times are on the shell's own monotonic clock, so tests inject them.
@@ -76,6 +88,15 @@ impl Frames {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn several_windows_wake_for_the_most_urgent() {
+        let at = |ms| Next::At(Duration::from_millis(ms));
+        assert_eq!(Next::soonest([]), Next::Idle);
+        assert_eq!(Next::soonest([Next::Idle, at(300), at(100)]), at(100));
+        assert_eq!(Next::soonest([at(5), Next::Now, Next::Idle]), Next::Now);
+        assert_eq!(Next::soonest([Next::Idle, Next::Idle]), Next::Idle);
+    }
+
     use super::*;
 
     const T0: Duration = Duration::ZERO;

@@ -1,9 +1,12 @@
-//! The winit window shell: one window, driven by [`Host`] and [`Frames`].
+//! The winit window shell: one or more windows, driven by [`Host`] and [`Frames`].
 //!
 //! The shell owns the OS side only. The app builds the view tree, hears the
 //! messages and presents the composed frame (a CPU or wgpu presenter, a later
-//! slice), so nothing here draws and no GPU is needed to build it.
+//! slice), so nothing here draws and no GPU is needed to build it. Each window
+//! has its own [`WindowKey`], host and frame schedule; the app, the fonts and
+//! the clipboard are shared.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,6 +24,7 @@ use crate::clipboard::{Clipboard, Memory};
 use crate::commands::{Command, Commands};
 use crate::dialogs::{Declined, Dialogs};
 use crate::edges::{Edge, edge_at};
+pub use crate::window::{Config, WindowKey};
 use crate::{EditKey, Frames, Host, HostEvent, HostKey, Mods, Next, Typed};
 
 /// Device px one wheel notch scrolls.
@@ -30,13 +34,15 @@ const LINE_PX: f32 = 40.0;
 /// frames: `frames.animating(true)` while something moves, `frames.wake_at(t)`
 /// (on the shell's clock, `now` is its reading) for a timed change.
 pub struct Cx<'a> {
+    /// The window the call is about.
+    pub key: WindowKey,
     /// The window's size in physical px.
     pub size: (f32, f32),
     pub scale: f32,
     pub flags: Flags,
     /// The target Enter or Space would activate, for drawing a focus ring.
     pub focus: Option<Id>,
-    /// Time since the window opened.
+    /// Time since the app started.
     pub now: Duration,
     pub frames: &'a mut Frames,
     /// Copy and paste text: the OS clipboard with the `clipboard` feature (when
@@ -45,8 +51,9 @@ pub struct Cx<'a> {
     /// File and message dialogs: the OS's with the `dialogs` feature,
     /// otherwise ones that always report cancelled. Calls block.
     pub dialogs: &'a mut dyn Dialogs,
-    /// Ask the window to move, minimize, maximize or close: what a custom
-    /// title bar (`Config::decorations` off) needs. Run after this call.
+    /// Ask the window to move, minimize, maximize or close, or ask for
+    /// another window: what a custom title bar and a second window need. Run
+    /// after this call, on this window.
     pub window: &'a mut Commands,
 }
 
@@ -68,21 +75,23 @@ impl Default for Io {
 }
 
 /// What the shell asks of an application. Wheelhouse and the gallery are the
-/// two intended implementors.
+/// two intended implementors. An app with one window can ignore every `key`.
 pub trait App {
     /// The tree for the window described by `cx`.
     fn view(&mut self, cx: &mut Cx) -> Node;
     /// A routed message: change state. The shell draws again afterwards.
     fn update(&mut self, msg: Msg, cx: &mut Cx);
-    /// Draw `frame` (already resolved against the host's flags) into `window`.
-    fn present(&mut self, window: &Arc<Window>, frame: &Frame, font: &mut UiText);
+    /// Draw `frame` (already resolved against the host's flags) into `window`,
+    /// the one named `key`.
+    fn present(&mut self, key: WindowKey, window: &Arc<Window>, frame: &Frame, font: &mut UiText);
     /// A file was dropped on the window (one call per file). The shell draws
     /// again afterwards. Ignored by default.
     fn file_dropped(&mut self, _path: PathBuf, _cx: &mut Cx) {}
-    /// The editor taking text now, if one is. While one is, keys are offered to
-    /// [`typed`](Self::typed) and the OS input method is on. Changing it, or
-    /// losing window focus, abandons what was being composed. None by default.
-    fn text_target(&self) -> Option<Id> {
+    /// The editor taking text now in window `key`, if one is. While one is,
+    /// keys are offered to [`typed`](Self::typed) and the OS input method is
+    /// on. Changing it, or losing window focus, abandons what was being
+    /// composed. None by default.
+    fn text_target(&self, _key: WindowKey) -> Option<Id> {
         None
     }
     /// Something typed, offered before it is routed. True when the app used it;
@@ -93,11 +102,12 @@ pub trait App {
     /// The primary button went down at `at`, in the frame's pixels: called
     /// before the message the press routes to, for an app that needs the place.
     fn pressed(&mut self, _at: (f32, f32), _cx: &mut Cx) {}
-    /// True while a scrolling menu or dialog is open whose clipped controls
-    /// Tab must still reach: the app then scrolls the focused one into view
-    /// itself (`rusty_ui::settle`) and the shell leaves them in the tab order.
-    /// Otherwise a control clipped out of sight is not focusable. No by default.
-    fn reveals_focus(&self) -> bool {
+    /// True while a scrolling menu or dialog is open in window `key` whose
+    /// clipped controls Tab must still reach: the app then scrolls the focused
+    /// one into view itself (`rusty_ui::settle`) and the shell leaves them in
+    /// the tab order. Otherwise a control clipped out of sight is not
+    /// focusable. No by default.
+    fn reveals_focus(&self, _key: WindowKey) -> bool {
         false
     }
     /// The user asked to close the window. False keeps it open, for unsaved
@@ -105,23 +115,15 @@ pub trait App {
     fn close_requested(&mut self, _cx: &mut Cx) -> bool {
         true
     }
+    /// The window `cx.key` is gone: closed by the user, by `Cx::window`, or
+    /// never made (the OS refused a window asked for with `Commands::open`).
+    /// The loop ends when the last window has closed; an app that wants one
+    /// window to take the rest with it closes them from here. Nothing by default.
+    fn window_closed(&mut self, _cx: &mut Cx) {}
 }
 
 /// Logical px from the window's border that start a resize, when undecorated.
 const RESIZE_INSET: f32 = 6.0;
-
-/// How to open the window.
-#[derive(Clone, Debug)]
-pub struct Config {
-    pub title: String,
-    /// Initial inner size in logical px.
-    pub size: (f64, f64),
-    /// Accessibility flags winit cannot read from the OS.
-    pub flags: Flags,
-    /// Whether the OS draws the title bar and frame. Off: the app draws its
-    /// own bar and drives the window with `Cx::window`.
-    pub decorations: bool,
-}
 
 /// Why the shell stopped.
 #[derive(Debug)]
@@ -145,40 +147,36 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Open a window and run `app` until it closes.
+/// Open a window and run `app` until the last window closes.
 pub fn run(config: Config, app: impl App) -> Result<(), Error> {
     let font = UiText::embedded().ok_or(Error::Fonts)?;
     let event_loop = EventLoop::new().map_err(Error::Loop)?;
     let mut shell = Shell {
-        config,
         app,
         font,
         start: Instant::now(),
-        window: None,
-        host: Host::new((1.0, 1.0), 1.0, Flags::default()),
-        frame: Frame::default(),
-        cursor: (0.0, 0.0),
-        edge: None,
-        mods: ModifiersState::empty(),
+        wins: HashMap::new(),
+        ids: HashMap::new(),
         failed: None,
         io: Io {
             clipboard: open_clipboard(),
             dialogs: open_dialogs(),
             commands: Commands::default(),
         },
-        closing: false,
-        composition: Composition::default(),
+        opening: vec![(WindowKey::MAIN, config)],
+        closing: Vec::new(),
+        live: false,
     };
     event_loop.run_app(&mut shell).map_err(Error::Loop)?;
     shell.failed.map_or(Ok(()), |e| Err(Error::Window(e)))
 }
 
-struct Shell<A: App> {
-    config: Config,
-    app: A,
-    font: UiText,
-    start: Instant,
+/// One window's own state.
+struct Win {
+    /// None only in tests, which have no display.
     window: Option<Arc<Window>>,
+    /// Whether the OS draws the frame (else the edges resize).
+    decorations: bool,
     host: Host,
     /// The last composed frame: what input is routed against.
     frame: Frame,
@@ -186,12 +184,40 @@ struct Shell<A: App> {
     /// The resize edge under the cursor (undecorated, not maximized only).
     edge: Option<Edge>,
     mods: ModifiersState,
-    /// Why the window could not be made, reported when the loop ends.
+    composition: Composition,
+}
+
+impl Win {
+    fn new(window: Option<Arc<Window>>, host: Host, decorations: bool) -> Self {
+        Self {
+            window,
+            decorations,
+            host,
+            frame: Frame::default(),
+            cursor: (0.0, 0.0),
+            edge: None,
+            mods: ModifiersState::empty(),
+            composition: Composition::default(),
+        }
+    }
+}
+
+struct Shell<A: App> {
+    app: A,
+    font: UiText,
+    start: Instant,
+    wins: HashMap<WindowKey, Win>,
+    ids: HashMap<WindowId, WindowKey>,
+    /// Why the first window could not be made, reported when the loop ends.
     failed: Option<winit::error::OsError>,
     io: Io,
-    /// The app asked to close the window; the loop ends at the next event.
-    closing: bool,
-    composition: Composition,
+    /// Windows the app asked for, made at the next event-loop turn.
+    opening: Vec<(WindowKey, Config)>,
+    /// Windows to close at the next event-loop turn, so `window_closed` never
+    /// runs inside another call into the app.
+    closing: Vec<WindowKey>,
+    /// A window has been made: an empty `wins` now means the loop is over.
+    live: bool,
 }
 
 /// Where the input method stands.
@@ -212,93 +238,83 @@ struct Composition {
 }
 
 impl<A: App> Shell<A> {
-    fn now(&self) -> Duration {
-        self.start.elapsed()
-    }
-
-    fn send(&mut self, event: HostEvent) {
-        let Some(msg) = self.host.handle(event, &self.frame) else {
+    fn send(&mut self, key: WindowKey, event: HostEvent) {
+        let now = self.start.elapsed();
+        let Some(win) = self.wins.get_mut(&key) else {
             return;
         };
-        let now = self.now();
-        let mut cx = cx(&mut self.host, &mut self.io, now);
+        let Some(msg) = win.host.handle(event, &win.frame) else {
+            return;
+        };
+        let mut cx = cx(key, &mut win.host, &mut self.io, now);
         self.app.update(msg, &mut cx);
-        self.host.frames.request();
-        self.run_commands();
+        win.host.frames.request();
+        self.run_commands(key);
     }
 
-    /// Run what the app queued for its window. Close is deferred to the loop.
-    fn run_commands(&mut self) {
+    /// Run what the app queued while serving window `key`. Opening and closing
+    /// windows is deferred to the loop.
+    fn run_commands(&mut self, key: WindowKey) {
         for command in self.io.commands.take() {
-            let Some(window) = &self.window else { continue };
             match command {
-                Command::Drag => {
-                    if let Err(e) = window.drag_window() {
+                Command::Open(new, config) => self.opening.push((new, config)),
+                Command::CloseWindow(other) => self.closing.push(other),
+                Command::Close => self.closing.push(key),
+                Command::Drag => self.on_window(key, |w| {
+                    if let Err(e) = w.drag_window() {
                         eprintln!("host: drag_window: {e}");
                     }
+                }),
+                Command::Minimize => self.on_window(key, |w| w.set_minimized(true)),
+                Command::ToggleMaximize => {
+                    self.on_window(key, |w| w.set_maximized(!w.is_maximized()));
                 }
-                Command::Minimize => window.set_minimized(true),
-                Command::ToggleMaximize => window.set_maximized(!window.is_maximized()),
-                Command::Close => self.closing = true,
             }
         }
-        self.follow_text_target();
+        self.follow_text_target(key);
+    }
+
+    fn on_window(&self, key: WindowKey, act: impl FnOnce(&Window)) {
+        if let Some(window) = self.wins.get(&key).and_then(|w| w.window.as_ref()) {
+            act(window);
+        }
     }
 
     /// Follows the app's editor: a change abandons the composition.
-    fn follow_text_target(&mut self) {
-        let target = self.app.text_target();
-        if target != self.composition.enabled_for {
-            self.abandon_composition(target);
-        }
-    }
-
-    /// Drops what was being composed and restarts the input method for
-    /// `target`, leaving it off when there is none.
-    fn abandon_composition(&mut self, target: Option<Id>) {
-        if let Some(window) = &self.window {
-            if self.composition.enabled_for.is_some() {
-                window.set_ime_allowed(false);
-            }
-            if target.is_some() {
-                window.set_ime_allowed(true);
-            }
-        }
-        self.composition = Composition {
-            enabled_for: target,
-            pending: false,
-            stale: true,
+    fn follow_text_target(&mut self, key: WindowKey) {
+        let target = self.app.text_target(key);
+        let Some(win) = self.wins.get_mut(&key) else {
+            return;
         };
-    }
-
-    /// The resize edge at the cursor, or none: edges only exist on an
-    /// undecorated window that is not maximized.
-    fn edge_here(&self) -> Option<Edge> {
-        let window = self.window.as_ref()?;
-        if self.config.decorations || window.is_maximized() {
-            return None;
+        if target != win.composition.enabled_for {
+            abandon_composition(win, target);
         }
-        edge_at(self.cursor, self.host.size, RESIZE_INSET * self.host.scale)
     }
 
     /// Show the resize cursor over an edge, the default one off it.
-    fn track_edge(&mut self) {
-        let edge = self.edge_here();
-        if edge == self.edge {
+    fn track_edge(&mut self, key: WindowKey) {
+        let Some(win) = self.wins.get_mut(&key) else {
+            return;
+        };
+        let edge = edge_here(win);
+        if edge == win.edge {
             return;
         }
-        self.edge = edge;
-        if let Some(window) = &self.window {
+        win.edge = edge;
+        if let Some(window) = &win.window {
             window.set_cursor(edge.map_or(CursorIcon::Default, cursor_icon));
         }
     }
 
     /// A press on an edge starts a resize instead of a click. True when it did.
-    fn start_resize(&mut self) -> bool {
-        let Some(edge) = self.edge_here() else {
+    fn start_resize(&mut self, key: WindowKey) -> bool {
+        let Some(win) = self.wins.get(&key) else {
             return false;
         };
-        if let Some(window) = &self.window
+        let Some(edge) = edge_here(win) else {
+            return false;
+        };
+        if let Some(window) = &win.window
             && let Err(e) = window.drag_resize_window(resize_direction(edge))
         {
             eprintln!("host: drag_resize_window: {e}");
@@ -306,150 +322,283 @@ impl<A: App> Shell<A> {
         true
     }
 
-    /// Calls the app, then draws again and runs what it queued.
-    fn tell<T>(&mut self, call: impl FnOnce(&mut A, &mut Cx) -> T) -> T {
-        let now = self.now();
-        let mut cx = cx(&mut self.host, &mut self.io, now);
+    /// Calls the app about window `key`, then draws it again and runs what the
+    /// app queued. None when the window is gone.
+    fn tell<T>(&mut self, key: WindowKey, call: impl FnOnce(&mut A, &mut Cx) -> T) -> Option<T> {
+        let now = self.start.elapsed();
+        let win = self.wins.get_mut(&key)?;
+        let mut cx = cx(key, &mut win.host, &mut self.io, now);
         let answer = call(&mut self.app, &mut cx);
-        self.host.frames.request();
-        self.run_commands();
-        answer
+        win.host.frames.request();
+        self.run_commands(key);
+        Some(answer)
     }
 
     /// Offers `typed` to an app that is editing text. True when it was used.
-    fn offer(&mut self, typed: Typed) -> bool {
-        self.app.text_target().is_some() && self.tell(|app, cx| app.typed(&typed, cx))
+    fn offer(&mut self, key: WindowKey, typed: Typed) -> bool {
+        self.app.text_target(key).is_some()
+            && self.tell(key, |app, cx| app.typed(&typed, cx)) == Some(true)
     }
 
     /// A key press. A synthetic one, which winit reports for keys already held
     /// when the window gains focus, was not typed here and does nothing.
-    fn key(&mut self, key: &Key, text: Option<&str>, synthetic: bool) {
-        if synthetic {
+    fn key(&mut self, key: WindowKey, logical: &Key, text: Option<&str>, synthetic: bool) {
+        let Some(win) = self.wins.get(&key) else {
+            return;
+        };
+        if synthetic || win.composition.pending {
             return;
         }
-        if self.composition.pending {
+        let mods = win.mods;
+        if typed_key(logical, text, mods).is_some_and(|typed| self.offer(key, typed)) {
             return;
         }
-        if typed_key(key, text, self.mods).is_some_and(|typed| self.offer(typed)) {
-            return;
-        }
-        self.send(HostEvent::Key(host_key(key, self.mods.shift_key())));
+        self.send(key, HostEvent::Key(host_key(logical, mods.shift_key())));
     }
 
-    fn input_method(&mut self, ime: Ime) {
+    fn input_method(&mut self, key: WindowKey, ime: Ime) {
+        let Some(win) = self.wins.get_mut(&key) else {
+            return;
+        };
+        let composition = &mut win.composition;
         match ime {
             Ime::Preedit(text, _) => {
-                self.composition.pending = !self.composition.stale && !text.is_empty();
+                composition.pending = !composition.stale && !text.is_empty();
             }
             Ime::Commit(text) => {
-                self.composition.pending = false;
-                if !self.composition.stale {
-                    self.offer(Typed::Text(text));
+                composition.pending = false;
+                if !composition.stale {
+                    self.offer(key, Typed::Text(text));
                 }
             }
             Ime::Enabled | Ime::Disabled => {
-                self.composition.pending = false;
-                self.composition.stale = false;
+                composition.pending = false;
+                composition.stale = false;
             }
         }
     }
 
-    fn drop_file(&mut self, path: PathBuf) {
-        let now = self.now();
-        let mut cx = cx(&mut self.host, &mut self.io, now);
-        self.app.file_dropped(path, &mut cx);
-        self.host.frames.request();
-        self.run_commands();
+    fn drop_file(&mut self, key: WindowKey, path: PathBuf) {
+        self.tell(key, |app, cx| app.file_dropped(path, cx));
     }
 
-    fn handle_window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+    fn handle_window_event(&mut self, key: WindowKey, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
-                if self.tell(|app, cx| app.close_requested(cx)) {
-                    event_loop.exit();
+                if self.tell(key, |app, cx| app.close_requested(cx)) == Some(true) {
+                    self.closing.push(key);
                 }
             }
-            WindowEvent::Ime(ime) => self.input_method(ime),
-            WindowEvent::Focused(false) => self.abandon_composition(self.composition.enabled_for),
-            WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::Ime(ime) => self.input_method(key, ime),
+            WindowEvent::Focused(false) => {
+                if let Some(win) = self.wins.get_mut(&key) {
+                    abandon_composition(win, win.composition.enabled_for);
+                }
+            }
+            WindowEvent::RedrawRequested => self.redraw(key),
             WindowEvent::Resized(PhysicalSize { width, height }) => {
-                self.send(HostEvent::Resize {
-                    w: width as f32,
-                    h: height as f32,
-                });
+                self.send(
+                    key,
+                    HostEvent::Resize {
+                        w: width as f32,
+                        h: height as f32,
+                    },
+                );
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                self.send(HostEvent::Scale(scale_factor as f32));
+                self.send(key, HostEvent::Scale(scale_factor as f32));
             }
-            WindowEvent::DroppedFile(path) => self.drop_file(path),
-            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::DroppedFile(path) => self.drop_file(key, path),
+            WindowEvent::ModifiersChanged(m) => {
+                if let Some(win) = self.wins.get_mut(&key) {
+                    win.mods = m.state();
+                }
+            }
             WindowEvent::CursorMoved {
                 position: PhysicalPosition { x, y },
                 ..
             } => {
-                self.cursor = (x as f32, y as f32);
-                self.track_edge();
-                self.send(HostEvent::Move {
-                    x: self.cursor.0,
-                    y: self.cursor.1,
-                });
+                let Some(win) = self.wins.get_mut(&key) else {
+                    return;
+                };
+                win.cursor = (x as f32, y as f32);
+                let (x, y) = win.cursor;
+                self.track_edge(key);
+                self.send(key, HostEvent::Move { x, y });
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
             } => {
-                if self.start_resize() {
+                if self.start_resize(key) {
                     return;
                 }
-                let (x, y) = self.cursor;
-                self.tell(|app, cx| app.pressed((x, y), cx));
-                self.send(HostEvent::Click { x, y });
-                self.send(HostEvent::Press { x, y });
+                let Some((x, y)) = self.wins.get(&key).map(|w| w.cursor) else {
+                    return;
+                };
+                self.tell(key, |app, cx| app.pressed((x, y), cx));
+                self.send(key, HostEvent::Click { x, y });
+                self.send(key, HostEvent::Press { x, y });
             }
             WindowEvent::MouseInput {
                 state: ElementState::Released,
                 button: MouseButton::Left,
                 ..
             } => {
-                let (x, y) = self.cursor;
-                self.send(HostEvent::Release { x, y });
+                if let Some((x, y)) = self.wins.get(&key).map(|w| w.cursor) {
+                    self.send(key, HostEvent::Release { x, y });
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let (x, y) = self.cursor;
-                self.send(HostEvent::Wheel {
-                    x,
-                    y,
-                    dy: wheel_dy(delta),
-                });
+                if let Some((x, y)) = self.wins.get(&key).map(|w| w.cursor) {
+                    self.send(
+                        key,
+                        HostEvent::Wheel {
+                            x,
+                            y,
+                            dy: wheel_dy(delta),
+                        },
+                    );
+                }
             }
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic,
                 ..
             } if event.state == ElementState::Pressed => {
-                self.key(&event.logical_key, event.text.as_deref(), is_synthetic);
+                self.key(key, &event.logical_key, event.text.as_deref(), is_synthetic);
             }
             _ => {}
         }
     }
 
-    fn redraw(&mut self) {
-        let Some(window) = self.window.clone() else {
+    fn redraw(&mut self, key: WindowKey) {
+        let now = self.start.elapsed();
+        let Some(win) = self.wins.get_mut(&key) else {
             return;
         };
+        let Some(window) = win.window.clone() else {
+            return;
+        };
+        win.frame = render(
+            key,
+            &mut win.host,
+            &mut self.app,
+            &mut self.io,
+            &self.font,
+            now,
+        );
+        self.app.present(key, &window, &win.frame, &mut self.font);
+        win.host.frames.drawn(now);
+        self.run_commands(key);
+    }
+
+    /// Make and close the windows the app asked for, until nothing is left
+    /// (a `window_closed` may ask for more). The loop ends with the last window.
+    fn flush(&mut self, event_loop: &ActiveEventLoop) {
+        while !(self.opening.is_empty() && self.closing.is_empty()) {
+            for (key, config) in std::mem::take(&mut self.opening) {
+                self.open_window(event_loop, key, config);
+            }
+            for key in std::mem::take(&mut self.closing) {
+                self.close_window(key);
+            }
+        }
+        if self.live && self.wins.is_empty() {
+            event_loop.exit();
+        }
+    }
+
+    fn open_window(&mut self, event_loop: &ActiveEventLoop, key: WindowKey, config: Config) {
+        let attrs = Window::default_attributes()
+            .with_title(config.title.clone())
+            .with_decorations(config.decorations)
+            .with_inner_size(winit::dpi::LogicalSize::new(config.size.0, config.size.1));
+        match event_loop.create_window(attrs) {
+            Ok(window) => self.insert(key, window, &config),
+            Err(e) if key == WindowKey::MAIN => {
+                self.failed = Some(e);
+                event_loop.exit();
+            }
+            Err(e) => {
+                eprintln!("host: window {key:?}: {e}");
+                let host = Host::new(
+                    (config.size.0 as f32, config.size.1 as f32),
+                    1.0,
+                    config.flags,
+                );
+                self.closed(key, host);
+            }
+        }
+    }
+
+    fn insert(&mut self, key: WindowKey, window: Window, config: &Config) {
+        let size = window.inner_size();
+        let host = Host::new(
+            (size.width as f32, size.height as f32),
+            window.scale_factor() as f32,
+            config.flags,
+        );
+        window.request_redraw();
+        self.ids.insert(window.id(), key);
+        self.wins.insert(
+            key,
+            Win::new(Some(Arc::new(window)), host, config.decorations),
+        );
+        self.live = true;
+    }
+
+    /// Drop window `key` and tell the app. Closing one already gone is nothing.
+    fn close_window(&mut self, key: WindowKey) {
+        let Some(win) = self.wins.remove(&key) else {
+            return;
+        };
+        self.ids.retain(|_, k| *k != key);
+        self.closed(key, win.host);
+    }
+
+    fn closed(&mut self, key: WindowKey, mut host: Host) {
         let now = self.start.elapsed();
-        self.frame = render(&mut self.host, &mut self.app, &mut self.io, &self.font, now);
-        self.app.present(&window, &self.frame, &mut self.font);
-        self.host.frames.drawn(now);
-        self.run_commands();
+        let mut cx = cx(key, &mut host, &mut self.io, now);
+        self.app.window_closed(&mut cx);
+        self.run_commands(key);
     }
 }
 
+/// Drops what was being composed and restarts the input method for `target`,
+/// leaving it off when there is none.
+fn abandon_composition(win: &mut Win, target: Option<Id>) {
+    if let Some(window) = &win.window {
+        if win.composition.enabled_for.is_some() {
+            window.set_ime_allowed(false);
+        }
+        if target.is_some() {
+            window.set_ime_allowed(true);
+        }
+    }
+    win.composition = Composition {
+        enabled_for: target,
+        pending: false,
+        stale: true,
+    };
+}
+
+/// The resize edge at the cursor, or none: edges only exist on an undecorated
+/// window that is not maximized.
+fn edge_here(win: &Win) -> Option<Edge> {
+    let window = win.window.as_ref()?;
+    if win.decorations || window.is_maximized() {
+        return None;
+    }
+    edge_at(win.cursor, win.host.size, RESIZE_INSET * win.host.scale)
+}
+
 /// The context the app sees now.
-fn cx<'a>(host: &'a mut Host, io: &'a mut Io, now: Duration) -> Cx<'a> {
+fn cx<'a>(key: WindowKey, host: &'a mut Host, io: &'a mut Io, now: Duration) -> Cx<'a> {
     host.frames.fire(now);
     Cx {
+        key,
         size: host.size,
         scale: host.scale,
         flags: host.flags,
@@ -482,9 +631,16 @@ fn open_dialogs() -> Box<dyn Dialogs> {
 /// Build the app's tree and compose it for the host's window, with the flags
 /// applied and only the controls that can be seen left in the tab order: the
 /// part of a redraw that needs no window.
-fn render(host: &mut Host, app: &mut impl App, io: &mut Io, font: &UiText, now: Duration) -> Frame {
+fn render(
+    key: WindowKey,
+    host: &mut Host,
+    app: &mut impl App,
+    io: &mut Io,
+    font: &UiText,
+    now: Duration,
+) -> Frame {
     let (w, h) = host.size;
-    let tree = app.view(&mut cx(host, io, now));
+    let tree = app.view(&mut cx(key, host, io, now));
     let area = Rect {
         x: 0.0,
         y: 0.0,
@@ -492,7 +648,7 @@ fn render(host: &mut Host, app: &mut impl App, io: &mut Io, font: &UiText, now: 
         h,
     };
     let frame = compose(&tree, area, font).with_flags(host.flags);
-    if app.reveals_focus() {
+    if app.reveals_focus(key) {
         frame
     } else {
         reachable(frame)
@@ -501,52 +657,32 @@ fn render(host: &mut Host, app: &mut impl App, io: &mut Io, font: &UiText, now: 
 
 impl<A: App> ApplicationHandler for Shell<A> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-        let attrs = Window::default_attributes()
-            .with_title(self.config.title.clone())
-            .with_decorations(self.config.decorations)
-            .with_inner_size(winit::dpi::LogicalSize::new(
-                self.config.size.0,
-                self.config.size.1,
-            ));
-        let window = match event_loop.create_window(attrs) {
-            Ok(window) => window,
-            Err(e) => {
-                self.failed = Some(e);
-                event_loop.exit();
-                return;
-            }
-        };
-        let size = window.inner_size();
-        self.host = Host::new(
-            (size.width as f32, size.height as f32),
-            window.scale_factor() as f32,
-            self.config.flags,
-        );
-        window.request_redraw();
-        self.window = Some(Arc::new(window));
+        self.flush(event_loop);
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        self.handle_window_event(event_loop, event);
-        if self.closing {
-            event_loop.exit();
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some(&key) = self.ids.get(&id) {
+            self.handle_window_event(key, event);
         }
+        self.flush(event_loop);
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let flow = control_flow(self.host.frames.next(self.now()), self.start);
-        if flow == ControlFlow::Poll {
-            if let Some(window) = &self.window {
-                window.request_redraw();
+        self.flush(event_loop);
+        let now = self.start.elapsed();
+        let mut later = Vec::new();
+        for win in self.wins.values() {
+            match win.host.frames.next(now) {
+                // The redraw clears the request, so this is not a busy loop.
+                Next::Now => {
+                    if let Some(window) = &win.window {
+                        window.request_redraw();
+                    }
+                }
+                next => later.push(next),
             }
-            // Wait for the redraw: it clears the request, so this is not a busy loop.
-            event_loop.set_control_flow(ControlFlow::Wait);
-        } else {
-            event_loop.set_control_flow(flow);
         }
+        event_loop.set_control_flow(control_flow(Next::soonest(later), self.start));
     }
 }
 
@@ -649,6 +785,29 @@ pub fn control_flow(next: Next, start: Instant) -> ControlFlow {
 mod tests {
     use super::*;
 
+    impl<A: App> Shell<A> {
+        fn main(&mut self) -> &mut Win {
+            self.wins.get_mut(&WindowKey::MAIN).expect("main window")
+        }
+    }
+
+    /// A shell with a 50 px main window and no display behind it.
+    fn test_shell<A: App>(app: A) -> Shell<A> {
+        let win = Win::new(None, Host::new((50.0, 50.0), 1.0, Flags::default()), true);
+        Shell {
+            app,
+            font: UiText::embedded().expect("fonts"),
+            start: Instant::now(),
+            wins: HashMap::from([(WindowKey::MAIN, win)]),
+            ids: HashMap::new(),
+            failed: None,
+            io: Io::default(),
+            opening: Vec::new(),
+            closing: Vec::new(),
+            live: true,
+        }
+    }
+
     #[test]
     fn keys_map_and_shift_tab_goes_back() {
         assert_eq!(host_key(&Key::Named(NamedKey::Tab), false), HostKey::Tab);
@@ -727,7 +886,7 @@ mod tests {
             Node::row().id(1).focusable().height(10.0)
         }
         fn update(&mut self, _: Msg, _: &mut Cx) {}
-        fn present(&mut self, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
+        fn present(&mut self, _: WindowKey, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
     }
 
     fn timed(wake: Option<Duration>, animate: bool) -> Timed {
@@ -745,12 +904,26 @@ mod tests {
         let t0 = Duration::from_millis(100);
 
         let mut app = timed(Some(Duration::from_millis(250)), false);
-        render(&mut host, &mut app, &mut Io::default(), &font, t0);
+        render(
+            WindowKey::MAIN,
+            &mut host,
+            &mut app,
+            &mut Io::default(),
+            &font,
+            t0,
+        );
         host.frames.drawn(t0);
         assert_eq!(host.frames.next(t0), Next::At(Duration::from_millis(350)));
 
         let mut app = timed(None, true);
-        render(&mut host, &mut app, &mut Io::default(), &font, t0);
+        render(
+            WindowKey::MAIN,
+            &mut host,
+            &mut app,
+            &mut Io::default(),
+            &font,
+            t0,
+        );
         host.frames.drawn(t0);
         assert_eq!(
             host.frames.next(t0),
@@ -767,11 +940,25 @@ mod tests {
         let mut app = timed(Some(period), false);
 
         let t0 = Duration::from_millis(100);
-        render(&mut host, &mut app, &mut Io::default(), &font, t0);
+        render(
+            WindowKey::MAIN,
+            &mut host,
+            &mut app,
+            &mut Io::default(),
+            &font,
+            t0,
+        );
         host.frames.drawn(t0);
         let t1 = t0 + period;
         assert_eq!(host.frames.next(t1), Next::Now, "the timer is due");
-        render(&mut host, &mut app, &mut Io::default(), &font, t1);
+        render(
+            WindowKey::MAIN,
+            &mut host,
+            &mut app,
+            &mut Io::default(),
+            &font,
+            t1,
+        );
         host.frames.drawn(t1);
         assert_eq!(host.frames.next(t1), Next::At(t1 + period));
     }
@@ -787,9 +974,16 @@ mod tests {
 
         let t1 = Duration::from_millis(110);
         let mut io = Io::default();
-        let c = cx(&mut host, &mut io, t1);
+        let c = cx(WindowKey::MAIN, &mut host, &mut io, t1);
         c.frames.wake_at(Duration::from_millis(500));
-        render(&mut host, &mut app, &mut Io::default(), &font, t1);
+        render(
+            WindowKey::MAIN,
+            &mut host,
+            &mut app,
+            &mut Io::default(),
+            &font,
+            t1,
+        );
         host.frames.drawn(t1);
         assert_eq!(host.frames.next(t1), Next::At(Duration::from_millis(500)));
     }
@@ -800,6 +994,7 @@ mod tests {
         let mut host = Host::new((50.0, 50.0), 1.0, Flags::default());
         let mut app = timed(None, false);
         let frame = render(
+            WindowKey::MAIN,
             &mut host,
             &mut app,
             &mut Io::default(),
@@ -809,6 +1004,7 @@ mod tests {
         assert_eq!(app.seen_focus, None);
         host.handle(HostEvent::Key(HostKey::Tab), &frame);
         render(
+            WindowKey::MAIN,
             &mut host,
             &mut app,
             &mut Io::default(),
@@ -822,7 +1018,7 @@ mod tests {
     fn the_app_copies_and_pastes_through_cx() {
         let mut host = Host::new((50.0, 50.0), 1.0, Flags::default());
         let mut io = Io::default();
-        let c = cx(&mut host, &mut io, Duration::ZERO);
+        let c = cx(WindowKey::MAIN, &mut host, &mut io, Duration::ZERO);
         c.clipboard.set_text("hello").unwrap();
         assert_eq!(c.clipboard.get_text(), Ok(Some("hello".into())));
         assert_eq!(io.clipboard.get_text(), Ok(Some("hello".into())));
@@ -832,7 +1028,7 @@ mod tests {
     fn the_app_reaches_dialogs_through_cx_and_they_cancel_by_default() {
         let mut host = Host::new((50.0, 50.0), 1.0, Flags::default());
         let mut io = Io::default();
-        let c = cx(&mut host, &mut io, Duration::ZERO);
+        let c = cx(WindowKey::MAIN, &mut host, &mut io, Duration::ZERO);
         assert_eq!(c.dialogs.open_file("Open", &[]), None);
     }
 
@@ -845,7 +1041,7 @@ mod tests {
             Node::column()
         }
         fn update(&mut self, _: Msg, _: &mut Cx) {}
-        fn present(&mut self, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
+        fn present(&mut self, _: WindowKey, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
         fn file_dropped(&mut self, path: PathBuf, _: &mut Cx) {
             self.0.push(path);
         }
@@ -853,40 +1049,20 @@ mod tests {
 
     #[test]
     fn dropped_files_reach_the_app_in_order_and_schedule_a_frame() {
-        let mut shell = Shell {
-            config: Config {
-                title: String::new(),
-                size: (50.0, 50.0),
-                flags: Flags::default(),
-                decorations: true,
-            },
-            app: Drops::default(),
-            font: UiText::embedded().expect("fonts"),
-            start: Instant::now(),
-            window: None,
-            host: Host::new((50.0, 50.0), 1.0, Flags::default()),
-            frame: Frame::default(),
-            cursor: (0.0, 0.0),
-            edge: None,
-            mods: ModifiersState::empty(),
-            failed: None,
-            io: Io::default(),
-            closing: false,
-            composition: Composition::default(),
-        };
-        shell.host.frames.drawn(Duration::ZERO);
-        assert_ne!(shell.host.frames.next(Duration::ZERO), Next::Now);
-        shell.drop_file(PathBuf::from("a.md"));
-        shell.drop_file(PathBuf::from("b.md"));
+        let mut shell = test_shell(Drops::default());
+        shell.main().host.frames.drawn(Duration::ZERO);
+        assert_ne!(shell.main().host.frames.next(Duration::ZERO), Next::Now);
+        shell.drop_file(WindowKey::MAIN, PathBuf::from("a.md"));
+        shell.drop_file(WindowKey::MAIN, PathBuf::from("b.md"));
         assert_eq!(shell.app.0, [PathBuf::from("a.md"), PathBuf::from("b.md")]);
-        assert_eq!(shell.host.frames.next(Duration::ZERO), Next::Now);
+        assert_eq!(shell.main().host.frames.next(Duration::ZERO), Next::Now);
     }
 
     #[test]
     fn commands_queued_by_update_wait_for_the_shell_and_close_is_deferred() {
         let mut host = Host::new((50.0, 50.0), 1.0, Flags::default());
         let mut io = Io::default();
-        let c = cx(&mut host, &mut io, Duration::ZERO);
+        let c = cx(WindowKey::MAIN, &mut host, &mut io, Duration::ZERO);
         c.window.drag();
         c.window.close();
         assert_eq!(io.commands.take(), [Command::Drag, Command::Close]);
@@ -911,7 +1087,7 @@ mod tests {
         fn update(&mut self, msg: Msg, _: &mut Cx) {
             self.routed.push(msg.id);
         }
-        fn present(&mut self, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
+        fn present(&mut self, _: WindowKey, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
     }
 
     #[test]
@@ -920,6 +1096,7 @@ mod tests {
         let mut host = Host::new((100.0, 100.0), 1.0, Flags::default());
         let mut app = Clipped { routed: vec![] };
         let frame = render(
+            WindowKey::MAIN,
             &mut host,
             &mut app,
             &mut Io::default(),
@@ -945,8 +1122,8 @@ mod tests {
         fn update(&mut self, msg: Msg, cx: &mut Cx) {
             self.0.update(msg, cx);
         }
-        fn present(&mut self, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
-        fn reveals_focus(&self) -> bool {
+        fn present(&mut self, _: WindowKey, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
+        fn reveals_focus(&self, _: WindowKey) -> bool {
             true
         }
     }
@@ -957,6 +1134,7 @@ mod tests {
         let mut host = Host::new((100.0, 100.0), 1.0, Flags::default());
         let mut app = Revealing(Clipped { routed: vec![] });
         let frame = render(
+            WindowKey::MAIN,
             &mut host,
             &mut app,
             &mut Io::default(),
@@ -1009,8 +1187,8 @@ mod tests {
         fn update(&mut self, msg: Msg, _: &mut Cx) {
             self.routed.push(msg.id);
         }
-        fn present(&mut self, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
-        fn reveals_focus(&self) -> bool {
+        fn present(&mut self, _: WindowKey, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
+        fn reveals_focus(&self, _: WindowKey) -> bool {
             true
         }
     }
@@ -1021,7 +1199,14 @@ mod tests {
         let mut host = Host::new((100.0, 100.0), 1.0, Flags::default());
         let mut app = Dialog::default();
         let draw = |host: &mut Host, app: &mut Dialog| {
-            render(host, app, &mut Io::default(), &font, Duration::ZERO)
+            render(
+                WindowKey::MAIN,
+                host,
+                app,
+                &mut Io::default(),
+                &font,
+                Duration::ZERO,
+            )
         };
         let mut frame = draw(&mut host, &mut app);
         assert_eq!(frame.focus, [1, 2, 3], "the hidden one stays tabbable");
@@ -1065,8 +1250,8 @@ mod tests {
         fn update(&mut self, msg: Msg, _: &mut Cx) {
             self.routed.push(msg.id);
         }
-        fn present(&mut self, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
-        fn text_target(&self) -> Option<Id> {
+        fn present(&mut self, _: WindowKey, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
+        fn text_target(&self, _: WindowKey) -> Option<Id> {
             self.target
         }
         fn typed(&mut self, typed: &Typed, _: &mut Cx) -> bool {
@@ -1089,43 +1274,35 @@ mod tests {
     }
 
     fn shell(app: Editor) -> Shell<Editor> {
-        let mut shell = Shell {
-            config: Config {
-                title: String::new(),
-                size: (50.0, 50.0),
-                flags: Flags::default(),
-                decorations: true,
-            },
-            app,
-            font: UiText::embedded().expect("fonts"),
-            start: Instant::now(),
-            window: None,
-            host: Host::new((50.0, 50.0), 1.0, Flags::default()),
-            frame: Frame::default(),
-            cursor: (0.0, 0.0),
-            edge: None,
-            mods: ModifiersState::empty(),
-            failed: None,
-            io: Io::default(),
-            closing: false,
-            composition: Composition::default(),
-        };
-        shell.frame = render(
-            &mut shell.host,
+        let mut shell = test_shell(app);
+        let win = shell.wins.get_mut(&WindowKey::MAIN).expect("main");
+        win.frame = render(
+            WindowKey::MAIN,
+            &mut win.host,
             &mut shell.app,
             &mut shell.io,
             &shell.font,
             Duration::ZERO,
         );
-        shell.host.frames.drawn(Duration::ZERO);
+        win.host.frames.drawn(Duration::ZERO);
         shell
     }
 
     /// Focus the button, then press Enter and Space.
     fn activate(shell: &mut Shell<Editor>) {
-        shell.key(&Key::Named(NamedKey::Tab), None, false);
-        shell.key(&Key::Named(NamedKey::Enter), Some("\r"), false);
-        shell.key(&Key::Named(NamedKey::Space), Some(" "), false);
+        shell.key(WindowKey::MAIN, &Key::Named(NamedKey::Tab), None, false);
+        shell.key(
+            WindowKey::MAIN,
+            &Key::Named(NamedKey::Enter),
+            Some("\r"),
+            false,
+        );
+        shell.key(
+            WindowKey::MAIN,
+            &Key::Named(NamedKey::Space),
+            Some(" "),
+            false,
+        );
     }
 
     fn preedit(text: &str) -> Ime {
@@ -1181,7 +1358,7 @@ mod tests {
     #[test]
     fn an_app_that_takes_no_text_is_offered_none_and_keys_route() {
         let mut shell = shell(Editor::default());
-        shell.input_method(Ime::Commit("b".into()));
+        shell.input_method(WindowKey::MAIN, Ime::Commit("b".into()));
         activate(&mut shell);
         assert_eq!(shell.app.heard, []);
         assert_eq!(shell.app.routed, [1, 1]);
@@ -1203,47 +1380,47 @@ mod tests {
     #[test]
     fn a_synthetic_press_neither_types_nor_routes() {
         let mut shell = shell(editing(false));
-        shell.mods = ModifiersState::CONTROL;
-        shell.key(&character("s"), None, true);
-        shell.mods = ModifiersState::empty();
-        shell.key(&character("a"), Some("a"), true);
-        shell.key(&Key::Named(NamedKey::Tab), None, true);
-        shell.key(&Key::Named(NamedKey::Enter), None, true);
+        shell.main().mods = ModifiersState::CONTROL;
+        shell.key(WindowKey::MAIN, &character("s"), None, true);
+        shell.main().mods = ModifiersState::empty();
+        shell.key(WindowKey::MAIN, &character("a"), Some("a"), true);
+        shell.key(WindowKey::MAIN, &Key::Named(NamedKey::Tab), None, true);
+        shell.key(WindowKey::MAIN, &Key::Named(NamedKey::Enter), None, true);
         assert_eq!(shell.app.heard, []);
         assert!(shell.app.routed.is_empty());
-        assert_eq!(shell.host.focus.owner(), None);
+        assert_eq!(shell.main().host.focus.owner(), None);
     }
 
     #[test]
     fn composing_owns_the_keys_and_commits_once() {
         let mut shell = shell(editing(true));
-        shell.input_method(preedit("に"));
-        shell.key(&character("n"), Some("n"), false);
-        shell.input_method(preedit(""));
-        shell.input_method(Ime::Commit("日".into()));
-        shell.key(&character("b"), Some("b"), false);
+        shell.input_method(WindowKey::MAIN, preedit("に"));
+        shell.key(WindowKey::MAIN, &character("n"), Some("n"), false);
+        shell.input_method(WindowKey::MAIN, preedit(""));
+        shell.input_method(WindowKey::MAIN, Ime::Commit("日".into()));
+        shell.key(WindowKey::MAIN, &character("b"), Some("b"), false);
         assert_eq!(shell.app.heard, [(7, text("日")), (7, text("b"))]);
     }
 
     /// An editor whose composition is in progress.
     fn composing() -> Shell<Editor> {
         let mut shell = shell(editing(true));
-        shell.follow_text_target();
-        shell.input_method(Ime::Enabled);
-        shell.input_method(preedit("に"));
+        shell.follow_text_target(WindowKey::MAIN);
+        shell.input_method(WindowKey::MAIN, Ime::Enabled);
+        shell.input_method(WindowKey::MAIN, preedit("に"));
         shell
     }
 
     fn switch(shell: &mut Shell<Editor>, target: Option<Id>) {
         shell.app.target = target;
-        shell.follow_text_target();
+        shell.follow_text_target(WindowKey::MAIN);
     }
 
     /// What an abandoned composition may still have queued.
     fn late(shell: &mut Shell<Editor>) {
-        shell.input_method(preedit("にほ"));
-        shell.input_method(preedit(""));
-        shell.input_method(Ime::Commit("日".into()));
+        shell.input_method(WindowKey::MAIN, preedit("にほ"));
+        shell.input_method(WindowKey::MAIN, preedit(""));
+        shell.input_method(WindowKey::MAIN, Ime::Commit("日".into()));
     }
 
     #[test]
@@ -1265,15 +1442,15 @@ mod tests {
                 switch(&mut shell, Some(7));
             }
             let now = if back { 7 } else { 8 };
-            shell.key(&character("a"), Some("a"), false);
+            shell.key(WindowKey::MAIN, &character("a"), Some("a"), false);
             late(&mut shell);
             assert_eq!(shell.app.heard, [(now, text("a"))], "back: {back}");
 
             // The method reports the end, and a new composition is taken.
-            shell.input_method(Ime::Disabled);
-            shell.input_method(Ime::Enabled);
-            shell.input_method(preedit("ご"));
-            shell.input_method(Ime::Commit("語".into()));
+            shell.input_method(WindowKey::MAIN, Ime::Disabled);
+            shell.input_method(WindowKey::MAIN, Ime::Enabled);
+            shell.input_method(WindowKey::MAIN, preedit("ご"));
+            shell.input_method(WindowKey::MAIN, Ime::Commit("語".into()));
             assert_eq!(shell.app.heard[1], (now, text("語")));
             assert_eq!(shell.app.heard.len(), 2);
         }
@@ -1282,13 +1459,13 @@ mod tests {
     #[test]
     fn a_commit_after_focus_loss_is_dropped_while_keys_still_type() {
         let mut shell = composing();
-        shell.abandon_composition(Some(7));
+        abandon_composition(shell.main(), Some(7));
         late(&mut shell);
-        shell.key(&character("b"), Some("b"), false);
+        shell.key(WindowKey::MAIN, &character("b"), Some("b"), false);
         late(&mut shell);
         assert_eq!(shell.app.heard, [(7, text("b"))]);
-        shell.input_method(Ime::Enabled);
-        shell.input_method(Ime::Commit("直".into()));
+        shell.input_method(WindowKey::MAIN, Ime::Enabled);
+        shell.input_method(WindowKey::MAIN, Ime::Commit("直".into()));
         assert_eq!(shell.app.heard[1], (7, text("直")), "a direct commit");
     }
 
@@ -1298,8 +1475,126 @@ mod tests {
             dirty: true,
             ..Editor::default()
         });
-        assert!(!shell.tell(|app, cx| app.close_requested(cx)));
+        assert_eq!(
+            shell.tell(WindowKey::MAIN, |app, cx| app.close_requested(cx)),
+            Some(false)
+        );
         shell.app.dirty = false;
-        assert!(shell.tell(|app, cx| app.close_requested(cx)));
+        assert_eq!(
+            shell.tell(WindowKey::MAIN, |app, cx| app.close_requested(cx)),
+            Some(true)
+        );
+    }
+
+    /// An app with several windows: records who was asked and who closed.
+    #[derive(Default)]
+    struct Many {
+        updated: Vec<WindowKey>,
+        closed: Vec<WindowKey>,
+        /// Asked for in `window_closed`.
+        then_open: bool,
+        opened: Option<WindowKey>,
+    }
+
+    impl App for Many {
+        fn view(&mut self, _: &mut Cx) -> Node {
+            Node::row().id(1).focusable().height(10.0)
+        }
+        fn update(&mut self, _: Msg, cx: &mut Cx) {
+            self.updated.push(cx.key);
+        }
+        fn present(&mut self, _: WindowKey, _: &Arc<Window>, _: &Frame, _: &mut UiText) {}
+        fn window_closed(&mut self, cx: &mut Cx) {
+            self.closed.push(cx.key);
+            if self.then_open {
+                self.opened = Some(cx.window.open(side()));
+            }
+        }
+    }
+
+    fn side() -> Config {
+        Config {
+            title: "side".into(),
+            size: (20.0, 20.0),
+            flags: Flags::default(),
+            decorations: true,
+        }
+    }
+
+    /// The main window plus a second one under `other`.
+    fn two(other: WindowKey) -> Shell<Many> {
+        let mut shell = test_shell(Many::default());
+        let host = Host::new((20.0, 20.0), 1.0, Flags::default());
+        shell.wins.insert(other, Win::new(None, host, true));
+        shell
+    }
+
+    const SIDE: WindowKey = WindowKey(1);
+
+    #[test]
+    fn the_app_hears_from_the_window_an_event_came_from() {
+        let mut shell = two(SIDE);
+        for key in [WindowKey::MAIN, SIDE] {
+            let win = shell.wins.get_mut(&key).expect("window");
+            win.frame = render(
+                key,
+                &mut win.host,
+                &mut shell.app,
+                &mut shell.io,
+                &shell.font,
+                Duration::ZERO,
+            );
+        }
+        shell.key(SIDE, &Key::Named(NamedKey::Tab), None, false);
+        shell.key(SIDE, &Key::Named(NamedKey::Enter), Some("\r"), false);
+        assert_eq!(shell.app.updated, [SIDE], "only the side window pressed it");
+        assert_eq!(shell.main().host.focus.owner(), None, "focus is per window");
+    }
+
+    #[test]
+    fn events_for_a_window_that_is_gone_do_nothing() {
+        let mut shell = two(SIDE);
+        shell.close_window(SIDE);
+        shell.send(SIDE, HostEvent::Key(HostKey::Tab));
+        shell.key(SIDE, &Key::Named(NamedKey::Tab), None, false);
+        assert_eq!(shell.tell(SIDE, |_, _| ()), None);
+        assert_eq!(shell.app.closed, [SIDE]);
+        shell.close_window(SIDE);
+        assert_eq!(shell.app.closed, [SIDE], "closing twice tells the app once");
+    }
+
+    #[test]
+    fn closing_one_window_leaves_the_others_and_its_ids() {
+        let mut shell = two(SIDE);
+        shell.ids.insert(WindowId::dummy(), SIDE);
+        shell.close_window(SIDE);
+        assert_eq!(shell.app.closed, [SIDE]);
+        assert!(shell.wins.contains_key(&WindowKey::MAIN) && !shell.wins.contains_key(&SIDE));
+        assert!(shell.ids.is_empty());
+    }
+
+    #[test]
+    fn commands_open_and_close_windows_at_the_next_turn() {
+        let mut shell = two(SIDE);
+        let opened = {
+            let win = shell.wins.get_mut(&SIDE).expect("window");
+            let c = cx(SIDE, &mut win.host, &mut shell.io, Duration::ZERO);
+            let key = c.window.open(side());
+            c.window.close_window(WindowKey::MAIN);
+            c.window.close();
+            key
+        };
+        shell.run_commands(SIDE);
+        assert_eq!(shell.opening, [(opened, side())]);
+        assert_eq!(shell.closing, [WindowKey::MAIN, SIDE]);
+        assert_eq!(shell.wins.len(), 2, "nothing is closed inside the call");
+    }
+
+    #[test]
+    fn a_window_closed_handler_may_ask_for_another_window() {
+        let mut shell = two(SIDE);
+        shell.app.then_open = true;
+        shell.close_window(SIDE);
+        assert_eq!(shell.opening, [(shell.app.opened.expect("asked"), side())]);
     }
 }

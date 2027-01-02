@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use rusty_render::{Chrome, Frame, Node, Rect, Theme, UiText};
 use rusty_render_host::cpu::CpuPresenter;
-use rusty_render_host::shell::{App, Config, Cx, run};
+use rusty_render_host::shell::{App, Config, Cx, WindowKey, run};
 use rusty_ui::{Act, Msg};
 use winit::window::Window;
 
@@ -70,7 +70,7 @@ impl App for Kit {
         }
     }
 
-    fn present(&mut self, window: &Arc<Window>, frame: &Frame, font: &mut UiText) {
+    fn present(&mut self, _: WindowKey, window: &Arc<Window>, frame: &Frame, font: &mut UiText) {
         let size = window.inner_size();
         if self.presenter.is_none() {
             match CpuPresenter::new(window.clone(), 0xFF00_0000 | self.chrome.base) {

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use rusty_render::{Chrome, Frame, Hit, Id, Node, Theme, UiText};
 use rusty_render_host::clipboard::Clipboard;
 use rusty_render_host::cpu::CpuPresenter;
-use rusty_render_host::shell::{self, App, Config, Cx};
+use rusty_render_host::shell::{self, App, Config, Cx, WindowKey};
 use rusty_render_host::{EditKey, Mods, Typed};
 use rusty_ui::{Act, Motion, Msg, TextArea};
 use rusty_vmd::{DocPath, DocStore, Error};
@@ -392,7 +392,7 @@ impl<S: DocStore> App for Editor<S> {
         self.leave(cx);
     }
 
-    fn present(&mut self, window: &Arc<Window>, frame: &Frame, font: &mut UiText) {
+    fn present(&mut self, _: WindowKey, window: &Arc<Window>, frame: &Frame, font: &mut UiText) {
         self.hits.clone_from(&frame.hits);
         let size = window.inner_size();
         if self.presenter.is_none() {
@@ -409,7 +409,7 @@ impl<S: DocStore> App for Editor<S> {
         }
     }
 
-    fn text_target(&self) -> Option<Id> {
+    fn text_target(&self, _: WindowKey) -> Option<Id> {
         Some(self.target())
     }
 
@@ -519,8 +519,8 @@ mod tests {
 
         /// True when the editor used it; the host routes the key otherwise.
         fn key(&mut self, typed: Typed) -> bool {
-            let used =
-                self.editor.text_target().is_some() && self.editor.key(&typed, &mut self.clipboard);
+            let used = self.editor.text_target(WindowKey::MAIN).is_some()
+                && self.editor.key(&typed, &mut self.clipboard);
             self.show();
             used
         }

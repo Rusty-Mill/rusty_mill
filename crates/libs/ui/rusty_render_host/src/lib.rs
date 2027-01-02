@@ -28,8 +28,10 @@ mod host;
 #[cfg(feature = "winit")]
 pub mod shell;
 mod typed;
+pub mod window;
 
 pub use event::{HostEvent, HostKey};
 pub use frames::{Frames, Next};
 pub use host::Host;
 pub use typed::{EditKey, Mods, Typed};
+pub use window::{Config, WindowKey};

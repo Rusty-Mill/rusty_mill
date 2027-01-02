@@ -10,7 +10,7 @@ use rusty_render::{Frame, Node, UiText, Weight};
 use rusty_render_host::cpu::CpuPresenter;
 #[cfg(feature = "gpu")]
 use rusty_render_host::gpu::GpuPresenter;
-use rusty_render_host::shell::{App, Config, Cx, run};
+use rusty_render_host::shell::{App, Config, Cx, WindowKey, run};
 use rusty_ui::{Act, Icon, Msg};
 use winit::window::Window;
 
@@ -143,7 +143,7 @@ impl App for Gallery {
         }
     }
 
-    fn present(&mut self, window: &Arc<Window>, frame: &Frame, font: &mut UiText) {
+    fn present(&mut self, _: WindowKey, window: &Arc<Window>, frame: &Frame, font: &mut UiText) {
         self.frames += 1;
         let size = window.inner_size();
         let frame = &with_icons(

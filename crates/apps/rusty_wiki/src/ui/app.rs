@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rusty_render::{Chrome, Frame, Node, Theme, UiText};
 use rusty_render_host::cpu::CpuPresenter;
-use rusty_render_host::shell::{self, App, Config, Cx};
+use rusty_render_host::shell::{self, App, Config, Cx, WindowKey};
 use rusty_ui::{settle, Act, Key, Msg};
 use winit::window::Window;
 
@@ -315,7 +315,7 @@ fn in_window(line: &str) -> String {
 impl App for Control {
     /// An open menu outgrows its box: Tab must reach the clipped options, and
     /// `scroll_drive_menu` scrolls to the one it lands on.
-    fn reveals_focus(&self) -> bool {
+    fn reveals_focus(&self, _: WindowKey) -> bool {
         self.drive_menu.is_some()
     }
 
@@ -353,7 +353,7 @@ impl App for Control {
         self.click(id, pasted);
     }
 
-    fn present(&mut self, window: &Arc<Window>, frame: &Frame, font: &mut UiText) {
+    fn present(&mut self, _: WindowKey, window: &Arc<Window>, frame: &Frame, font: &mut UiText) {
         let size = window.inner_size();
         if self.presenter.is_none() {
             match CpuPresenter::new(window.clone(), 0xFF00_0000 | self.chrome.base) {
@@ -530,6 +530,7 @@ mod tests {
     fn tell(control: &mut Control, clipboard: &mut Counting, id: rusty_render::Id, act: Act) {
         let (mut frames, mut window) = (Frames::default(), Commands::default());
         let mut cx = Cx {
+            key: WindowKey::MAIN,
             size: (760.0, 520.0),
             scale: 1.0,
             flags: Default::default(),
@@ -770,6 +771,7 @@ mod tests {
         assert!(control.drive_menu.is_some());
         let (mut frames, mut window) = (Frames::default(), Commands::default());
         let mut cx = Cx {
+            key: WindowKey::MAIN,
             size: (760.0, 20.0),
             scale: 1.0,
             flags: Default::default(),
@@ -785,7 +787,7 @@ mod tests {
             control.drive_menu.is_none(),
             "no row fits, so the page returns"
         );
-        assert!(!control.reveals_focus());
+        assert!(!control.reveals_focus(WindowKey::MAIN));
         // Opening again with no room does nothing, and nothing was chosen.
         control.update(
             Msg {
@@ -806,6 +808,7 @@ mod tests {
         let (mut frames, mut window) = (Frames::default(), Commands::default());
         let focus = view::DRIVE_FIRST + 20; // X:
         let mut cx = Cx {
+            key: WindowKey::MAIN,
             size: (760.0, 520.0),
             scale: 1.0,
             flags: Default::default(),
@@ -856,6 +859,7 @@ mod tests {
         let (mut frames, mut window) = (Frames::default(), Commands::default());
         let first = view::DRIVE_FIRST; // D:, far from the default X:
         let mut cx = Cx {
+            key: WindowKey::MAIN,
             size: (760.0, 520.0),
             scale: 1.0,
             flags: Default::default(),

@@ -11,7 +11,7 @@ use rusty_board_ui::paint::{extra, scroll, view, visible};
 use rusty_board_ui::tab::Tab;
 use rusty_render::{Chrome, Frame, Node, Theme, UiText};
 use rusty_render_host::cpu::CpuPresenter;
-use rusty_render_host::shell::{App, Config, Cx, run};
+use rusty_render_host::shell::{App, Config, Cx, WindowKey, run};
 use rusty_ui::{Act, Msg, Skin};
 use winit::window::Window;
 
@@ -79,7 +79,7 @@ impl App for Board {
         pick(&mut self.tab, msg);
     }
 
-    fn present(&mut self, window: &Arc<Window>, frame: &Frame, font: &mut UiText) {
+    fn present(&mut self, _: WindowKey, window: &Arc<Window>, frame: &Frame, font: &mut UiText) {
         let size = window.inner_size();
         let bg = 0xFF00_0000 | self.chrome.base;
         if self.presenter.is_none() {
