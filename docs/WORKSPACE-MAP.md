@@ -75,6 +75,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | platform | rustils_async | platform-async-mock | In-memory async backend for platform-async, wrapping rustils' platform-mock. For consumer tests without a real OS reactor. |
 | platform | rustils_async | reactor-core | Runtime-agnostic async-io primitives (Rusty-Mill AKB ADR-0160: a provider framework, not a universal capability). No I/O, no unsafe, no hidden runtime. |
 | platform | rustils_async | threading | Minimal multithreading primitives: scoped-thread spawn with a decoded join outcome, and Mutex/RwLock with an explicit poisoning policy. No unsafe. |
+| libs | nexus_nodes | nexus_nodes | Nexus Nodes: the machines in your SSH config and your tailnet as one list, and the route to each. Asks the installed \`ssh\` and \`tailscale\`; speaks no protocol itself. |
 | libs | rusty_a2a | rusty_a2a | A reusable Rust implementation of the Agent2Agent (A2A) protocol (https://a2a-protocol.org) |
 | libs | rusty_adk | a2a-agent-server | Serves a Rust ADK agent over A2A, so agents in any language can talk to it |
 | libs | rusty_adk | adk-a2a | Serve a Rust ADK agent over the Agent2Agent (A2A) protocol |
@@ -209,6 +210,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | coreutils | coreutils | Modular pure-Rust implementation of core GNU/POSIX utilities |
 | apps | coreutils-async | coreutils-async | Reference consumer for platform-async: arun, an async port of rustils' rrun. |
 | apps | mill-term | mill-term | Integrated terminal and environment launcher for Rusty Mill (MSYS2/Git Bash replacement) |
+| apps | nxn | nxn | Nexus Nodes on the command line: list your machines, show the route to one, open SSH. |
 | apps | rocket_league | bc-clone | Reverse-engineered clone of ballchasing.com's replay analyzer: .replay -&gt; a ballchasing-shaped stats document, plus a field-by-field validator against the real API. |
 | apps | rocket_league | rb_capture_ingest | BakkesMod offline-capture ingestion adapter (RB-VERIFY-002): implements PhysicsStateSource by parsing the JSON-Lines capture format (ADR-0005). BakkesMod-side plugin that writes it not yet built. |
 | apps | rocket_league | rb_domain | Domain types and ports for rusty_bullet: physics frames, divergence scoring, and the PhysicsStateSource port that ingestion adapters implement. |

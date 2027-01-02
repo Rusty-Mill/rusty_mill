@@ -1,0 +1,18 @@
+[package]
+name = "nxn"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "Nexus Nodes on the command line: list your machines, show the route to one, open SSH."
+repository = "https://github.com/Rusty-Mill/rusty_mill"
+publish = false
+
+[package.metadata.rusty_mill]
+layer = "apps"
+
+[dependencies]
+nexus_nodes = { workspace = true }
+
+[lints]
+workspace = true

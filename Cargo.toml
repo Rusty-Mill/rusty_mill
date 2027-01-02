@@ -292,6 +292,8 @@ members = [
     "crates/libs/net/ts-engine",
     "crates/apps/rusty_tailscale/crates/ts-localapi",
     "crates/libs/net/ts-net",
+    "crates/libs/net/nexus_nodes",
+    "crates/apps/nxn",
     "crates/apps/rusty_tailscale/crates/ts-daemon",
     "crates/apps/rusty_tailscale/crates/ts-cli",
     "crates/apps/rusty_tailscale/xtask",
@@ -749,6 +751,7 @@ ts-dial = { path = "crates/libs/net/ts-dial" }
 ts-engine = { path = "crates/libs/net/ts-engine" }
 ts-localapi = { path = "crates/apps/rusty_tailscale/crates/ts-localapi" }
 ts-net = { path = "crates/libs/net/ts-net" }
+nexus_nodes = { path = "crates/libs/net/nexus_nodes" }
 rusty_http = { path = "crates/libs/net/rusty_http" }
 rusty_serve = { path = "crates/libs/net/rusty_serve" }
 rusty_axum = { path = "crates/libs/net/rusty_axum" }
