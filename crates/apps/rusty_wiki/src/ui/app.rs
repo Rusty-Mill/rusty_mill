@@ -777,6 +777,7 @@ mod tests {
             now: Duration::ZERO,
             frames: &mut frames,
             clipboard: &mut clipboard,
+            dialogs: &mut rusty_render_host::dialogs::Declined,
             window: &mut window,
         };
         let _ = control.view(&mut cx);
@@ -812,6 +813,7 @@ mod tests {
             now: Duration::ZERO,
             frames: &mut frames,
             clipboard: &mut clipboard,
+            dialogs: &mut rusty_render_host::dialogs::Declined,
             window: &mut window,
         };
         control.update(
@@ -861,6 +863,7 @@ mod tests {
             now: Duration::ZERO,
             frames: &mut frames,
             clipboard: &mut clipboard,
+            dialogs: &mut rusty_render_host::dialogs::Declined,
             window: &mut window,
         };
         control.update(
