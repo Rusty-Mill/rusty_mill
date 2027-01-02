@@ -9,6 +9,7 @@ pub const SAVE: Id = 1;
 pub const RELOAD: Id = 2;
 pub const LIST: Id = 3;
 pub const EDITOR: Id = 4;
+pub const PREVIEW: Id = 5;
 /// The unsaved-changes buttons, in this order from here.
 pub const ANSWER_SAVE: Id = 10;
 pub const ANSWER_DISCARD: Id = 11;
@@ -30,6 +31,8 @@ pub struct Model<'a> {
     pub pages: &'a [DocPath],
     pub open: Option<&'a DocPath>,
     pub area: &'a TextArea,
+    pub preview: &'a mut super::super::rich::Preview,
+    pub preview_size: (f32, f32),
     pub editing: bool,
     pub dirty: bool,
     pub notice: &'a str,
@@ -47,6 +50,15 @@ pub fn area_size(size: (f32, f32), scale: f32) -> (f32, f32) {
     let width = size.0 - (SIDE + 2.0 * PAD) * scale;
     let height = size.1 - (BAR_H + STATUS_H + 2.0 * PAD) * scale;
     (width.max(0.0), height.max(0.0))
+}
+
+/// Keep the full source width when two readable panes won't fit.
+pub fn preview_width(room: f32, scale: f32) -> f32 {
+    if room >= 560.0 * scale {
+        room / 2.0
+    } else {
+        0.0
+    }
 }
 
 /// The type size of the editor.
@@ -118,15 +130,26 @@ fn bar(model: &Model, skin: Skin, font: &UiText) -> Node {
 }
 
 /// The window while a page is being edited.
-pub fn view(model: &Model, chrome: &Chrome, font: &UiText, scale: f32, height: f32) -> Node {
+pub fn view(model: Model, chrome: &Chrome, font: &UiText, scale: f32, height: f32) -> Node {
     let skin = Skin::new(chrome, scale);
     let body = match model.open {
-        Some(_) => model.area.node(skin, EDITOR, model.editing, font),
+        Some(_) => {
+            let source = model.area.node(skin, EDITOR, model.editing, font);
+            let (width, height) = model.preview_size;
+            if width > 0.0 {
+                let pane = model
+                    .preview
+                    .node(skin, font, PREVIEW, width - skin.px(PAD), height);
+                Node::row().gap(skin.px(PAD)).child(source).child(pane)
+            } else {
+                source
+            }
+        }
         None => line(skin, "This store has no pages.", chrome.muted),
     };
     let page = Node::column()
         .grow(1.0)
-        .child(bar(model, skin, font))
+        .child(bar(&model, skin, font))
         .child(Node::column().grow(1.0).pad(skin.px(PAD)).child(body))
         .child(
             Node::row()
@@ -136,7 +159,7 @@ pub fn view(model: &Model, chrome: &Chrome, font: &UiText, scale: f32, height: f
         );
     Node::row()
         .fill(chrome.base, 0.0)
-        .child(page_list(model, skin, font, height))
+        .child(page_list(&model, skin, font, height))
         .child(page)
 }
 

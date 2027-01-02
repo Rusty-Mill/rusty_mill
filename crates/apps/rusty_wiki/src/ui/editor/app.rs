@@ -13,6 +13,7 @@ use rusty_vmd::{DocPath, DocStore, Error};
 use rusty_vmd_sqlite::SqliteStore;
 use winit::window::Window;
 
+use super::super::rich;
 use super::pages::Pages;
 use super::view::{self, Model};
 use crate::transfer::now;
@@ -34,6 +35,7 @@ const WINDOW_TARGET: Id = 1999;
 struct Editor<S> {
     pages: Pages<S>,
     area: TextArea,
+    preview: rich::Preview,
     /// Keys go to the text. Escape turns it off, so Tab reaches the rest.
     editing: bool,
     pending: Option<Pending>,
@@ -55,6 +57,7 @@ impl<S: DocStore> Editor<S> {
     fn new(pages: Pages<S>, font: UiText) -> Self {
         let mut editor = Self {
             area: TextArea::new(""),
+            preview: rich::Preview::default(),
             editing: false,
             pending: None,
             quit: false,
@@ -83,6 +86,8 @@ impl<S: DocStore> Editor<S> {
         match self.pages.load(path) {
             Ok(body) => {
                 self.area = TextArea::new(&body);
+                self.preview = rich::Preview::default();
+                self.preview.update(&body);
                 self.editing = true;
                 self.opened = self.opened.wrapping_add(1);
                 self.notice.clear();
@@ -201,6 +206,7 @@ impl<S: DocStore> Editor<S> {
     fn scroll(&mut self, id: Id, dy: f32) {
         match id {
             view::EDITOR => self.area.scroll(dy),
+            view::PREVIEW => self.preview.scroll(dy),
             _ if dy.is_finite() => {
                 let limit = view::list_limit(self.pages.paths().len(), self.size.1, self.scale);
                 self.scrolled = (self.scrolled + dy).clamp(0.0, limit);
@@ -256,6 +262,7 @@ impl<S: DocStore> Editor<S> {
             Typed::Key(key, mods) => self.edit_key(*key, *mods),
             Typed::Command(c, mods) => self.command(*c, *mods, clipboard),
         }
+        self.preview.update(self.area.buffer().text());
         true
     }
 
@@ -355,7 +362,9 @@ impl<S: DocStore> Editor<S> {
     /// The window for `size` at `scale`.
     fn screen(&mut self, size: (f32, f32), scale: f32) -> Node {
         (self.size, self.scale) = (size, scale);
-        let (width, height) = view::area_size(size, scale);
+        let (room, height) = view::area_size(size, scale);
+        let preview_width = view::preview_width(room, scale);
+        let width = room - preview_width;
         self.area
             .resize(width, height, view::text_px(scale), &self.font);
         if self.pending.is_some() {
@@ -366,12 +375,14 @@ impl<S: DocStore> Editor<S> {
             pages: self.pages.paths(),
             open: self.pages.open(),
             area: &self.area,
-            editing: self.editing,
             dirty: self.dirty(),
+            preview: &mut self.preview,
+            preview_size: (preview_width, height),
+            editing: self.editing,
             notice: &self.notice,
             scrolled: self.scrolled,
         };
-        view::view(&model, &self.chrome, &self.font, scale, size.1)
+        view::view(model, &self.chrome, &self.font, scale, size.1)
     }
 
     /// Closes the window once a handler has decided to.
@@ -484,6 +495,51 @@ mod tests {
         };
         fixture.show();
         fixture
+    }
+
+    #[test]
+    fn live_preview_renders_the_unsaved_buffer_beside_the_source() {
+        let mut f = fixture();
+        f.command('a');
+        f.type_text("# Draft");
+        let source = f.rect(view::EDITOR);
+        assert!(f.show().scene.items.iter().any(|item| matches!(item,
+            rusty_render::Item::Text(t) if t.text == "Draft" && t.weight == rusty_render::Weight::Medium && t.x >= source.x + source.w)));
+        assert_eq!(f.text(), "# Draft");
+        assert_eq!(f.stored("a.md"), "alpha\r\nbeta");
+    }
+
+    #[test]
+    fn preview_scroll_is_bounded_and_resets_on_reload() {
+        let mut f = fixture();
+        f.command('a');
+        f.type_text(&format!("{}# End", "row\n".repeat(60)));
+        let frame = f.show();
+        let pane = frame
+            .scrolls
+            .iter()
+            .find(|h| h.id == view::PREVIEW && h.rect.x > SIZE.0 / 2.0)
+            .expect("preview scroll box");
+        let id = pane.id;
+        f.editor.scroll(id, 100000.0);
+        assert!(f.show().scene.items.iter().any(|item| matches!(item,
+            rusty_render::Item::Text(t) if t.text == "End" && t.x > SIZE.0 / 2.0)));
+        assert_eq!(f.editor.scrolled, 0.0);
+        f.click(view::RELOAD);
+        f.click(view::ANSWER_DISCARD);
+        assert!(f.show().scene.items.iter().any(|item| matches!(item,
+            rusty_render::Item::Text(t) if t.text == "alpha" && t.x > SIZE.0 / 2.0)));
+        let narrow = f.editor.screen((600.0, 500.0), 1.0);
+        let bounds = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 600.0,
+            h: 500.0,
+        };
+        assert!(!compose(&narrow, bounds, &f.editor.font)
+            .scrolls
+            .iter()
+            .any(|h| h.id == id));
     }
 
     impl Fixture {
