@@ -46,6 +46,7 @@ pub struct PreviewHost {
     look: Option<(Chrome, f32, usize)>,
     page: Option<Pixmap>,
     frame: Option<Pixmap>,
+    dirty: bool,
     height: usize,
     offset: f32,
 }
@@ -61,6 +62,7 @@ impl PreviewHost {
             look: None,
             page: None,
             frame: None,
+            dirty: false,
             height: 0,
             offset: 0.,
         })
@@ -115,7 +117,8 @@ impl PreviewHost {
         let next = (self.offset + dy).clamp(0., max);
         if next.is_finite() && self.offset != next {
             self.offset = next;
-            self.frame = None;
+            // The window uses the last painted bounds to route the next wheel event.
+            self.dirty = true;
         }
     }
 }
@@ -180,9 +183,10 @@ impl ExternalTab for PreviewHost {
             self.look = Some(look);
             self.frame = None;
         }
-        if self.frame.is_none() || height != self.height {
+        if self.dirty || self.frame.is_none() || height != self.height {
             self.height = height;
             self.scroll(0.);
+            self.dirty = false;
             self.frame = self
                 .page
                 .as_ref()
@@ -238,5 +242,29 @@ mod tests {
     fn supplied_bytes_are_bounded_and_utf8() {
         assert!(Snapshot::supplied(&[0xff][..]).is_err());
         assert!(Snapshot::supplied(&[b'a'; MAX_BYTES + 1][..]).is_err());
+    }
+
+    #[test]
+    fn wheel_burst_routes_against_last_paint_until_redraw() {
+        let mut tab = PreviewHost::new(Snapshot::supplied(FIXTURE.as_bytes()).unwrap()).unwrap();
+        let chrome = Chrome::from_theme(&Theme::default());
+        tab.open = true;
+        tab.repaint(chrome, 1., (224., 190.));
+        let original = tab.painted().unwrap().0.fingerprint();
+        for dy in [12., 18., -4.] {
+            // Window::tab_pointer requires a painted page under the pointer
+            // for each event, even when redraw hasn't run since the last one.
+            if let Some((p, (left, top))) = tab.painted()
+                && (left..left + p.width).contains(&20)
+                && (top..top + p.height).contains(&80)
+            {
+                tab.scroll(dy);
+            }
+        }
+        assert_eq!(tab.offset, 26.);
+        assert_eq!(tab.painted().unwrap().0.fingerprint(), original);
+        tab.repaint(chrome, 1., (224., 190.));
+        let expected = view::visible(tab.page.as_ref().unwrap(), 26, 96, chrome.base);
+        assert_eq!(tab.painted().unwrap().0.pixels(), expected.pixels());
     }
 }

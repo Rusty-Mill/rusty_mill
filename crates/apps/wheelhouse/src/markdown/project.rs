@@ -17,49 +17,78 @@ pub(super) fn message(text: &str) -> Block {
     Block::Paragraph(vec![plain(text)])
 }
 
-// Block recursion in the pinned walker costs substantially more stack than
-// inline recursion. Count possible containers across lines (lists may nest
-// across line breaks), before the walker runs, not just while projecting.
-fn containers(source: &str) -> usize {
-    let bytes = source.as_bytes();
-    source
-        .match_indices(['>', '-', '+', '*', '.', ')'])
-        .filter(|&(at, marker)| {
-            if marker == ">" {
+// Bound the pinned walker's recursion before it builds a tree. A new block
+// must repeat its quote ancestors and indent at least two columns per
+// continuing list item. Count just this prefix, not siblings or prose. Tabs
+// cost at most four columns. Overestimate inside code rather than parse it.
+fn shallow_prefix(line: &str) -> bool {
+    let mut rest = line.trim_start_matches('\u{feff}');
+    let mut depth = 0;
+    loop {
+        let start = rest.trim_start_matches([' ', '\t']);
+        let digits = start.trim_start_matches(|c: char| c.is_ascii_digit());
+        let after = if let Some(tail) = start.strip_prefix('>') {
+            tail
+        } else {
+            let tail = if digits.len() == start.len() {
+                start.strip_prefix(['-', '+', '*'])
+            } else {
+                digits.strip_prefix(['.', ')'])
+            };
+            let Some(tail) = tail else { return true };
+            if !tail.is_empty() && !tail.starts_with([' ', '\t']) {
                 return true;
             }
-            let ordered = matches!(marker, "." | ")");
-            let starts = if ordered {
-                at > 0 && bytes[at - 1].is_ascii_digit()
-            } else {
-                at == 0 || bytes[at - 1].is_ascii_whitespace()
-            };
-            starts && bytes.get(at + 1).is_none_or(u8::is_ascii_whitespace)
-        })
-        .count()
+            tail
+        };
+        let indent: usize = rest[..rest.len() - start.len()]
+            .bytes()
+            .map(|b| if b == b'\t' { 4 } else { 1 })
+            .sum();
+        depth += 1 + indent / 2;
+        if depth > MAX_DEPTH {
+            return false;
+        }
+        rest = after.strip_prefix(' ').unwrap_or(after);
+    }
 }
 
-// Count markers even inside literals and reject YAML anchors before alias
-// expansion. Header values are never rendered.
 fn admitted(source: &str) -> bool {
-    source.len() <= MAX_BYTES
-        && source.lines().count() <= 256
-        && containers(source) <= MAX_DEPTH
-        && source
-            .matches(['>', '*', '_', '~', '[', '-', '+', '.', ')', '{'])
-            .count()
-            <= 128
-        && source.matches('|').count() <= 512
-        && !source
-            .strip_prefix("---\n")
-            .and_then(|s| s.split_once("\n---"))
-            .is_some_and(|(header, _)| {
-                header.contains('&') || header.matches(['[', '{', ':', '-']).count() > 24
-            })
+    // Match Nexus's header split, including a body starting on the closing
+    // delimiter line. Reject YAML anchors before alias expansion.
+    let mut body = source;
+    if let Some((header, tail)) = source
+        .strip_prefix("---\n")
+        .and_then(|s| s.split_once("\n---"))
+    {
+        if header.contains('&') || header.matches(['[', '{', ':', '-']).count() > 24 {
+            return false;
+        }
+        body = tail;
+    }
+    // Comrak pads even pipe-free rows to the header width. Across all
+    // possible tables the widest candidate times all lines bounds the cells.
+    let lines = source.lines().count();
+    let columns = source
+        .lines()
+        .map(|line| line.matches('|').count() + 1)
+        .max()
+        .unwrap_or(0);
+    lines <= 256
+        && columns * lines <= 4096
+        && body.lines().all(shallow_prefix)
+        && body.matches(['*', '_', '~', '[', '{']).count() <= 128
+        && body.matches('|').count() <= 512
 }
 
 pub(super) fn project(path: &str, source: &str) -> Vec<Block> {
-    if path.len() > 1024 || !admitted(source) {
+    if path.len() > 1024 || source.len() > MAX_BYTES {
+        return vec![message(LIMIT)];
+    }
+    // Use the same logical lines for budgets, frontmatter, Comrak and fallback.
+    let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
+    let source = normalized.as_str();
+    if !admitted(source) {
         return vec![message(LIMIT)];
     }
     let parser = MarkdownParser::new(ParseOptions {
@@ -237,4 +266,33 @@ fn broken_byte_offsets_cannot_style_or_remove_text() {
         spans("é!", &[invalid(1, 2), invalid(0, 4), invalid(2, 0)]),
         [plain("é!")]
     );
+}
+
+#[test]
+fn short_table_rows_can_expand_to_the_full_header_width() {
+    let header = "a|".repeat(64);
+    let divider = "-|".repeat(64);
+    let src = format!("{header}\n{divider}\n{}", "x\n".repeat(200));
+    assert!(
+        !admitted(&src),
+        "a low pipe count does not bound padded cells"
+    );
+    assert_eq!(project("p.md", &src.replace('\n', "\r")), [message(LIMIT)]);
+}
+
+#[test]
+fn nested_containers_are_refused_before_the_recursive_walker() {
+    for source in [
+        "> ".repeat(17),
+        "- ".repeat(17),
+        "1) ".repeat(17),
+        ">- ".repeat(10),
+        (0..17)
+            .map(|n| format!("{}- item\n", "  ".repeat(n)))
+            .collect(),
+        format!("\u{feff}{}deep", ">".repeat(80)),
+        format!("---\ntitle: Header\n---{}deep", ">".repeat(80)),
+    ] {
+        assert!(!admitted(&source));
+    }
 }

@@ -150,4 +150,40 @@ mod tests {
             [Block::Paragraph(vec![plain(&"> ".repeat(16)), plain("ok")])]
         );
     }
+
+    #[test]
+    fn every_line_ending_counts_once_before_parsing() {
+        for sep in ["\r", "\r\n", "\n"] {
+            let rows = format!("x{sep}");
+            assert_ne!(
+                super::project("p.md", &rows.repeat(256)),
+                [super::project::message("Preview limit exceeded")]
+            );
+            assert_eq!(
+                super::project("p.md", &rows.repeat(257)),
+                [super::project::message("Preview limit exceeded")]
+            );
+            let yaml = "---\ntitle: Hidden\n---\n# Title";
+            assert_eq!(
+                super::project("p.md", &yaml.replace('\n', sep)),
+                super::project("p.md", yaml)
+            );
+        }
+    }
+
+    #[test]
+    fn siblings_and_literal_greater_thans_are_not_nesting() {
+        let flat = "- item\n".repeat(17);
+        assert_eq!(super::project("p.md", &flat).len(), 17);
+        let prose = "x > y ".repeat(17);
+        assert_eq!(
+            super::project("p.md", &prose),
+            [Block::Paragraph(vec![plain(prose.trim_end())])]
+        );
+        let quoted = "> text\n".repeat(17);
+        assert_ne!(
+            super::project("p.md", &quoted),
+            [super::project::message("Preview limit exceeded")]
+        );
+    }
 }

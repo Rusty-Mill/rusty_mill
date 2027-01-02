@@ -31,12 +31,26 @@ const USAGE: &str = "usage: wheelhouse [--gpu] [--config <path>] [--profile <nam
                      [--cwd <dir>] [--setup] [--markdown-stdin] [<socket> [block]] [-- <program> [args...]]";
 
 fn main() -> ExitCode {
-    let report = report::Report::start();
     let args = match Args::parse(std::env::args_os().skip(1)) {
         Ok(args) => args,
         Err(err) => {
-            report.fatal(&format!("{err}\n{USAGE}"));
+            report::Report::start().fatal(&format!("{err}\n{USAGE}"));
             return ExitCode::from(2);
+        }
+    };
+    // Windows GUI builds attach to the parent console in Report::start.
+    // That can replace cmd.exe's redirected stdin. Consume the bounded
+    // snapshot first; holding a StdinLock alone does not pin the handle.
+    let input = args
+        .markdown_stdin
+        .then(|| wheelhouse::markdown::Snapshot::supplied(std::io::stdin().lock()))
+        .transpose();
+    let report = report::Report::start();
+    let markdown = match input {
+        Ok(snapshot) => snapshot,
+        Err(err) => {
+            report.fatal(&format!("--markdown-stdin: {err}"));
+            return ExitCode::FAILURE;
         }
     };
     let socket = match args.socket.clone() {
@@ -49,7 +63,7 @@ fn main() -> ExitCode {
             }
         },
     };
-    match run(socket, &args) {
+    match run(socket, &args, markdown) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             report.fatal(&err);
@@ -196,7 +210,11 @@ fn start(
 }
 
 #[cfg(any(target_os = "linux", windows))]
-fn run(socket: PathBuf, args: &Args) -> Result<(), String> {
+fn run(
+    socket: PathBuf,
+    args: &Args,
+    markdown: Option<wheelhouse::markdown::Snapshot>,
+) -> Result<(), String> {
     use rusty_mux_core::BlockId;
     use wheelhouse::source::attach_with;
 
@@ -233,13 +251,6 @@ fn run(socket: PathBuf, args: &Args) -> Result<(), String> {
     {
         eprintln!("wheelhouse: {warning}");
     }
-    let markdown = args
-        .markdown_stdin
-        .then(|| {
-            wheelhouse::markdown::Snapshot::supplied(std::io::stdin().lock())
-                .map_err(|e| format!("--markdown-stdin: {e}"))
-        })
-        .transpose()?;
     let mut start = start(args, &config)?;
     start.hosts = Some(hosts(&socket));
     let attached = attach_with(&socket, block, start)?;
@@ -314,7 +325,11 @@ fn hosts(socket: &std::path::Path) -> wheelhouse::hub::Hosts {
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
-fn run(_socket: PathBuf, _args: &Args) -> Result<(), String> {
+fn run(
+    _socket: PathBuf,
+    _args: &Args,
+    _markdown: Option<wheelhouse::markdown::Snapshot>,
+) -> Result<(), String> {
     Err("the client runs on Linux and Windows only".into())
 }
 
