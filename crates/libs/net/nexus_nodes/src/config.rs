@@ -24,11 +24,11 @@ pub fn hosts(config: &Path, home: &Path) -> Result<Vec<Target>, Error> {
 #[derive(Default)]
 struct Found {
     hosts: Vec<Target>,
-    seen: HashSet<String>,
+    seen: HashSet<Target>,
 }
 
 impl Found {
-    /// `ssh` ignores ASCII case in host names, so `Box` and `box` are one.
+    /// `ssh` minds case here: `Box` and `box` are two hosts.
     fn add(&mut self, pattern: &str) {
         if pattern.contains(['*', '?']) || pattern.starts_with('!') {
             return;
@@ -36,7 +36,7 @@ impl Found {
         let Ok(target) = Target::new(pattern) else {
             return;
         };
-        if self.seen.insert(pattern.to_ascii_lowercase()) {
+        if self.seen.insert(target.clone()) {
             self.hosts.push(target);
         }
     }
@@ -220,11 +220,17 @@ mod tests {
         home.file(
             "config",
             "# Host no\nHost web db # old\n  HostName 10.0.0.1\nHost=nas\nhost = \"pi\"\n\
-             Host *.lan !web -oops\nHost WEB *\nMatch host gone\n",
+             Host *.lan !web -oops\nHost WEB web *\nMatch host gone\n",
         );
         assert_eq!(
             home.hosts(),
-            Ok(vec!["web".into(), "db".into(), "nas".into(), "pi".into()])
+            Ok(vec![
+                "web".into(),
+                "db".into(),
+                "nas".into(),
+                "pi".into(),
+                "WEB".into()
+            ])
         );
     }
 

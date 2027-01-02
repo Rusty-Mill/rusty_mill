@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use crate::node::find;
-use crate::{Error, Machine, Path, Resolved, Target};
+use crate::{Destination, Error, Machine, Path, Resolved, Target};
 
 /// The hops in the order a connection passes them; the last is the target.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,19 +38,19 @@ pub enum Link {
 
 /// A hop before its link is known.
 struct Stop {
-    target: Target,
+    to: Destination,
     resolved: Resolved,
 }
 
 impl Route {
     /// Works out the route to `target`, asking `resolve` what the SSH config
-    /// makes of each name on the way.
+    /// makes of each name on the way, with the user and port a jump gives.
     pub fn to(
         target: &Target,
         machines: &[Machine],
-        mut resolve: impl FnMut(&Target) -> Result<Resolved, Error>,
+        mut resolve: impl FnMut(&Destination) -> Result<Resolved, Error>,
     ) -> Result<Self, Error> {
-        let mut stops = vec![stop(target.clone(), &mut resolve)?];
+        let mut stops = vec![stop(target.clone().into(), &mut resolve)?];
         let mut expanded = HashSet::new();
         // `ssh` reaches the first jump with that host's own config, so its
         // jumps come before it. It reaches the later ones through the jump
@@ -58,16 +58,13 @@ impl Route {
         while let Some(first) = stops.first()
             && !first.resolved.jumps.is_empty()
         {
-            if !expanded.insert(first.target.clone()) {
+            if !expanded.insert(first.to.clone()) {
                 return Err(Error::JumpLoop(target.to_string()));
             }
             let jumps = first.resolved.jumps.clone();
             let mut before = Vec::with_capacity(jumps.len());
             for jump in jumps {
-                let mut next = stop(jump.target, &mut resolve)?;
-                next.resolved.user = jump.user.or(next.resolved.user);
-                next.resolved.port = jump.port.unwrap_or(next.resolved.port);
-                before.push(next);
+                before.push(stop(jump, &mut resolve)?);
             }
             stops.splice(0..0, before);
         }
@@ -82,14 +79,14 @@ impl Route {
 }
 
 fn stop(
-    target: Target,
-    resolve: &mut impl FnMut(&Target) -> Result<Resolved, Error>,
+    to: Destination,
+    resolve: &mut impl FnMut(&Destination) -> Result<Resolved, Error>,
 ) -> Result<Stop, Error> {
-    let resolved = resolve(&target)?;
-    Ok(Stop { target, resolved })
+    let resolved = resolve(&to)?;
+    Ok(Stop { to, resolved })
 }
 
-fn hop(Stop { target, resolved }: Stop, first: bool, machines: &[Machine]) -> Hop {
+fn hop(Stop { to, resolved }: Stop, first: bool, machines: &[Machine]) -> Hop {
     let link = match find(machines, &resolved.host) {
         _ if !first => Link::Jump,
         _ if resolved.proxy_command => Link::ProxyCommand,
@@ -97,7 +94,7 @@ fn hop(Stop { target, resolved }: Stop, first: bool, machines: &[Machine]) -> Ho
         None => Link::Network,
     };
     Hop {
-        name: target.to_string(),
+        name: to.target.to_string(),
         host: resolved.host,
         user: resolved.user,
         port: resolved.port,
@@ -117,11 +114,11 @@ mod tests {
         machines: &[Machine],
     ) -> Result<Vec<(String, Link)>, Error> {
         let target = Target::new(to).expect("name");
-        let route = Route::to(&target, machines, |name| {
+        let route = Route::to(&target, machines, |to| {
             let (_, text) = config
                 .iter()
-                .find(|(n, _)| *n == name.as_str())
-                .ok_or_else(|| Error::Tool(format!("no {name}")))?;
+                .find(|(n, _)| *n == to.target.as_str())
+                .ok_or_else(|| Error::Tool(format!("no {}", to.target)))?;
             Resolved::parse(text)
         })?;
         Ok(route.hops.into_iter().map(|h| (h.name, h.link)).collect())
@@ -187,26 +184,20 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_overrides_the_user_and_port_of_its_config() {
-        let config = [
-            ("db", "hostname db\nproxyjump me@a:2200\n"),
-            ("a", "hostname a\nuser other\nport 22\n"),
-        ];
+    fn a_jump_is_resolved_with_its_own_user_and_port() {
+        // As `Match user me` would: another address and a jump of its own.
         let target = Target::new("db").expect("name");
-        let route = Route::to(&target, &[], |name| {
-            Resolved::parse(
-                config
-                    .iter()
-                    .find(|(n, _)| *n == name.as_str())
-                    .expect("known")
-                    .1,
-            )
+        let route = Route::to(&target, &[], |to| {
+            Resolved::parse(match (to.target.as_str(), to.user.as_deref(), to.port) {
+                ("db", None, None) => "hostname db\nproxyjump me@a:2200\n",
+                ("a", Some("me"), Some(2200)) => "hostname forme\nproxyjump outer\n",
+                ("outer", None, None) => "hostname outer\n",
+                other => panic!("asked for {other:?}"),
+            })
         })
         .expect("route");
-        assert_eq!(
-            (route.hops[0].user.as_deref(), route.hops[0].port),
-            (Some("me"), 2200)
-        );
+        let hosts: Vec<_> = route.hops.iter().map(|h| h.host.as_str()).collect();
+        assert_eq!(hosts, ["outer", "forme", "db"]);
     }
 
     #[test]

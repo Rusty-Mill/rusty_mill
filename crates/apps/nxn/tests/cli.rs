@@ -100,7 +100,7 @@ fn route_shows_the_jump_and_only_its_path() {
     let got = Home::new("route", "Host db work\n", STATUS).nxn(&["route", "db"]);
     assert_eq!(
         out(&got),
-        "this machine\n  -> work  me@100.64.0.1:22  tailnet, relayed (nyc)\n  \
+        "this machine\n  -> work  me@100.64.0.2:22  tailnet, offline\n  \
          -> db  10.0.0.2:22  through the hop before; its path can't be seen from here\n"
     );
 }
@@ -116,6 +116,18 @@ fn ssh_gets_the_host_or_the_machines_full_name_and_its_exit_code_comes_back() {
         let got = home.nxn(&["ssh", node]);
         assert_eq!(out(&got), format!("ssh got: -- {given}\n"));
         assert_eq!(got.status.code(), Some(7));
+    }
+}
+
+#[test]
+fn a_shown_name_opens_the_machine_it_was_shown_for() {
+    let home = Home::new("clash", "Host box box.t.ts.net\n", STATUS);
+    assert!(out(&home.nxn(&["ls"])).contains("\n100.64.0.1    100.64.0.1    relayed (nyc)\n"));
+    for (node, given) in [("box", "box"), ("100.64.0.1", "100.64.0.1")] {
+        assert_eq!(
+            out(&home.nxn(&["ssh", node])),
+            format!("ssh got: -- {given}\n")
+        );
     }
 }
 

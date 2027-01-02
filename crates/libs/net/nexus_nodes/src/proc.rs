@@ -16,7 +16,10 @@ const POLL: Duration = Duration::from_millis(5);
 
 /// What `program args` prints, if it succeeds within `limit`. It gets no
 /// input, so it can't wait for any, and is killed when the time is up. A
-/// process it started itself is not, but is no longer waited for.
+/// process it started itself is not: that one may run on, and while it holds
+/// the output open, so does the thread reading it. A command that exits soon
+/// after can live with that; a program that stays open must not call this over
+/// and over without ending those too.
 pub fn output(program: &OsStr, args: &[&str], limit: Duration) -> Result<Vec<u8>, Error> {
     let shown = format!("{} {}", program.to_string_lossy(), args.join(" "));
     let fail = |why: String| Error::Tool(format!("{}: {why}", printable(&shown)));

@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use crate::{Error, Machine, Resolved, Route, Target, config, proc, tailnet};
+use crate::{Destination, Error, Machine, Resolved, Route, Target, config, proc, tailnet};
 
 /// How long one call may take. `ssh -G` runs the config's `Match exec`
 /// commands, which may hang.
@@ -49,9 +49,19 @@ impl Tools {
         config::hosts(&self.home.join(".ssh").join("config"), &self.home)
     }
 
-    /// What the SSH config makes of `target`. Connects to nothing.
-    pub fn resolve(&self, target: &Target) -> Result<Resolved, Error> {
-        let out = proc::output(&self.ssh, &["-G", "--", target.as_str()], LIMIT)?;
+    /// What the SSH config makes of `to`, whose user and port count from the
+    /// start, since a `Match user` can change the rest.
+    ///
+    /// This logs in nowhere, but it does evaluate the config: `ssh -G` runs
+    /// its `Match exec` commands and may look names up in DNS. Call it when a
+    /// person asked for it, not in the background.
+    pub fn resolve(&self, to: &Destination) -> Result<Resolved, Error> {
+        let port = to.port.map(|p| p.to_string());
+        let mut args = vec!["-G"];
+        args.extend(to.user.iter().flat_map(|user| ["-l", user]));
+        args.extend(port.iter().flat_map(|port| ["-p", port]));
+        args.extend(["--", to.target.as_str()]);
+        let out = proc::output(&self.ssh, &args, LIMIT)?;
         Resolved::parse(&String::from_utf8_lossy(&out))
     }
 
@@ -65,7 +75,7 @@ impl Tools {
             for _ in 0..AT_ONCE.min(targets.len()) {
                 scope.spawn(|| {
                     while let Some((at, target)) = take() {
-                        let resolved = self.resolve(target);
+                        let resolved = self.resolve(&target.clone().into());
                         held(&found).push((at, resolved));
                     }
                 });

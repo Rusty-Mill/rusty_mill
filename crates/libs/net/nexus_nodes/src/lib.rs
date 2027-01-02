@@ -16,7 +16,7 @@ mod target;
 pub mod tools;
 
 pub use node::{Node, merge};
-pub use resolved::Resolved;
+pub use resolved::{Destination, Resolved};
 pub use route::{Hop, Link, Route};
 pub use tailnet::{Machine, Path};
 pub use target::Target;
@@ -40,6 +40,9 @@ pub enum Error {
     /// Tailscale is installed but not connected.
     #[error("Tailscale is not connected (state: {0})")]
     TailnetDown(String),
+    /// A short name that several tailnet machines have.
+    #[error("`{0}` is the name of more than one tailnet machine; use the full name `nxn ls` shows")]
+    Ambiguous(String),
     /// Jump hosts that lead back to themselves.
     #[error("the jump hosts of `{0}` go round in a loop")]
     JumpLoop(String),

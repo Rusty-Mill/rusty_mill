@@ -11,6 +11,11 @@ Usage: nxn ls             list the machines in your SSH config and tailnet
        nxn ssh NODE       open SSH to one
 
 NODE is a name `nxn ls` shows, or anything `ssh` takes.
+
+`ls` and `route` log in nowhere, but they evaluate your SSH config with
+`ssh -G`, which runs its `Match exec` commands and may look names up in DNS.
+`ls` does so for every host in the config.
+
 NXN_SSH and NXN_TAILSCALE name the programs to use instead of those on PATH.
 ";
 
@@ -197,10 +202,10 @@ fn pick(
 ) -> Result<Target, Error> {
     let target = Target::new(name)?;
     let hosts = tools.hosts()?;
-    if hosts.iter().any(|h| h.as_str().eq_ignore_ascii_case(name)) {
+    if hosts.contains(&target) {
         return Ok(target);
     }
-    Ok(node::named(&hosts, &machines(), name).unwrap_or(target))
+    Ok(node::named(&hosts, &machines(), name)?.unwrap_or(target))
 }
 
 /// Hands the terminal to `ssh`, and its exit code back.

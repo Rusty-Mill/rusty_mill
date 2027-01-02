@@ -10,14 +10,15 @@ pub struct Resolved {
     pub user: Option<String>,
     pub port: u16,
     /// `ProxyJump`, first hop first.
-    pub jumps: Vec<Jump>,
+    pub jumps: Vec<Destination>,
     /// A `ProxyCommand` carries the connection, so its path is unknown.
     pub proxy_command: bool,
 }
 
-/// One entry of a `ProxyJump` list: `[user@]host[:port]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Jump {
+/// Where `ssh` is asked to go: a name, and the user and port that overrule
+/// its config. One entry of a `ProxyJump` list reads `[user@]host[:port]`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Destination {
     pub target: Target,
     pub user: Option<String>,
     pub port: Option<u16>,
@@ -39,7 +40,7 @@ impl Resolved {
                 .map_err(|_| format_error(&format!("port `{}`", printable(p))))
         })?;
         let jumps = get("proxyjump")
-            .map(|list| list.split(',').map(Jump::parse).collect())
+            .map(|list| list.split(',').map(Destination::parse).collect())
             .unwrap_or(Ok(Vec::new()))?;
         Ok(Self {
             host: printable(host),
@@ -51,7 +52,17 @@ impl Resolved {
     }
 }
 
-impl Jump {
+impl From<Target> for Destination {
+    fn from(target: Target) -> Self {
+        Self {
+            target,
+            user: None,
+            port: None,
+        }
+    }
+}
+
+impl Destination {
     fn parse(text: &str) -> Result<Self, Error> {
         let text = text.trim();
         let rest = text.strip_prefix("ssh://").unwrap_or(text);

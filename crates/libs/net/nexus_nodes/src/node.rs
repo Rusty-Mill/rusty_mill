@@ -1,6 +1,6 @@
 //! One list out of two: SSH config hosts and tailnet machines.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::{Error, Machine, Resolved, Target};
 
@@ -35,41 +35,88 @@ pub fn merge(hosts: Vec<(Target, Result<Resolved, Error>)>, machines: &[Machine]
             target,
         })
         .collect();
-    let mut taken: HashSet<String> = nodes.iter().map(|n| n.name.to_ascii_lowercase()).collect();
-    for machine in machines {
-        if nodes.iter().any(|n| n.machine.as_ref() == Some(machine)) {
+    let hosts: Vec<Target> = nodes.iter().map(|n| n.target.clone()).collect();
+    for entry in entries(&hosts, machines) {
+        if nodes
+            .iter()
+            .any(|n| n.machine.as_ref() == Some(entry.machine))
+        {
             continue;
         }
-        let short = machine.short();
-        let name = if taken.insert(short.to_ascii_lowercase()) {
-            short
-        } else {
-            machine.target.as_str()
-        };
         nodes.push(Node {
-            name: name.to_owned(),
-            target: machine.target.clone(),
+            name: entry.name,
+            target: entry.target,
             config: None,
-            machine: Some(machine.clone()),
+            machine: Some(entry.machine.clone()),
         });
     }
     nodes
 }
 
-/// The tailnet machine the list shows as `name`, or whose full name or
-/// address it is, as what `ssh` is given. A short name that an SSH host or an
-/// earlier machine has is not this machine's, just as in [`merge`].
-pub fn named(hosts: &[Target], machines: &[Machine], name: &str) -> Option<Target> {
-    let short = || {
-        let is = |other: &str| other.eq_ignore_ascii_case(name);
-        machines
+/// A tailnet machine with the name that picks it and no other.
+struct Entry<'a> {
+    name: String,
+    target: Target,
+    machine: &'a Machine,
+}
+
+/// Names every machine, whether or not a host stands for it, so that a name
+/// means the same here and in [`named`]. `ssh` is given the full name, or an
+/// address where an SSH host has that name and its config would lead
+/// elsewhere. A short name is shown only when nothing else has it. A machine
+/// all of whose names and addresses are SSH hosts is left to those hosts.
+fn entries<'a>(hosts: &[Target], machines: &'a [Machine]) -> Vec<Entry<'a>> {
+    let lower = |name: &str| name.to_ascii_lowercase();
+    let mut taken: HashSet<String> = hosts.iter().map(|h| lower(h.as_str())).collect();
+    let mut shorts: HashMap<String, usize> = HashMap::new();
+    for machine in machines {
+        *shorts.entry(lower(machine.short())).or_default() += 1;
+    }
+    let mut entries = Vec::with_capacity(machines.len());
+    for machine in machines {
+        let addresses = machine
+            .ips
             .iter()
-            .find(|m| is(m.short()))
-            .filter(|_| !hosts.iter().any(|h| is(h.as_str())))
-    };
-    find(machines, name)
-        .or_else(short)
-        .map(|m| m.target.clone())
+            .filter_map(|ip| Target::new(&ip.to_string()).ok());
+        let target = std::iter::once(machine.target.clone())
+            .chain(addresses)
+            .find(|t| taken.insert(lower(t.as_str())));
+        let Some(target) = target else {
+            continue;
+        };
+        let short = lower(machine.short());
+        let alone = shorts.get(&short) == Some(&1) && taken.insert(short);
+        let name = if alone {
+            machine.short()
+        } else {
+            target.as_str()
+        };
+        entries.push(Entry {
+            name: name.to_owned(),
+            target,
+            machine,
+        });
+    }
+    entries
+}
+
+/// What to give `ssh` for the tailnet machine [`merge`] shows as `name`, or
+/// whose full name or address it is; `None` if there is none. An error if
+/// `name` is the short name of several.
+pub fn named(hosts: &[Target], machines: &[Machine], name: &str) -> Result<Option<Target>, Error> {
+    let entries = entries(hosts, machines);
+    let found = entries
+        .iter()
+        .find(|e| e.name.eq_ignore_ascii_case(name))
+        .or_else(|| entries.iter().find(|e| e.machine.is(name)));
+    if let Some(entry) = found {
+        return Ok(Some(entry.target.clone()));
+    }
+    let same = |m: &&Machine| m.short().eq_ignore_ascii_case(name);
+    if machines.iter().filter(same).count() > 1 {
+        return Err(Error::Ambiguous(name.to_owned()));
+    }
+    Ok(None)
 }
 
 /// The machine whose full name or address is `host`.
@@ -120,26 +167,80 @@ mod tests {
         assert!(nodes[0].machine.is_none());
     }
 
+    /// Every name the list shows, given back, must lead to the same target.
+    fn assert_round_trip(aliases: &[(&str, &str)], machines: &[Machine]) -> Vec<(String, String)> {
+        let hosts: Vec<_> = aliases.iter().map(|(name, to)| host(name, to)).collect();
+        let targets: Vec<Target> = hosts.iter().map(|(t, _)| t.clone()).collect();
+        let nodes = merge(hosts, machines);
+        for (at, node) in nodes.iter().enumerate() {
+            assert!(
+                nodes[..at].iter().all(|n| n.name != node.name),
+                "{} twice",
+                node.name
+            );
+            if node.config.is_none() {
+                assert!(!targets.contains(&node.target), "{} is a host", node.name);
+                assert_eq!(
+                    named(&targets, machines, &node.name),
+                    Ok(Some(node.target.clone()))
+                );
+            }
+        }
+        let shown = nodes.into_iter().map(|n| (n.name, n.target.to_string()));
+        shown.collect()
+    }
+
     #[test]
-    fn a_machine_is_found_by_the_name_the_list_shows() {
-        let machines = [
-            peer("box.t.ts.net", "100.64.0.1", Path::Unknown),
-            peer("box.other.ts.net", "100.64.0.2", Path::Unknown),
-        ];
-        assert_eq!(
-            names(&merge(Vec::new(), &machines)),
-            ["box", "box.other.ts.net"]
+    fn every_shown_name_is_unique_and_leads_back_to_its_target() {
+        let box1 = peer("box.t.ts.net", "100.64.0.1", Path::Unknown);
+        let box2 = peer("BOX.other.ts.net", "100.64.0.2", Path::Unknown);
+        let pair = |name: &str, target: &str| (name.to_owned(), target.to_owned());
+
+        // Hosts that have a machine's short and full name but lead elsewhere.
+        let shown = assert_round_trip(
+            &[("box", "10.0.0.1"), ("box.t.ts.net", "10.0.0.1")],
+            std::slice::from_ref(&box1),
         );
-        let found =
-            |hosts: &[Target], name: &str| named(hosts, &machines, name).map(|t| t.to_string());
-        assert_eq!(found(&[], "BOX"), Some("box.t.ts.net".into()));
+        assert_eq!(shown[2], pair("100.64.0.1", "100.64.0.1"));
+        // The same where only the case differs.
+        let shown = assert_round_trip(&[("Box.T.ts.net", "10.0.0.1")], std::slice::from_ref(&box1));
+        assert_eq!(shown[1], pair("box", "100.64.0.1"));
+        // All its names are hosts: those are what the list shows.
+        let all = [("box.t.ts.net", "10.0.0.1"), ("100.64.0.1", "10.0.0.1")];
         assert_eq!(
-            found(&[], "box.other.ts.net"),
-            Some("box.other.ts.net".into())
+            assert_round_trip(&all, std::slice::from_ref(&box1)).len(),
+            2
         );
-        assert_eq!(found(&[], "100.64.0.2"), Some("box.other.ts.net".into()));
-        assert_eq!(found(&[Target::new("box").expect("name")], "box"), None);
-        assert_eq!(found(&[], "web"), None);
+        // One short name, two machines, one of them behind a host.
+        let both = [box1, box2];
+        let shown = assert_round_trip(&[("work", "100.64.0.1")], &both);
+        assert_eq!(shown[1], pair("BOX.other.ts.net", "BOX.other.ts.net"));
+        // Two machines the status gives one full name.
+        let twins = [1, 2].map(|n| peer("box.t.ts.net", &format!("100.64.0.{n}"), Path::Unknown));
+        assert_eq!(
+            assert_round_trip(&[], &twins)[1],
+            pair("100.64.0.2", "100.64.0.2")
+        );
+    }
+
+    #[test]
+    fn a_short_name_of_two_machines_is_refused_and_an_unknown_one_is_not_ours() {
+        let one = peer("box.t.ts.net", "100.64.0.1", Path::Unknown);
+        let two = peer("box.other.ts.net", "100.64.0.2", Path::Unknown);
+        let target = |t: &str| Ok(Some(Target::new(t).expect("name")));
+        // A machine that joins the tailnet later can't take over the name.
+        assert_eq!(
+            named(&[], std::slice::from_ref(&one), "BOX"),
+            target("box.t.ts.net")
+        );
+        let both = [two, one];
+        assert_eq!(
+            named(&[], &both, "box"),
+            Err(Error::Ambiguous("box".into()))
+        );
+        assert_eq!(named(&[], &both, "box.t.ts.net."), target("box.t.ts.net"));
+        assert_eq!(named(&[], &both, "100.64.0.2"), target("box.other.ts.net"));
+        assert_eq!(named(&[], &both, "web"), Ok(None));
     }
 
     #[test]

@@ -1,11 +1,19 @@
 #!/bin/sh
 # A stand-in ssh: -G answers for a few names, anything else says what it got.
 if [ "$1" != -G ]; then echo "ssh got: $*"; exit 7; fi
-case "$3" in
+args="$*"
+while [ "$1" != -- ]; do shift; done
+case "$2" in
   web) echo "hostname example.com" ;;
   db) echo "hostname 10.0.0.2"; echo "proxyjump me@work" ;;
-  work) echo "hostname 100.64.0.1" ;;
+  work)
+    # As a `Match user me` would.
+    case "$args" in
+      *"-l me"*) echo "hostname 100.64.0.2"; echo "user me" ;;
+      *) echo "hostname 100.64.0.1" ;;
+    esac ;;
+  box.t.ts.net) echo "hostname 10.0.0.9" ;;
   slow) exec sleep 60 ;;
-  *) echo "hostname $3" ;;
+  *) echo "hostname $2" ;;
 esac
 echo "port 22"
