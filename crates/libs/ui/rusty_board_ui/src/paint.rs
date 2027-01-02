@@ -7,7 +7,7 @@ use super::tab::{Line, Over, Popover, Sheet, Shown, Status};
 use rusty_render::{
     Chrome, Flags, Id, Material, Node, Pixmap, Rect, Scene, UiText, Weight, compose,
 };
-use rusty_ui::Skin;
+use rusty_ui::{Skin, tabs};
 
 /// The strip above the view and the view's inset from it and the sides.
 pub const STRIP_H: f32 = 52.0;
@@ -435,34 +435,35 @@ fn columns(
         .then(|| what.lines.get(skip - 1))
         .flatten()
         .map(|line| peek(Skin::new(c, s), font, inner, line));
+    // The kit's tabs: ids `1 + i` are `Target::Column(i)`. Each label is cut
+    // to its share of the strip, so a narrow canvas still shows every column.
     let cell = inner / what.heads.len().max(1) as f32;
-    let px = NAME_PX * s;
-    let cells = what.heads.iter().enumerate().map(|(i, head)| {
-        let weight = if head.picked {
-            Weight::Medium
-        } else {
-            Weight::Regular
-        };
-        let text = format!("{} {}", head.label, head.count);
-        let text = font.fit(&text, weight, px, cell - 8.0 * s);
-        let color = if head.picked || glass.is_some() {
-            c.text
-        } else {
-            c.muted
-        };
-        let mut stack = Node::stack()
-            .id(Target::Column(i).id())
-            .width(cell)
-            .child(Node::text(&text, weight, px, color));
-        if head.picked {
-            let bar = Node::row()
-                .inset(0.0, COLS_H * s - 3.0 * s, 8.0 * s, 1.0 * s)
-                .fill(c.accent, s);
-            stack = stack.child(bar);
-        }
-        stack
-    });
-    let row = Node::row().children(cells);
+    let texts: Vec<String> = what
+        .heads
+        .iter()
+        .map(|head| {
+            let text = format!("{} {}", head.label, head.count);
+            font.fit(
+                &text,
+                Weight::Medium,
+                NAME_PX * s,
+                (cell - 24.0 * s).max(0.0),
+            )
+        })
+        .collect();
+    let labels: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let picked = what
+        .heads
+        .iter()
+        .position(|head| head.picked)
+        .unwrap_or(labels.len());
+    let row = tabs(
+        Skin::new(c, s),
+        font,
+        Target::Column(0).id(),
+        &labels,
+        picked,
+    );
     padded(
         COLS_H * s,
         MARGIN * s,
@@ -928,15 +929,15 @@ loading @2: (868, 880, 14315768273787162972)
 failed @1: (884, 940, 14994247802302338822)
 failed @1.5: (876, 910, 693256276176066633)
 failed @2: (868, 880, 7026610843502799077)
-empty column @1: (884, 940, 1855234707966334355)
-empty column @1.5: (876, 910, 12042957209790934431)
-empty column @2: (868, 880, 5208895817570563317)
-busy @1: (884, 940, 2479499355552113111)
-busy @1.5: (876, 910, 2578092780786090535)
-busy @2: (868, 880, 14893251771692638796)
-busy scrolled @1: (884, 940, 13978215842320711638)
-busy scrolled @1.5: (876, 910, 10805207779398679293)
-busy scrolled @2: (868, 880, 7777640564150992706)
+empty column @1: (884, 940, 18010012998554957670)
+empty column @1.5: (876, 910, 8044459166107246400)
+empty column @2: (868, 880, 17626727999093337833)
+busy @1: (884, 940, 13457039039212264189)
+busy @1.5: (876, 910, 10002965588962569622)
+busy @2: (868, 880, 15900376178446039721)
+busy scrolled @1: (884, 940, 7543869785833737444)
+busy scrolled @1.5: (876, 910, 10711868748734961984)
+busy scrolled @2: (868, 880, 7984778946457348783)
 detail @1: (884, 940, 7551000697298247044)
 detail @1.5: (876, 910, 1563203905373532950)
 detail @2: (868, 880, 15495880931971839187)
@@ -1261,7 +1262,7 @@ detail @2: (868, 880, 15495880931971839187)
             &mut font,
             (900.0, 1000.0),
         );
-        assert_eq!(p.fingerprint(), (884, 940, 10289131738139982963));
+        assert_eq!(p.fingerprint(), (884, 940, 3553798048366832344));
     }
 
     /// The header says what draws the board, right after the project, and
@@ -1367,10 +1368,13 @@ detail @2: (868, 880, 15495880931971839187)
                 h: h as f32,
             };
             let frame = compose(&tree, whole, &font);
+            // The strip's tabs raise the picked one in the same fill; the card
+            // highlight is painted after them, so it is the last.
             let bar = frame
                 .scene
                 .items
                 .iter()
+                .rev()
                 .find_map(|i| match i {
                     rusty_render::Item::Quad {
                         rect,
@@ -1497,15 +1501,15 @@ loading 330@2: (298, 880, 13759010325955404162)
 failed 250@1: (234, 940, 731007861904610946)
 failed 160@1: (144, 940, 1335683318302014605)
 failed 330@2: (298, 880, 11484493897102688640)
-empty column 250@1: (234, 940, 5288928510163897367)
-empty column 160@1: (144, 940, 5912889873272153228)
-empty column 330@2: (298, 880, 11192447217872600980)
-busy 250@1: (234, 940, 105864265069176637)
-busy 160@1: (144, 940, 13004607839412278768)
-busy 330@2: (298, 880, 6894821817846208813)
-busy scrolled 250@1: (234, 940, 16610746451972320415)
-busy scrolled 160@1: (144, 940, 9050618300454753106)
-busy scrolled 330@2: (298, 880, 193496624961962424)
+empty column 250@1: (234, 940, 11587299955853803050)
+empty column 160@1: (144, 940, 15803739697032084897)
+empty column 330@2: (298, 880, 1897166543497156736)
+busy 250@1: (234, 940, 14030524674036203713)
+busy 160@1: (144, 940, 4528103966412533752)
+busy 330@2: (298, 880, 10300759852386236701)
+busy scrolled 250@1: (234, 940, 9813981997512716251)
+busy scrolled 160@1: (144, 940, 9641756670701049130)
+busy scrolled 330@2: (298, 880, 10124449385730360392)
 detail 250@1: (234, 940, 13427878264941597504)
 detail 160@1: (144, 940, 10316700654747025372)
 detail 330@2: (298, 880, 2818108641570986715)
