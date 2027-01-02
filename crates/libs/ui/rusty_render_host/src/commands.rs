@@ -18,6 +18,9 @@ pub enum Command {
     CloseWindow(WindowKey),
     /// Open a window under the key `Commands::open` handed out.
     Open(WindowKey, Config),
+    /// Draw a window again: the way to show another window a change made in
+    /// this one. `None`: every window.
+    Redraw(Option<WindowKey>),
 }
 
 /// The commands queued since the shell last ran them, oldest first.
@@ -57,6 +60,17 @@ impl Commands {
     /// Close another window (this one: [`close`](Self::close)).
     pub fn close_window(&mut self, key: WindowKey) {
         self.queue.push(Command::CloseWindow(key));
+    }
+
+    /// Draw window `key` again, for state shared between windows. (This
+    /// window is drawn again after every call anyway.)
+    pub fn redraw_window(&mut self, key: WindowKey) {
+        self.queue.push(Command::Redraw(Some(key)));
+    }
+
+    /// Draw every window again.
+    pub fn redraw_all(&mut self) {
+        self.queue.push(Command::Redraw(None));
     }
 
     /// Take the queued commands, leaving the queue empty.
@@ -105,12 +119,16 @@ mod tests {
         assert_ne!(a, b);
         assert!(a != WindowKey::MAIN && b != WindowKey::MAIN);
         c.close_window(a);
+        c.redraw_window(b);
+        c.redraw_all();
         assert_eq!(
             c.take(),
             [
                 Command::Open(a, config()),
                 Command::Open(b, config()),
-                Command::CloseWindow(a)
+                Command::CloseWindow(a),
+                Command::Redraw(Some(b)),
+                Command::Redraw(None)
             ]
         );
         assert_ne!(c.open(config()), b, "keys go on after a take");

@@ -260,6 +260,16 @@ impl<A: App> Shell<A> {
                 Command::Open(new, config) => self.opening.push((new, config)),
                 Command::CloseWindow(other) => self.closing.push(other),
                 Command::Close => self.closing.push(key),
+                Command::Redraw(Some(other)) => {
+                    if let Some(win) = self.wins.get_mut(&other) {
+                        win.host.frames.request();
+                    }
+                }
+                Command::Redraw(None) => {
+                    for win in self.wins.values_mut() {
+                        win.host.frames.request();
+                    }
+                }
                 Command::Drag => self.on_window(key, |w| {
                     if let Err(e) = w.drag_window() {
                         eprintln!("host: drag_window: {e}");
@@ -1588,6 +1598,31 @@ mod tests {
         assert_eq!(shell.opening, [(opened, side())]);
         assert_eq!(shell.closing, [WindowKey::MAIN, SIDE]);
         assert_eq!(shell.wins.len(), 2, "nothing is closed inside the call");
+    }
+
+    #[test]
+    fn a_change_in_one_window_can_draw_the_others_again() {
+        let mut shell = two(SIDE);
+        for win in shell.wins.values_mut() {
+            win.host.frames.drawn(Duration::ZERO);
+            assert_ne!(win.host.frames.next(Duration::ZERO), Next::Now);
+        }
+        shell.tell(WindowKey::MAIN, |_, cx| cx.window.redraw_window(SIDE));
+        assert_eq!(shell.main().host.frames.next(Duration::ZERO), Next::Now);
+        assert_eq!(
+            shell.wins[&SIDE].host.frames.next(Duration::ZERO),
+            Next::Now
+        );
+        shell
+            .wins
+            .get_mut(&SIDE)
+            .expect("side")
+            .host
+            .frames
+            .drawn(Duration::ZERO);
+        shell.main().host.frames.drawn(Duration::ZERO);
+        shell.tell(SIDE, |_, cx| cx.window.redraw_all());
+        assert_eq!(shell.main().host.frames.next(Duration::ZERO), Next::Now);
     }
 
     #[test]
