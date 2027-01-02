@@ -232,7 +232,7 @@ impl BlockLayout {
         let height =
             2.0 * pad + rows.len() as f32 * row_h + rows.len().saturating_sub(1) as f32 * gap;
         Self {
-            column,
+            column: column.width(width),
             rows,
             pad,
             gap,
@@ -303,6 +303,18 @@ mod tests {
 
     fn para(t: &str) -> Block {
         Block::Paragraph(vec![Span::new(t, Style::default())])
+    }
+
+    #[test]
+    fn cached_rule_keeps_document_width_in_a_wider_parent() {
+        let (chrome, font) = setup();
+        let skin = Skin::new(&chrome, 1.0);
+        let width = 120.0;
+        // `laid` gives the parent 600px, not the document's 120px.
+        let view = |child| laid(&Node::column().child(child), &font).scene;
+        let full = blocks(skin, &font, width, &[Block::Rule]);
+        let cached = BlockLayout::new(skin, &font, width, &Block::Rule);
+        assert_eq!(view(cached.slice(0.0, cached.height())), view(full));
     }
 
     #[test]
