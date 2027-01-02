@@ -457,18 +457,70 @@ fn columns(
         .iter()
         .position(|head| head.picked)
         .unwrap_or(labels.len());
-    let row = tabs(
-        Skin::new(c, s),
-        font,
-        Target::Column(0).id(),
-        &labels,
-        picked,
-    );
+    // Tabs are as wide as their label and padding, so on a canvas too narrow
+    // for them they would run off the end and leave columns unclickable:
+    // then the strip falls back to equal cells, each inside its share.
+    let fits = texts
+        .iter()
+        .map(|text| font.width(text, Weight::Medium, NAME_PX * s) + 24.0 * s)
+        .sum::<f32>()
+        <= inner;
+    let row = match fits {
+        true => tabs(
+            Skin::new(c, s),
+            font,
+            Target::Column(0).id(),
+            &labels,
+            picked,
+        ),
+        false => cells(what, Skin::new(c, s), glass.is_some(), font, cell),
+    };
     padded(
         COLS_H * s,
         MARGIN * s,
         c.on_glass(row, glass, 8.0 * s, (inner, COLS_H * s), peek),
     )
+}
+
+/// The strip as equal cells, each column's name and count cut to its share,
+/// the picked one in medium weight with a bar under it.
+fn cells(
+    what: &Shown,
+    Skin {
+        chrome: c,
+        scale: s,
+    }: Skin,
+    glass: bool,
+    font: &UiText,
+    cell: f32,
+) -> Node {
+    let px = NAME_PX * s;
+    let cells = what.heads.iter().enumerate().map(|(i, head)| {
+        let weight = if head.picked {
+            Weight::Medium
+        } else {
+            Weight::Regular
+        };
+        let text = format!("{} {}", head.label, head.count);
+        let text = font.fit(&text, weight, px, cell - 8.0 * s);
+        let color = if head.picked || glass {
+            c.text
+        } else {
+            c.muted
+        };
+        let mut stack = Node::stack()
+            .id(Target::Column(i).id())
+            .width(cell)
+            .child(Node::text(&text, weight, px, color));
+        if head.picked {
+            let bar = Node::row()
+                .inset(0.0, COLS_H * s - 3.0 * s, 8.0 * s, 1.0 * s)
+                .fill(c.accent, s);
+            stack = stack.child(bar);
+        }
+        stack
+    });
+    Node::row().children(cells)
 }
 
 /// A panel heading in the `heading` colour (the accent, so it is found first,
@@ -1597,6 +1649,44 @@ detail 330@2: (298, 880, 2818108641570986715)
         for i in &scene.items[at..] {
             if let rusty_render::Item::Text(rusty_render::TextRun { color, .. }) = i {
                 assert_eq!(*color, c.text);
+            }
+        }
+    }
+
+    /// Every column stays a click target inside the canvas however narrow it
+    /// gets or however many columns there are: tabs while they fit, equal
+    /// cells when they do not.
+    #[test]
+    fn every_column_stays_clickable_on_a_narrow_strip() {
+        let chrome = Chrome::from_theme(&rusty_render::Theme::default());
+        let font = UiText::embedded().expect("fonts");
+        for s in [1.0, 2.0] {
+            for vw in [100.0, 160.0, 250.0, 900.0] {
+                let mut what = busy();
+                let head = what.heads[0].clone();
+                what.heads = (0..8).map(|_| head.clone()).collect();
+                what.heads[2].picked = true;
+                let look = Skin::new(&chrome, s);
+                let (w, h) = size((vw, 1000.0), s);
+                let tree = view_panel(&what, 0, look, None, None, &font, (w, h));
+                let whole = Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: w as f32,
+                    h: h as f32,
+                };
+                let frame = compose(&tree, whole, &font);
+                for i in 0..8 {
+                    let at = frame
+                        .hits
+                        .iter()
+                        .find(|hit| hit.id == Target::Column(i).id());
+                    let at = at.unwrap_or_else(|| panic!("column {i} at {vw}@{s}")).rect;
+                    assert!(
+                        at.w > 0.0 && at.x >= 0.0 && at.x + at.w <= w as f32 + 0.01,
+                        "column {i} at {vw}@{s}: {at:?} of {w}"
+                    );
+                }
             }
         }
     }
