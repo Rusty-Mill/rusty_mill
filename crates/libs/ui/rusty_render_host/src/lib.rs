@@ -11,12 +11,14 @@
 //! [`cpu::CpuPresenter`] is the CPU presenter an app calls from `present`; with
 //! `gpu`, [`gpu::GpuPresenter`] draws it with wgpu instead. [`clipboard`] is
 //! the text clipboard the app reaches through `Cx`; the `clipboard` feature
-//! backs it with the OS.
+//! backs it with the OS. [`dialogs`] is the same for file and message
+//! dialogs, behind the `dialogs` feature.
 
 pub mod clipboard;
 pub mod commands;
 #[cfg(feature = "softbuffer")]
 pub mod cpu;
+pub mod dialogs;
 pub mod edges;
 mod event;
 mod frames;

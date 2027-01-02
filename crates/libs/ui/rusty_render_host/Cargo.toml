@@ -21,6 +21,10 @@ softbuffer = ["winit", "dep:softbuffer"]
 # it the shell's clipboard lives in memory (D1267).
 clipboard = ["dep:arboard"]
 
+# OS file and message dialogs (rfd 0.17, D1267 line; card #1863, owner OK
+# 2027-01-01); without it every dialog reports "cancelled".
+dialogs = ["dep:rfd"]
+
 # The GPU presenter: a `Frame` drawn by `rusty_render_wgpu` onto a window surface.
 gpu = ["winit", "dep:rusty_render_wgpu"]
 
@@ -34,6 +38,8 @@ winit = { version = "0.30", optional = true }
 softbuffer = { version = "0.4", optional = true }
 # The OS clipboard adapter.
 arboard = { version = "3", optional = true, default-features = false }
+# The OS dialogs adapter; blocking calls, portal backend on Linux.
+rfd = { version = "0.17", optional = true, default-features = false, features = ["xdg-portal"] }
 
 [dev-dependencies]
 # The `board` example: the Mill Board view as the second app on the host.
