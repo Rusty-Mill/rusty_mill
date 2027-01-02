@@ -7,7 +7,7 @@ use std::time::Duration;
 use rusty_render::{Chrome, Frame, Node, Theme, UiText};
 use rusty_render_host::cpu::CpuPresenter;
 use rusty_render_host::shell::{self, App, Config, Cx};
-use rusty_ui::{Act, Msg};
+use rusty_ui::{settle, Act, Key, Msg};
 use winit::window::Window;
 
 use super::marker::{self, Attempt, Marker, Refused};
@@ -43,6 +43,16 @@ struct Control {
     chrome: Chrome,
     font: UiText,
     presenter: Option<CpuPresenter>,
+    /// The drive menu is open, scrolled this far (px).
+    drive_menu: Option<f32>,
+    /// The focus the open menu last scrolled to show, so a wheel turn away
+    /// from it is not undone on the next draw.
+    drive_seen: Option<rusty_render::Id>,
+    /// The size of the box the open menu last drew in: a change (a resize)
+    /// reveals the focused option again, as wheel scrolling alone does not.
+    drive_area: (f32, f32),
+    /// The focus the last view saw, which `present` rings.
+    ring: Option<rusty_render::Id>,
 }
 
 impl Control {
@@ -188,7 +198,6 @@ impl Control {
         self.notice.clear();
         match id {
             view::ACKNOWLEDGE => self.dismiss(),
-            view::DRIVE => self.settings.next_drive(),
             view::PASTE => {
                 let pasted = pasted.unwrap_or_default();
                 if let Err(e) = self.settings.set_project(&pasted) {
@@ -202,6 +211,81 @@ impl Control {
             _ => return,
         }
         self.save();
+    }
+}
+
+impl Control {
+    /// The menu's content and the box it scrolls in; none when the window
+    /// leaves no room for a row.
+    fn drive_layer(&self, cx: &Cx) -> Option<(Node, rusty_render::Rect)> {
+        let at = view::drive_box(cx.scale, cx.size)?;
+        let menu = view::drive_menu(&self.chrome, &self.font, cx.scale, self.settings.drive);
+        Some((menu, at))
+    }
+
+    /// Opens the menu with the current drive in view.
+    fn open_drive_menu(&mut self, cx: &Cx) {
+        let Some((menu, at)) = self.drive_layer(cx) else {
+            return;
+        };
+        // An option that still holds the focus (`view::held`) is the one to
+        // show; otherwise the current drive.
+        let here = settings::LETTERS
+            .iter()
+            .position(|c| *c == self.settings.drive)
+            .map(|i| view::DRIVE_FIRST + i as rusty_render::Id);
+        let held = view::held(cx.focus);
+        let lit = Some(held).filter(|id| *id != view::DRIVE).or(here);
+        self.drive_menu = Some(settle(&menu, &self.font, at.w, at.h, 0.0, lit));
+        // The focus is still on the select: not a move to scroll to.
+        self.drive_seen = cx.focus;
+        self.drive_area = (at.w, at.h);
+        self.notice.clear();
+    }
+
+    /// Input while the menu is open: a click outside or Escape closes it, an
+    /// option picks that drive, a wheel turn over it scrolls.
+    fn drive_menu_input(&mut self, msg: Msg, cx: &Cx) {
+        let last = view::DRIVE_FIRST + settings::LETTERS.len() as rusty_render::Id;
+        match (msg.act, msg.id) {
+            (Act::Key(Key::Escape), _) | (Act::Activate, view::DRIVE_SCRIM) => {
+                self.drive_menu = None;
+            }
+            (Act::Activate, id) if (view::DRIVE_FIRST..last).contains(&id) => {
+                let letter = settings::LETTERS[(id - view::DRIVE_FIRST) as usize];
+                self.settings.set_drive(letter);
+                self.drive_menu = None;
+                self.save();
+            }
+            (Act::Scroll(dy), view::DRIVE_SCROLL) => {
+                let Some((menu, at)) = self.drive_layer(cx) else {
+                    return;
+                };
+                let now = self.drive_menu.unwrap_or(0.0);
+                let to = settle(&menu, &self.font, at.w, at.h, now + dy, None);
+                self.drive_menu = Some(to);
+            }
+            _ => {}
+        }
+    }
+
+    /// Each draw with the menu open: scroll to show the control Tab moved to,
+    /// or close it when a resize left no room for a row.
+    fn scroll_drive_menu(&mut self, cx: &Cx) {
+        let Some(now) = self.drive_menu else { return };
+        let Some((menu, at)) = self.drive_layer(cx) else {
+            self.drive_menu = None;
+            return;
+        };
+        // Reveal the focused option when the focus moved or the box changed
+        // size; the menu's own box, which answers to the select's id, is not
+        // a control to scroll to.
+        let area = (at.w, at.h);
+        let changed = cx.focus != self.drive_seen || area != self.drive_area;
+        self.drive_seen = cx.focus;
+        self.drive_area = area;
+        let moved = cx.focus.filter(|id| changed && *id != view::DRIVE);
+        self.drive_menu = Some(settle(&menu, &self.font, at.w, at.h, now, moved));
     }
 }
 
@@ -229,22 +313,39 @@ fn in_window(line: &str) -> String {
 }
 
 impl App for Control {
+    /// An open menu outgrows its box: Tab must reach the clipped options, and
+    /// `scroll_drive_menu` scrolls to the one it lands on.
+    fn reveals_focus(&self) -> bool {
+        self.drive_menu.is_some()
+    }
+
     fn view(&mut self, cx: &mut Cx) -> Node {
         self.read_session();
         if self.session.is_some() {
             cx.frames.wake_at(cx.now + POLL);
         }
+        self.scroll_drive_menu(cx);
+        self.ring = cx.focus;
         let model = Model {
             settings: &self.settings,
             state: self.state(),
             notice: &self.notice,
             log: &self.log,
             unresolved: self.unresolved.as_deref().map(marker::drive),
+            drive_menu: self.drive_menu,
+            drive_id: view::held(cx.focus),
         };
         view::view(&model, &self.chrome, &self.font, cx.scale, cx.size)
     }
 
     fn update(&mut self, msg: Msg, cx: &mut Cx) {
+        if self.drive_menu.is_some() {
+            return self.drive_menu_input(msg, cx);
+        }
+        let select = view::held(Some(msg.id)) == msg.id;
+        if select && msg.act == Act::Activate && self.session.is_none() {
+            return self.open_drive_menu(cx);
+        }
         let Some(id) = clicked(msg) else { return };
         let pasted = (id == view::PASTE)
             .then(|| cx.clipboard.get_text().ok().flatten())
@@ -263,7 +364,13 @@ impl App for Control {
         let Some(presenter) = &mut self.presenter else {
             return;
         };
-        if let Err(e) = presenter.present(frame, font, (size.width, size.height)) {
+        let frame = view::ringed(
+            frame.clone(),
+            self.ring,
+            &self.chrome,
+            window.scale_factor() as f32,
+        );
+        if let Err(e) = presenter.present(&frame, font, (size.width, size.height)) {
             eprintln!("window: {e}");
         }
     }
@@ -305,6 +412,10 @@ impl Control {
             chrome: Chrome::from_theme(&Theme::default()),
             font,
             presenter: None,
+            drive_menu: None,
+            drive_seen: None,
+            drive_area: (0.0, 0.0),
+            ring: None,
         };
         control.reload();
         control
@@ -419,7 +530,7 @@ mod tests {
     fn tell(control: &mut Control, clipboard: &mut Counting, id: rusty_render::Id, act: Act) {
         let (mut frames, mut window) = (Frames::default(), Commands::default());
         let mut cx = Cx {
-            size: (100.0, 100.0),
+            size: (760.0, 520.0),
             scale: 1.0,
             flags: Default::default(),
             focus: None,
@@ -463,8 +574,18 @@ mod tests {
         assert!(!folder.0.join("ui.json").exists());
         tell(&mut control, &mut clipboard, view::PASTE, Act::Activate);
         assert_eq!(clipboard.reads, 1);
+        // The drive select opens a menu; picking an option sets and saves it.
         tell(&mut control, &mut clipboard, view::DRIVE, Act::Activate);
-        assert_ne!(control.settings, before);
+        assert!(control.drive_menu.is_some());
+        assert_eq!(control.settings, before);
+        tell(
+            &mut control,
+            &mut clipboard,
+            view::DRIVE_FIRST + 3,
+            Act::Activate,
+        );
+        assert!(control.drive_menu.is_none());
+        assert_eq!(control.settings.drive, 'G');
         assert!(folder.0.join("ui.json").exists());
     }
 
@@ -585,5 +706,173 @@ mod tests {
         let said = "mounted read-only on X:; press Enter to unmount";
         assert_eq!(in_window(said), "mounted read-only on X:");
         assert_eq!(in_window("io: no such file"), "io: no such file");
+    }
+
+    #[test]
+    fn an_open_drive_menu_closes_without_a_change_and_only_an_option_picks() {
+        let folder = Folder::new("drive-menu");
+        let mut control = folder.window("ok.db");
+        let mut clipboard = Counting::default();
+        let before = control.settings.clone();
+        for close in [
+            (view::DRIVE_SCRIM, Act::Activate),
+            (view::DRIVE_SCROLL, Act::Key(Key::Escape)),
+        ] {
+            tell(&mut control, &mut clipboard, view::DRIVE, Act::Activate);
+            assert!(control.drive_menu.is_some());
+            // Nothing but the menu acts while it is open.
+            tell(&mut control, &mut clipboard, view::WRITE, Act::Activate);
+            tell(&mut control, &mut clipboard, view::DRIVE, Act::Activate);
+            assert!(control.drive_menu.is_some());
+            assert_eq!(control.settings, before);
+            tell(&mut control, &mut clipboard, close.0, close.1);
+            assert!(control.drive_menu.is_none());
+            assert_eq!(control.settings, before);
+        }
+        assert!(!folder.0.join("ui.json").exists(), "closing saves nothing");
+        tell(&mut control, &mut clipboard, view::DRIVE, Act::Activate);
+        let last = view::DRIVE_FIRST + settings::LETTERS.len() as rusty_render::Id;
+        tell(&mut control, &mut clipboard, last, Act::Activate);
+        assert!(
+            control.drive_menu.is_some(),
+            "past the last option is no option"
+        );
+        assert_eq!(control.settings, before);
+    }
+
+    #[test]
+    fn the_select_keeps_the_focus_a_chosen_option_had_and_opens_again_from_it() {
+        let folder = Folder::new("drive-focus");
+        let mut control = folder.window("ok.db");
+        let mut clipboard = Counting::default();
+        let option = view::DRIVE_FIRST + 2;
+        tell(&mut control, &mut clipboard, view::DRIVE, Act::Activate);
+        tell(&mut control, &mut clipboard, option, Act::Activate);
+        assert!(control.drive_menu.is_none());
+        // The shell's focus is still the option; the closed page answers to it.
+        assert_eq!(view::held(Some(option)), option);
+        assert_eq!(view::held(Some(view::PASTE)), view::DRIVE);
+        assert_eq!(view::held(None), view::DRIVE);
+        tell(&mut control, &mut clipboard, option, Act::Activate);
+        assert!(
+            control.drive_menu.is_some(),
+            "Enter on the held select reopens"
+        );
+    }
+
+    #[test]
+    fn a_resize_that_leaves_no_room_closes_the_menu_and_the_keyboard_recovers() {
+        let folder = Folder::new("drive-resize");
+        let mut control = folder.window("ok.db");
+        let mut clipboard = Counting::default();
+        tell(&mut control, &mut clipboard, view::DRIVE, Act::Activate);
+        assert!(control.drive_menu.is_some());
+        let (mut frames, mut window) = (Frames::default(), Commands::default());
+        let mut cx = Cx {
+            size: (760.0, 20.0),
+            scale: 1.0,
+            flags: Default::default(),
+            focus: Some(view::DRIVE),
+            now: Duration::ZERO,
+            frames: &mut frames,
+            clipboard: &mut clipboard,
+            window: &mut window,
+        };
+        let _ = control.view(&mut cx);
+        assert!(
+            control.drive_menu.is_none(),
+            "no row fits, so the page returns"
+        );
+        assert!(!control.reveals_focus());
+        // Opening again with no room does nothing, and nothing was chosen.
+        control.update(
+            Msg {
+                id: view::DRIVE,
+                act: Act::Activate,
+            },
+            &mut cx,
+        );
+        assert!(control.drive_menu.is_none());
+        assert!(!folder.0.join("ui.json").exists());
+    }
+
+    #[test]
+    fn a_resize_reveals_the_focused_option_but_a_wheel_turn_is_kept() {
+        let folder = Folder::new("drive-reveal");
+        let mut control = folder.window("ok.db");
+        let mut clipboard = Counting::default();
+        let (mut frames, mut window) = (Frames::default(), Commands::default());
+        let focus = view::DRIVE_FIRST + 20; // X:
+        let mut cx = Cx {
+            size: (760.0, 520.0),
+            scale: 1.0,
+            flags: Default::default(),
+            focus: Some(view::DRIVE),
+            now: Duration::ZERO,
+            frames: &mut frames,
+            clipboard: &mut clipboard,
+            window: &mut window,
+        };
+        control.update(
+            Msg {
+                id: view::DRIVE,
+                act: Act::Activate,
+            },
+            &mut cx,
+        );
+        let visible = |control: &Control, cx: &Cx| {
+            let (menu, at) = control.drive_layer(cx).expect("room");
+            let at_offset = control.drive_menu.expect("open");
+            rusty_ui::settle(&menu, &control.font, at.w, at.h, at_offset, Some(focus)) == at_offset
+        };
+        cx.focus = Some(focus);
+        let _ = control.view(&mut cx);
+        assert!(visible(&control, &cx), "Tab brought X: into view");
+        // A wheel turn away with the same geometry stays put.
+        control.update(
+            Msg {
+                id: view::DRIVE_SCROLL,
+                act: Act::Scroll(-40.0),
+            },
+            &mut cx,
+        );
+        let turned = control.drive_menu;
+        let _ = control.view(&mut cx);
+        assert_eq!(control.drive_menu, turned);
+        // A shorter window shrinks the box: X: is revealed again.
+        cx.size = (760.0, 200.0);
+        let _ = control.view(&mut cx);
+        assert!(visible(&control, &cx), "the resize kept X: in view");
+    }
+
+    #[test]
+    fn reopening_shows_the_option_that_still_holds_the_focus() {
+        let folder = Folder::new("drive-reopen");
+        let mut control = folder.window("ok.db");
+        let mut clipboard = Counting::default();
+        let (mut frames, mut window) = (Frames::default(), Commands::default());
+        let first = view::DRIVE_FIRST; // D:, far from the default X:
+        let mut cx = Cx {
+            size: (760.0, 520.0),
+            scale: 1.0,
+            flags: Default::default(),
+            focus: Some(first),
+            now: Duration::ZERO,
+            frames: &mut frames,
+            clipboard: &mut clipboard,
+            window: &mut window,
+        };
+        control.update(
+            Msg {
+                id: first,
+                act: Act::Activate,
+            },
+            &mut cx,
+        );
+        let (menu, at) = control.drive_layer(&cx).expect("room");
+        let offset = control.drive_menu.expect("open");
+        let shown = rusty_ui::settle(&menu, &control.font, at.w, at.h, offset, Some(first));
+        assert_eq!(shown, offset, "D: is in view, not X:");
+        assert_eq!(offset, 0.0);
     }
 }
