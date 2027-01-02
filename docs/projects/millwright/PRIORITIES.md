@@ -25,6 +25,7 @@ Tiers:
 | pythrust | Normal | none | project-priorities |
 | rusty_mill | Normal | G0 (this rule); G1 token broker, switched on only after the g1 ruleset change is live and test E has run | project-priorities, token-broker-go-live |
 | ai_env_manager | Normal | M0 core and linker (Ai Env Manager's own milestone, not a Millwright one) | ai-env-manager-priority |
+| nexus_nodes | Normal | none (step one, the nexus_nodes library and nxn command, then step two, the Wheelhouse Nodes tab (D1305), are Nexus Nodes' own, not Millwright milestones) | D1306 |
 | converge_continuum | Low (not paused) | S3 after X4 | project-priorities |
 | communications | Low | S2 (one trial, then close) | project-priorities |
 | rusty_fclone | Low | L3 verdict compares against it | project-priorities |

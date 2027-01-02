@@ -1,0 +1,20 @@
+[package]
+name = "nexus_nodes"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "Nexus Nodes: the machines in your SSH config and your tailnet as one list, and the route to each. Asks the installed `ssh` and `tailscale`; speaks no protocol itself."
+repository = "https://github.com/Rusty-Mill/rusty_mill"
+publish = false
+
+[package.metadata.rusty_mill]
+layer = "libs"
+
+[dependencies]
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+ts-types = { workspace = true }
+
+[lints]
+workspace = true
