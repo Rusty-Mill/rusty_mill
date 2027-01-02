@@ -56,13 +56,23 @@ fn read(file: &Path, home: &Path, depth: u8, found: &mut Found) -> Result<(), Er
     };
     for line in text.lines() {
         let (key, value) = split_key(line);
-        if key.eq_ignore_ascii_case("host") {
-            words(value).iter().for_each(|word| found.add(word));
-        } else if key.eq_ignore_ascii_case("include") {
-            for word in words(value) {
-                for file in included(&word, home)? {
-                    read(&file, home, depth + 1, found)?;
-                }
+        let include = key.eq_ignore_ascii_case("include");
+        if !include && !key.eq_ignore_ascii_case("host") {
+            continue;
+        }
+        let words = words(value).ok_or_else(|| {
+            Error::Config(format!(
+                "{}: a quote is left open in a {key} line",
+                file.display()
+            ))
+        })?;
+        if !include {
+            words.iter().for_each(|word| found.add(word));
+            continue;
+        }
+        for word in words {
+            for file in included(&word, home)? {
+                read(&file, home, depth + 1, found)?;
             }
         }
     }
@@ -81,30 +91,38 @@ fn split_key(line: &str) -> (&str, &str) {
         })
 }
 
-/// The words of a value: split at spaces outside double quotes, up to a
-/// comment.
-fn words(value: &str) -> Vec<String> {
-    let (mut words, mut word) = (Vec::new(), String::new());
-    let (mut quoted, mut started) = (false, false);
-    for c in value.chars() {
+/// The words of a value, split as OpenSSH's `argv_split` does: single or
+/// double quotes hold a word together, `\\` takes the meaning from a quote, a
+/// backslash or an unquoted space, and a word that starts with `#` begins a
+/// comment. `None` if a quote is left open, which `ssh` refuses.
+fn words(value: &str) -> Option<Vec<String>> {
+    let (mut words, mut word) = (Vec::new(), None::<String>);
+    let mut quote = None;
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        let blank = quote.is_none() && c.is_whitespace();
+        if blank {
+            words.extend(word.take());
+            continue;
+        }
+        if c == '#' && word.is_none() {
+            break;
+        }
+        let word = word.get_or_insert_default();
         match c {
-            '"' => (quoted, started) = (!quoted, true),
-            '#' if !quoted && !started => break,
-            c if c.is_whitespace() && !quoted => {
-                if std::mem::take(&mut started) {
-                    words.push(std::mem::take(&mut word));
-                }
+            '\\' => {
+                let bare = quote.is_none();
+                let escaped =
+                    chars.next_if(|n| matches!(n, '\'' | '"' | '\\') || (bare && *n == ' '));
+                word.push(escaped.unwrap_or(c));
             }
-            c => {
-                word.push(c);
-                started = true;
-            }
+            '\'' | '"' if quote.is_none() => quote = Some(c),
+            c if quote == Some(c) => quote = None,
+            c => word.push(c),
         }
     }
-    if started {
-        words.push(word);
-    }
-    words
+    words.extend(word);
+    quote.is_none().then_some(words)
 }
 
 /// The files `Include word` reads, sorted. `*` and `?` match in any part of
@@ -262,6 +280,40 @@ mod tests {
         assert!(matches!(home.hosts(), Err(Error::Config(e)) if e.contains("too deep")));
         home.file("config", "Include [ab].conf\n");
         assert!(matches!(home.hosts(), Err(Error::Config(e)) if e.contains("can't follow")));
+    }
+
+    #[test]
+    fn words_split_as_openssh_splits_them() {
+        for (value, want) in [
+            (
+                r#"'box' "two words" a"b c"d"#,
+                vec!["box", "two words", "ab cd"],
+            ),
+            (
+                r#"my\ conf 'it"s' "it's" \"q"#,
+                vec!["my conf", "it\"s", "it's", "\"q"],
+            ),
+            (
+                r"conf.d\hosts a\\b 'a\ b'",
+                vec![r"conf.d\hosts", r"a\b", r"a\ b"],
+            ),
+            ("a#b '#c' # d", vec!["a#b", "#c"]),
+            ("'' ", vec![""]),
+        ] {
+            let want: Vec<String> = want.into_iter().map(String::from).collect();
+            assert_eq!(words(value), Some(want), "{value}");
+        }
+        assert_eq!(words("'open"), None);
+    }
+
+    #[test]
+    fn a_quoted_include_is_followed_and_an_open_quote_is_an_error() {
+        let home = Home::new("quotes");
+        home.file("config", "Include 'conf.d/my hosts'\nHost 'box'\n")
+            .file("conf.d/my hosts", "Host inner\n");
+        assert_eq!(home.hosts(), Ok(vec!["inner".into(), "box".into()]));
+        home.file("config", "Host 'box\n");
+        assert!(matches!(home.hosts(), Err(Error::Config(e)) if e.contains("quote")));
     }
 
     #[test]
