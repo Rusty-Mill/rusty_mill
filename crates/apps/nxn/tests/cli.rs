@@ -108,11 +108,7 @@ fn route_shows_the_jump_and_only_its_path() {
 #[test]
 fn ssh_gets_the_host_or_the_machines_full_name_and_its_exit_code_comes_back() {
     let home = Home::new("ssh", "Host web\n", STATUS);
-    for (node, given) in [
-        ("web", "web"),
-        ("box", "box.t.ts.net"),
-        ("me@else", "me@else"),
-    ] {
+    for (node, given) in [("web", "web"), ("box", "box.t.ts.net")] {
         let got = home.nxn(&["ssh", node]);
         assert_eq!(out(&got), format!("ssh got: -- {given}\n"));
         assert_eq!(got.status.code(), Some(7));
@@ -128,6 +124,18 @@ fn a_shown_name_opens_the_machine_it_was_shown_for() {
             out(&home.nxn(&["ssh", node])),
             format!("ssh got: -- {given}\n")
         );
+    }
+}
+
+#[test]
+fn a_listed_machine_that_has_gone_is_not_handed_to_ssh() {
+    let home = Home::new("gone", "Host web\n", STATUS);
+    assert!(out(&home.nxn(&["ls"])).contains("box "));
+    fs::write(home.0.join("status.json"), r#"{"BackendState":"Running"}"#).expect("status");
+    for command in ["ssh", "route"] {
+        let got = home.nxn(&[command, "box"]);
+        assert_eq!((got.status.code(), out(&got)), (Some(1), String::new()));
+        assert!(err(&got).contains("no machine `box`"), "{}", err(&got));
     }
 }
 

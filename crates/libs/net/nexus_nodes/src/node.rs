@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::{Error, Machine, Resolved, Target};
+use crate::{Error, Machine, Resolved, Target, printable};
 
 /// A machine you can open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,12 +61,12 @@ struct Entry<'a> {
 }
 
 /// Names every machine, whether or not a host stands for it, so that a name
-/// means the same here and in [`named`]. `ssh` is given the full name, or an
-/// address where an SSH host has that name and its config would lead
-/// elsewhere. A short name is shown only when nothing else has it. A machine
-/// all of whose names and addresses are SSH hosts is left to those hosts.
+/// means the same here and in [`named`], in whatever order the machines come.
+/// `ssh` is given the full name if only this machine has it and no SSH host
+/// does, else the first address of which that is true. A machine with neither
+/// can't be told apart, so it gets no entry. A short name is shown only when
+/// nothing else has it.
 fn entries<'a>(hosts: &[Target], machines: &'a [Machine]) -> Vec<Entry<'a>> {
-    let lower = |name: &str| name.to_ascii_lowercase();
     let mut taken: HashSet<String> = hosts.iter().map(|h| lower(h.as_str())).collect();
     let mut shorts: HashMap<String, usize> = HashMap::new();
     for machine in machines {
@@ -80,17 +80,18 @@ fn entries<'a>(hosts: &[Target], machines: &'a [Machine]) -> Vec<Entry<'a>> {
             .filter_map(|ip| Target::new(&ip.to_string()).ok());
         let target = std::iter::once(machine.target.clone())
             .chain(addresses)
-            .find(|t| taken.insert(lower(t.as_str())));
+            .find(|t| !taken.contains(&lower(t.as_str())) && count(machines, t.as_str()) == 1);
         let Some(target) = target else {
             continue;
         };
         let short = lower(machine.short());
-        let alone = shorts.get(&short) == Some(&1) && taken.insert(short);
+        let alone = shorts.get(&short) == Some(&1) && !taken.contains(&short);
         let name = if alone {
             machine.short()
         } else {
             target.as_str()
         };
+        taken.insert(lower(name));
         entries.push(Entry {
             name: name.to_owned(),
             target,
@@ -100,28 +101,41 @@ fn entries<'a>(hosts: &[Target], machines: &'a [Machine]) -> Vec<Entry<'a>> {
     entries
 }
 
+fn lower(name: &str) -> String {
+    name.to_ascii_lowercase()
+}
+
+/// How many machines have `host` as their full name or an address.
+fn count(machines: &[Machine], host: &str) -> usize {
+    machines.iter().filter(|m| m.is(host)).count()
+}
+
 /// What to give `ssh` for the tailnet machine [`merge`] shows as `name`, or
-/// whose full name or address it is; `None` if there is none. An error if
-/// `name` is the short name of several.
-pub fn named(hosts: &[Target], machines: &[Machine], name: &str) -> Result<Option<Target>, Error> {
+/// that alone has it as its full name or address. An error if several have it
+/// or none does: a machine that has left the tailnet since it was listed must
+/// not turn into whatever `ssh` makes of its name.
+pub fn named(hosts: &[Target], machines: &[Machine], name: &str) -> Result<Target, Error> {
     let entries = entries(hosts, machines);
+    let machine = find(machines, name);
     let found = entries
         .iter()
         .find(|e| e.name.eq_ignore_ascii_case(name))
-        .or_else(|| entries.iter().find(|e| e.machine.is(name)));
+        .or_else(|| entries.iter().find(|e| Some(e.machine) == machine));
     if let Some(entry) = found {
-        return Ok(Some(entry.target.clone()));
+        return Ok(entry.target.clone());
     }
-    let same = |m: &&Machine| m.short().eq_ignore_ascii_case(name);
-    if machines.iter().filter(same).count() > 1 {
-        return Err(Error::Ambiguous(name.to_owned()));
+    let called = |m: &&Machine| m.is(name) || m.short().eq_ignore_ascii_case(name);
+    match machines.iter().filter(called).count() {
+        0 => Err(Error::Unknown(printable(name))),
+        _ => Err(Error::Ambiguous(printable(name))),
     }
-    Ok(None)
 }
 
-/// The machine whose full name or address is `host`.
+/// The one machine whose full name or address is `host`; none if several
+/// have it, since nothing says which of them `ssh` would reach.
 pub(crate) fn find<'a>(machines: &'a [Machine], host: &str) -> Option<&'a Machine> {
-    machines.iter().find(|m| m.is(host))
+    let mut found = machines.iter().filter(|m| m.is(host));
+    found.next().filter(|_| found.next().is_none())
 }
 
 #[cfg(test)]
@@ -182,7 +196,7 @@ mod tests {
                 assert!(!targets.contains(&node.target), "{} is a host", node.name);
                 assert_eq!(
                     named(&targets, machines, &node.name),
-                    Ok(Some(node.target.clone()))
+                    Ok(node.target.clone())
                 );
             }
         }
@@ -215,19 +229,13 @@ mod tests {
         let both = [box1, box2];
         let shown = assert_round_trip(&[("work", "100.64.0.1")], &both);
         assert_eq!(shown[1], pair("BOX.other.ts.net", "BOX.other.ts.net"));
-        // Two machines the status gives one full name.
-        let twins = [1, 2].map(|n| peer("box.t.ts.net", &format!("100.64.0.{n}"), Path::Unknown));
-        assert_eq!(
-            assert_round_trip(&[], &twins)[1],
-            pair("100.64.0.2", "100.64.0.2")
-        );
     }
 
     #[test]
     fn a_short_name_of_two_machines_is_refused_and_an_unknown_one_is_not_ours() {
         let one = peer("box.t.ts.net", "100.64.0.1", Path::Unknown);
         let two = peer("box.other.ts.net", "100.64.0.2", Path::Unknown);
-        let target = |t: &str| Ok(Some(Target::new(t).expect("name")));
+        let target = |t: &str| Ok(Target::new(t).expect("name"));
         // A machine that joins the tailnet later can't take over the name.
         assert_eq!(
             named(&[], std::slice::from_ref(&one), "BOX"),
@@ -240,7 +248,47 @@ mod tests {
         );
         assert_eq!(named(&[], &both, "box.t.ts.net."), target("box.t.ts.net"));
         assert_eq!(named(&[], &both, "100.64.0.2"), target("box.other.ts.net"));
-        assert_eq!(named(&[], &both, "web"), Ok(None));
+        assert_eq!(named(&[], &both, "web"), Err(Error::Unknown("web".into())));
+    }
+
+    #[test]
+    fn machines_with_one_full_name_are_told_apart_by_address_only() {
+        let one = peer("box.t.ts.net", "100.64.0.1", Path::Unknown);
+        let two = peer("box.t.ts.net", "100.64.0.2", Path::Unknown);
+        for both in [[one.clone(), two.clone()], [two.clone(), one.clone()]] {
+            for (name, target) in assert_round_trip(&[], &both) {
+                assert_eq!(name, target);
+                assert!(name.starts_with("100.64.0."), "{name}");
+            }
+            for name in ["box", "box.t.ts.net"] {
+                assert_eq!(named(&[], &both, name), Err(Error::Ambiguous(name.into())));
+            }
+            // A host that goes to the shared name belongs to neither.
+            let nodes = merge(vec![host("work", "box.t.ts.net")], &both);
+            assert!(nodes[0].machine.is_none() && nodes.len() == 3);
+        }
+
+        // Nothing tells these apart, so neither can be chosen.
+        let same = [one.clone(), one];
+        assert_eq!(merge(Vec::new(), &same), Vec::new());
+        assert_eq!(
+            named(&[], &same, "100.64.0.1"),
+            Err(Error::Ambiguous("100.64.0.1".into()))
+        );
+    }
+
+    #[test]
+    fn a_name_keeps_its_machine_or_stops_working_when_the_tailnet_changes() {
+        let one = peer("box.t.ts.net", "100.64.0.1", Path::Unknown);
+        let two = peer("pi.t.ts.net", "100.64.0.2", Path::Unknown);
+        let before = assert_round_trip(&[], &[one.clone(), two.clone()]);
+        let mut after = assert_round_trip(&[], &[two.clone(), one]);
+        after.reverse();
+        assert_eq!(before, after);
+        for name in ["box", "box.t.ts.net", "100.64.0.1"] {
+            let gone = named(&[], std::slice::from_ref(&two), name);
+            assert_eq!(gone, Err(Error::Unknown(name.into())));
+        }
     }
 
     #[test]

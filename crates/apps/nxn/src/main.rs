@@ -10,7 +10,8 @@ Usage: nxn ls             list the machines in your SSH config and tailnet
        nxn route NODE     show the hops to one
        nxn ssh NODE       open SSH to one
 
-NODE is a name `nxn ls` shows, or anything `ssh` takes.
+NODE is a name `nxn ls` shows, or a tailnet machine's full name or address.
+For any other address, use `ssh` itself.
 
 `ls` and `route` log in nowhere, but they evaluate your SSH config with
 `ssh -G`, which runs its `Match exec` commands and may look names up in DNS.
@@ -193,8 +194,9 @@ fn path(path: &Path) -> String {
 }
 
 /// What to give `ssh` for the node a person typed. An SSH config host wins
-/// and needs no Tailscale; a tailnet machine is found by the name `nxn ls`
-/// shows; anything else is left to `ssh`.
+/// and needs no Tailscale; else it must be a tailnet machine. A name that is
+/// neither is refused, so one that was listed and has gone since never turns
+/// into an address of its own.
 fn pick(
     tools: &Tools,
     name: &str,
@@ -205,7 +207,7 @@ fn pick(
     if hosts.contains(&target) {
         return Ok(target);
     }
-    Ok(node::named(&hosts, &machines(), name)?.unwrap_or(target))
+    node::named(&hosts, &machines(), name)
 }
 
 /// Hands the terminal to `ssh`, and its exit code back.

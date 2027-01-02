@@ -40,9 +40,12 @@ pub enum Error {
     /// Tailscale is installed but not connected.
     #[error("Tailscale is not connected (state: {0})")]
     TailnetDown(String),
-    /// A short name that several tailnet machines have.
-    #[error("`{0}` is the name of more than one tailnet machine; use the full name `nxn ls` shows")]
+    /// A name or address that several tailnet machines have.
+    #[error("`{0}` means more than one tailnet machine; use a name `nxn ls` shows")]
     Ambiguous(String),
+    /// A name that no listed machine has now, whatever it was before.
+    #[error("no machine `{0}` in your SSH config or tailnet; `ssh` itself takes any other address")]
+    Unknown(String),
     /// Jump hosts that lead back to themselves.
     #[error("the jump hosts of `{0}` go round in a loop")]
     JumpLoop(String),
