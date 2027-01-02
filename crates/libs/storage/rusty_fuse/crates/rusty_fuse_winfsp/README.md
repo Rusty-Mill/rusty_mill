@@ -17,6 +17,37 @@ redistributes it. Without it, `mount_ro` returns `MountError::DriverMissing`.
 not exist yet. Dropping the returned `Mount` unmounts. `mount_rw` does the same for a
 `rusty_fuse::Writable` backend.
 
+## Read-only metadata caching
+
+Caching is off by default. On `mount_ro`, `Filesystem::attr_ttl(id)` sets the
+lifetime of information for an open handle. For a positive `GetSecurityByName`
+answer the lifetime is the shortest of `attr_ttl(NodeId::ROOT)` and every
+`Entry::ttl` along the path. A zero anywhere disables reuse. Opening a path
+still resolves it afresh. Errors, data and writable mounts are not cached by
+this adapter. A paged directory listing keeps its existing per-open snapshot.
+
+For early invalidation, record a monotonic `Instant` **after** each external
+change becomes visible. Have `attr_ttl` return the smaller of the configured
+TTL and the time since that event, for example:
+
+```rust,ignore
+fn attr_ttl(&self, _id: NodeId) -> Ttl {
+    let changed = *self.last_change.lock().expect("watch clock");
+    Ttl(changed.map_or(self.ttl, |at: Instant| self.ttl.min(at.elapsed())))
+}
+```
+
+Keep that timestamp across calls, including for the root. On the next query,
+any reply whose lookup began before the event is too old, even if the lookup
+finished after it. This also works for multiple mounts. Without a watch,
+constant TTLs permit stale replies until expiry. The adapter does not start a
+watch or send Windows change notifications. WinFsp's own volume-wide timeouts
+stay zero so they cannot mask revocation or override shorter leases.
+
+On an approved Windows test host with the driver, run the opt-in name and
+open-handle checks with
+`cargo test -p rusty_fuse_winfsp --features winfsp --lib through_winfsp -- --ignored`.
+
 ## Mount a virtualized markdown store
 
 The `mount_vmd` example serves a SQLite document store (`rusty_vmd_sqlite`), and optionally a
