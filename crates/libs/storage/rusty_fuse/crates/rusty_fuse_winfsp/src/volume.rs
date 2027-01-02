@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusty_fuse::{
     Attr, Cookie, DirEntry, DirSink, Errno, Filesystem, Handle, Name, NodeId, NodeKind, OpenFlags,
-    Verifier, Writable,
+    Ttl, Verifier, Writable,
 };
 
 use crate::abi::{DirInfo, FileInfo};
@@ -150,6 +150,7 @@ struct Held {
 
 struct OpenNode {
     found: Found,
+    attrs: Mutex<Option<cache::Cached>>,
     /// A directory's parent, for `..`; `None` for the root and for files. Its lookup
     /// reference is held as long as this open, or a backend that reclaims nodes would
     /// drop it.
@@ -172,6 +173,7 @@ pub(crate) struct Volume {
     /// Open files by the context value handed to WinFsp. A map, not raw pointers, so a
     /// stale or unknown context is an error instead of a memory fault.
     open: RwLock<HashMap<u64, Arc<OpenNode>>>,
+    paths: cache::Paths,
     next: AtomicU64,
     /// Entries left out of listings, for the divergence record.
     skipped: Mutex<BTreeSet<Skipped>>,
@@ -184,6 +186,7 @@ impl Volume {
             writer: None,
             appending: Mutex::new(()),
             open: RwLock::new(HashMap::new()),
+            paths: cache::Paths::default(),
             next: AtomicU64::new(1),
             skipped: Mutex::new(BTreeSet::new()),
         }
@@ -274,7 +277,12 @@ impl Volume {
     /// Looks `name` up in `parent`. A symlink is reported as absent: the mount has no
     /// reparse points, so there is nothing correct to open.
     fn step(&self, parent: NodeId, name: Name<'_>) -> Result<Found, Errno> {
+        self.step_with_ttl(parent, name, &mut Ttl::default())
+    }
+
+    fn step_with_ttl(&self, parent: NodeId, name: Name<'_>, ttl: &mut Ttl) -> Result<Found, Errno> {
         let entry = self.fs.lookup(parent, name)?;
+        *ttl = (*ttl).min(entry.ttl);
         let found = Found {
             id: entry.id,
             attr: entry.attr,
@@ -290,6 +298,14 @@ impl Volume {
     /// Walks `path`, returning the node and its parent. Both may hold a lookup reference,
     /// which the caller gives back; an error leaves none held.
     fn resolve(&self, path: &[u16]) -> Result<(Found, Option<Found>), Ntstatus> {
+        self.resolve_with_ttl(path, &mut Ttl::default())
+    }
+
+    fn resolve_with_ttl(
+        &self,
+        path: &[u16],
+        ttl: &mut Ttl,
+    ) -> Result<(Found, Option<Found>), Ntstatus> {
         let mut at = self.root()?;
         let mut parent: Option<Found> = None;
         let mut parts = components(path).peekable();
@@ -306,7 +322,7 @@ impl Volume {
                     other => ntstatus(other),
                 })
                 .and_then(|name| {
-                    self.step(at.id, name).map_err(|e| match e {
+                    self.step_with_ttl(at.id, name, ttl).map_err(|e| match e {
                         Errno::NoEnt | Errno::NotDir if !last => STATUS_OBJECT_PATH_NOT_FOUND,
                         other => ntstatus(other),
                     })
@@ -323,17 +339,6 @@ impl Volume {
             }
         }
         Ok((at, parent))
-    }
-
-    /// The information for `path`, holding nothing open, and whether it may be
-    /// changed.
-    pub(crate) fn stat(&self, path: &[u16]) -> Result<(FileInfo, bool), Ntstatus> {
-        let (found, parent) = self.resolve(path)?;
-        self.forget_both(&found, parent.as_ref());
-        Ok((
-            self.file_info(found.id, &found.attr),
-            self.may_change(&found.attr),
-        ))
     }
 
     /// Whether the node behind `context` may be changed.
@@ -399,11 +404,12 @@ impl Volume {
     ) -> Result<(u64, FileInfo), Ntstatus> {
         let node = OpenNode {
             found,
+            attrs: Mutex::new(None),
             parent,
             held: Mutex::new(held),
             listing: Mutex::new(None),
         };
-        let info = match self.info_of(&node) {
+        let info = match self.cached_info(&node) {
             Ok(info) => info,
             Err(status) => {
                 self.release(&node);
@@ -464,7 +470,7 @@ impl Volume {
 
     pub(crate) fn info(&self, context: u64) -> Result<FileInfo, Ntstatus> {
         let node = self.node(context)?;
-        self.info_of(&node)
+        self.cached_info(&node)
     }
 
     /// Reads from `offset`; [`STATUS_END_OF_FILE`] when there is nothing there.
@@ -581,6 +587,7 @@ impl DirSink for Collect {
     }
 }
 
+mod cache;
 mod write;
 
 #[cfg(test)]

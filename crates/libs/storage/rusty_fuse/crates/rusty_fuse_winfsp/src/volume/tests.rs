@@ -1,7 +1,7 @@
-//! `Volume` against `memfs`, with no mount, on every OS.
+//! `Volume` against `memfs` on every OS. Only the ignored Windows check mounts.
 
-use rusty_fuse::Ttl;
 use rusty_fuse_conformance::{big_contents, MemFs, HELLO};
+use std::time::{Duration, Instant};
 
 use super::*;
 
@@ -223,6 +223,8 @@ fn the_backend_opens_a_file_only_for_data_access() {
         inner: MemFs::with_fixture().expect("fixture loads"),
         held: 0.into(),
         open: 0.into(),
+        ttl: Ttl::ZERO,
+        watch: Mutex::new(Watch::Quiet),
     });
     let volume = Volume::new(fs.clone());
     for access in [0, 0x80, 0x0012_0080] {
@@ -244,19 +246,144 @@ fn the_backend_opens_a_file_only_for_data_access() {
     assert_eq!(fs.held.load(Ordering::SeqCst), 0);
 }
 
+fn watched() -> (Arc<Counting>, Volume) {
+    let fs = Arc::new(Counting {
+        inner: MemFs::with_fixture().expect("fixture loads"),
+        held: 0.into(),
+        open: 0.into(),
+        ttl: Ttl(Duration::from_secs(3600)),
+        watch: Mutex::new(Watch::Quiet),
+    });
+    (fs.clone(), Volume::new(fs))
+}
+
+#[test]
+fn watch_event_drops_a_cached_name_before_expiry() {
+    let (fs, volume) = watched();
+    let path = wide("\\hello.txt");
+    let first = volume.stat(&path).expect("present");
+    fs.inner
+        .unlink(NodeId::ROOT, name("hello.txt"))
+        .expect("external unlink");
+    assert_eq!(volume.stat(&path), Ok(first), "unexpired positive lookup");
+    *fs.watch.lock().expect("watch clock") = Watch::Changed(Instant::now());
+    assert_eq!(volume.stat(&path), Err(ntstatus(Errno::NoEnt)));
+    assert_eq!(fs.held.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn watch_event_refreshes_an_open_files_attributes() {
+    let (fs, volume) = watched();
+    let (handle, first) = volume.open(&wide("\\hello.txt"), 0, 0).expect("open");
+    assert_eq!(volume.info(handle), Ok(first));
+    let id = fs
+        .inner
+        .lookup(NodeId::ROOT, name("hello.txt"))
+        .expect("lookup")
+        .id;
+    fs.inner
+        .set_len(id, Handle::NONE, 1)
+        .expect("external truncate");
+    assert_eq!(volume.info(handle), Ok(first), "unexpired attributes");
+    *fs.watch.lock().expect("watch clock") = Watch::Changed(Instant::now());
+    assert_eq!(volume.info(handle).expect("refresh").file_size, 1);
+    fs.inner.forget(id, 1);
+    volume.close(handle);
+    assert_eq!(fs.held.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn withdrawing_a_lease_cannot_resurrect_an_old_name() {
+    let (fs, volume) = watched();
+    let path = wide("\\hello.txt");
+    volume.stat(&path).expect("populate");
+    fs.inner
+        .unlink(NodeId::ROOT, name("hello.txt"))
+        .expect("external unlink");
+    // A paused watch grants no lease. After resync the backend grants the
+    // original TTL again, but the invalidated answer must stay gone.
+    *fs.watch.lock().expect("watch clock") = Watch::Paused;
+    assert_eq!(volume.stat(&path), Err(ntstatus(Errno::NoEnt)));
+    *fs.watch.lock().expect("watch clock") = Watch::Quiet;
+    assert_eq!(volume.stat(&path), Err(ntstatus(Errno::NoEnt)));
+}
+
+#[test]
+fn zero_ttl_ancestor_prevents_a_cached_descendant() {
+    let (fs, volume) = watched();
+    let path = wide("\\dir\\a.txt");
+    volume.stat(&path).expect("present");
+    let dir = fs
+        .inner
+        .lookup(NodeId::ROOT, name("dir"))
+        .expect("directory")
+        .id;
+    fs.inner
+        .unlink(dir, name("a.txt"))
+        .expect("external unlink");
+    fs.inner.forget(dir, 1);
+    assert_eq!(volume.stat(&path), Err(ntstatus(Errno::NoEnt)));
+    assert_eq!(fs.held.load(Ordering::SeqCst), 0);
+}
+
+#[cfg(all(windows, feature = "winfsp"))]
+#[test]
+#[ignore = "requires an approved Windows host with WinFsp installed"]
+fn watch_event_refreshes_metadata_through_winfsp() {
+    let (fs, _) = watched();
+    let point = std::env::temp_dir().join(format!("rusty-fuse-ttl-{}", std::process::id()));
+    let _mount = crate::mount_ro(fs.clone(), point.to_str().expect("mount path")).expect("mount");
+    let file = std::fs::File::open(point.join("hello.txt")).expect("open");
+    let len = || file.metadata().expect("query open handle").len();
+    let original = len();
+    assert!(original > 1);
+    let id = fs
+        .inner
+        .lookup(NodeId::ROOT, name("hello.txt"))
+        .expect("lookup")
+        .id;
+    fs.inner
+        .set_len(id, Handle::NONE, 1)
+        .expect("external truncate");
+    fs.inner.forget(id, 1);
+    assert_eq!(len(), original, "cached before notification");
+    *fs.watch.lock().expect("watch clock") = Watch::Changed(Instant::now());
+    assert_eq!(len(), 1);
+}
+
+enum Watch {
+    Quiet,
+    Changed(Instant),
+    Paused,
+}
+
 /// Counts references so leaks and double forgets show.
 struct Counting {
     inner: MemFs,
+    ttl: Ttl,
+    watch: Mutex<Watch>,
     held: std::sync::atomic::AtomicI64,
     open: std::sync::atomic::AtomicI64,
 }
 
 impl Filesystem for Counting {
+    fn attr_ttl(&self, _: NodeId) -> Ttl {
+        match *self.watch.lock().expect("watch clock") {
+            Watch::Quiet => self.ttl,
+            Watch::Changed(at) => self.ttl.min(Ttl(at.elapsed())),
+            Watch::Paused => Ttl::ZERO,
+        }
+    }
+
     fn lookup(&self, parent: NodeId, name: Name<'_>) -> Result<rusty_fuse::Entry, Errno> {
         let entry = self.inner.lookup(parent, name)?;
         self.held.fetch_add(1, Ordering::SeqCst);
         Ok(rusty_fuse::Entry {
-            ttl: Ttl::ZERO,
+            ttl: if name.as_bytes() == b"dir" {
+                Ttl::ZERO
+            } else {
+                self.ttl
+            },
             ..entry
         })
     }
@@ -301,6 +428,8 @@ fn every_lookup_and_open_is_given_back() {
         inner: MemFs::with_fixture().expect("fixture loads"),
         held: 0.into(),
         open: 0.into(),
+        ttl: Ttl::ZERO,
+        watch: Mutex::new(Watch::Quiet),
     });
     let volume = Volume::new(fs.clone());
     for path in ["\\", "\\dir\\a.txt", "\\dir\\nope", "\\hello.txt\\x\\y"] {
