@@ -12,7 +12,7 @@
 | Ball collision radius (uu) | 91.25 | 91.25 (`body.rs:123`) | 0 | match; rest height 93.15 = `BALL_RADIUS` (`body.rs:114`) |
 | Ball mass / max speed / max spin | 30 / 6000 / 6 | 30 / 6000 / 6 (`body.rs:153`, `world.rs:28,35`) | 0 | match |
 | Ball restitution | 0.6 | 0.6 body value (`body.rs:328`); ball–arena contact `max(0.6, 0.3)` = 0.6 (`world.rs:56-61`) | 0 | match for the ball–arena pair |
-| Ball drag | linear coefficient ≈ **0.030562** /s (fitted from terminal velocity) | `linear_damping` 0.03 applied as `v *= (1 − 0.03)^dt` (`body.rs:328`, `integrate.rs:35`), i.e. a continuous rate −ln 0.97 = **0.030459** /s | −0.000103 /s (−0.34 %) | small, see below |
+| Ball drag | linear coefficient ≈ **0.030562** /s (fitted from terminal velocity) | `linear_damping` 0.03 applied as `v *= (1 − 0.03)^dt` (`body.rs:328`, `integrate.rs:37`), i.e. a continuous rate −ln 0.97 = **0.030459** /s | −0.000103 /s (−0.34 %) | small, see below |
 | Ball terminal velocity (uu/s) | 21 268.2 (= 650 / 0.030562) | 650 / 0.030459 = 21 340.0 | +71.8 (+0.34 %) | follows from drag row |
 | Car mass / max speed / no-boost speed | 180 / 2300 / 1410 | 180 / 2300 / 1410 (`body.rs:159`, `drive/mod.rs:316,351`) | 0 | match |
 | Boost use (/s) | 33.3 | 33.3 (`drive/boost.rs:43`) | 0 | match |
@@ -31,7 +31,7 @@ The wiki fits a *linear-in-speed* coefficient to the observed terminal velocity;
 
 ## Turning curvature
 
-The wiki gives a piecewise-linear curvature against forward speed at full throttle and full steer. The port has no curvature table: it has RocketSim's front-wheel steer-angle curve (`ground.rs:78`), and turning comes out of per-wheel side impulses (ADR-0016). The nearest formula is the no-slip bicycle model over the Octane wheelbase 85 uu (`ground.rs:96-97`, `drive/mod.rs:292-301`): curvature = tan(steer angle) / 85. That is the turn rate grip-limited steering *approaches*, not what the simulator produces.
+The wiki gives a piecewise-linear curvature against forward speed at full throttle and full steer. The port has no curvature table: it has RocketSim's front-wheel steer-angle curve (`ground.rs:78`), and turning comes out of per-wheel side impulses (ADR-0016). The nearest formula is the no-slip bicycle model over the Octane wheelbase 85 uu (`ground.rs:94-95`, `drive/mod.rs:292-301`): curvature = tan(steer angle) / 85. That is the turn rate grip-limited steering *approaches*, not what the simulator produces.
 
 | Speed (uu/s) | Wiki curvature | Bicycle model (port angles) | Difference |
 |---|---|---|---|
