@@ -480,6 +480,8 @@ rusty_font = { path = "crates/libs/ui/rusty_font" }
 rusty_render = { path = "crates/libs/ui/rusty_render" }
 rusty_render_wgpu = { path = "crates/libs/ui/rusty_render_wgpu" }
 rusty_ui = { path = "crates/libs/ui/rusty_ui" }
+rusty_vmd = { path = "crates/libs/storage/rusty_vmd" }
+nexus-markdown = { git = "https://github.com/Rusty-Mill/rusty_nexus.git", rev = "8db6f84ce5c3306c45922cd225230a81434ed65d" }
 rusty_board_ui = { path = "crates/libs/ui/rusty_board_ui" }
 rusty-ttf-parser = { path = "crates/libs/ui/rusty_ttf_parser", version = "0.1.0" }
 rusty_git = { path = "crates/libs/rusty_git" }
