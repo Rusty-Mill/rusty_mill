@@ -115,14 +115,14 @@ fn count(machines: &[Machine], host: &str) -> usize {
 /// or none does: a machine that has left the tailnet since it was listed must
 /// not turn into whatever `ssh` makes of its name.
 pub fn named(hosts: &[Target], machines: &[Machine], name: &str) -> Result<Target, Error> {
-    let entries = entries(hosts, machines);
-    let machine = find(machines, name);
-    let found = entries
-        .iter()
-        .find(|e| e.name.eq_ignore_ascii_case(name))
-        .or_else(|| entries.iter().find(|e| Some(e.machine) == machine));
-    if let Some(entry) = found {
-        return Ok(entry.target.clone());
+    let shown = |e: &Entry<'_>| e.name.eq_ignore_ascii_case(name);
+    if let Some(entry) = entries(hosts, machines).into_iter().find(shown) {
+        return Ok(entry.target);
+    }
+    // An address is used as it was typed: the config may treat the machine's
+    // other names differently.
+    if find(machines, name).is_some() {
+        return Target::new(name);
     }
     let called = |m: &&Machine| m.is(name) || m.short().eq_ignore_ascii_case(name);
     match machines.iter().filter(called).count() {
@@ -246,8 +246,8 @@ mod tests {
             named(&[], &both, "box"),
             Err(Error::Ambiguous("box".into()))
         );
-        assert_eq!(named(&[], &both, "box.t.ts.net."), target("box.t.ts.net"));
-        assert_eq!(named(&[], &both, "100.64.0.2"), target("box.other.ts.net"));
+        assert_eq!(named(&[], &both, "box.t.ts.net."), target("box.t.ts.net."));
+        assert_eq!(named(&[], &both, "100.64.0.2"), target("100.64.0.2"));
         assert_eq!(named(&[], &both, "web"), Err(Error::Unknown("web".into())));
     }
 

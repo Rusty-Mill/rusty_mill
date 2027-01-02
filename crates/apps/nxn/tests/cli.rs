@@ -108,7 +108,11 @@ fn route_shows_the_jump_and_only_its_path() {
 #[test]
 fn ssh_gets_the_host_or_the_machines_full_name_and_its_exit_code_comes_back() {
     let home = Home::new("ssh", "Host web\n", STATUS);
-    for (node, given) in [("web", "web"), ("box", "box.t.ts.net")] {
+    for (node, given) in [
+        ("web", "web"),
+        ("box", "box.t.ts.net"),
+        ("100.64.0.1", "100.64.0.1"),
+    ] {
         let got = home.nxn(&["ssh", node]);
         assert_eq!(out(&got), format!("ssh got: -- {given}\n"));
         assert_eq!(got.status.code(), Some(7));
