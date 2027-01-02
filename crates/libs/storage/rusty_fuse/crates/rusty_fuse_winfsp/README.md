@@ -44,8 +44,9 @@ constant TTLs permit stale replies until expiry. The adapter does not start a
 watch or send Windows change notifications. WinFsp's own volume-wide timeouts
 stay zero so they cannot mask revocation or override shorter leases.
 
-On an approved Windows test host with the driver, the opt-in check is
-`cargo test -p rusty_fuse_winfsp --features winfsp --lib watch_event_refreshes_metadata_through_winfsp -- --ignored`.
+On an approved Windows test host with the driver, run the opt-in name and
+open-handle checks with
+`cargo test -p rusty_fuse_winfsp --features winfsp --lib through_winfsp -- --ignored`.
 
 ## Mount a virtualized markdown store
 

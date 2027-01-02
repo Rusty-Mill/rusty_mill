@@ -220,6 +220,8 @@ fn names_win32_would_read_as_another_name_are_left_out() {
 #[test]
 fn the_backend_opens_a_file_only_for_data_access() {
     let fs = Arc::new(Counting {
+        gate: Mutex::default(),
+        hello_lookups: AtomicU64::default(),
         inner: MemFs::with_fixture().expect("fixture loads"),
         held: 0.into(),
         open: 0.into(),
@@ -248,6 +250,8 @@ fn the_backend_opens_a_file_only_for_data_access() {
 
 fn watched() -> (Arc<Counting>, Volume) {
     let fs = Arc::new(Counting {
+        gate: Mutex::default(),
+        hello_lookups: AtomicU64::default(),
         inner: MemFs::with_fixture().expect("fixture loads"),
         held: 0.into(),
         open: 0.into(),
@@ -309,6 +313,55 @@ fn withdrawing_a_lease_cannot_resurrect_an_old_name() {
 }
 
 #[test]
+fn in_flight_lookup_cannot_restore_a_withdrawn_name() {
+    let (fs, volume) = watched();
+    let path = wide("\\hello.txt");
+    std::thread::scope(|scope| {
+        let (ready, resume) = fs.block_next_reply();
+        let old = scope.spawn(|| volume.stat(&path));
+        ready
+            .recv_timeout(Duration::from_secs(5))
+            .expect("lookup captured");
+        fs.inner
+            .unlink(NodeId::ROOT, name("hello.txt"))
+            .expect("unlink");
+        *fs.watch.lock().expect("watch") = Watch::Paused;
+        assert_eq!(volume.stat(&path), Err(ntstatus(Errno::NoEnt)));
+        resume.send(()).expect("resume");
+        old.join().expect("worker").expect("old lookup");
+    });
+    *fs.watch.lock().expect("watch") = Watch::Quiet;
+    assert_eq!(volume.stat(&path), Err(ntstatus(Errno::NoEnt)));
+    assert_eq!(fs.held.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn in_flight_getattr_cannot_restore_a_withdrawn_size() {
+    let (fs, volume) = watched();
+    *fs.watch.lock().expect("watch") = Watch::Paused;
+    let (handle, original) = volume
+        .open(&wide("\\hello.txt"), 0, 0)
+        .expect("open uncached");
+    *fs.watch.lock().expect("watch") = Watch::Quiet;
+    std::thread::scope(|scope| {
+        let (ready, resume) = fs.block_next_reply();
+        let old = scope.spawn(|| volume.info(handle));
+        ready
+            .recv_timeout(Duration::from_secs(5))
+            .expect("getattr captured");
+        let id = volume.node(handle).expect("open node").found.id;
+        fs.inner.set_len(id, Handle::NONE, 1).expect("truncate");
+        *fs.watch.lock().expect("watch") = Watch::Paused;
+        assert_eq!(volume.info(handle).expect("current size").file_size, 1);
+        resume.send(()).expect("resume");
+        assert_eq!(old.join().expect("worker"), Ok(original));
+    });
+    *fs.watch.lock().expect("watch") = Watch::Quiet;
+    assert_eq!(volume.info(handle).expect("after resync").file_size, 1);
+    volume.close(handle);
+}
+
+#[test]
 fn zero_ttl_ancestor_prevents_a_cached_descendant() {
     let (fs, volume) = watched();
     let path = wide("\\dir\\a.txt");
@@ -324,6 +377,47 @@ fn zero_ttl_ancestor_prevents_a_cached_descendant() {
     fs.inner.forget(dir, 1);
     assert_eq!(volume.stat(&path), Err(ntstatus(Errno::NoEnt)));
     assert_eq!(fs.held.load(Ordering::SeqCst), 0);
+}
+
+#[cfg(all(windows, feature = "winfsp"))]
+#[test]
+#[ignore = "requires an approved Windows host with WinFsp installed"]
+fn watch_event_refreshes_name_through_winfsp() {
+    let (fs, _) = watched();
+    let point = std::env::temp_dir().join(format!("rusty-fuse-name-{}", std::process::id()));
+    let _mount = crate::mount_ro(fs.clone(), point.to_str().expect("mount path")).expect("mount");
+    let path = point.join("hello.txt");
+    // Open always resolves afresh. Count lookups to distinguish that from a
+    // renewed GetSecurityByName lookup; observing the new size alone cannot.
+    let query = || {
+        let before = fs.hello_lookups.load(Ordering::SeqCst);
+        let len = std::fs::File::open(&path)
+            .expect("open")
+            .metadata()
+            .expect("metadata")
+            .len();
+        (len, fs.hello_lookups.load(Ordering::SeqCst) - before)
+    };
+    let (original, cold) = query();
+    let (unchanged, warm) = query();
+    assert_eq!(original, unchanged);
+    assert!(
+        cold > warm,
+        "expected cached name: cold={cold}, warm={warm}"
+    );
+    fs.inner
+        .unlink(NodeId::ROOT, name("hello.txt"))
+        .expect("unlink");
+    fs.inner
+        .add_file(NodeId::ROOT, name("hello.txt"), vec![1])
+        .expect("replace");
+    *fs.watch.lock().expect("watch") = Watch::Changed(Instant::now());
+    let (size, refreshed) = query();
+    assert_eq!(size, 1);
+    assert!(
+        refreshed > warm,
+        "expected a new name lookup after replacement"
+    );
 }
 
 #[cfg(all(windows, feature = "winfsp"))]
@@ -359,11 +453,31 @@ enum Watch {
 
 /// Counts references so leaks and double forgets show.
 struct Counting {
+    hello_lookups: AtomicU64,
+    gate: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     inner: MemFs,
     ttl: Ttl,
     watch: Mutex<Watch>,
     held: std::sync::atomic::AtomicI64,
     open: std::sync::atomic::AtomicI64,
+}
+
+impl Counting {
+    fn block_next_reply(&self) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (captured, ready) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        *self.gate.lock().expect("gate") = Some((captured, wait));
+        (ready, resume)
+    }
+
+    fn before_reply(&self) {
+        let gate = self.gate.lock().expect("gate").take();
+        if let Some((captured, wait)) = gate {
+            captured.send(()).expect("signal");
+            wait.recv_timeout(Duration::from_secs(5))
+                .expect("release reply");
+        }
+    }
 }
 
 impl Filesystem for Counting {
@@ -377,6 +491,10 @@ impl Filesystem for Counting {
 
     fn lookup(&self, parent: NodeId, name: Name<'_>) -> Result<rusty_fuse::Entry, Errno> {
         let entry = self.inner.lookup(parent, name)?;
+        if name.as_bytes() == b"hello.txt" {
+            self.hello_lookups.fetch_add(1, Ordering::SeqCst);
+        }
+        self.before_reply();
         self.held.fetch_add(1, Ordering::SeqCst);
         Ok(rusty_fuse::Entry {
             ttl: if name.as_bytes() == b"dir" {
@@ -389,7 +507,11 @@ impl Filesystem for Counting {
     }
 
     fn getattr(&self, id: NodeId) -> Result<Attr, Errno> {
-        self.inner.getattr(id)
+        let attr = self.inner.getattr(id)?;
+        if id != NodeId::ROOT {
+            self.before_reply();
+        }
+        Ok(attr)
     }
 
     fn readdir(
@@ -425,6 +547,8 @@ impl Filesystem for Counting {
 #[test]
 fn every_lookup_and_open_is_given_back() {
     let fs = Arc::new(Counting {
+        gate: Mutex::default(),
+        hello_lookups: AtomicU64::default(),
         inner: MemFs::with_fixture().expect("fixture loads"),
         held: 0.into(),
         open: 0.into(),

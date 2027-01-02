@@ -150,7 +150,7 @@ struct Held {
 
 struct OpenNode {
     found: Found,
-    attrs: Mutex<Option<cache::Cached>>,
+    attrs: Mutex<Option<cache::Slot>>,
     /// A directory's parent, for `..`; `None` for the root and for files. Its lookup
     /// reference is held as long as this open, or a backend that reclaims nodes would
     /// drop it.
