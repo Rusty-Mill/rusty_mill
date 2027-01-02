@@ -35,6 +35,11 @@ allow = [
     "Unlicense",
 ]
 confidence-threshold = 0.9
+exceptions = [
+    # Wheelhouse #1867: nexus-markdown -> comrak uses these Unicode data tables.
+    # Owner approved this release only; review the license again on upgrade.
+    { crate = "finl_unicode@1.4.0", allow = ["Unicode-DFS-2016"] },
+]
 
 [bans]
 multiple-versions = "allow" # many pre-merge duplicates; revisit after triage

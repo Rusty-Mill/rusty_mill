@@ -1,5 +1,5 @@
 //! `wheelhouse [--gpu] [--config <path>] [--profile <name>] [--cwd <dir>]
-//! [--setup] [<socket> [block]] [-- <program> [args...]]`: show a rusty_mux
+//! [--setup] [--markdown-stdin] [<socket> [block]] [-- <program> [args...]]`: show a rusty_mux
 //! block's window in rusty_term's native window, starting with that block
 //! focused. Without a socket it uses `$RUSTY_MUX_SOCKET`, else the default
 //! socket (C69, `rusty_mux_proto::endpoint`), starting a server there if
@@ -11,6 +11,9 @@
 //! goes to the focused block, whose input lease this client holds.
 //! rusty_term's config file sets fonts and colours; `--gpu` draws with the
 //! GPU renderer, and `--setup` opens setup, as they do for rusty_term.
+//!
+//! `wheelhouse --markdown-stdin < notes.md` supplies a read-only Markdown
+//! tab to each window (UTF-8, up to 8 KiB). No document file is opened.
 //!
 //! On Windows a release build opens no console. Messages go to the launching
 //! terminal, which does not wait for a direct launch; with no terminal, only
@@ -25,15 +28,29 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: wheelhouse [--gpu] [--config <path>] [--profile <name>] \
-                     [--cwd <dir>] [--setup] [<socket> [block]] [-- <program> [args...]]";
+                     [--cwd <dir>] [--setup] [--markdown-stdin] [<socket> [block]] [-- <program> [args...]]";
 
 fn main() -> ExitCode {
-    let report = report::Report::start();
     let args = match Args::parse(std::env::args_os().skip(1)) {
         Ok(args) => args,
         Err(err) => {
-            report.fatal(&format!("{err}\n{USAGE}"));
+            report::Report::start().fatal(&format!("{err}\n{USAGE}"));
             return ExitCode::from(2);
+        }
+    };
+    // Windows GUI builds attach to the parent console in Report::start.
+    // That can replace cmd.exe's redirected stdin. Consume the bounded
+    // snapshot first; holding a StdinLock alone does not pin the handle.
+    let input = args
+        .markdown_stdin
+        .then(|| wheelhouse::markdown::Snapshot::supplied(std::io::stdin().lock()))
+        .transpose();
+    let report = report::Report::start();
+    let markdown = match input {
+        Ok(snapshot) => snapshot,
+        Err(err) => {
+            report.fatal(&format!("--markdown-stdin: {err}"));
+            return ExitCode::FAILURE;
         }
     };
     let socket = match args.socket.clone() {
@@ -46,7 +63,7 @@ fn main() -> ExitCode {
             }
         },
     };
-    match run(socket, &args) {
+    match run(socket, &args, markdown) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             report.fatal(&err);
@@ -60,6 +77,7 @@ fn main() -> ExitCode {
 /// arguments; they are checked here so a typo is an error.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Args {
+    markdown_stdin: bool,
     socket: Option<OsString>,
     block: Option<OsString>,
     profile: Option<String>,
@@ -88,6 +106,7 @@ impl Args {
                     break;
                 }
                 "--gpu" | "--setup" if inline.is_none() => {}
+                "--markdown-stdin" if inline.is_none() => args.markdown_stdin = true,
                 "--config" => {
                     value(inline, &mut raw, "--config")?;
                 }
@@ -191,7 +210,11 @@ fn start(
 }
 
 #[cfg(any(target_os = "linux", windows))]
-fn run(socket: PathBuf, args: &Args) -> Result<(), String> {
+fn run(
+    socket: PathBuf,
+    args: &Args,
+    markdown: Option<wheelhouse::markdown::Snapshot>,
+) -> Result<(), String> {
     use rusty_mux_core::BlockId;
     use wheelhouse::source::attach_with;
 
@@ -262,10 +285,15 @@ fn run(socket: PathBuf, args: &Args) -> Result<(), String> {
                 Box::new(h.with_panel_opacity(portfolio_panel))
                     as Box<dyn rusty_term::gui::ExternalTab>
             });
+        let preview = markdown
+            .clone()
+            .and_then(wheelhouse::markdown::PreviewHost::new)
+            .map(|h| Box::new(h) as Box<dyn rusty_term::gui::ExternalTab>);
         lel.into_iter()
             .chain(waiting_on_you)
             .chain(mill_board)
             .chain(portfolio)
+            .chain(preview)
             .collect()
     };
     rusty_term::gui::run_attached_tabs(
@@ -297,13 +325,27 @@ fn hosts(socket: &std::path::Path) -> wheelhouse::hub::Hosts {
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
-fn run(_socket: PathBuf, _args: &Args) -> Result<(), String> {
+fn run(
+    _socket: PathBuf,
+    _args: &Args,
+    _markdown: Option<wheelhouse::markdown::Snapshot>,
+) -> Result<(), String> {
     Err("the client runs on Linux and Windows only".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_stdin_is_opt_in_and_not_a_child_flag() {
+        assert!(parse(&["--markdown-stdin"]).unwrap().markdown_stdin);
+        assert!(
+            !parse(&["--", "cat", "--markdown-stdin"])
+                .unwrap()
+                .markdown_stdin
+        );
+    }
 
     fn parse(args: &[&str]) -> Result<Args, String> {
         Args::parse(args.iter().map(OsString::from))

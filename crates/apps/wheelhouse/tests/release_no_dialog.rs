@@ -172,14 +172,40 @@ fn a_bad_flag_with_piped_stdout_and_no_stderr_exits_2_without_a_box() {
 #[test]
 #[ignore = "needs the release build; see the module docs"]
 fn cmd_redirection_keeps_the_error_in_the_file() {
+    let (code, err) = cmd_redirect("usage", "--bogus");
+    assert_eq!(code, Some(2), "exit code");
+    assert!(err.contains("unknown option `--bogus`"), "err.txt: {err:?}");
+}
+
+/// Redirection via cmd, not a pipe supplied with STARTF_USESTDHANDLES.
+/// The invalid block prevents GUI startup even on a lost/empty stdin.
+#[test]
+#[ignore = "needs the release build; see the module docs"]
+fn cmd_redirected_markdown_stdin_survives_console_startup() {
+    let (code, err) = cmd_redirect(
+        "markdown",
+        "--markdown-stdin unused.sock invalid-block < input.md",
+    );
+    assert_eq!(code, Some(1), "exit code");
+    assert!(
+        err.contains("--markdown-stdin: Markdown exceeds 8 KiB"),
+        "err.txt: {err:?}"
+    );
+}
+
+fn cmd_redirect(case: &str, args: &str) -> (Option<i32>, String) {
     let path = exe();
     assert_gui_subsystem(&path);
-    let dir = std::env::temp_dir().join(format!("wheelhouse-redirect-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("wheelhouse-redirect-{case}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
+    if case == "markdown" {
+        std::fs::write(dir.join("input.md"), [b'x'; 8193]).expect("redirected input");
+    }
     // `cmd` gets a console of its own, with no window, to be attached to.
     let mut cmd = Command::new("cmd.exe")
         .raw_arg(format!(
-            "/d /s /c \"\"{}\" --bogus > out.txt 2> err.txt\"",
+            "/d /s /c \"\"{}\" {args} > out.txt 2> err.txt\"",
             path.display()
         ))
         .current_dir(&dir)
@@ -202,6 +228,5 @@ fn cmd_redirection_keeps_the_error_in_the_file() {
     };
     let err = std::fs::read_to_string(dir.join("err.txt")).expect("err.txt");
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(status.code(), Some(2), "exit code");
-    assert!(err.contains("unknown option `--bogus`"), "err.txt: {err:?}");
+    (status.code(), err)
 }
