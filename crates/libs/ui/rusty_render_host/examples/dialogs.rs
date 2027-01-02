@@ -1,11 +1,15 @@
 //! Hand-check probe for the host's OS services (card #1863): `cargo run -p
 //! rusty_render_host --features softbuffer,dialogs,clipboard --example
 //! dialogs`. Buttons open the native Open, Save and Yes/No dialogs, copy a
-//! line to the clipboard and paste it back; a file dropped on the window is
-//! listed. Every result is shown in the window and logged to stderr, so a
-//! cancel, a No and a dismissal can be told apart from a backend that is
-//! missing (an adapter reports both as cancelled: check stderr for a portal
-//! or Zenity error too).
+//! fixed line to the clipboard and check what comes back; a file dropped on
+//! the window is listed. Results show in the window and on stderr.
+//!
+//! What a result proves: `None` means cancelled *or* no backend (the adapter
+//! cannot tell them apart), and `No` means No, dismissed *or* no backend. A
+//! quiet stderr does not show a backend is present; only a dialog that
+//! actually appeared does. Use disposable files only: the probe prints file
+//! names (not paths) and never prints clipboard contents, only whether they
+//! equal its own fixed line.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,10 +47,26 @@ impl Probe {
     }
 }
 
+/// A file's name only: a full path can name a private folder.
+fn name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map_or("?".into(), |n| n.to_string_lossy().into_owned())
+}
+
 fn shown(path: Option<PathBuf>) -> String {
-    path.map_or("cancelled (or no backend)".into(), |p| {
-        format!("chose {}", p.display())
+    path.map_or("None (cancelled or no backend)".into(), |p| {
+        format!("chose {}", name(&p))
     })
+}
+
+/// What the clipboard held, without printing it.
+fn paste(got: Result<Option<String>, rusty_render_host::clipboard::Error>) -> String {
+    match got {
+        Ok(Some(t)) if t == COPIED => "the probe's own line".into(),
+        Ok(Some(t)) => format!("other text, {} chars (not shown)", t.chars().count()),
+        Ok(None) => "no text".into(),
+        Err(e) => e.to_string(),
+    }
 }
 
 impl App for Probe {
@@ -95,7 +115,10 @@ impl App for Probe {
         if msg.act != Act::Activate {
             return;
         }
-        let line = match msg.id - OPEN {
+        let Some(which) = msg.id.checked_sub(OPEN) else {
+            return;
+        };
+        let line = match which {
             0 => format!("Open: {}", shown(cx.dialogs.open_file("Open a file", &[]))),
             1 => format!(
                 "Save: {}",
@@ -105,17 +128,24 @@ impl App for Probe {
                 let yes = cx
                     .dialogs
                     .confirm(Level::Warning, "Probe", "Press Yes or No.");
-                format!("Yes/No: {}", if yes { "Yes" } else { "No or dismissed" })
+                format!(
+                    "Yes/No: {}",
+                    if yes {
+                        "Yes"
+                    } else {
+                        "No, dismissed or no backend"
+                    }
+                )
             }
             3 => format!("Copy: {:?}", cx.clipboard.set_text(COPIED)),
-            4 => format!("Paste: {:?}", cx.clipboard.get_text()),
+            4 => format!("Paste: {}", paste(cx.clipboard.get_text())),
             _ => return,
         };
         self.note(line);
     }
 
     fn file_dropped(&mut self, path: PathBuf, _cx: &mut Cx) {
-        self.note(format!("Dropped: {}", path.display()));
+        self.note(format!("Dropped: {}", name(&path)));
     }
 
     fn present(&mut self, window: &Arc<Window>, frame: &Frame, font: &mut UiText) {
