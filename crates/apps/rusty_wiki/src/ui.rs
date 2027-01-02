@@ -8,6 +8,7 @@
 mod app;
 pub mod editor;
 mod marker;
+mod rich;
 mod session;
 mod settings;
 mod view;

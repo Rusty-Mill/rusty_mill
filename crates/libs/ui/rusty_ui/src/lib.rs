@@ -28,7 +28,7 @@ mod text_layout;
 mod tree;
 mod windowed;
 
-pub use blocks::{Block, blocks};
+pub use blocks::{Block, BlockLayout, blocks};
 pub use focus::Focus;
 pub use form::{FormItem, form_row, form_section};
 pub use icons::Icon;

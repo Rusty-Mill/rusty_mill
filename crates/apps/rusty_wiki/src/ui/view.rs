@@ -301,13 +301,14 @@ pub fn view(model: &Model, chrome: &Chrome, font: &UiText, scale: f32, size: (f3
     }
     // The newest lines that fit under the controls.
     let used = rows * (ROW_H + 8.0) + 2.0 * PAD;
-    let room = ((size.1 / scale - used) / LINE_H).max(3.0) as usize;
+    let room = ((size.1 / scale - used - PAD) / LINE_H).max(1.0) as usize;
     let from = model.log.len().saturating_sub(room);
-    page.children(
-        model.log[from..]
-            .iter()
-            .map(|line| draw.text(tail(line), chrome.muted)),
-    )
+    let width = (size.0 - px(2.0 * PAD)).max(0.0);
+    if model.log.is_empty() {
+        return page;
+    }
+    let lines = model.log[from..].iter().map(|line| tail(line));
+    page.child(super::rich::mount_log(draw.skin, font, width, lines))
 }
 
 #[cfg(test)]
@@ -330,7 +331,7 @@ mod tests {
             settings: &settings,
             state: State::Idle,
             notice: "",
-            log: &[],
+            log: &["**literal**".into()],
             unresolved: None,
             drive_menu: open,
             drive_id: DRIVE,
@@ -344,6 +345,16 @@ mod tests {
             h: size.1,
         };
         compose(&root, bounds, &font)
+    }
+
+    #[test]
+    fn mount_log_is_literal_monospace() {
+        assert!(frame(1.0, None)
+            .scene
+            .items
+            .iter()
+            .any(|item| matches!(item,
+            Item::Text(t) if t.text == "**literal**" && t.weight == Weight::Mono)));
     }
 
     #[test]

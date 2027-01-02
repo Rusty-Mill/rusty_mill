@@ -70,8 +70,31 @@ upgrade (`mount --write` does, leaving a `.v1.bak` copy). **Ctrl+S** saves. A pa
 something else since it was opened is not overwritten: the save is refused and your text stays, so
 copy it before pressing **Reload**. Opening another page, reloading or closing with unsaved text asks
 first. **Ctrl+A/C/X/V/Z/Y** work as usual, **Ctrl+Q** closes, and **Esc** hands the keyboard to the
-list and buttons. There is no preview, no new or renamed page, no drag or word selection, and the list
-does not refresh by itself. Characters the built-in font lacks do not draw.
+list and buttons. There is no new or renamed page, no drag or word selection, and the list does not
+refresh by itself. Characters the built-in font lacks do not draw.
+
+At 796 logical pixels wide or more, the editor shows a read-only preview beside the source. Wheel
+over the preview to scroll it independently. It follows unsaved edits, not the last saved revision.
+Only the preview is limited to 64 KiB and 1,000 lines; larger pages still open and save normally.
+
+This is a wiki-specific subset: one paragraph per nonblank line, `#` headings, `---` rules,
+triple-backtick fences, flat bullet and numbered lists, single-line `> ` quotes, and simple,
+non-nested `*italic*`, `**bold**` and inline code. It does not resolve links, images, tables or
+HTML. It uses `rusty_ui` blocks, as does the mount window's literal log. Changes are parsed
+synchronously outside paint. The preview reuses unchanged block layouts across edits and builds
+only the viewport plus guard rows for glyph overhang on scroll. Width, scale and palette changes
+invalidate the layout cache.
+
+**Wheelhouse dependency:** #1799 delivered the design (`docs/projects/wheelhouse/MARKDOWN-EDITOR-TAB.md`),
+not an editor tab. Its S4 preview calls for `nexus-editor`'s `MarkdownParser` and `BlockTree`.
+The planned workspace restore (#1800) was superseded when Nexus moved to `Rusty-Mill/rusty_nexus`
+(`changes/2026-12-15-nexus-moves-to-rusty-nexus.md`). Neither that dependency nor the S4 tab is
+in this checkout. The wiki does not implement the Nexus interface or satisfy S4.
+
+Run `cargo test -j1 -p rusty_wiki --features ui` for native tests. With the `wasm32-wasip1` Rust
+target and Node with WASI installed, run `sh crates/apps/rusty_wiki/tests/rich-wasi.sh` from the
+repository root. Both run the same CPU pixel goldens for the preview and mount log; WASI builds
+only the pure views, not the window or store.
 
 ## Windows
 
