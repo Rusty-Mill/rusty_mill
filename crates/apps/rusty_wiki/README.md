@@ -78,10 +78,18 @@ over the preview to scroll it independently. It follows unsaved edits, not the l
 Only the preview is limited to 64 KiB and 1,000 lines; larger pages still open and save normally.
 
 This is a wiki-specific subset: one paragraph per nonblank line, `#` headings, `---` rules,
-triple-backtick fences, and simple, non-nested `*italic*`, `**bold**` and inline code. It does not
-resolve links, images, tables or HTML. It uses `rusty_ui` blocks, as does the mount window's literal
-log. It is not the Wheelhouse tab in `docs/projects/wheelhouse/MARKDOWN-EDITOR-TAB.md` (#1799).
-That tab, the Nexus parser integration and debounced parsing remain separate work.
+triple-backtick fences, flat bullet and numbered lists, single-line `> ` quotes, and simple,
+non-nested `*italic*`, `**bold**` and inline code. It does not resolve links, images, tables or
+HTML. It uses `rusty_ui` blocks, as does the mount window's literal log. Changes are parsed
+synchronously outside paint. The preview reuses unchanged block layouts across edits and builds
+only the viewport plus guard rows for glyph overhang on scroll. Width, scale and palette changes
+invalidate the layout cache.
+
+**Wheelhouse dependency:** #1799 delivered the design (`docs/projects/wheelhouse/MARKDOWN-EDITOR-TAB.md`),
+not an editor tab. Its S4 preview calls for `nexus-editor`'s `MarkdownParser` and `BlockTree`.
+The planned workspace restore (#1800) was superseded when Nexus moved to `Rusty-Mill/rusty_nexus`
+(`changes/2026-12-15-nexus-moves-to-rusty-nexus.md`). Neither that dependency nor the S4 tab is
+in this checkout. The wiki does not implement the Nexus interface or satisfy S4.
 
 Run `cargo test -j1 -p rusty_wiki --features ui` for native tests. With the `wasm32-wasip1` Rust
 target and Node with WASI installed, run `sh crates/apps/rusty_wiki/tests/rich-wasi.sh` from the

@@ -86,26 +86,32 @@ fn block(skin: Skin, font: &UiText, width: f32, b: &Block) -> Node {
             .child(Node::image(*w, pixels.clone())),
         Block::Table { header, rows } => table(skin, font, width, header, rows),
         Block::Code(lines) => {
-            // Padding gives way first, then the text: nothing leaves `width`.
-            let pad = (CODE_PAD * s).min(width / 2.0);
-            let room = width - 2.0 * pad;
-            let cut = |l: &String| {
-                let cut = font.fit(l, Weight::Mono, BODY_PX * s, room);
-                let fits = font.width(&cut, Weight::Mono, BODY_PX * s) <= room;
-                if fits { cut } else { String::new() }
-            };
-            Node::column()
-                .width(width)
-                .pad(pad)
-                .gap(LINE_GAP * s)
-                .fill(c.sunk, CODE_RADIUS * s)
-                .children(
-                    lines
-                        .iter()
-                        .map(|l| Node::text(cut(l), Weight::Mono, BODY_PX * s, c.text)),
-                )
+            let (column, rows) = code_rows(skin, font, width, lines);
+            column.children(rows)
         }
     }
+}
+
+fn code_rows(skin: Skin, font: &UiText, width: f32, lines: &[String]) -> (Node, Vec<Node>) {
+    let (c, s) = (skin.chrome, skin.scale);
+    // Padding gives way first, then the text: nothing leaves `width`.
+    let pad = (CODE_PAD * s).min(width / 2.0);
+    let room = width - 2.0 * pad;
+    let cut = |l: &String| {
+        let cut = font.fit(l, Weight::Mono, BODY_PX * s, room);
+        let fits = font.width(&cut, Weight::Mono, BODY_PX * s) <= room;
+        if fits { cut } else { String::new() }
+    };
+    let column = Node::column()
+        .width(width)
+        .pad(pad)
+        .gap(LINE_GAP * s)
+        .fill(c.sunk, CODE_RADIUS * s);
+    let rows = lines
+        .iter()
+        .map(|l| Node::text(cut(l), Weight::Mono, BODY_PX * s, c.text))
+        .collect();
+    (column, rows)
 }
 
 fn table(
@@ -150,6 +156,19 @@ fn text_lines(
     px: f32,
     base: Weight,
 ) -> Node {
+    Node::column()
+        .gap(skin.px(LINE_GAP))
+        .children(text_rows(skin, font, width, spans, px, base))
+}
+
+fn text_rows(
+    skin: Skin,
+    font: &UiText,
+    width: f32,
+    spans: &[Span],
+    px: f32,
+    base: Weight,
+) -> Vec<Node> {
     let (c, s) = (skin.chrome, skin.scale);
     let measure = |t: &str, st: Style| font.width(t, weight(st, base), px * s);
     let run = |sp: &Span| {
@@ -160,11 +179,90 @@ fn text_lines(
             node
         }
     };
-    Node::column().gap(LINE_GAP * s).children(
-        wrap(spans, width, measure)
-            .iter()
-            .map(|line| Node::row().children(line.iter().map(run))),
-    )
+    wrap(spans, width, measure)
+        .iter()
+        .map(|line| Node::row().children(line.iter().map(run)))
+        .collect()
+}
+
+/// One reflowed rich block. Keep while width, skin, font and content are unchanged.
+/// Text and code have uniform row heights; tables and images are atomic.
+pub struct BlockLayout {
+    column: Node,
+    rows: Vec<Node>,
+    pad: f32,
+    gap: f32,
+    step: f32,
+    height: f32,
+}
+
+impl BlockLayout {
+    /// Wrap once and measure only the first row with the renderer's font metrics.
+    pub fn new(skin: Skin, font: &UiText, width: f32, content: &Block) -> Self {
+        let gap = skin.px(LINE_GAP);
+        let text = |spans: &[Span], px, weight| {
+            (
+                Node::column().gap(gap),
+                text_rows(skin, font, width, spans, px, weight),
+                0.0,
+            )
+        };
+        let (column, rows, pad) = match content {
+            Block::Paragraph(spans) => text(spans, BODY_PX, Weight::Regular),
+            Block::Heading(level, spans) => text(spans, heading_px(*level), Weight::Medium),
+            Block::Code(lines) => {
+                let (column, rows) = code_rows(skin, font, width, lines);
+                (column, rows, skin.px(CODE_PAD).min(width / 2.0))
+            }
+            _ => (Node::column(), vec![block(skin, font, width, content)], 0.0),
+        };
+        let row_h = rows.first().map_or(0.0, |row| {
+            let probe = Node::column().child(row.clone().id(1));
+            let bounds = rusty_render::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: width,
+                h: 0.0,
+            };
+            rusty_render::compose(&probe, bounds, font)
+                .hits
+                .first()
+                .map_or(0.0, |hit| hit.rect.h)
+        });
+        let height =
+            2.0 * pad + rows.len() as f32 * row_h + rows.len().saturating_sub(1) as f32 * gap;
+        Self {
+            column,
+            rows,
+            pad,
+            gap,
+            step: row_h + gap,
+            height,
+        }
+    }
+
+    /// Full height in device pixels, excluding the inter-block gap.
+    pub fn height(&self) -> f32 {
+        self.height
+    }
+
+    /// Space between adjacent blocks, as in [`blocks`].
+    pub fn gap(skin: Skin) -> f32 {
+        skin.px(BLOCK_GAP)
+    }
+
+    /// Preserve full geometry but emit only the parent's clip (`top` to `bottom`
+    /// relative to this block) plus a guard row for glyph overhang on each edge.
+    pub fn slice(&self, top: f32, bottom: f32) -> Node {
+        let index = |v: f32| (v as usize).min(self.rows.len());
+        let first = index(((top - self.pad) / self.step).floor() - 1.0);
+        let end = index(((bottom - self.pad) / self.step).ceil() + 1.0).max(first);
+        let mut column = self.column.clone().height(self.height);
+        if first > 0 {
+            column = column.child(Node::row().height(first as f32 * self.step - self.gap));
+        }
+        column.children(self.rows[first..end].iter().cloned())
+    }
 }
 
 #[cfg(test)]
@@ -205,6 +303,45 @@ mod tests {
 
     fn para(t: &str) -> Block {
         Block::Paragraph(vec![Span::new(t, Style::default())])
+    }
+
+    #[test]
+    fn cached_slices_match_regular_blocks_under_a_scroll_clip() {
+        let (chrome, font) = setup();
+        let skin = Skin::new(&chrome, 1.25);
+        let width = 120.0;
+        let view = |node: Node, offset| {
+            let pane = Node::column()
+                .height(42.0)
+                .width(width)
+                .scroll(offset)
+                .child(node);
+            laid(&Node::column().child(pane), &font).scene
+        };
+        for content in [
+            para(&"wrap these words ".repeat(12)),
+            Block::Code(vec!["abc".to_owned(); 20]),
+            Block::Rule,
+            Block::Image {
+                width: 4,
+                pixels: vec![0xabcdef; 80].into(),
+            },
+            Block::Table {
+                header: vec![vec![Span::new("text", Style::default())]],
+                rows: vec![vec![]],
+            },
+        ] {
+            let cached = BlockLayout::new(skin, &font, width, &content);
+            for offset in [0.0, 24.5, 90.0] {
+                let full = blocks(skin, &font, width, std::slice::from_ref(&content));
+                let slice = cached.slice(offset, offset + 42.0);
+                assert_eq!(
+                    view(slice, offset),
+                    view(full, offset),
+                    "{content:?} at {offset}"
+                );
+            }
+        }
     }
 
     #[test]

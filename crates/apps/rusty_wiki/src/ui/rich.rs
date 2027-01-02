@@ -1,7 +1,7 @@
 //! Pure wiki views shared with the headless rendering tests.
 
 use rusty_render::{Node, UiText};
-use rusty_ui::{blocks, Block, Skin, Span, Style};
+use rusty_ui::{blocks, Block, BlockLayout, Skin, Span, Style};
 
 // Wiki-only, line-oriented subset. Never load links or interpret HTML.
 fn markdown(source: &str) -> Vec<Block> {
@@ -23,11 +23,46 @@ fn markdown(source: &str) -> Vec<Block> {
             if (1..=6).contains(&level) && title.starts_with(' ') {
                 doc.push(Block::Heading(level as u8, spans(title.trim_start())));
             } else {
-                doc.push(Block::Paragraph(spans(line)));
+                doc.push(Block::Paragraph(paragraph(line)));
             }
         }
     }
     doc
+}
+
+// Flat, single-line markers only. Keep numbering as written.
+fn paragraph(line: &str) -> Vec<Span> {
+    if let Some(quote) = line.strip_prefix("> ") {
+        let mut runs = spans(quote);
+        for run in &mut runs {
+            if !run.style.code {
+                run.style.italic = true;
+            }
+        }
+        return runs;
+    }
+    let Some((marker, text)) = line.split_once(' ') else {
+        return spans(line);
+    };
+    let label = match marker {
+        "-" | "*" | "+" => "• ",
+        _ if marker
+            .strip_suffix('.')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) =>
+        {
+            &line[..=marker.len()]
+        }
+        _ => return spans(line),
+    };
+    let mut runs = vec![Span::new(
+        label,
+        Style {
+            bold: true,
+            ..Style::default()
+        },
+    )];
+    runs.extend(spans(text));
+    runs
 }
 
 fn spans(mut line: &str) -> Vec<Span> {
@@ -81,7 +116,8 @@ pub fn mount_log(
 struct Layout {
     width: f32,
     scale: f32,
-    document: Node,
+    chrome: rusty_render::Chrome,
+    positions: Vec<(f32, BlockLayout)>,
     extent: f32,
 }
 
@@ -90,14 +126,18 @@ struct Layout {
 pub struct Preview {
     source: String,
     content: Vec<Block>,
+    // The last *laid out* content, even if multiple keys arrive before paint.
+    previous: Option<Vec<Block>>,
     offset: f32,
     layout: Option<Layout>,
+    #[cfg(test)]
+    measured: usize,
 }
 
 impl Preview {
     /// Replace the preview from the current buffer without touching its scroll position.
     pub fn update(&mut self, source: &str) {
-        // This preview lays out the whole document. Bound the work per key;
+        // Bound the parsing work per edit and the retained row cache;
         // the editor and save path always keep the complete source.
         let source = if source.len() > 64 * 1024 || source.lines().take(1001).count() > 1000 {
             "Preview unavailable above 64 KiB or 1,000 lines."
@@ -106,8 +146,10 @@ impl Preview {
         };
         if source != self.source {
             source.clone_into(&mut self.source);
-            self.content = markdown(source);
-            self.layout = None;
+            let old = std::mem::replace(&mut self.content, markdown(source));
+            if self.layout.is_some() && self.previous.is_none() {
+                self.previous = Some(old);
+            }
         }
     }
 
@@ -127,45 +169,137 @@ impl Preview {
         width: f32,
         height: f32,
     ) -> Node {
-        if self
-            .layout
-            .as_ref()
-            .is_some_and(|layout| layout.width != width || layout.scale != skin.scale)
-        {
+        if self.layout.as_ref().is_some_and(|layout| {
+            layout.width != width || layout.scale != skin.scale || layout.chrome != *skin.chrome
+        }) {
             self.layout = None;
         }
-        let layout = self.layout.get_or_insert_with(|| {
-            let document = blocks(skin, font, width, &self.content);
-            // Measure the natural column once per reflow, outside the scroll clip.
-            let probe = Node::column().child(document.clone().id(id));
-            let bounds = rusty_render::Rect {
-                x: 0.0,
-                y: 0.0,
-                w: width,
-                h: height,
-            };
-            let frame = rusty_render::compose(&probe, bounds, font);
-            let extent = frame.hits.first().map_or(0.0, |hit| hit.rect.h);
-            Layout {
-                width,
-                scale: skin.scale,
-                document,
-                extent,
-            }
+        if self.layout.is_none() {
+            self.previous = Some(Vec::new());
+        }
+        let layout = self.layout.get_or_insert_with(|| Layout {
+            width,
+            scale: skin.scale,
+            chrome: *skin.chrome,
+            positions: Vec::new(),
+            extent: 0.0,
         });
+        if let Some(old) = self.previous.take() {
+            // Compare parsed blocks, not lines: changing a fence can change the
+            // meaning of many unchanged lines. Reuse both sides of an edit.
+            let new = &self.content;
+            let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+            let suffix = old[prefix..]
+                .iter()
+                .rev()
+                .zip(new[prefix..].iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let changed = new[prefix..new.len() - suffix].iter().map(|block| {
+                #[cfg(test)]
+                {
+                    self.measured += 1;
+                }
+                (0.0, BlockLayout::new(skin, font, width, block))
+            });
+            layout.positions.splice(prefix..old.len() - suffix, changed);
+            layout.extent = 0.0;
+            for (i, (top, block)) in layout.positions.iter_mut().enumerate() {
+                *top = if i == 0 {
+                    0.0
+                } else {
+                    layout.extent + BlockLayout::gap(skin)
+                };
+                layout.extent = *top + block.height();
+            }
+        }
         self.offset = self.offset.min((layout.extent - height).max(0.0));
+        let bottom = self.offset + height;
+        // Include the nearest neighbour on each side for text overhang.
+        let positions = &layout.positions;
+        let first = positions
+            .partition_point(|(y, block)| *y + block.height() <= self.offset)
+            .saturating_sub(1);
+        let end = (positions.partition_point(|(y, _)| *y < bottom) + 1).min(positions.len());
+        let window = &positions[first..end];
+        let origin = window.first().map_or(0.0, |(y, _)| *y);
+        let visible = window
+            .iter()
+            .map(|(y, block)| block.slice(self.offset - y, bottom - y));
         Node::column()
             .id(id)
             .width(width)
             .height(height)
-            .scroll(self.offset)
-            .child(layout.document.clone())
+            .scroll(self.offset - origin)
+            .gap(BlockLayout::gap(skin))
+            .children(visible)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat_lists_and_quotes_keep_inline_styles_and_fences_literal() {
+        let doc = markdown("* **task**\n12. next\n> note `here`\n```\n- raw\n```\n1.2");
+        let [Block::Paragraph(item), Block::Paragraph(numbered), Block::Paragraph(quote), Block::Code(lines), Block::Paragraph(decimal)] =
+            doc.as_slice()
+        else {
+            panic!("{doc:?}")
+        };
+        assert_eq!(item[0].text, "• ");
+        assert!(item[1].style.bold);
+        assert_eq!(numbered[0].text, "12. ");
+        assert!(numbered[0].style.bold);
+        assert!(quote[0].style.italic && quote[1].style.code);
+        assert_eq!(lines, &["- raw"]);
+        assert_eq!(decimal[0].text, "1.2");
+    }
+
+    #[test]
+    fn edits_reflow_only_changed_blocks_and_resize_invalidates() {
+        let chrome = rusty_render::Chrome::from_theme(&rusty_render::Theme::default());
+        let font = UiText::embedded().expect("fonts");
+        let skin = Skin::new(&chrome, 1.0);
+        let mut preview = Preview::default();
+        let mut draw = |source, width| {
+            preview.update(source);
+            preview.node(skin, &font, 5, width, 80.0);
+            std::mem::take(&mut preview.measured)
+        };
+        assert_eq!(draw("a\nb\nc", 120.0), 3);
+        assert_eq!(draw("a\nb\nc", 120.0), 0);
+        assert_eq!(draw("a\nB\nc", 120.0), 1);
+        assert_eq!(draw("a\nc", 120.0), 0);
+        assert_eq!(draw("a\nb\nc", 120.0), 1);
+        assert_eq!(draw("a\nb\nc", 160.0), 3);
+    }
+
+    #[test]
+    fn redraw_only_materializes_visible_rows() {
+        let chrome = rusty_render::Chrome::from_theme(&rusty_render::Theme::default());
+        let font = UiText::embedded().expect("fonts");
+        let skin = Skin::new(&chrome, 1.0);
+        let rows = "sentinel\n".repeat(998);
+        for source in [
+            rows.clone(),
+            format!("```\n{rows}```"),
+            "sentinel ".repeat(3000),
+        ] {
+            let mut preview = Preview::default();
+            preview.update(&source);
+            for dy in [0.0, 9000.0, 0.0, 1e6] {
+                preview.scroll(dy);
+                // At 80px only one sentinel fits per row, including the
+                // wrapped paragraph. Allow guard rows for glyph overhang.
+                let pane = preview.node(skin, &font, 5, 80.0, 80.0);
+                // Inspect the actual tree *before* compose clips invisible items.
+                let count = format!("{pane:?}").matches("sentinel").count();
+                assert!((1..=12).contains(&count), "{count} words in an 80px pane");
+            }
+        }
+    }
 
     #[test]
     fn oversized_pages_do_not_build_a_node_per_line() {
@@ -202,6 +336,40 @@ mod tests {
         let mut image = Pixmap::new(width, height, 0xffffff);
         compose(&node, bounds, font).scene.paint(&mut image, font);
         image.fingerprint().2
+    }
+
+    #[test]
+    fn clipped_preview_matches_full_layout_after_batched_edits_and_scroll() {
+        let chrome = rusty_render::Chrome::from_theme(&rusty_render::Theme::default());
+        let mut font = UiText::embedded().expect("fonts");
+        let mut preview = Preview::default();
+        let source = format!(
+            "# Draft\n---\n- **task**\n> quote\n{}\n```\n{}```\nEnd",
+            "word ".repeat(40),
+            "code\n".repeat(20)
+        );
+        for scale in [1.0, 1.5] {
+            let skin = Skin::new(&chrome, scale);
+            preview.update("# Draft\nold\nEnd");
+            preview.node(skin, &font, 5, 144.0, 73.0);
+            preview.update("```\nold\nEnd");
+            preview.update(&source);
+            for offset in [0.0, 30.0, 70.0, 169.0, 352.0, 538.0, 1e5] {
+                preview.offset = offset;
+                let pane = preview.node(skin, &font, 5, 144.0, 73.0);
+                let full = Node::column().scroll(preview.offset).child(blocks(
+                    skin,
+                    &font,
+                    144.0,
+                    &markdown(&source),
+                ));
+                assert_eq!(
+                    pixels(pane, &mut font, 144, 73),
+                    pixels(full, &mut font, 144, 73),
+                    "{scale}x at {offset}"
+                );
+            }
+        }
     }
 
     #[test]
