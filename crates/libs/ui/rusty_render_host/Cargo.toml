@@ -56,5 +56,9 @@ name = "gallery"
 required-features = ["softbuffer"]
 
 [[example]]
+name = "dialogs"
+required-features = ["softbuffer", "dialogs", "clipboard"]
+
+[[example]]
 name = "kit"
 required-features = ["softbuffer"]
