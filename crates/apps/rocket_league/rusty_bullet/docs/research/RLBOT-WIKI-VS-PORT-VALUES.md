@@ -13,7 +13,7 @@
 | Ball mass / max speed / max spin | 30 / 6000 / 6 | 30 / 6000 / 6 (`body.rs:153`, `world.rs:28,35`) | 0 | match |
 | Ball restitution | 0.6 | 0.6 body value (`body.rs:328`); ball–arena contact `max(0.6, 0.3)` = 0.6 (`world.rs:56-61`) | 0 | match for the ball–arena pair |
 | Ball drag | linear coefficient ≈ **0.030562** /s (fitted from terminal velocity) | `linear_damping` 0.03 applied as `v *= (1 − 0.03)^dt` (`body.rs:328`, `integrate.rs:37`), i.e. a continuous rate −ln 0.97 = **0.030459** /s | −0.000103 /s (−0.34 %) | small, see below |
-| Uncapped continuous-model terminal velocity, g / k (uu/s) | 21 268.2 (= 650 / 0.030562) | 650 / 0.030459 = 21 340.0 | +71.8 (+0.34 %) | extrapolation from the drag row only; not a reachable speed of the port, which caps the ball at 6000 and integrates in discrete ticks |
+| Uncapped continuous-model terminal velocity, g / k (uu/s) | 21 268.2 (= 650 / 0.030562) | 650 / 0.030459 = 21 340.0 | +71.8 (+0.34 %) | extrapolation from the drag row only, with the wiki's own assumption that the top-speed cap is removed. At 120 Hz the port's uncapped discrete recurrence `v' = 0.97^dt · v + 650·dt` (damping before gravity, `world.rs:1008-1012`) has fixed point 21 342.7, so continuous and discrete estimates differ by 2.7; `PhysicsWorld::step` caps the ball at 6000, so neither is a speed the port can reach |
 | Car mass / max speed / no-boost speed | 180 / 2300 / 1410 | 180 / 2300 / 1410 (`body.rs:159`, `drive/mod.rs:316,351`) | 0 | match |
 | Boost use (/s) | 33.3 | 33.3 (`drive/boost.rs:43`) | 0 | match |
 | Boost accel ground / air (uu/s²) | 991.666 / 1058.333 | 2975/3 = 991.6667 / 3175/3 = 1058.3333 (`boost.rs:18,33`) | +0.0007 / 0 | rounding only |
@@ -27,7 +27,7 @@
 
 ## Ball drag
 
-The wiki fits a *linear-in-speed* coefficient to the observed terminal velocity; the port reproduces RocketSim's Bullet damping `(1 − d)^dt`. Both are exponential decay in speed, so the comparison is the rate: 0.030459 (port) against 0.030562 (wiki), 0.34 % low. Over one second from 3000 uu/s with no other force, that is about 0.3 uu/s of speed. The wiki's 0.030562 is a fit and its stated precision is unknown, so this gap may be inside the fit error. Only a long free-fall or high-speed ball capture could separate them (open question Q1).
+The wiki fits a *linear-in-speed* coefficient to the observed terminal velocity; the port reproduces RocketSim's Bullet damping `(1 − d)^dt`. Both are exponential decay in speed, so the comparison is the rate: 0.030459 (port) against 0.030562 (wiki), 0.34 % low. Over one second from 3000 uu/s with no other force, that is about 0.3 uu/s of speed. The wiki's 0.030562 is a fit and its stated precision is unknown, so this gap may be inside the fit error. Only a long free-fall or high-speed ball capture could separate them (follow-up A).
 
 ## Turning curvature
 
@@ -42,13 +42,15 @@ The wiki gives a piecewise-linear curvature against forward speed at full thrott
 | 1750 | 0.001100 | 0.001003 | −8.80 % |
 | 2300 | 0.000880 | 0.000740 | −15.88 % |
 
-The two agree at a standstill and drift apart with speed, the port's being lower (wider turns). This is a hint, not a finding: the bicycle model is not the simulator, and the wiki's table is itself piecewise-linear over the bands 0–500, 500–1000, 1000–1500, 1500–1750 and 1750–2500 uu/s. Steady turning speed (wiki: 1234 uu/s asymptote, `v = 1234 (1 − e^(−t/0.74704))`) is **not compared**: it needs a simulated full-throttle full-steer run and is a steady-state measurement (open question Q2).
+The two agree at a standstill and drift apart with speed, the port's being lower (wider turns). This is a hint, not a finding: the bicycle model is not the simulator, and the wiki's table is itself piecewise-linear over the bands 0–500, 500–1000, 1000–1500, 1500–1750 and 1750–2500 uu/s. Steady turning speed (wiki: 1234 uu/s asymptote, `v = 1234 (1 − e^(−t/0.74704))`) is **not compared**: it needs a simulated full-throttle full-steer run and is a steady-state measurement (follow-up B).
 
 ## Not compared
 
 Dropshot, Hoops, boost-pad geometry (see `PHYSICS-PARITY-VS-ROCKETSIM.md` F3), the wiki's 1.25–1.45 s second-jump window, and the reference `naive_double_jump_simulation`.
 
-## Open questions and proposed follow-ups
+## Proposed follow-ups
 
-- **Q1 Ball drag.** 0.030459 vs 0.030562 /s. Proposal: score the existing high-speed ball probes (`probe_ball_fast_*`) with each drag to see which the game prefers; only then touch `body.rs`.
-- **Q2 Curvature and steady turn speed.** Proposal: a simulator sweep (full throttle, full steer) reporting measured curvature over a range of *initial* speeds 0–2300, kept separate from the steady-state measured speed (the 1234 asymptote, taken after the speed settles), each against the wiki, using `rb-verify`; no game needed.
+These are not yet logged as questions or cards; they carry no registered identifiers (AGENTS.md "Decisions and questions"). They get numbers when Nano commits them.
+
+- **Follow-up A, ball drag.** 0.030459 vs 0.030562 /s. Proposal: score the existing high-speed ball probes (`probe_ball_fast_*`) with each drag to see which the game prefers; only then touch `body.rs`.
+- **Follow-up B, curvature and steady turn speed.** Proposal: a simulator sweep (full throttle, full steer) reporting measured curvature over a range of *initial* speeds 0–2300, kept separate from the steady-state measured speed (the 1234 asymptote, taken after the speed settles), each against the wiki, using `rb-verify`; no game needed.
